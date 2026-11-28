@@ -223,7 +223,9 @@ export async function createApp(options = {}) {
         try {
           for (const role of ['engineering', 'verification', 'coding', 'review']) agentSettings.resolve(role);
         } catch { throw new HttpError(409, '请在 Agent 角色中配置工程规划、测试设计、编码和代码审查后再启动。'); }
-        if (plannedExecutionService.canPrepare?.() === false) throw new HttpError(409, '代码隔离执行或交付凭据尚不可用。请检查本机执行配置后再启动。');
+        const preparationIssue = typeof plannedExecutionService.preparationIssue === 'function' ? plannedExecutionService.preparationIssue()
+          : plannedExecutionService.canPrepare?.() === false ? '代码隔离执行或交付凭据尚不可用。请检查本机执行配置后再启动。' : null;
+        if (preparationIssue) throw new HttpError(409, preparationIssue);
       },
     });
     orchestrator.assertAutomaticDispatch = automaticDelivery.assertDispatch;

@@ -117,11 +117,14 @@ async function connectedFixture(t, mode = 'held') {
   const verification = await createVerificationPlanningService({ rootDir: path.join(directory, 'verification-planning'), getPlanning: (...args) => store.getPersistedRun(...args), getPlanningSync: (...args) => store.getPersistedRun(...args), config, timeoutMs: 2000, cleanupMs: 30,
     ...(mode === 'login-failed' ? { maxAttempts: 1 } : {}),
     dependencies: { createModel: () => async input => { const proposal = mode === 'login-failed' ? missingLoginDefinition() : jointDefinition(), usage = { inputTokens: 1, outputTokens: 1 }; await input.onReceipt({ model: config.model, finishReason: 'stop', usage, content: JSON.stringify(proposal) }); return { proposal, usage, model: config.model, policyHash: verificationModelPolicy.hash, coverage: 'structural_only' }; } } });
-  const forwarding = Object.fromEntries(['list', 'start', 'cancel', 'download', 'withProjectCheckpoint', 'shutdown'].map(name => [name, (...args) => planned?.[name](...args)]));
-  const app = await createApp({ store, stepDelayMs: 0, verificationPlanningService: verification, plannedExecutionService: forwarding });
+  const forwarding = Object.fromEntries(['list', 'start', 'cancel', 'download', 'preparationIssue', 'withProjectCheckpoint', 'shutdown'].map(name => [name, (...args) => planned?.[name](...args)]));
+  const staleIsolation = mode === 'stale-isolation';
+  const app = await createApp({ store, stepDelayMs: 0, verificationPlanningService: verification, plannedExecutionService: forwarding,
+    ...(staleIsolation ? { agentEnvironment: { LLM_BASE_URL: config.baseUrl, LLM_MODEL: config.model, LLM_API_KEY: config.apiKey } } : {}) });
   // Only the core is inert: real JSON, four services/SQLite controllers, compiler
   // branding and local HTTP enforce lifecycle. This is no software acceptance.
-  planned = await createPlannedExecutionService({ rootDir: path.join(directory, 'planned-executions'), verificationService: verification, getPlanningSync: (...args) => store.getPersistedRun(...args), withCheckpoint: (id, work) => app.orchestrator.withProjectCheckpoint(id, () => app.executionService.withProjectCheckpoint(id, work)), config, executable: process.execPath,
+  planned = await createPlannedExecutionService({ rootDir: path.join(directory, 'planned-executions'), verificationService: verification, getPlanningSync: (...args) => store.getPersistedRun(...args), withCheckpoint: (id, work) => app.orchestrator.withProjectCheckpoint(id, () => app.executionService.withProjectCheckpoint(id, work)), config,
+    executable: staleIsolation ? path.join(directory, 'private-missing-mxc.exe') : process.execPath,
     dependencies: { createProvider: () => async () => assert.fail('no real coding request'), createReviewer: () => async () => assert.fail('no real Review request'), startExecution: input => {
       coreCalls++; const record = { id: randomUUID(), ...input.binding, status: mode === 'fake-accepted' ? 'accepted' : 'stopped', terminationConfirmed: true, totalModelCalls: 0, modelCalls: [], versions: [], usage: { inputTokens: null, outputTokens: null }, workspace: path.join(directory, 'private-workspace') };
       if (mode === 'login-failed') {
@@ -146,6 +149,26 @@ async function connectedFixture(t, mode = 'held') {
     remove: () => fetch(`${url}/api/projects/${project.id}`, { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirmationName: project.name }) }),
   };
 }
+
+test('automatic health and both admissions report the same stale isolation configuration', async t => {
+  const f = await connectedFixture(t, 'stale-isolation');
+  const { automaticDelivery } = await (await fetch(`${f.url}/api/health`)).json();
+  const { capabilities } = (await f.request()).body;
+  assert.equal(automaticDelivery.ready, false);
+  assert.equal(capabilities.canStart, false);
+  assert.equal(automaticDelivery.reason, capabilities.reason);
+  assert.match(capabilities.reason, /EXECUTION_SANDBOX_EXE 指向.*不可用/u);
+  assert.doesNotMatch(capabilities.reason, /private-missing-mxc/u);
+  const manual = await f.start();
+  assert.equal(manual.status, 409);
+  assert.ok(JSON.stringify(manual.body).includes(capabilities.reason));
+  const automatic = await fetch(`${f.url}/api/projects/${f.project.id}/runs`, post({ mode: 'model', automaticDelivery: { modelUsageConfirmed: true } }));
+  assert.equal(automatic.status, 409);
+  assert.ok((await automatic.text()).includes(capabilities.reason));
+  assert.equal(f.project.runs.length, 1);
+  assert.equal(f.coreCalls(), 0);
+  assert.deepEqual((await f.request()).body.executions, []);
+});
 
 test('a missing-login result offers a versioned checklist repair without spending another execution', async t => {
   const f = await connectedFixture(t, 'login-failed');

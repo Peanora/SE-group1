@@ -102,6 +102,29 @@ test('missing Playwright dependency is rejected before coding, reservation or ex
   assert.deepEqual(f.providerSettings, []);
 });
 
+test('missing, relative and stale MXC configurations stay blocked before coding or reservation', async t => {
+  const f = await fixture(t, { loadBrowserDriver: async () => assert.fail('invalid setup must be checked before loading the browser driver') });
+  for (const [executable, expected] of [
+    ['', /请配置 EXECUTION_SANDBOX_EXE/u],
+    ['stale-mxc.exe', /EXECUTION_SANDBOX_EXE 必须.*绝对路径/u],
+    [path.join(f.directory, 'private-machine-path.exe'), /EXECUTION_SANDBOX_EXE 指向.*不可用/u],
+    [f.directory, /EXECUTION_SANDBOX_EXE 指向.*不可用/u],
+  ]) {
+    await f.reopen({ executable });
+    const { capabilities, executions } = await f.service.list(ids);
+    assert.equal(capabilities.canStart, false);
+    assert.match(capabilities.reason, expected);
+    assert.equal(f.service.preparationIssue(), capabilities.reason);
+    assert.doesNotMatch(capabilities.reason, /private-machine-path|planned-service-test-/u);
+    await assert.rejects(f.service.start(await f.input()), { status: 409, code: 'not_ready', message: capabilities.reason });
+    assert.deepEqual(executions, []);
+    assert.deepEqual(f.query('SELECT * FROM budgets'), []);
+    assert.deepEqual(f.query('SELECT * FROM executions'), []);
+  }
+  assert.equal(f.coreCalls(), 0);
+  assert.deepEqual(f.providerSettings, []);
+});
+
 test('native admission receives each confirmed requirement body and acceptance, beyond the plan summary', async t => {
   const f = await fixture(t); await f.service.start(await f.input()); await f.finished();
   assert.equal(f.contexts.length, 1);

@@ -30,7 +30,8 @@ test('actual model-planning UI discloses its budget, preserves engineering task 
       designs++;
       return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(proposal) } }], usage: { prompt_tokens: 23, completion_tokens: 34 } }));
     } }),
-  }, executionService: { list: async () => ({ capabilities: { canStart: false, profiles: [], reason: '本用例仅检查工程规划。' }, executions: [] }), shutdown: async () => {} } });
+  }, executionService: { list: async () => ({ capabilities: { canStart: false, profiles: [], reason: '本用例仅检查工程规划。' }, executions: [] }),
+    withProjectCheckpoint: async (_projectId, work) => work(), shutdown: async () => {} } });
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   t.after(async () => { await browser.close(); await app.close(); assert.equal(path.dirname(directory), path.resolve(os.tmpdir())); assert.ok(path.basename(directory).startsWith('engineering-planning-browser-')); await rm(directory, { recursive: true, force: true }); });
@@ -82,5 +83,22 @@ test('actual model-planning UI discloses its budget, preserves engineering task 
   for (const privateText of [config.apiKey, directory, 'engineering-receipts']) assert.equal(zip.includes(Buffer.from(privateText)), false);
   await page.reload(); await page.waitForFunction(() => document.querySelector('#run-status')?.classList.contains('status-succeeded'));
   assert.equal(designs, 1); assert.equal(specs, 1); assert.equal(run.approvals.plan.revision, run.planRevision);
+  await page.locator('#tab-tasks').click();
+  await page.locator('[data-edit-selected-task]').click();
+  const paths = page.getByRole('textbox', { name: /可写文件（每行一个）/u });
+  await paths.fill(`${await paths.inputValue()}\npublic/js/login.js`);
+  await page.locator('#review-plan-preview').getByText(/DEV-R1.*可写文件/u).waitFor();
+  const savedPathsResponse = page.waitForResponse(response => response.url().endsWith('/action') && response.request().postDataJSON()?.confirmWritePaths === true);
+  await page.getByRole('button', { name: '保存修订', exact: true }).click();
+  const savedPaths = await savedPathsResponse;
+  assert.equal(savedPaths.status(), 200, (await savedPaths.json()).error);
+  const confirm = page.getByRole('button', { name: '确认计划并导出', exact: true });
+  await confirm.waitFor();
+  assert.equal(run.approvals.plan, null);
+  assert.equal(run.tasks[0].writePaths.includes('public/js/login.js'), true);
+  assert.deepEqual(run.tasks[0].writePaths, run.tasks[0].suggestedFiles);
+  await confirm.click();
+  await page.locator('#download-bundle').waitFor({ state: 'visible' });
+  assert.equal(run.approvals.plan.revision, run.planRevision);
   assert.deepEqual(errors, []);
 });

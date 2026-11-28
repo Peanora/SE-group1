@@ -109,6 +109,54 @@ test('新生成的多模块模型计划默认按图运行，执行准入之外�
   });
 });
 
+test('按任务计划可以改为整体开发，再按新版本安全切回原有任务图', async t => {
+  const raw = proposal();
+  const entry = raw.tasks[0];
+  entry.writePaths = ['src/app.mjs'];
+  raw.tasks.push({ ...entry, id: 'DELIVERY', title: '集成资源页面', dependsOn: [entry.id], writePaths: ['public/app.js'] });
+  const x = await setup(t, { fetchImpl: async () => reply(raw) });
+  const { run, project, store, orchestrator } = x;
+  await x.approve(); await waitFor(() => run.status === 'awaiting_review');
+  await approvePlan(x); await waitFor(() => run.status === 'succeeded');
+  assert.equal(run.dependencyExecution, true);
+  const original = structuredClone(run);
+  const changeMode = (executionMode, revision = run.planRevision, tasks = run.tasks) => orchestrator.action(project.id, run.id,
+    { action: 'revise_plan', revision, tasks, ...(executionMode ? { executionMode } : {}) });
+  await changeMode('overall'); await waitFor(() => run.status === 'awaiting_review');
+  const overall = run.planRevision;
+  assert.equal(run.planVersion, original.planVersion + 1);
+  assert.notEqual(overall, original.planRevision);
+  assert.equal(run.dependencyExecution, undefined);
+  assert.deepEqual(run.executionPreference, { mode: 'overall', version: run.planVersion });
+  assert.deepEqual(run.tasks, original.tasks);
+  assert.deepEqual(run.engineeringPlan, original.engineeringPlan);
+  assert.deepEqual(run.approvals.spec, original.approvals.spec);
+  assert.equal(run.approvals.plan, null);
+  assert.equal(run.revisionHistory.plan.at(-1).approvals.plan.revision, original.planRevision);
+  await assert.rejects(orchestrator.action(project.id, run.id, { action: 'approve_plan', revision: original.planRevision, specRevision: run.specRevision }), { status: 409 });
+  assert.throws(() => inspectVerificationPlanning(store.getPersistedRun(project.id, run.id), project.id, run.id), { code: 'approval_required' });
+  await approvePlan(x); await waitFor(() => run.status === 'succeeded');
+  const exported = JSON.parse(run.artifacts.find(artifact => artifact.name === 'plan.json').content);
+  assert.deepEqual(exported.executionPreference, run.executionPreference);
+  const confirmed = inspectVerificationPlanning(store.getPersistedRun(project.id, run.id), project.id, run.id);
+  assert.equal(confirmed.context.task.executionMode, 'overall');
+  assert.equal(confirmed.context.task.dependencyExecution, undefined);
+  const tasks = structuredClone(run.tasks);
+  tasks[1].acceptance.push('确认资源页面可独立打开。');
+  await changeMode(undefined, overall, tasks); await waitFor(() => run.status === 'awaiting_review');
+  assert.equal(run.executionPreference.mode, 'overall');
+  assert.equal(run.dependencyExecution, undefined);
+  // Even the exact original tasks produce a newly bound revision when restoring the prior mode.
+  await changeMode('dependency', run.planRevision, original.tasks); await waitFor(() => run.status === 'awaiting_review');
+  assert.equal(run.dependencyExecution, true);
+  assert.deepEqual(run.executionPreference, { mode: 'dependency', version: run.planVersion });
+  assert.notEqual(run.planRevision, original.planRevision);
+  assert.equal(run.approvals.plan, null);
+  await approvePlan(x); await waitFor(() => run.status === 'succeeded');
+  assert.equal(inspectVerificationPlanning(store.getPersistedRun(project.id, run.id), project.id, run.id).context.task.dependencyExecution, true);
+  assert.equal(x.calls(), 1);
+});
+
 test('无效草案自动带校验原因重试一次，成功后两阶段继续且保留两次回执', async t => {
   let attempts = 0; const feedbacks = [];
   const x = await setup(t, { fetchImpl: async (_url, options) => {
@@ -281,6 +329,39 @@ test('人工计划编辑同步工程任务及哈希，越写域原子拒绝，�
   assert.deepEqual(x.run, before); await assert.rejects(x.orchestrator.action(x.project.id, x.run.id, { action: 'approve_plan', revision: oldRevision, specRevision: x.run.specRevision }), { status: 409 });
   x.run.engineeringPlan.proposal.routes[0].response = '伪造变化';
   await assert.rejects(approvePlan(x), { status: 409 });
+});
+
+test('显式可写文件修订重新校验工作区边界并等待新计划确认', async t => {
+  const x = await setup(t);
+  const { project, run, orchestrator } = x;
+  await x.approve(); await waitFor(() => run.status === 'awaiting_review');
+  await approvePlan(x); await waitFor(() => run.status === 'succeeded');
+  const original = structuredClone(run);
+  const revise = (path, allow = true) => {
+    const tasks = structuredClone(run.tasks);
+    tasks[0].writePaths.push(path); tasks[0].suggestedFiles.push(path);
+    return orchestrator.action(project.id, run.id, { action: 'revise_plan', revision: run.planRevision, tasks,
+      ...(allow ? { confirmWritePaths: true } : {}) });
+  };
+  await assert.rejects(revise('public/js/login.js', false), { status: 400 });
+  for (const path of ['../secrets.js', 'public/.platform/runner.js', 'public/app.js/child.js', 'public/APP.js', 'public/run.exe']) {
+    await assert.rejects(revise(path), { status: 400 });
+  }
+  assert.deepEqual(run, original);
+  await revise('public/js/login.js'); await waitFor(() => run.status === 'awaiting_review');
+  assert.notEqual(run.planRevision, original.planRevision);
+  assert.equal(run.approvals.plan, null);
+  assert.deepEqual(run.approvals.spec, original.approvals.spec);
+  assert.deepEqual(run.engineeringPlan.proposal.routes, original.engineeringPlan.proposal.routes);
+  assert.equal(run.tasks[0].title, original.tasks[0].title);
+  assert.equal(run.tasks[0].description, original.tasks[0].description);
+  assert.deepEqual(run.engineeringPlan.proposal.tasks[0].writePaths, ['public/app.js', 'public/js/login.js', 'src/app.mjs']);
+  assert.deepEqual(run.tasks, engineeringTasks(run.engineeringPlan));
+  assert.deepEqual(run.revisionHistory.plan.at(-1).tasks, original.tasks);
+  await approvePlan(x); await waitFor(() => run.status === 'succeeded');
+  assert.equal(run.approvals.plan.revision, run.planRevision);
+  assert.match(run.artifacts.find(item => item.name === 'task.md').content, /public\/js\/login\\?\.js/u);
+  assert.equal(x.calls(), 1);
 });
 
 test('显式逐任务计划具有独立哈希、人工重审及可验证的持久快照', async t => {

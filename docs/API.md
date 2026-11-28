@@ -351,7 +351,7 @@ sourceSnapshot为本次运行不可变原文，导出requirements.md也使用该
 - `revise_spec {revision,spec?,answers?:{问题id:答复},feedback?}`：可在两个等待停点修改；校验规格结构及原文引用，回答按服务端问题重建，不信任客户端clarifications。必须有实际内容变化；新版本清除两审批与当前下游结果并回awaiting_spec，历史保留。
 - `reject_spec {revision,feedback}`：记录理由，本版不可再批准；须保存新修订。
 - `approve_plan {revision,specRevision,feedback?}`：仅awaiting_review，规格确认有效、当前计划及结构检查一致后导出。
-- `revise_plan {revision,tasks,feedback?,dependencyExecution?}` 保存并重新检查当前开发计划。`dependencyExecution:true` 启用按图执行并计入新 `planRevision`。启用的版本要求 2 至 8 项任务、一项含 `src/app.mjs` 的基础入口、一个承接所有路径的最终集成任务、每项明确 `writePaths` 和已知需求。并行任务的写入路径须独立。计划变更继续需要重新确认。
+- `revise_plan {revision,tasks,feedback?,dependencyExecution?,executionMode?,confirmWritePaths?}` 保存并重新检查当前开发计划。多任务工程计划可传 `executionMode:"overall"` 选择整项目联合执行，或传 `executionMode:"dependency"` 选择逐任务执行。工程任务的精确可写范围变更须显式传 `confirmWritePaths:true`，仍受相对路径、保留空间及并行写入冲突检查约束。执行方式或可写范围变更计入新 `planRevision`，须重新确认计划和同版清单。旧客户端的 `dependencyExecution:true` 仍有效，与 `executionMode` 分开使用。逐任务版本要求 2 至 8 项任务、一项含 `src/app.mjs` 的基础入口、一个承接所有路径的最终集成任务、每项明确 `writePaths` 和已知需求。并行任务的写入路径须独立。
 - `reject_plan {revision,feedback}`：记录理由并阻止批准同版，须实际修订后再确认。
 
 approvals为`{spec:null|{revision,at,feedback},plan:null|{revision,specRevision,at,feedback}}`。specQuestions为`[{id,question,answer,blocking:true}]`；decisions记录`{action,revision,specRevision,at,feedback,newRevision?}`。revisionHistory.spec/plan为已替换版本`{version,revision,specRevision,at,spec,specQuestions,tasks,artifacts,stages,review,approvals}`。确认和修订不会把文档完成升级为代码完成。

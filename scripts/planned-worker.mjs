@@ -135,7 +135,7 @@ async function main() {
     }
   };
   const fetchCurrent = (...args) => { current(); return fetch(...args); };
-  const provider = wrap('coding', createProjectCodeModel({ config, fetchImpl: fetchCurrent })), reviewer = wrap('review', createProjectReviewModel({ config: reviewConfig, fetchImpl: fetchCurrent }));
+  const provider = wrap('coding', createProjectCodeModel({ config, fetchImpl: fetchCurrent, feedbackSecrets: [reviewConfig.apiKey] })), reviewer = wrap('review', createProjectReviewModel({ config: reviewConfig, fetchImpl: fetchCurrent }));
   try {
     let initialSource, repairNote;
     if (grant.evolution !== undefined) {

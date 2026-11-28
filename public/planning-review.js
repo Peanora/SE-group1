@@ -5,6 +5,8 @@ import { specificationMeetingBundle } from './specification-meeting.js';
 const escape = (value = '') => String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const copy = (value) => structuredClone(value);
 const short = (value) => value ? String(value).slice(0, 10) : '尚未生成';
+const planExecutionMode = run => run.dependencyExecution === true ? 'dependency' : 'overall';
+const executionModeLabels = { dependency: '按任务依赖开发', overall: '整体开发并联合验收' };
 const lines = (value) => String(value).split('\n').map((line) => line.trim()).filter(Boolean);
 const date = (value) => value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—';
 const actionNames = { use_platform_defaults: '采用平台默认方案', use_local_engineering: '改用本地工程规则', clarify_spec: '补充需求并整理规格', supplement_spec: '补充规格信息', approve_spec: '确认规格', reject_spec: '退回规格', revise_spec: '修订规格', approve_plan: '确认计划', reject_plan: '退回计划', revise_plan: '修订计划', revise_route_roles: '修订接口权限', revise_route_contracts: '修订接口约定' };
@@ -80,19 +82,25 @@ export function createPlanningReview({ container, getState, submit, refresh, sho
       const blocked = unavailable.has(item.id) && !selected.includes(item.id);
       return `<label class="review-choice"><input type="checkbox" data-review-choice="${property}" data-task-index="${index}" value="${escape(item.id)}" ${selected.includes(item.id) ? 'checked' : ''} ${blocked ? 'disabled' : ''}><span>${escape(item.id)} ${escape(item.title)}${blocked ? '（自身或下游，不可作为前置）' : ''}</span></label>`;
     }).join('');
+    const executionMode = draft.executionMode ?? planExecutionMode(run);
+    const executionChoices = run.engineeringPlan && run.tasks.length > 1
+      ? `<fieldset class="review-choices"><legend>开发执行方式</legend>${Object.entries(executionModeLabels).map(([mode, label]) =>
+        `<label class="review-choice"><input type="radio" name="plan-execution-mode" data-review-field="executionMode" value="${mode}" ${mode === executionMode ? 'checked' : ''}><span>${label}</span></label>`).join('')}
+        <small>整体开发适合需要在同一候选中实现和验证多个模块的计划。保存后须重新确认计划和验收清单。</small></fieldset>` : '';
     return `<div class="review-plan-basis"><strong>修改开发计划</strong><span>依据规格第 ${escape(run.specVersion || 1)} 版 / ${escape(short(run.specRevision))}</span><p>选择任务，修改内容或勾选依赖，再核对改动预览。保存后重新检查，仍需单独确认；新增业务功能请先更新需求。</p><button type="button" class="text-button" data-review-add-feature>新增功能并重新规划</button></div>
+      ${executionChoices}
       <nav class="review-task-picker" aria-label="选择要修改的任务">${draft.tasks.map(task => `<button type="button" data-edit-task="${escape(task.id)}" aria-pressed="${task.id === draft.selectedTask}"><span>${escape(task.id)}</span><strong>${escape(task.title)}</strong></button>`).join('')}</nav>
       <section id="review-plan-preview" class="review-plan-preview" aria-label="任务修改预览" aria-live="polite"></section>
       <div class="review-item-list">${draft.tasks.map((task, index) => index !== selectedIndex ? '' : `<details class="review-item" data-review-details="task-${index}" open>
         <summary><span>${escape(task.id)}</span><strong>${escape(task.title)}</strong><small data-task-change="${escape(task.id)}">${(task.dependsOn || []).length} 项依赖</small></summary>
         <div class="review-item-body"><div class="review-form-grid">${field('功能板块', `module.${index}.group`, task.workflowModule?.group ?? '', { max: 40 })}${field('模块名称', `module.${index}.name`, task.workflowModule?.name ?? '', { max: 60 })}</div>${field('任务标题', `task.${index}.title`, task.title, { max: 300 })}${field('任务描述', `task.${index}.description`, task.description, { multiline: true, rows: 3 })}${field('验收条件', `task.${index}.acceptance`, (task.acceptance || []).join('\n'), { multiline: true, rows: 3, help: '每行一条可检查的条件。' })}
-        ${!run.engineeringPlan ? field('可写文件（每行一个）', `task.${index}.writePaths`, (task.writePaths ?? []).join('\n'), { multiline: true, rows: 3, help: '按图计划需填写精确项目相对路径，如 src/app.mjs。' }) : ''}
+        ${field('可写文件（每行一个）', `task.${index}.writePaths`, (task.writePaths ?? []).join('\n'), { multiline: true, rows: 3, help: '填写精确项目相对路径，如 public/js/login.js。保存后需要重新确认计划。' })}
         <div class="review-form-grid"><fieldset class="review-choices"><legend>前置任务（勾选后才可开始本任务）</legend>${choices(draft.tasks, index, 'dependsOn', task.dependsOn || [], unavailableDependencies(draft.tasks, task.id))}<small>不能选择自身或其下游任务，避免形成循环。</small></fieldset>
         <fieldset class="review-choices"><legend>关联需求</legend>${choices(run.spec?.requirements || [], index, 'requirementIds', task.requirementIds || [])}<small>每条规格需求至少应关联一项开发任务。</small></fieldset></div>
         <div class="review-source"><strong>需求原文参考</strong>${(run.spec?.requirements || []).map(requirement => `<details><summary>${escape(requirement.id)} ${escape(requirement.title)}</summary><blockquote>${escape(requirement.sourceQuote)}</blockquote></details>`).join('') || '<p>无</p>'}</div></div></details>`).join('')}</div>`;
   }
   function planSummary(run, draft) {
-    const summary = summarizeTaskChanges(run.tasks || [], draft.tasks, { includeWritePaths: !run.engineeringPlan });
+    const summary = summarizeTaskChanges(run.tasks || [], draft.tasks, { includeWritePaths: true });
     const covered = new Set(draft.tasks.flatMap(task => task.requirementIds || []));
     for (const requirement of run.spec?.requirements || []) if (!covered.has(requirement.id)) summary.errors.push(`需求 ${requirement.id} ${requirement.title} 尚未关联开发任务。`);
     return summary;
@@ -103,7 +111,10 @@ export function createPlanningReview({ container, getState, submit, refresh, sho
     const expanded = new Set([...preview.querySelectorAll('[data-change-task]')].filter(element => element.open).map(element => element.dataset.changeTask));
     const summary = planSummary(run, draft);
     const display = value => escape(Array.isArray(value) ? value.join('\n') || '无' : value || '无');
+    const modeChange = draft.executionMode && draft.executionMode !== planExecutionMode(run)
+      ? `<p>开发执行方式由「${executionModeLabels[planExecutionMode(run)]}」改为「${executionModeLabels[draft.executionMode]}」。</p>` : '';
     preview.innerHTML = `<h4>任务修改预览</h4><p>${summary.changed.length ? `${summary.changed.length} 项任务有改动，${summary.downstreamIds.length} 项下游任务需一起核对。草稿尚未保存。` : '还没有任务改动。可从上方选择任务，或在开发任务图中点击“修改此任务”。'}</p>
+      ${modeChange}
       ${summary.errors.length ? `<div class="inline-error"><strong>保存前请处理</strong><ul>${summary.errors.map(message => `<li>${escape(message)}</li>`).join('')}</ul></div>` : ''}
       ${summary.changed.map(task => `<details class="review-change" data-change-task="${escape(task.id)}" ${expanded.has(task.id) ? 'open' : ''}><summary>${escape(task.id)} ${escape(task.title)}：${task.fields.map(field => escape(field.label)).join('、')}</summary>${task.fields.map(field => `<div class="review-change-row"><strong>${escape(field.label)}</strong><div><span>修改前</span><pre>${display(field.before)}</pre></div><div><span>修改后</span><pre>${display(field.after)}</pre></div></div>`).join('')}</details>`).join('')}
       ${summary.downstreamIds.length ? `<p>依赖关系中的下游：${summary.downstreamIds.map(id => escape(id)).join('、')}。这是计划依赖提示，代码与数据的影响仍需检查。</p>` : ''}`;
@@ -254,13 +265,18 @@ export function createPlanningReview({ container, getState, submit, refresh, sho
           else delete requirement.formatAcceptance;
         } else requirement[property] = property === 'acceptance' ? lines(value) : value;
       }
-      if (group === 'task') draft.tasks[Number(key)][property] = ['acceptance', 'dependsOn', 'requirementIds', 'writePaths'].includes(property) ? lines(value) : value;
+      if (group === 'task') {
+        const task = draft.tasks[Number(key)];
+        task[property] = ['acceptance', 'dependsOn', 'requirementIds', 'writePaths'].includes(property) ? lines(value) : value;
+        if (property === 'writePaths' && getState().run?.engineeringPlan) task.suggestedFiles = [...task.writePaths];
+      }
       if (group === 'module') {
         const task = draft.tasks[Number(key)];
         task.workflowModule = { group: '', name: '', ...task.workflowModule, [property]: value };
         if (!task.workflowModule.group && !task.workflowModule.name && !getState().run?.tasks?.find(item => item.id === task.id)?.workflowModule) delete task.workflowModule;
       }
       if (group === 'answer') draft.answers[key] = value;
+      if (group === 'executionMode') draft.executionMode = value;
     }
     persist(draft); syncControls();
     if (draft.kind === 'plan') onPlanDraft();
@@ -322,14 +338,18 @@ export function createPlanningReview({ container, getState, submit, refresh, sho
       if (apiAction === 'approve_spec' && run.specReview?.required) payload.meetingRevision = specificationMeetingBundle(run);
       if (draft.kind === 'plan') payload.specRevision = draft.specRevision;
       if (action === 'save') payload = { ...payload, ...(draft.kind === 'spec' ? { spec: draft.spec, answers: draft.answers } : { tasks: draft.tasks }) };
-      if (action === 'save' && draft.kind === 'plan' && draft.dependencyExecution === true) payload.dependencyExecution = true;
+      if (action === 'save' && draft.kind === 'plan') {
+        if (draft.executionMode) payload.executionMode = draft.executionMode;
+        else if (draft.dependencyExecution === true) payload.dependencyExecution = true;
+        if (run.engineeringPlan && planSummary(run, draft).changed.some(task => task.fields.some(field => field.key === 'writePaths'))) payload.confirmWritePaths = true;
+      }
     }
     pending = true; syncControls();
     try {
       const savedRun = await submit(apiAction, payload);
       if (action === 'save' || action === 'approve') clearDraft(draft);
       if (revisingSpec && action === 'save') reviewModes.delete(run.id);
-      if (action === 'save' && (revisingPlan || draft.graphEdited || draft.dependencyExecution)) onPlanRevised();
+      if (action === 'save' && (revisingPlan || draft.graphEdited || draft.dependencyExecution || draft.executionMode)) onPlanRevised();
       viewKey = ''; render();
       toast(apiAction === 'clarify_spec' ? '回答已保存，正在根据补充信息整理规格' : action === 'save' ? '修订已保存，请核对新版本后单独确认' : action === 'reject' ? '已退回，请修改并保存为新版本' : legacy || draft.kind === 'plan' ? '已确认计划，正在导出规划文档' : '已确认规格，正在生成开发计划');
       return savedRun;
@@ -445,6 +465,7 @@ export function createPlanningReview({ container, getState, submit, refresh, sho
 
   async function saveTaskGraph(dependencyExecution) {
     const draft = editableGraphDraft();
+    if (dependencyExecution) delete draft.executionMode;
     draft.dependencyExecution = dependencyExecution; draft.graphEdited = true;
     draft.dirty = true; draft.error = ''; persist(draft);
     onPlanDraft();

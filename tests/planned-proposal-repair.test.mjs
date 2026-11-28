@@ -15,6 +15,8 @@ const binding = { projectId: 'proposal-repair', runId: 'approved-run', taskId: '
 const task = { title: 'Approved resource fixture', tasks: [{ id: 'implement', title: 'Resource', description: 'Approved resource observations', dependsOn: [], requirementIds: ['R'], writePaths: ['src/app.mjs'], inputs: ['Approved contract'], outputs: ['Resource program'], acceptance: ['Joint observations'] }] };
 const badJSON = '{"files":[{"path":"src/app.mjs",\'content\':"malformed JSON must not be applied"}]}';
 const fakeKey = 'local-fixture-key-4e78b24d27954af3';
+const privateReviewKey = 'local-distinct-review-key-4c665dac6b96483';
+const rejectedLoginPath = 'public/js/login.js';
 function approved() {
   const proposal = { version: 1, id: 'repair-definition', name: 'Controlled joint observations', sessions: [], steps: [{ id: 'read', type: 'request', dependsOn: [], requirementIds: ['R'], request: { id: 'get', method: 'GET', path: '/resources', assertions: [{ id: 'ok', op: 'status', value: 200 }] } }], browser: { version: 1, sessions: ['u'], steps: [{ id: 'go', session: 'u', requirementIds: ['R'], op: 'goto', path: '/' }, { id: 'visible', session: 'u', requirementIds: ['R'], op: 'visible', testId: 'resources', value: true }] } };
   const control = createVerificationControl(), input = { proposal, requirements: ['R'], binding: Object.fromEntries(['projectId', 'runId', 'specRevision', 'planRevision'].map(key => [key, binding[key]])) }, approval = control.approve(input), manifest = compileManifest({ ...input, approval }); control.beginCoding(approval); return { manifest, control, approval };
@@ -47,7 +49,10 @@ if (!process.env.TASKFLOW_PROPOSAL_REPAIR_CHILD) {
         assert.ok(disk.modelCalls.some(call => call.id === pending.id && call.inputSourceHash === pending.inputSourceHash && call.startedAt && call.requestState === 'prepared'), 'request identity must be persisted before actual native HTTP dispatch'); f.persisted.push(pending.id); f.requests.push({ role: coding ? 'coding' : 'review', input });
         if (mode === 'unknown' && coding) { res.destroy(); return; }
         const bad = coding && (['invalid-first', 'unknown-usage', 'tamper-receipt', 'cancel', 'stale', 'tamper-source', 'spoof-native-error'].includes(mode) && number === 1 || mode === 'all-invalid' || mode === 'blocking-format' && number === 2);
-        const files = [{ path: mode === 'outside-first' && number === 1 ? 'docs/future.md' : 'src/app.mjs', content: `export async function createApp(){return {handle:async()=>({status:200,body:"resource",headers:{}})}}\n// actual candidate ${number}\n` }];
+        const files = [{ path: mode === 'outside-first' && number === 1 ? rejectedLoginPath : 'src/app.mjs', content: `export async function createApp(){return {handle:async()=>({status:200,body:"resource",headers:{}})}}\n// actual candidate ${number}\n` }];
+        if (coding && number === 1) assert.match(request.messages[0].content, /每个 files\[i\]\.path 都必须逐字等于 writablePaths/u);
+        if (coding && mode === 'outside-first' && number === 1) files.push({ path: `docs/${privateReviewKey}.md`, content: 'The distinct configured Review key is private.' },
+          { path: `docs/${'a'.repeat(161)}.md`, content: 'Exclude overlong path hints.' });
         if (coding && mode === 'duplicate-first' && number === 1) files.push({ path: 'src/app.mjs', content: '// ambiguous duplicate must not be written' });
         const useLiteralFiles = coding && ['invalid-first', 'duplicate-first'].includes(mode) && number === 2;
         if (useLiteralFiles) { assert.equal('response_format' in request, false); assert.match(request.messages[0].content, /TASKFLOW-FILES\/1/u); }
@@ -59,7 +64,7 @@ if (!process.env.TASKFLOW_PROPOSAL_REPAIR_CHILD) {
         res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content } }], ...(mode === 'unknown-usage' && coding && number === 1 ? {} : { usage: { prompt_tokens: coding ? 2 : 3, completion_tokens: coding ? 3 : 4 } }) }));
       } catch (error) { f.serverError = error; res.destroy(); }
     });
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); const config = { baseUrl: `http://127.0.0.1:${server.address().port}/v1`, model: 'native-local-repair-fixture', apiKey: fakeKey }, native = createProjectCodeModel({ config });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); const config = { baseUrl: `http://127.0.0.1:${server.address().port}/v1`, model: 'native-local-repair-fixture', apiKey: fakeKey }, native = createProjectCodeModel({ config, feedbackSecrets: [privateReviewKey] });
     const provider = async input => {
       const options = ['tamper-receipt', 'cancel', 'tamper-source'].includes(mode) ? { ...input, onReceipt: async receipt => {
         await input.onReceipt(receipt);
@@ -92,6 +97,11 @@ if (!process.env.TASKFLOW_PROPOSAL_REPAIR_CHILD) {
       assert.equal(record.modelCalls[1].codeWireVersion, 2);
       const literalReceipt = JSON.parse(await readFile(record.modelCalls[1].receiptPath, 'utf8'));
       assert.ok(literalReceipt.content.includes('body:"resource"'));
+    } else {
+      assert.deepEqual(feedback.deniedPaths, [rejectedLoginPath]);
+      assert.ok(record.events.some(event => event.type === 'automatic_rework' && event.message.includes(rejectedLoginPath)));
+      assert.equal(JSON.stringify(record).includes(privateReviewKey), false);
+      assert.equal(JSON.stringify(feedback).includes(privateReviewKey), false);
     }
     const source = assertPlannedSource(await inspect(f), binding, ['src/app.mjs']); assert.equal(source.provenance.sourceModelReceiptHashes.length, 3); assert.equal(source.provenance.sourceModelCalls, 3); assert.equal(isPlannedWebTaskAccepted(record, f.manifest), true);
   });

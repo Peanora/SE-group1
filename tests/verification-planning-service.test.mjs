@@ -14,6 +14,8 @@ import { contentRevision, planningRevision } from '../lib/planning-review.mjs';
 import { validateEngineeringPlan } from '../lib/engineering-plan.mjs';
 import { engineeringTasks } from '../lib/engineering-planner.mjs';
 import { suggestVerificationDraft } from '../lib/verification-recovery.mjs';
+import { createApprovedWorkerJob, workerHash, workerModelConfigRevision } from '../lib/planned-worker-contract.mjs';
+import { openPlannedWorkerStore } from '../lib/planned-worker-store.mjs';
 
 const config = { baseUrl: 'https://synthetic.invalid/v1', model: 'independent-tests', apiKey: 'only-a-fake-local-credential' };
 const ids = { projectId: 'project', runId: 'run' };
@@ -132,6 +134,47 @@ async function wait(service, id, expected, project = ids) {
 const edit = (row, extra = {}) => ({ projectId: row.projectId, runId: row.runId, proposalId: row.id, revision: row.revision, feedback: '人工核对当前结构', ...extra });
 const code = wanted => error => error.code === wanted && !error.message.includes(config.apiKey) && !error.message.includes('synthetic.invalid') && error.cause === undefined;
 
+test('overall execution keeps full model assertions and disallows manual per-task routing', async t => {
+  const body = proposal();
+  body.browser = { version: 1, sessions: ['visitor'], steps: [
+    { id: 'open', op: 'goto', path: '/', session: 'visitor', requirementIds: ['R1'] },
+    { id: 'see', op: 'visible', testId: 'resources', value: true, session: 'visitor', requirementIds: ['R1'] },
+  ] };
+  body.taskScopes = [{ taskId: 'DEV', httpStepIds: ['read'], browserStepIds: ['see'] }];
+  const f = await fixture(t, { dependencies: { createModel: fakeModel(async input => {
+    assert.equal(input.task.executionMode, 'overall');
+    await input.onReceipt(receipt(body)); return result(body);
+  }) } });
+  f.data.run.executionPreference = { mode: 'overall', version: 2 };
+  f.data.run.planRevision = planningRevision(f.data.run);
+  f.data.run.approvals.plan.revision = f.data.run.planRevision;
+  await assert.rejects(importManual(f.service, body), code('overall_execution_definition_required'));
+  const draft = await wait(f.service, (await propose(f.service)).id, 'draft');
+  assert.equal(draft.proposal.taskScopes, undefined);
+  assert.deepEqual(draft.proposal.steps, body.steps);
+  assert.deepEqual(draft.proposal.browser.steps, body.browser.steps);
+  const saved = JSON.parse(await readFile(path.join(f.rootDir, 'receipts', `${draft.id}.json`), 'utf8'));
+  assert.deepEqual(JSON.parse(saved.content).taskScopes, body.taskScopes);
+  assert.equal((await f.service.approve(edit(draft))).proposal.approved, true);
+});
+
+test('ordinary retry only carries a confirmed format failure diagnosis to the next model request', async t => {
+  const inputs = [];
+  const invalid = proposal('private invalid reply');
+  invalid.browser = { version: 1, limits: { timeoutMs: 30000 } };
+  const f = await fixture(t, { dependencies: { createModel: options => createVerificationModel({ ...options, fetchImpl: async (_url, request) => {
+    inputs.push(JSON.parse(JSON.parse(request.body).messages[1].content));
+    return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(inputs.length === 1 ? invalid : proposal()) } }] }));
+  } }) } });
+  const failed = await wait(f.service, (await propose(f.service)).id, 'failed');
+  assert.equal(failed.errorCode, 'invalid_model_response');
+  assert.equal(failed.receiptState, 'saved');
+  await wait(f.service, (await propose(f.service)).id, 'draft');
+  assert.equal(inputs.length, 2);
+  assert.match(inputs[1].retryFeedback, /浏览器/u);
+  assert.doesNotMatch(inputs[1].retryFeedback, /private invalid reply/u);
+});
+
 test('durable Worker grant carries the complete approved requirement text and remains revision-bound', async t => {
   let current;
   const body = { ...proposal(), browser: { version: 1, sessions: ['visitor'], steps: [
@@ -148,6 +191,43 @@ test('durable Worker grant carries the complete approved requirement text and re
   current.run.spec.requirements[0].description = '未经新版本批准的替换需求';
   assert.throws(() => grant.assertCurrent(), error => error.status === 409);
   assert.ok(!grant.task.requirements[0].text.includes('未经新版本'));
+});
+
+test('unclaimed Worker proof releases only its matching active verification slot and keeps the approved freeze', async t => {
+  let current;
+  const f = await fixture(t, { getPlanningSync: () => current });
+  current = f.data;
+  const source = await importManual(f.service, { ...proposal(), browser: { version: 1, sessions: ['visitor'], steps: [
+    { id: 'home', session: 'visitor', requirementIds: ['R1'], op: 'goto', path: '/' },
+    { id: 'list', session: 'visitor', requirementIds: ['R1'], op: 'visible', testId: 'resources', value: true },
+  ] } });
+  const approved = (await f.service.approve(edit(source))).proposal;
+  const input = { ...ids, proposalId: approved.id, revision: approved.revision, jobId: 'worker-unclaimed', executionId: 'execution-unclaimed' };
+  const grant = f.service.workerExecution(input);
+  const store = openPlannedWorkerStore({ rootDir: path.join(f.rootDir, 'workers') });
+  try {
+    const authorization = createApprovedWorkerJob({ manifest: grant.manifest, task: grant.task, binding: grant.manifest.binding,
+      jobId: input.jobId, executionId: input.executionId, proposalId: input.proposalId, revision: input.revision,
+      contextHash: grant.binding.contextHash, engineeringHash: grant.binding.engineeringHash,
+      sourceRevision: grant.binding.sourceRevision, sourceGeneration: grant.binding.sourceGeneration,
+      rootIdentity: store.identity, configRevision: workerModelConfigRevision(config), deadlineAt: Date.now() + 60000, assertCurrent: grant.assertCurrent });
+    const envelope = store.signAuthorization(authorization);
+    store.reserve(authorization, envelope); store.markDispatch(input.jobId); store.markUnknown(input.jobId);
+    await assert.rejects(f.service.cancelUnclaimedWorkerExecution(input, { store }), code('worker_authorization_changed'));
+    await assert.rejects(f.service.cancelUnclaimedWorkerExecution(input, { store: { unclaimedRevocation: () => ({}) } }), { code: 'worker_private_store_required' });
+    store.retireUnclaimed(input.jobId, { executionId: input.executionId, grantHash: workerHash(envelope.body) });
+    await assert.rejects(f.service.cancelUnclaimedWorkerExecution({ ...input, executionId: 'wrong' }, { store }), code('worker_authorization_changed'));
+    assert.equal((await f.service.list(ids)).proposals[0].current, false);
+    assert.equal(await f.service.cancelUnclaimedWorkerExecution(input, { store }), true);
+    assert.equal(await f.service.cancelUnclaimedWorkerExecution(input, { store }), false);
+    const row = (await f.service.list(ids)).proposals[0];
+    assert.equal(row.approved, true); assert.equal(row.frozenForCoding, true);
+    assert.throws(() => grant.assertCurrent(), code('worker_authorization_changed'));
+    const next = { ...input, jobId: 'worker-next', executionId: 'execution-next' };
+    assert.equal(f.service.workerExecution(next).assertCurrent(), true);
+    assert.equal(await f.service.cancelUnclaimedWorkerExecution(input, { store }), false);
+    assert.equal((await f.service.list(ids)).proposals[0].current, false);
+  } finally { store.close(); }
 });
 
 test('actual model adapter receives confirmed planning projections, persists private receipt and never runs DSL', async t => {
