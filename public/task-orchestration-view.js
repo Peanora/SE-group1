@@ -41,7 +41,7 @@ function fallbackCanvas(model, escape) {
       data-phase-expanded="${phase.expanded}" data-header-side="${phase.headerSide || 'top'}"
       style="left:${phase.left}px;top:${phase.top}px;width:${phase.width}px;height:${phase.height}px">
       <div class="task-flow-group-heading"><i aria-hidden="true">${String(phase.rank + 1).padStart(2, '0')}</i>
-        <strong>${escape(phase.title)}</strong><span>${phase.count} 个任务</span>
+        <strong>${escape(phase.title)}</strong><span>${phase.count} 个${escape(model.groupUnit || '任务')}</span>
       </div>
     </div>`);
   function port(node, side) {
@@ -60,7 +60,7 @@ function fallbackCanvas(model, escape) {
     const { x, y } = node.position;
     const agent = node.kind === 'agent';
     const id = escape(node.taskId);
-    return `<button type="button" class="task-fallback-card ${agent ? 'dev-task' : ''} ${escape(node.className)}" style="left:${x}px;top:${y}px;width:${node.width}px;height:${node.height}px" data-focus-key="task-${escape(node.id)}" data-flow-node="${escape(node.id)}" data-phase-id="${escape(node.phaseId)}" data-flow-part="${node.kind}" data-owner-task="${id}" data-task="${id}" aria-pressed="${node.selected}" aria-expanded="${node.expanded}"><small>${id} · 编码任务</small><strong>${escape(node.title)}</strong></button>`;
+    return `<button type="button" class="task-fallback-card ${agent ? 'dev-task' : ''} ${escape(node.className)}" style="left:${x}px;top:${y}px;width:${node.width}px;height:${node.height}px" data-focus-key="task-${escape(node.id)}" data-flow-node="${escape(node.id)}" data-phase-id="${escape(node.phaseId)}" data-flow-part="${node.kind}" data-owner-task="${id}" data-task="${id}"${node.card ? ` data-collaboration-node="${id}"` : ''} aria-pressed="${node.selected}" aria-expanded="${node.expanded}"><small>${node.card ? escape(node.card.label) : `${id} · 编码任务`}</small><strong>${escape(node.title)}</strong></button>`;
   });
   return `<div class="task-graph task-flow-surface" data-plan-canvas style="width:${model.width}px;height:${model.height}px;transform:scale(${model.zoom})">${frames.join('')}<svg class="task-edges" width="${model.width}" height="${model.height}" aria-hidden="true"><defs><marker id="taskflow-end" viewBox="0 0 8 8" refX="7" refY="4" orient="auto" markerWidth="6" markerHeight="6"><path d="M0 0L8 4L0 8Z" fill="currentColor"/></marker></defs>${paths.join('')}</svg>${cards.join('')}</div>`;
 }
@@ -75,7 +75,7 @@ function persistViews(storageKey, views) {
   try { sessionStorage.setItem(storageKey, JSON.stringify([...views])); } catch { /* Local layout remains usable. */ }
 }
 
-export function createTaskOrchestration(host, { escape, onLayoutChange, onChangeDependency, onSaveGraph, onError }) {
+export function createTaskOrchestration(host, { escape, onLayoutChange, onChangeDependency, onSaveGraph, onError, specification = false }) {
   const narrow = matchMedia('(max-width: 850px)');
   narrow.addEventListener('change', onLayoutChange);
   let contextKey = '';
@@ -86,7 +86,9 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
   let editingKey = '', editing = false;
   let orderKey;
   let model, focusedTaskKey;
-  const savedOrder = loadViews(ORDER_KEY), savedPositions = loadViews(POSITION_KEY);
+  const orderStorage = specification ? `${ORDER_KEY}.specification` : ORDER_KEY;
+  const positionStorage = specification ? `${POSITION_KEY}.specification` : POSITION_KEY;
+  const savedOrder = loadViews(orderStorage), savedPositions = loadViews(positionStorage);
   let expandedId = null;
   let surface, canvas, observedViewport;
   let navigatorFrame, navigatorMap, navigatorNodes;
@@ -97,13 +99,10 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
       scheduleNavigator();
     }) : null;
 
-  function render({ key, tasks, selected, simulation, preview, statusNames, execution, editable, dependencyExecution, engineeringReady }) {
-    if (key !== editingKey) { editingKey = key; editing = false; }
-    const editingGraph = editable && editing;
-    const graph = buildGraph(tasks);
+  function beginLayout(key, selectedId, preview, editingGraph = false) {
     const layoutKey = `${key}/${narrow.matches ? 'narrow' : 'wide'}/${preview ? 'draft' : 'saved'}`;
     const nextOrderKey = `${key}/${preview ? 'draft' : 'saved'}`;
-    if (nextOrderKey !== orderKey || expandedId !== selected.id || editingGraph) expandedId = null;
+    if (nextOrderKey !== orderKey || expandedId !== selectedId || editingGraph) expandedId = null;
     orderKey = nextOrderKey;
     const activeElement = document.activeElement;
     focusedTaskKey = layoutKey === contextKey && host.contains(activeElement) && activeElement.matches('[data-flow-node]')
@@ -115,6 +114,14 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
       focusRelations = false;
       centerPending = true;
     }
+    return layoutKey;
+  }
+
+  function render({ key, tasks, selected, simulation, preview, statusNames, execution, editable, dependencyExecution, engineeringReady }) {
+    if (key !== editingKey) { editingKey = key; editing = false; }
+    const editingGraph = editable && editing;
+    const graph = buildGraph(tasks);
+    const layoutKey = beginLayout(key, selected.id, preview, editingGraph);
     const upstream = reached(graph.dependencies, selected.id);
     const downstream = reached(graph.dependants, selected.id);
     const changed = new Set(preview?.changedIds);
@@ -162,17 +169,6 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
     const layout = projectWorkflow({ tasks, graph, nodes, edges, narrow: narrow.matches, order: savedOrder.get(orderKey),
       positions: positions?.cards, expandedId });
     const inspected = layout.nodes.find(node => node.id === selected.id);
-    for (const node of layout.nodes) {
-      node.selected = node === inspected;
-      node.expanded = node.id === expandedId;
-      if (node.selected) node.className += ' selected';
-    }
-    const { width, height } = layout;
-    model = { ...layout, key: layoutKey, vertical: false, zoom,
-      editing: editingGraph, onNodeMove: (id, position) => saveNodePosition(layoutKey, id, position),
-      onConnect: (from, to) => { if (layoutKey === contextKey) changeLink(from, to); } };
-    const enhanced = typeof window.taskflowTaskCanvas === 'function';
-    const diagram = enhanced ? '<div class="task-flow-slot"></div>' : fallbackCanvas(model, escape);
     const expanded = layout.detailBounds && expandedId ? renderExpandedFlow({
       task: { ...selected, title: inspected.title }, flow: reviews.get(expandedId), offsets: positions?.steps?.[expandedId] ?? {}, escape,
     }) : '';
@@ -184,9 +180,44 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
       reviewChecks: reviews.get(selected.id).checks,
       reviewHtml: renderTaskReview(reviews.get(selected.id), { downstream: graph.dependants.get(selected.id),
         versions: execution ? executionVersionEvidence(execution) : [], escape, simulation, preview, contextKey: reviewContext, historyOpen }),
-      html: `<div class="task-graph-zone" data-focus-relations="${focusRelations}">
+      html: renderFrame({ layout, layoutKey, selectedId: selected.id, expanded, editable, editingGraph,
+        summary: `${layout.groups.length} 个阶段 · ${tasks.length} 个模块 · ${edges.length} 条依赖${simulation ? ' · 模拟运行' : execution ? ' · 正在查看执行记录' : dependencyExecution ? engineeringReady ? ' · 按图运行' : ' · 按图计划，待工程契约' : ' · 编排设计'}`,
+        editor: editingGraph ? graphEditor(tasks, selected, graph.dependencies.get(selected.id), preview, dependencyExecution) : '' }),
+    };
+  }
+
+  function renderReadOnly({ key, tasks, nodes, edges, selectedId, renderDetail }) {
+    const layoutKey = beginLayout(key, selectedId, false);
+    const graph = buildGraph(tasks);
+    const upstream = reached(graph.dependencies, selectedId), downstream = reached(graph.dependants, selectedId);
+    const bases = nodes.map(node => ({ ...node, selected: node.id === selectedId,
+      className: node.id === selectedId ? '' : upstream.has(node.id) ? 'relation-upstream' : downstream.has(node.id) ? 'relation-downstream' : 'relation-muted' }));
+    const dependencies = edges.map(edge => ({ ...edge,
+      relation: upstream.has(edge.source) && upstream.has(edge.target) ? 'upstream'
+        : downstream.has(edge.source) && downstream.has(edge.target) ? 'downstream' : 'muted' }));
+    const layout = projectWorkflow({ tasks, graph, nodes: bases, edges: dependencies, narrow: narrow.matches, expandedId,
+      order: savedOrder.get(orderKey), positions: savedPositions.get(orderKey)?.cards, detailSize: { width: narrow.matches ? 348 : 660, height: 240 } });
+    return renderFrame({ layout, layoutKey, selectedId,
+      expanded: layout.detailBounds && expandedId ? renderDetail(expandedId) : '',
+      summary: `${layout.groups.length} 个阶段 · ${nodes.length} 个节点 · ${edges.length} 条连线` });
+  }
+
+  function renderFrame({ layout, layoutKey, selectedId, expanded, editable, editingGraph = false, summary, editor = '' }) {
+    for (const node of layout.nodes) {
+      node.selected = node.id === selectedId;
+      node.expanded = node.id === expandedId;
+      if (node.selected) node.className += ' selected';
+    }
+    const inspected = layout.nodes.find(node => node.selected);
+    const { width, height } = layout;
+    model = { ...layout, key: layoutKey, vertical: false, zoom, groupUnit: specification ? '节点' : undefined,
+      editing: editingGraph, onNodeMove: (id, position) => saveNodePosition(layoutKey, id, position),
+      onConnect: (from, to) => { if (layoutKey === contextKey) changeLink(from, to); } };
+    const enhanced = typeof window.taskflowTaskCanvas === 'function';
+    const diagram = enhanced ? '<div class="task-flow-slot"></div>' : fallbackCanvas(model, escape);
+    return `<div class="task-graph-zone" data-focus-relations="${focusRelations}">
         <div class="task-orchestration-bar">
-          <div class="task-orchestration-heading"><h3>模块工作流</h3><p>${layout.groups.length} 个阶段 · ${tasks.length} 个模块 · ${edges.length} 条依赖${simulation ? ' · 模拟运行' : execution ? ' · 正在查看执行记录' : dependencyExecution ? engineeringReady ? ' · 按图运行' : ' · 按图计划，待工程契约' : ' · 编排设计'}</p></div>
+          <div class="task-orchestration-heading"><h3>${specification ? '规格评审工作流' : '模块工作流'}</h3><p>${summary}</p></div>
           ${editable ? `<button type="button" class="task-canvas-relations" data-task-canvas="edit-links" data-focus-key="task-canvas-edit-links" aria-pressed="${editingGraph}">编辑连线</button>` : ''}
           <button type="button" class="task-canvas-relations" data-task-canvas="relations" data-focus-key="task-canvas-relations" aria-pressed="${focusRelations}">突出关联</button>
           <div class="task-orchestration-tools" role="group" aria-label="画布缩放">
@@ -197,20 +228,20 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
             ${enhanced ? '<button type="button" data-task-canvas="reset" data-focus-key="task-canvas-reset">恢复节点位置</button>' : ''}
           </div>
         </div>
-        ${editingGraph ? graphEditor(tasks, selected, graph.dependencies.get(selected.id), preview, dependencyExecution) : ''}
+        ${editor}
         <div class="task-canvas-window">
-          <div class="task-graph-scroll" data-plan-canvas role="region" aria-label="开发任务依赖画布" tabindex="0" data-focus-key="task-canvas" data-graph-context="${escape(layoutKey)}" data-graph-width="${width}" data-graph-height="${height}">
+          <div class="task-graph-scroll" data-plan-canvas role="region" aria-label="${specification ? '规格评审协作画布' : '开发任务依赖画布'}" tabindex="0" data-focus-key="task-canvas" data-graph-context="${escape(layoutKey)}" data-graph-width="${width}" data-graph-height="${height}">
             <div class="task-graph-sizer" style="${sizerStyle(width, height, zoom)}">${diagram}${expanded ? `<div class="task-expanded-slot" data-phase-id="${escape(inspected.phaseId)}" style="${expandedStyle()}">${expanded}</div>` : ''}</div>
           </div>
         </div>
         <div class="task-canvas-dock">
           <div>
-            <div class="task-canvas-legend" aria-label="任务图图例">
-              <span class="task-legend-selected">当前模块</span><span class="task-legend-upstream">前置路径</span><span class="task-legend-downstream">集成后核对后继</span><span class="task-legend-repair">Review 阻塞时退回编码</span>
+            <div class="task-canvas-legend" aria-label="${specification ? '协作图图例' : '任务图图例'}">
+              <span class="task-legend-selected">${specification ? '当前节点' : '当前模块'}</span><span class="task-legend-upstream">前置路径</span><span class="task-legend-downstream">${specification ? '后续路径' : '集成后核对后继'}</span><span class="task-legend-repair">${specification ? '阻塞时进入裁决或返工' : 'Review 阻塞时退回编码'}</span>
             </div>
-            <span class="task-canvas-note">单击编码任务展开流程${enhanced ? '，拖动节点调整位置' : ''}。流动方向表示依赖走向。</span>
+            <span class="task-canvas-note">${specification ? '单击节点展开评审证据' : '单击编码任务展开流程'}${enhanced ? '，拖动节点调整位置' : ''}。流动方向表示依赖走向。</span>
           </div>
-          <button type="button" class="task-navigator" data-focus-key="task-canvas-navigator" aria-label="任务图小地图，方向键平移，回车居中" title="点击定位，方向键平移，回车居中">
+          <button type="button" class="task-navigator" data-focus-key="task-canvas-navigator" aria-label="${specification ? '协作图' : '任务图'}小地图，方向键平移，回车居中" title="点击定位，方向键平移，回车居中">
             <svg class="task-navigator-map" viewBox="0 0 ${width} ${height}" aria-hidden="true">
               <g class="task-navigator-phases"></g>
               <g class="task-navigator-nodes"></g>
@@ -219,8 +250,7 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
             </svg>
           </button>
         </div>
-      </div>`,
-    };
+      </div>`;
   }
 
   function graphEditor(tasks, selected, parents, preview, dependencyExecution) {
@@ -263,7 +293,7 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
   function storePositions(values) {
     savedPositions.delete(orderKey);
     savedPositions.set(orderKey, values);
-    persistViews(POSITION_KEY, savedPositions);
+    persistViews(positionStorage, savedPositions);
   }
 
   function moveToSlot(id, targetIndex) {
@@ -273,7 +303,7 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
     if (!next) return;
     savedOrder.delete(orderKey);
     savedOrder.set(orderKey, next);
-    persistViews(ORDER_KEY, savedOrder);
+    persistViews(orderStorage, savedOrder);
   }
 
   function saveNodePosition(key, id, position) {
@@ -342,7 +372,7 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
       if (viewport) viewportObserver?.observe(viewport);
     }
     if (viewport) scheduleNavigator();
-    const detail = viewport?.querySelector('.task-expanded-flow');
+    const detail = specification ? null : viewport?.querySelector('.task-expanded-flow');
     if (detail) {
       const id = expandedId, key = orderKey;
       bindExpandedFlow(detail, (step, offset) => {
@@ -454,8 +484,8 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
     } else if (action.dataset.taskCanvas === 'reset') {
       savedOrder.delete(orderKey);
       savedPositions.delete(orderKey);
-      persistViews(ORDER_KEY, savedOrder);
-      persistViews(POSITION_KEY, savedPositions);
+      persistViews(orderStorage, savedOrder);
+      persistViews(positionStorage, savedPositions);
       onLayoutChange();
     } else if (action.dataset.taskCanvas === 'fit') {
       manualZoom = true;
@@ -554,5 +584,5 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
       viewport.scrollLeft += box.left - view.left - Math.max(8, (viewport.clientWidth - box.width) / 2);
   }
 
-  return { render, revealSelected, showModule, revealFlow, sync };
+  return { render, renderReadOnly, revealSelected, showModule, revealFlow, sync };
 }

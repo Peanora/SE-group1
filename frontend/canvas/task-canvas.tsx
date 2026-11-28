@@ -1,7 +1,7 @@
 import { memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
-import { ChevronDown, Code2, GitBranch, GitMerge, Grip, Shield } from 'lucide-react';
+import { ChevronDown, ClipboardCheck, Code2, FileText, GitBranch, GitMerge, Grip, MessageSquareText, Shield } from 'lucide-react';
 import {
   BaseEdge, getBezierPath, getSmoothStepPath, Handle, MarkerType, Position, ReactFlow,
   type Connection, type Edge, type EdgeProps, type Node, type NodeProps, type OnNodesChange, type XYPosition,
@@ -19,6 +19,12 @@ type NodeIdentity = {
   title: string;
   position: XYPosition;
   selected: boolean;
+};
+
+type CollaborationCard = {
+  kind: 'phase' | 'proposal' | 'review' | 'decision';
+  label: string;
+  identifier?: string;
 };
 
 type PlanNode = NodeIdentity & {
@@ -44,6 +50,7 @@ type PlanNode = NodeIdentity & {
   movementBounds?: { minX: number; minY: number; maxX: number; maxY: number };
   gateState?: GateState;
   gateLabel?: string;
+  card?: CollaborationCard;
 };
 
 type PlanTask = PlanNode & {
@@ -99,6 +106,7 @@ type CanvasModel = {
   nodeHeight: number;
   zoom: number;
   groups?: PlanGroup[];
+  groupUnit?: string;
   detailBounds?: DetailBounds | null;
   columns?: PlanColumn[];
   variant?: 'execution';
@@ -121,6 +129,7 @@ const planMarkerColors: Record<Relation, string> = {
   downstream: '#336cba',
 };
 const gateHelp = '同一代码版本的自检、独立 HTTP、Edge 和 Review 均通过且完成代码集成后，才释放后续任务。';
+const collaborationIcons = { phase: ClipboardCheck, proposal: FileText, review: MessageSquareText, decision: GitMerge };
 const portSize = 6;
 const editPortSize = 16;
 const planSizing = {
@@ -153,28 +162,32 @@ const TaskCard = memo(function TaskCard({ data, sourcePosition, targetPosition }
 });
 
 function PlanCard({ data }: { data: PlanTask }) {
-  const { taskId, selected, editing, movable, gateState = 'planned', checkpoint, join, fork } = data;
-  const explanation = `直接前置：${data.parents.join('、') || '无'}。${checkpoint ? gateHelp : ''}`;
+  const { taskId, selected, editing, movable, gateState = 'planned', checkpoint, join, fork, card } = data;
+  const Icon = card ? collaborationIcons[card.kind] : Code2;
+  const explanation = card ? data.roleHelp : `直接前置：${data.parents.join('、') || '无'}。${checkpoint ? gateHelp : ''}`;
   const checkpointLabel = checkpoint?.gateState === 'failed' ? '检查点阻断' : checkpoint?.blocked ? '前置阻断'
-    : checkpoint?.delivery ? '交付检查点' : '验收检查点';
-  const status = data.label || { planned: '待开发', waiting: '等待中', checking: '执行中', passed: '已集成', failed: '未通过' }[gateState];
+    : card ? '流程检查点' : checkpoint?.delivery ? '交付检查点' : '验收检查点';
+  const states = card ? { planned: '待处理', waiting: '等待中', checking: '进行中', passed: '已通过', failed: '未通过' }
+    : { planned: '待开发', waiting: '等待中', checking: '执行中', passed: '已集成', failed: '未通过' };
+  const status = data.label || states[gateState];
   return (
     <div className="plan-task-node" data-movable={movable} data-editing={editing} style={planSizing}>
       <button type="button" className={`task-flow-card dev-task ${data.className}`}
-        data-flow-node={data.id} data-flow-part="agent" data-flow-role="coding" data-owner-task={taskId}
+        data-flow-node={data.id} data-flow-part="agent" data-flow-role={card?.kind ?? 'coding'} data-owner-task={taskId}
+        data-collaboration-node={card ? data.id : undefined}
         data-flow-rank={data.rank} data-task={taskId} data-focus-key={`task-${taskId}`}
         data-workflow-module={taskId} data-workflow-group={data.group} data-phase-id={data.phaseId}
         data-gate-state={gateState}
         aria-pressed={selected} aria-expanded={Boolean(data.expanded)} aria-description={explanation}
         title={[data.title, data.group, data.roleLabel, data.reviewLabel, data.gateLabel, explanation].filter(Boolean).join(' · ')}>
-        <span className="task-code-symbol"><Code2 aria-hidden="true" /></span>
+        <span className="task-code-symbol"><Icon aria-hidden="true" /></span>
         <span className="task-flow-card-kicker">
-          <small>{taskId}</small>
+          <small>{card ? card.identifier : taskId}</small>
           <span className="task-module-note" title={data.label || data.gateLabel}>{status}</span>
         </span>
         <span className="task-flow-card-title dev-task-title">{data.title}</span>
         <span className="task-card-foot">
-          <span>编码任务</span>
+          <span>{card?.label ?? '编码任务'}</span>
           <span className="task-module-junctions">
             {join && <span data-module-join="" data-gate-state={join.gateState} title={`汇合 ${join.count} 项，${join.gateLabel}`}>
               <GitMerge aria-hidden="true" />{join.count}
@@ -423,10 +436,11 @@ function TaskCanvas({ model }: { model: CanvasModel }) {
       const gateState = fromTask ? gateByTask.get(fromTask) ?? 'planned' : 'planned';
       const targetGate = toTask ? gateByTask.get(toTask) : undefined;
       const related = selectedTask && (selectedTask.taskId === fromTask || selectedTask.taskId === toTask);
+      const recordedHandoff = planNodes.get(source)?.card && gateState === 'passed' && targetGate === 'passed';
       let motion: EdgeMotion | undefined;
       if (!edge.internal && pulseCount < 32) {
         if (gateState === 'passed' && targetGate === 'checking') motion = 'active';
-        else if (gateState === 'planned' && (related || edges.length <= 32)) motion = related ? 'selected' : 'ambient';
+        else if ((gateState === 'planned' || recordedHandoff) && (related || edges.length <= 32)) motion = related ? 'selected' : 'ambient';
         if (motion) pulseCount++;
       }
       const color = { failed: '#a83245', checking: '#4279bd', waiting: '#75869e', passed: '#2f69aa', planned: planMarkerColors[edge.relation] }[gateState];
@@ -488,7 +502,7 @@ function TaskCanvas({ model }: { model: CanvasModel }) {
               <div className="task-flow-group-heading">
                 <i aria-hidden="true">{String(group.rank + 1).padStart(2, '0')}</i>
                 <strong title={group.title}>{group.title}</strong>
-                <span>{group.count} 个任务</span>
+                <span>{group.count} 个{model.groupUnit ?? '任务'}</span>
               </div>
             </div>
           ))}

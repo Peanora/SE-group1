@@ -195,7 +195,7 @@ function dependencyRoute(from, to, rows, width, leftRail, track) {
 }
 
 /** Layer dependencies vertically; reserve horizontal space for parallel tasks. */
-export function projectWorkflow({ tasks, graph, narrow = false, nodes, edges, order, expandedId, positions = {} }) {
+export function projectWorkflow({ tasks, graph, narrow = false, nodes, edges, order, expandedId, positions = {}, detailSize }) {
   const definitions = new Map(tasks.map(task => [task.id, task]));
   const ids = [...definitions.keys()];
   const bases = new Map(nodes.map(node => [node.id, node]));
@@ -215,7 +215,8 @@ export function projectWorkflow({ tasks, graph, narrow = false, nodes, edges, or
   const bands = phaseBands(depthOrder, groupByTask, laneOrder, narrow ? 2 : 3);
   const nodeWidth = narrow ? 196 : 212, nodeHeight = 84, step = nodeWidth + (narrow ? 60 : 74);
   const slots = Math.max(1, ...bands.flatMap(band => band.rows.map(row => row.length)));
-  const firstX = narrow ? 26 : 166, rowHeight = 138, laneGap = 37, detailWidth = 860, detailHeight = 260;
+  const firstX = narrow ? 26 : 166, rowHeight = 138, laneGap = 37;
+  const { width: detailWidth = 860, height: detailHeight = 260 } = detailSize ?? {};
   const rowWidth = Math.max(narrow ? 296 : 1120, firstX + (slots - 1) * step + nodeWidth + 58);
   const width = Math.max(rowWidth, definitions.has(expandedId) ? firstX + detailWidth + 36 : 0);
   const modules = [], groups = [];
@@ -251,21 +252,24 @@ export function projectWorkflow({ tasks, graph, narrow = false, nodes, edges, or
             y: top + rowHeight + 3, width: detailWidth, height: detailHeight };
         }
         const parents = dependencies.get(id), children = dependants.get(id);
-        const evidence = roleStates(base);
+        const card = base.card;
+        const evidence = card ? null : roleStates(base);
         const gateState = base.gateState ?? 'planned';
-        const gateLabel = base.gateLabel ?? '验收通过后放行';
+        const gateLabel = base.gateLabel ?? (card ? card.label : '验收通过后放行');
         const junction = children.length > 1 || parents.length > 1;
-        const delivery = id === deliveryTask;
+        const delivery = !card && id === deliveryTask;
         const blocked = gateState !== 'passed'
           && (base.observed?.status === 'blocked' || parents.some(parent => bases.get(parent)?.gateState === 'failed'));
         modules.push({
-          id, taskId: id, kind: 'agent', step: 'agent', role: 'coding', roleLabel: '编码智能体',
+          id, taskId: id, kind: 'agent', step: 'agent', role: card?.kind ?? 'coding',
+          roleLabel: card ? base.roleLabel ?? card.label : '编码智能体',
           title: label(task.workflowModule?.name) || task.title || base.title || id,
-          label: base.label ?? '', meta: base.meta ?? '', roleHelp: OPERATIONS[0].roleHelp,
+          label: base.label ?? '', meta: base.meta ?? '', roleHelp: card ? base.roleHelp : OPERATIONS[0].roleHelp,
           group, phaseId, slot, rank: ranks.get(id), movable: true, expanded: id === expandedId, basePosition, position, movementBounds,
           width: nodeWidth, height: nodeHeight, selected: Boolean(base.selected), className: base.className ?? '',
-          gateState, gateLabel, reviewState: evidence.review.gateState, reviewLabel: evidence.review.gateLabel,
-          operations: OPERATIONS.map(operation => ({ ...operation, ...evidence[operation.step] })),
+          gateState, gateLabel, reviewState: evidence?.review.gateState ?? base.reviewState ?? gateState,
+          reviewLabel: evidence?.review.gateLabel ?? base.reviewLabel ?? '',
+          ...(card ? { card } : { operations: OPERATIONS.map(operation => ({ ...operation, ...evidence[operation.step] })) }),
           ...(parents.length > 1 ? { join: { count: parents.length, ...joinState(parents, bases) } } : {}),
           ...(children.length > 1 ? { fork: { count: children.length, ...forkState(gateState) } } : {}),
           ...(junction || delivery || blocked || gateState === 'failed' ? { checkpoint: { gateState, gateLabel, delivery, blocked } } : {}),
@@ -295,7 +299,7 @@ export function projectWorkflow({ tasks, graph, narrow = false, nodes, edges, or
     while (idsInUse.has(id)) id += '-';
     idsInUse.add(id);
     return {
-      id, source, target, fromTask: source, toTask: target, caption: original?.caption || caption,
+      id, source, target, fromTask: source, toTask: target, caption: original?.caption ?? caption,
       relation: original?.relation ?? 'muted', internal: false, ...dependencyRoute(from, to, rowById, width, firstX - 14, index % 3 * 3),
     };
   }));
