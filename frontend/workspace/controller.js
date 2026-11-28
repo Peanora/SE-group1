@@ -537,17 +537,18 @@ function renderWorkspaceContext(steps = workflowSteps()) {
   button.className = `button ${downloadReady ? 'button-outline' : 'button-primary'}`;
   button.disabled = !state.project || state.busy || state.selectionPending;
 }
-function focusWorkspaceTarget(target) {
+function focusWorkspaceTarget(target, block = 'nearest') {
   if (!target || !target.getClientRects().length) return;
   if (!target.matches('button, summary, input, select, textarea, a[href]')) target.setAttribute('tabindex', '-1');
-  target.scrollIntoView({ block: 'nearest' });
+  target.scrollIntoView({ block });
   target.focus({ preventScroll: true });
 }
-function focusPlanningReview(focusSpecification = false) {
+function focusPlanningReview(focusSpecification = false, showDiscussion = false) {
   const meeting = $('#specification-meeting-module');
   if (focusSpecification && !specClarificationPending() && !meeting.hidden) {
     meeting.open = true;
-    focusWorkspaceTarget($('.sm-header h3', meeting));
+    const heading = showDiscussion ? specificationMeeting.showDiscussion() : null;
+    focusWorkspaceTarget(heading || $('.sm-header h3', meeting), heading ? 'center' : 'nearest');
     return;
   }
   focusWorkspaceTarget($('#review-heading') || $('#stage-inspector'));
@@ -571,7 +572,7 @@ function openDeliveryStage(stage) {
   if (stage === 'spec') {
     if (stageOf('spec')?.status === 'succeeded' && !specClarificationPending(run) && !$('#specification-meeting-module').hidden) {
       workspaceLayout.show('plan');
-      focusPlanningReview(true);
+      focusPlanningReview(true, true);
     } else locateWorkspaceProblem({ source: 'planning', stageId: 'spec', target: '#stage-inspector' });
     return;
   }
@@ -592,7 +593,7 @@ function openDeliveryStage(stage) {
     workspaceLayout.show('plan');
     if (stage === 'spec-approval' && specClarificationPending() && planningIssue.open()) { renderControls(); return; }
     if (stage === 'spec-approval' && !historicalRun(run) && specificationMeetingBundle(run)) { focusSpecificationConfirmation(); return; }
-    if (stage === 'spec-approval' && $('#specification-meeting-module').hidden && run?.approvals?.spec?.revision && run.status !== 'awaiting_spec') { showArtifact('spec.md'); focusWorkspaceTarget($('#records-body')); return; }
+    if (stage === 'spec-approval' && ($('#specification-meeting-module').hidden || !run?.specReview?.currentRoundId) && run?.approvals?.spec?.revision && run.status !== 'awaiting_spec') { showArtifact('spec.md'); focusWorkspaceTarget($('#records-body')); return; }
     if (stage === 'plan-approval') planningReview.selectMode('plan');
     focusPlanningReview(stage === 'spec-approval');
     return;
@@ -743,7 +744,7 @@ function syncSpecificationMeetingModule(run, historical) {
     module.open = live && !module.hidden;
   }
   const summary = $('[data-meeting-summary]', module);
-  const label = specificationMeetingStatus(run, historical) || '待启用';
+  const label = specificationMeetingStatus(run, historical) || (live ? '待启用' : '无评审记录');
   if (summary.textContent !== label) summary.textContent = label;
 }
 
@@ -1556,7 +1557,13 @@ async function initialize() {
       const addressed = projects.find(item => item.id === destination.projectId);
       const project = addressed || projects.find(item => item.id === selection?.projectId) || projects[0];
       await selectProject(project.id, { runId: addressed ? destination.runId : selection?.runId, selection });
-      if (destination.view && (!destination.projectId || addressed) && state.project?.id === project.id) workspaceLayout.show(destination.view);
+      if (destination.view && (!destination.projectId || addressed) && state.project?.id === project.id) {
+        workspaceLayout.show(destination.view);
+        if (destination.view === 'plan' && location.hash === '#specification-meeting-module' &&
+          (!destination.runId || state.run?.id === destination.runId) && !$('#specification-meeting-module').hidden) {
+          focusPlanningReview(true, true);
+        }
+      }
       if (destination.projectId && (!addressed || destination.runId && state.run?.id !== destination.runId)) {
         showError(new Error('链接指定的项目或运行当前不可用，已显示可访问的记录。'));
       }

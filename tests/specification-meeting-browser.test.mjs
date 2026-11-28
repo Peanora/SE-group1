@@ -96,6 +96,20 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   await livePhase.waitFor({ state: 'detached' });
   assert.equal(currentMeeting(run).status, 'awaiting_decision');
   assert.equal(await page.getByRole('button', { name: '确认规格与阶段清单并继续', exact: true }).isDisabled(), true);
+  const planLink = `${origin}/?${new URLSearchParams({ project: project.id, run: run.id, view: 'plan' })}`;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${planLink}#specification-meeting-module`);
+  await page.reload();
+  const collaborationHeading = panel.getByRole('heading', { name: '同议题提案与交叉质疑', exact: true });
+  await collaborationHeading.waitFor();
+  assert.equal(await collaborationHeading.evaluate(element => {
+    const top = element.getBoundingClientRect().top;
+    return element === document.activeElement && top > 0 && top < innerHeight;
+  }), true);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await panel.getByRole('button', { name: '节点证据', exact: true }).click();
+  await designSpec.click();
+  assert.equal(await collaborationHeading.evaluate(element => element === document.activeElement), true);
   const topic = currentMeeting(run).discussion.topics.find(item => item.requirementId === 'R-CANCEL');
   await panel.getByRole('button', { name: '议题讨论', exact: true }).click();
   await panel.getByRole('combobox', { name: '业务议题' }).selectOption(topic.id);
@@ -252,5 +266,16 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   await page.setViewportSize({ width: 1440, height: 1000 }); await page.screenshot({ path: path.join(output, 'desktop.png'), fullPage: true });
   await openPlan.click();
   await page.locator('[data-artifact="task.md"][aria-pressed="true"]').waitFor();
+
+  const existingProject = await app.store.create({ name: '已有规格但无会议记录', source: { filename: 'reservation.md', content: reservationMeetingSource } });
+  const existingRun = await app.orchestrator.createRun(existingProject.id);
+  await until(() => existingRun.status === 'awaiting_spec');
+  await app.orchestrator.action(existingProject.id, existingRun.id, { action: 'approve_spec', revision: existingRun.specRevision });
+  await until(() => existingRun.status === 'awaiting_review');
+  await page.goto(`${origin}/?${new URLSearchParams({ project: existingProject.id, run: existingRun.id, view: 'plan' })}#specification-meeting-module`);
+  await panel.getByText('本次运行未进行多 Agent 评审。', { exact: true }).waitFor();
+  await panel.locator('.sm-collab-rail').waitFor();
+  assert.equal(await panel.locator('[data-meeting="start"], [data-meeting="continue"]').count(), 0);
+  assert.equal(existingRun.specReview, undefined);
   assert.deepEqual(errors, []);
 });

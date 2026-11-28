@@ -84,7 +84,7 @@ function field(title, value) {
   return `<div><dt>${escape(title)}</dt><dd>${escape(value)}</dd></div>`;
 }
 
-function stageMap(round, active, selectedNode, pending, canConfirm, rejected) {
+function stageMap(round, active, selectedNode, pending, canConfirm, rejected, readOnlyEmpty) {
   const nodes = new Map(round?.nodes.map(node => [node.id, node]));
   return `<ol class="sm-map" aria-label="规格评审流程">
     ${phases.map((phase, index) => {
@@ -95,12 +95,11 @@ function stageMap(round, active, selectedNode, pending, canConfirm, rejected) {
       const visualStatus = waitingForConfirmation
         ? rejected ? 'rejected' : canConfirm ? 'awaiting_confirmation' : 'superseded'
         : node?.status ?? 'pending';
-      return `<li data-phase-state="${escape(visualStatus)}" data-phase-live="${live}">
-        <button type="button" class="sm-map-node" data-meeting="node" data-node="${phase.id}" aria-pressed="${selected}" aria-controls="spec-meeting-content" title="${escape(node?.title ?? phase.title)}">
-          <span class="sm-map-stop" aria-hidden="true">${visualStatus === 'passed' ? '✓' : String(index + 1).padStart(2, '0')}</span>
+      const content = `<span class="sm-map-stop" aria-hidden="true">${visualStatus === 'passed' ? '✓' : String(index + 1).padStart(2, '0')}</span>
           <strong>${round?.discussion && phase.id === 'decisions' ? '汇总与分流' : phase.label}</strong>
-          <span class="sm-map-state">${live ? '等待本次响应' : waitingForConfirmation && canConfirm ? '待用户确认' : escape(phaseLabel(visualStatus))}</span>
-        </button>
+          <span class="sm-map-state">${readOnlyEmpty ? '无记录' : live ? '等待本次响应' : waitingForConfirmation && canConfirm ? '待用户确认' : escape(phaseLabel(visualStatus))}</span>`;
+      return `<li data-phase-state="${escape(visualStatus)}" data-phase-live="${live}">
+        ${readOnlyEmpty ? `<div class="sm-map-node">${content}</div>` : `<button type="button" class="sm-map-node" data-meeting="node" data-node="${phase.id}" aria-pressed="${selected}" aria-controls="spec-meeting-content" title="${escape(node?.title ?? phase.title)}">${content}</button>`}
       </li>`;
     }).join('')}
   </ol>`;
@@ -211,8 +210,14 @@ function issueEvidence(round) {
   </details>`;
 }
 
-function collaborationRail(round) {
-  if (!round?.discussion) return '';
+function collaborationRail(round, readOnlyEmpty) {
+  if (!round?.discussion) {
+    const detail = round || readOnlyEmpty ? '无记录' : '待启动';
+    return `<div class="sm-collab-rail" role="group" aria-label="从提案到问题分流">
+      ${['并行专业提案', '交叉质疑', '问题分流与返工'].map(title => `<div class="sm-collab-jump">
+        <strong>${title}</strong><small>${detail}</small></div>`).join('')}
+    </div>`;
+  }
   const discussion = round.discussion;
   const proposals = list(round.proposals);
   const pendingProposals = list(discussion.awaitingProposals).length;
@@ -456,9 +461,11 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
     const { run, busy, canEdit = true, modelReview, clarifying } = getState();
     const round = roundOf(run);
     const current = isCurrentRound(run, round);
+    const draftReady = run?.stages?.some(stage => stage.id === 'spec' && stage.status === 'succeeded');
     container.hidden = !run?.spec?.requirements?.length || run?.workflowVersion !== 2 || !!run?.automaticDelivery ||
-      (!round && (run.status !== 'awaiting_spec' || run.sourceSuperseded || clarifying));
+      (!round && (!draftReady || clarifying));
     if (container.hidden) return;
+    const readOnlyEmpty = !round && (run.status !== 'awaiting_spec' || run.sourceSuperseded);
     const pending = pendingRun === run.id;
     const applying = Boolean(pendingRun);
     const rejected = run.status === 'awaiting_spec' && specificationRejected(run);
@@ -469,13 +476,13 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
       selectedTopic = '';
       selectedSeat = '';
       selectedReviewer = '';
-      view = 'nodes';
+      view = round?.discussion ? 'discussion' : 'nodes';
       if (!pending) error = '';
     }
     const activeNode = round?.nodes.find(node => node.status !== 'passed')?.id ?? (round ? 'confirmation' : 'baseline');
     const currentNode = selectedNode || activeNode;
     const roundStatus = current ? round.confirmation ? '本版规格与阶段清单已联合确认' : specificationMeetingStatus(run) : '规格已变化，旧评审失效';
-    const next = JSON.stringify([run.id, run.specRevision, run.planRevision, run.status, round, current, roundStatus, rejected, pending, applying, busy, canEdit, clarifying, modelReview, error, view, currentNode, selectedTopic, selectedSeat, selectedReviewer]);
+    const next = JSON.stringify([run.id, run.specRevision, run.planRevision, run.status, round, current, roundStatus, readOnlyEmpty, rejected, pending, applying, busy, canEdit, clarifying, modelReview, error, view, currentNode, selectedTopic, selectedSeat, selectedReviewer]);
     if (signature === next) return;
     signature = next;
     const active = container.contains(document.activeElement) ? document.activeElement?.dataset : null;
@@ -485,7 +492,8 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
     const node = round?.nodes.find(item => item.id === currentNode);
     const availableViews = round?.discussion ? [views[0], ...discussionViews, ...views.slice(1)] : views;
     const canRevise = current && canEdit && !busy && !pending && round.status === 'blocked';
-    const phasePanel = view === 'features' ? featureEvidence(round) : view === 'gates' ? gateEvidence(round)
+    const phasePanel = readOnlyEmpty ? '<p class="sm-message">本次运行未进行多 Agent 评审。</p>'
+      : view === 'features' ? featureEvidence(round) : view === 'gates' ? gateEvidence(round)
       : view === 'discussion' && round?.discussion ? discussionEvidence(round, selectedTopic, selectedSeat, selectedReviewer)
       : view === 'routing' && round?.discussion ? routingEvidence(round, canRevise) : `
       <div class="sm-work"><section class="sm-professions"><h4>并行专业席位</h4>${seatLanes(round)}${proposalEvidence(round)}</section>
@@ -496,15 +504,15 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
         ${round ? `<div class="sm-header-state"><span class="sm-chip" data-tone="${escape(current ? round.confirmation ? 'passed' : round.status : 'superseded')}">${escape(roundStatus)}</span>
           <small>${model ? '模型评审' : '离线夹具'} · 第 ${round.number} 轮</small></div>` : ''}
       </header>
-      ${rejected ? '<p class="sm-message">本版规格已退回。请保存修订后评审新版本。</p>'
-        : clarifying ? '' : reviewStart({ run, pending: applying, busy, canEdit, modelReview, current, scenario })}
-      ${!model ? '<p class="sm-fixture-note">离线夹具用于核对流程和证据，业务规则仍需结合需求人工确认。</p>' : ''}
-      ${stageMap(round, activeNode, currentNode, pending, Boolean(specificationMeetingBundle(run)), current && rejected)}
-      ${collaborationRail(round)}${roundHandoff(run, round)}
+      ${readOnlyEmpty || clarifying ? '' : rejected ? '<p class="sm-message">本版规格已退回。请保存修订后评审新版本。</p>'
+        : reviewStart({ run, pending: applying, busy, canEdit, modelReview, current, scenario })}
+      ${!model && !readOnlyEmpty ? '<p class="sm-fixture-note">离线夹具用于核对流程和证据，业务规则仍需结合需求人工确认。</p>' : ''}
+      ${stageMap(round, activeNode, currentNode, pending, Boolean(specificationMeetingBundle(run)), current && rejected, readOnlyEmpty)}
+      ${collaborationRail(round, readOnlyEmpty)}${roundHandoff(run, round)}
       ${clarifying || rejected && round?.status !== 'awaiting_decision' ? '' : reviewActions({ round, current, run, busy, pending: applying, canEdit, modelReview })}
-      <div class="sm-views" role="group" aria-label="评审视图">
+      ${readOnlyEmpty ? '' : `<div class="sm-views" role="group" aria-label="评审视图">
         ${availableViews.map(option => `<button type="button" data-meeting="view" data-view="${option.id}" aria-pressed="${view === option.id}" aria-controls="spec-meeting-content">${option.label}</button>`).join('')}
-      </div>
+      </div>`}
       <div id="spec-meeting-content" class="sm-content">${phasePanel}</div>
       ${round ? `<footer class="sm-footer">
         <p class="sm-versions"><span>规格 <code title="${escape(round.binding.specRevision)}">${escape(short(round.binding.specRevision))}</code></span>
@@ -578,7 +586,6 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
     pendingRun = id;
     error = '';
     selectedNode = '';
-    view = 'nodes';
     render();
     try {
       if (action !== 'continue') {
@@ -599,5 +606,12 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
     }
   });
 
-  return { render };
+  function showDiscussion() {
+    if (!roundOf(getState().run)?.discussion) return null;
+    view = 'discussion';
+    render();
+    return container.querySelector('.sm-discussion h4');
+  }
+
+  return { render, showDiscussion };
 }
