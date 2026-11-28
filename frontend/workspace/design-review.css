@@ -336,6 +336,49 @@
 .tf-workbench .planning-issue [data-issue-fields] > li { padding-block: 5px; }
 .tf-workbench .planning-issue [data-issue-fields] > li + li { border-block-start: 1px solid var(--tf-line); }
 .tf-workbench .planning-issue .review-field { margin-block-end: 4px; }
+.tf-workbench .planning-issue-choices {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 2px 0 6px;
+  border: 0;
+}
+.tf-workbench .planning-issue-choices > legend {
+  max-inline-size: 100%;
+  padding: 0;
+  color: var(--tf-ink);
+  font-size: 13px;
+  font-weight: 640;
+  overflow-wrap: anywhere;
+}
+.tf-workbench .planning-issue-choices :is(.planning-issue-choice-context, .planning-issue-impact > p) {
+  margin: 4px 0 0;
+  color: var(--tf-muted);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+.tf-workbench .planning-issue-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  margin-block-start: 5px;
+  padding: 8px 9px;
+  border: 1px solid var(--tf-line);
+  border-radius: 4px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.tf-workbench .planning-issue-option > input {
+  inline-size: 1em;
+  block-size: 1em;
+  margin: 3px 0 0;
+  accent-color: var(--tf-accent);
+}
+.tf-workbench .planning-issue-option > span { white-space: pre-wrap; }
+.tf-workbench .planning-issue-option:has(input:enabled) { cursor: pointer; }
+.tf-workbench .planning-issue-option:has(input:checked) { border-color: var(--tf-accent); background: #f8fafc; }
+.tf-workbench .planning-issue-option:focus-within { outline: 2px solid var(--tf-accent); outline-offset: 2px; }
+.tf-workbench .planning-issue-impact { margin-block-start: 6px; }
 .tf-workbench .planning-issue .planning-issue-previous-answer { margin: 4px 0; font-size: 12px; }
 .tf-workbench .planning-issue .spec-repair-actions { justify-content: end; padding-block-start: 5px; }
 .tf-workbench .planning-issue [data-issue-status]:empty { display: none; }

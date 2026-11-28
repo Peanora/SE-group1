@@ -29,6 +29,7 @@
 - 启用使用 `{action:"start_spec_meeting",revision:specRevision,scenario:"reservation"}`。另有 `reject_review`、`late_review` 离线场景，以及可能计费的 `model_review`。显式选择模型模式授权后续提交当前项目材料至配置的服务。选择动作本身发出零次请求。同一基线已有会议时应继续原轮次。启用模型模式后，修订和裁决继续使用模型 Review。
 - 推进使用 `{action:"advance_spec_meeting",revision:specRevision,roundId}`，一次最多通过一个节点。返回最新运行及 `planningIssue`，结论和版本绑定由后端核验。模型请求先保存额度预留，再派发至配置服务。`round.modelRequests` 保存每轮额度、各次预留及角色回执摘要。用量未知表示为 `null`。中断后未结算的预留计入上限。
 - 自动修订使用 `{action:"repair_spec_meeting",revision:specRevision,roundId}`，要求同版模型轮次已阻塞并可定位到既有条款。账本在派发前保存，次数及返工结果持久化于 `run.specReview.repairAttempts`。修订成功生成新规格，旧意见仍需在新轮复核。每个运行最多 3 次修订请求，计入同一个评审模型额度。
+- 规格裁决的 `planningIssue.qa` 保留 `id` 和兼容文本 `question`，另提供独立的 `prompt`、`options`、`impact`、`requirementIds` 和 `roles` 供单选界面使用。旧议题 ID 和已保存草稿仍有效。
 - 裁决复用 `answer_planning_issue`。`issueId` 取当前问题，`answers` 为议题 ID 到列出的准确选项的映射，`continue:false` 保存草稿，`true` 要求全部阻塞已答。新答案生成新版规格和会议。
 - 联合确认：`{action:"approve_spec",revision:specRevision,meetingRevision:bundleRevision,feedback}`。已启用会议时缺失联合包版本、自测/必审未通过、旧版本、未关阻塞或包变化均返回409。成功才继续原架构/任务及计划确认。
 

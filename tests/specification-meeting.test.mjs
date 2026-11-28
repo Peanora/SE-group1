@@ -67,7 +67,23 @@ test('权限/数据关联异议→查看问题→裁决新版本→全席同版�
   await assert.rejects(f.action({ action: 'approve_spec', revision: initial }), /不能绕过/);
   const issue = (await f.app.orchestrator.describeRun(f.project, f.run)).planningIssue;
   assert.equal(issue.kind, 'specification_meeting'); assert.equal(issue.autoExplain, false);
+  const legacyQuestions = old.issues.map(item => ({ id: item.id,
+    question: `${item.requirementIds.join('、')} / ${item.roles.map(role => old.seats[role] ?? role).join('、')}：${item.question}\n请选择并原样填写一个选项：\n${item.options.join('\n')}\n影响：${item.impact}` }));
+  const legacyIssueId = contentRevision([old.id, old.binding, legacyQuestions]);
+  assert.equal(issue.id, legacyIssueId);
+  assert.deepEqual(issue.questions, legacyQuestions.map(item => item.question));
+  assert.deepEqual(issue.qa.map(({ id, question, ...fields }) => fields), old.issues.map(item => ({
+    prompt: item.question, options: item.options, impact: item.impact,
+    requirementIds: item.requirementIds, roles: item.roles.map(role => old.seats[role] ?? role),
+  })));
   await assert.rejects(f.action({ action: 'explain_planning_issue', issueId: issue.id }), /不请求付费/);
+  await assert.rejects(f.action({ action: 'answer_planning_issue', issueId: issue.id, continue: false,
+    answers: { [issue.qa[0].id]: '当前选项以外的回答' } }), /列出的业务选项/);
+  const partial = { [old.issues[0].id]: old.issues[0].options[1] };
+  await f.action({ action: 'answer_planning_issue', issueId: legacyIssueId, continue: false, answers: partial });
+  const restored = (await f.app.orchestrator.describeRun(f.project, f.run)).planningIssue;
+  assert.equal(restored.id, legacyIssueId);
+  assert.deepEqual(restored.answers, partial);
   await assert.rejects(f.action({ action: 'answer_planning_issue', issueId: issue.id, continue: true, answers: {} }), /全部阻塞/);
   await f.answer(); assert.notEqual(f.run.specRevision, initial); assert.equal(f.run.specReview.rounds.length, 2);
   assert.equal(currentMeeting(f.run).nodes[0].status, 'pending'); assert.equal(f.run.approvals.spec, null);

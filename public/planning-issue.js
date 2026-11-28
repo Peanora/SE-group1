@@ -22,9 +22,77 @@ export function createPlanningIssue({ container, getState, submit }) {
     return run?.id && run.planningIssue?.id ? `${run.id}:${run.planningIssue.id}` : '';
   }
 
-  function renderQuestions(qa, answers) {
-    fields.replaceChildren(...qa.map(({ id, question, previousAnswer }) => {
+  function questionsFor(run, issue) {
+    if (issue.kind !== 'specification_meeting') return issue.qa;
+    const review = run.specReview;
+    const round = review?.rounds?.find(entry => entry.id === review.currentRoundId);
+    const currentIssues = new Map(round?.binding?.specRevision === run.specRevision
+      ? (round.issues ?? []).map(entry => [entry.id, entry]) : []);
+    return issue.qa.map(question => {
+      const entry = currentIssues.get(question.id);
+      if (!entry) return question;
+      return {
+        ...question,
+        prompt: question.prompt ?? entry.question,
+        options: question.options ?? entry.options,
+        impact: question.impact ?? entry.impact,
+        requirementIds: question.requirementIds ?? entry.requirementIds,
+        roles: question.roles ?? entry.roles?.map(role => round.seats?.[role] ?? role),
+      };
+    });
+  }
+
+  function renderChoiceGroup({ id, prompt, options, impact, requirementIds, roles }, savedAnswer) {
+    const group = document.createElement('fieldset');
+    group.className = 'planning-issue-choices';
+    const legend = document.createElement('legend');
+    legend.textContent = prompt;
+    group.append(legend);
+    const context = [requirementIds?.join('、'), roles?.join('、')].filter(Boolean).join(' · ');
+    if (context) {
+      const meta = document.createElement('p');
+      meta.className = 'planning-issue-choice-context';
+      meta.id = `planning-choice-context-${id}`;
+      meta.textContent = context;
+      group.setAttribute('aria-describedby', meta.id);
+      group.append(meta);
+    }
+    for (const option of options) {
+      const label = document.createElement('label');
+      label.className = 'planning-issue-option';
+      const input = document.createElement('input');
+      input.type = 'radio';
+      input.name = `planning-choice-${id}`;
+      input.dataset.issueAnswer = id;
+      input.value = option;
+      input.checked = option === savedAnswer;
+      const text = document.createElement('span');
+      text.textContent = option;
+      label.append(input, text);
+      group.append(label);
+    }
+    if (typeof impact === 'string' && impact.trim()) {
+      const details = document.createElement('details');
+      details.className = 'planning-issue-impact';
+      const summary = document.createElement('summary');
+      summary.textContent = '查看影响';
+      const content = document.createElement('p');
+      content.textContent = impact;
+      details.append(summary, content);
+      group.append(details);
+    }
+    return group;
+  }
+
+  function renderQuestions(qa, answers, kind) {
+    fields.replaceChildren(...qa.map(row => {
+      const { id, question, previousAnswer, prompt, options } = row;
       const item = document.createElement('li');
+      if (kind === 'specification_meeting' && typeof prompt === 'string' && prompt.trim()
+        && Array.isArray(options) && options.length >= 2 && options.every(option => typeof option === 'string' && option.trim())) {
+        item.append(renderChoiceGroup(row, answers[id]));
+        return item;
+      }
       const label = document.createElement('label');
       const title = document.createElement('span');
       const input = document.createElement('textarea');
@@ -49,7 +117,12 @@ export function createPlanningIssue({ container, getState, submit }) {
   }
 
   function answerFields() {
-    return [...fields.querySelectorAll('textarea')];
+    return [...fields.querySelectorAll('[data-issue-answer]')];
+  }
+
+  function collectAnswers(inputs = answerFields()) {
+    return Object.fromEntries(inputs.filter(input => input.type !== 'radio' || input.checked)
+      .map(input => [input.dataset.issueAnswer, input.value]));
   }
 
   function render() {
@@ -60,16 +133,18 @@ export function createPlanningIssue({ container, getState, submit }) {
     if (!visible) return false;
 
     const current = key(run);
-    const signature = JSON.stringify([current, issue.qa]);
+    const questions = questionsFor(run, issue);
+    const signature = JSON.stringify([current, issue.kind, questions]);
     if (rendered !== signature) {
       rendered = signature;
       localMessage = '';
       explainFailed = false;
-      renderQuestions(issue.qa, drafts.get(current) ?? issue.answers);
+      renderQuestions(questions, drafts.get(current) ?? issue.answers ?? {}, issue.kind);
     }
     const locked = busy || Boolean(pending) || !canEdit;
     const inputs = answerFields();
-    const answered = inputs.filter(input => input.value.trim()).length;
+    const answered = Object.values(collectAnswers(inputs)).filter(value => value.trim()).length;
+    const answerAction = inputs.some(input => input.type === 'radio') ? '选择' : '填写';
     heading.textContent = `查看问题 · ${issue.title}`;
     message.textContent = issue.message;
     const requirement = issue.draftRequirement;
@@ -88,7 +163,7 @@ export function createPlanningIssue({ container, getState, submit }) {
     for (const input of inputs) input.disabled = locked || !issue.canSave;
     save.hidden = proceed.hidden = !canEdit;
     save.disabled = locked || !issue.canSave || answered === 0;
-    proceed.disabled = locked || !issue.canContinue || answered !== inputs.length;
+    proceed.disabled = locked || !issue.canContinue || answered !== questions.length;
     retry.hidden = !canEdit || !allowModelExplanation || !issue.allowQuestions || !(issue.explanationError || explainFailed);
     retry.disabled = locked || !issue.canExplain;
     recover.hidden = !canEdit || !(issue.canRebuild || issue.canRetrySpec);
@@ -99,7 +174,7 @@ export function createPlanningIssue({ container, getState, submit }) {
       : ['continue', 'retrySpec'].includes(pending) ? '正在用已保存的信息重新整理规格…'
         : pending === 'save' ? '正在保存回答…'
           : localMessage || issue.explanationError || (issue.pending ? '前次请求仍待核对。'
-            : inputs.length ? `已填写 ${answered} / ${inputs.length} 项。提交后会自动核对是否还需要补充。`
+            : inputs.length ? `已${answerAction} ${answered} / ${questions.length} 项。提交后会自动核对是否还需要补充。`
               : '');
     if (submittedIssue && submittedIssue !== current) {
       submittedIssue = '';
@@ -127,7 +202,7 @@ export function createPlanningIssue({ container, getState, submit }) {
     const payload = { issueId: issue.id };
     if (action === 'explain') payload.automatic = automatic;
     else {
-      payload.answers = Object.fromEntries(answerFields().map(input => [input.dataset.issueAnswer, input.value]));
+      payload.answers = collectAnswers();
       payload.continue = action === 'continue';
     }
     localMessage = '';
@@ -153,7 +228,7 @@ export function createPlanningIssue({ container, getState, submit }) {
   }
 
   fields.addEventListener('input', () => {
-    drafts.set(key(), Object.fromEntries(answerFields().map(input => [input.dataset.issueAnswer, input.value])));
+    drafts.set(key(), collectAnswers());
     if (drafts.size > 30) drafts.delete(drafts.keys().next().value);
     localMessage = '';
     render();

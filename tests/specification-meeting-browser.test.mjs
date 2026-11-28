@@ -232,11 +232,55 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   assert.equal(await collaborationHeading.evaluate(element => element === document.activeElement), true);
   await mountedCanvas.dispose();
   const original = run.specRevision;
-  await page.getByRole('button', { name: '查看问题并裁决', exact: true }).click();
+  const openDecisions = page.getByRole('button', { name: '查看问题并裁决', exact: true });
+  await openDecisions.click();
   const choices = currentMeeting(run).issues;
-  for (const issue of choices) await page.locator(`[data-issue-answer="${issue.id}"]`).fill(issue.options[0]);
-  await page.locator('[data-issue-continue]').click();
+  assert.equal(choices.length, 2);
+  const decisionPanel = page.locator('#planning-issue-host');
+  const decisionGroup = issue => decisionPanel.getByRole('group', { name: issue.question, exact: true });
+  const option = (issue, label) => decisionGroup(issue).getByRole('radio', { name: label, exact: true });
+  const saveDecision = decisionPanel.getByRole('button', { name: '保存草稿', exact: true });
+  const submitDecisions = decisionPanel.locator('[data-issue-continue]');
+  assert.equal(await decisionPanel.getByRole('textbox').count(), 0);
+  assert.equal(await submitDecisions.isDisabled(), true);
+  for (const issue of choices) {
+    const group = decisionGroup(issue);
+    assert.equal(await group.locator('legend').count(), 1);
+    assert.equal(await group.getByRole('radio').count(), 2);
+    for (const value of issue.options) assert.equal(await option(issue, value).isChecked(), false);
+  }
+  const [first, second] = choices;
+  const impact = decisionPanel.locator('details').filter({ hasText: first.impact });
+  assert.equal(await impact.evaluate(node => node.open), false);
+  await impact.locator('summary').click();
+  assert.equal(await impact.evaluate(node => node.open), true);
+  await impact.locator('summary').click();
+  await option(first, first.options[0]).check();
+  await option(first, first.options[1]).check();
+  assert.equal(await option(first, first.options[0]).isChecked(), false);
+  assert.equal(await submitDecisions.isDisabled(), true);
+
+  const saveResponse = page.waitForResponse(response => response.url() === `${base}/action`
+    && response.request().postDataJSON()?.action === 'answer_planning_issue');
+  await saveDecision.click();
+  assert.equal((await saveResponse).status(), 200);
+  assert.deepEqual(run.planningIssueDraft.answers, { [first.id]: first.options[1] });
+  assert.equal(run.specRevision, original);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await openDecisions.click();
+  assert.equal(await option(first, first.options[1]).isChecked(), true);
+  assert.equal(await option(second, second.options[0]).isChecked(), false);
+  assert.equal(await submitDecisions.isDisabled(), true);
+  assert.equal(await decisionPanel.evaluate(node => node.scrollWidth <= node.clientWidth + 1), true);
+  await option(second, second.options[0]).check();
+  assert.equal(await submitDecisions.isEnabled(), true);
+  await submitDecisions.click();
   await until(() => run.specRevision !== original);
+  const expectedAnswers = { [first.id]: first.options[1], [second.id]: second.options[0] };
+  const decisionHistory = run.clarificationHistory.find(entry => entry.kind === 'specification_meeting_decision');
+  assert.deepEqual(Object.fromEntries(decisionHistory.answers.map(answer => [answer.id, answer.answer])), expectedAnswers);
   await card('reviews').getByText(/等待.*提案固定/u).waitFor();
   await page.getByRole('button', { name: '继续离线评审', exact: true }).click();
   await until(() => currentMeeting(run).status === 'awaiting_confirmation');
@@ -335,6 +379,7 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   const minutes = await (await fetch(`${base}/artifacts/spec-review-minutes.json`)).json();
   const checklist = await (await fetch(`${base}/artifacts/stage-review-checklist.json`)).json();
   assert.equal(minutes.rounds.length, 2); assert.equal(checklist.bundleRevision, bundle);
+  assert.deepEqual(Object.fromEntries(minutes.rounds[0].issues.map(issue => [issue.id, issue.resolution.answer])), expectedAnswers);
   assert.equal(checklist.confirmation.bundleRevision, bundle); assert.equal(checklist.definitionOnly, true);
   const zip = await fetch(`${base}/download`); assert.equal(zip.status, 200);
   assert.ok(Buffer.from(await zip.arrayBuffer()).includes(Buffer.from('spec-review-minutes.json')));
