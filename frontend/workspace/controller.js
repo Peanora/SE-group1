@@ -5,7 +5,7 @@ import { showDeliveryOverview, showExecutionTimeline, showProjects, showRunHisto
 import { canEditPlanTasks, createPlanningReview } from '../../public/planning-review.js';
 import { createSpecRepair } from '../../public/spec-repair.js';
 import { createPlanningIssue } from '../../public/planning-issue.js';
-import { createSpecificationMeeting } from '../../public/specification-meeting.js';
+import { createSpecificationMeeting, specificationMeetingStatus } from '../../public/specification-meeting.js';
 import { createExecutionPanel } from '../../public/execution-panel.js';
 import { createVerificationPlans } from '../../public/verification-plans.js';
 import { createPlannedExecutionPanel, executionRoleProgress } from '../../public/planned-execution.js';
@@ -450,6 +450,9 @@ function renderWorkspaceContext(steps = workflowSteps()) {
     title = '从这份需求开始开发'; note = '确认一次模型用量后，系统自动推进开发和独立验收。'; action = '查看启动选项';
   }
   if (historical) { title = '正在查看历史需求版本'; note = '历史内容只读。修改需求和再次规划会创建新的版本，原记录保留。'; action = '查看当前需求'; kind = 'source'; }
+  else if (run?.planningIssue?.kind === 'specification_meeting') {
+    title = '规格评审等待业务裁决'; note = run.planningIssue.message; action = '查看问题'; kind = 'review';
+  }
   else if (['awaiting_spec', 'awaiting_review'].includes(run?.status) && run.planningIssue) {
     title = '规划还有信息需要确认'; note = '逐题填写，提交后模型会自动核对是否还需要补充。'; action = '查看问题'; kind = 'review';
   } else if (run?.status === 'awaiting_spec') {
@@ -534,9 +537,13 @@ function focusWorkspaceTarget(target) {
   target.focus({ preventScroll: true });
 }
 function focusPlanningReview(focusSpecification = false) {
-  const meeting = $('#specification-meeting-host');
-  const heading = focusSpecification && !specClarificationPending() && !meeting.hidden ? $('.sm-header h3', meeting) : null;
-  focusWorkspaceTarget(heading || $('#review-heading') || $('#stage-inspector'));
+  const meeting = $('#specification-meeting-module');
+  if (focusSpecification && !specClarificationPending() && !meeting.hidden) {
+    meeting.open = true;
+    focusWorkspaceTarget($('.sm-header h3', meeting));
+    return;
+  }
+  focusWorkspaceTarget($('#review-heading') || $('#stage-inspector'));
 }
 function openDeliveryStage(stage) {
   if (state.selectionPending) return;
@@ -567,8 +574,9 @@ function openDeliveryStage(stage) {
   if (stage === 'spec-approval' || stage === 'plan-approval') {
     workspaceLayout.show('plan');
     if (stage === 'spec-approval' && specClarificationPending() && planningIssue.open()) { renderControls(); return; }
-    if (stage === 'spec-approval' && run?.approvals?.spec?.revision && run.status !== 'awaiting_spec') { showArtifact('spec.md'); focusWorkspaceTarget($('#records-body')); return; }
-    focusPlanningReview(stage === 'spec-approval' && run?.status === 'awaiting_spec');
+    if (stage === 'spec-approval' && $('#specification-meeting-module').hidden && run?.approvals?.spec?.revision && run.status !== 'awaiting_spec') { showArtifact('spec.md'); focusWorkspaceTarget($('#records-body')); return; }
+    if (stage === 'plan-approval') planningReview.selectMode('plan');
+    focusPlanningReview(stage === 'spec-approval');
     return;
   }
   workspaceLayout.show('execution');
@@ -696,12 +704,33 @@ const planningIssue = createPlanningIssue({
 const specificationMeeting = createSpecificationMeeting({ container: $('#specification-meeting-host'),
   getState: () => ({ run: historicalRun() ? { ...state.run, sourceSuperseded: true } : state.run,
     busy: state.busy || state.selectionPending, canEdit: !state.health?.teamAccess?.enabled || state.actorRole === 'owner',
-    modelReview: state.health?.specificationMeeting?.modelReview }),
+    clarifying: specClarificationPending(), modelReview: state.health?.specificationMeeting?.modelReview }),
   submit: reviewAction, inspectIssue: () => { workspaceLayout.show('plan'); planningIssue.open(); },
   reviseClause: id => {
     workspaceLayout.show('plan');
     if (!planningReview.openRequirement(id)) focusWorkspaceTarget($('#review-heading'));
+  }, openConfirmation: () => {
+    const button = $('#approve-button');
+    focusWorkspaceTarget(button && !button.disabled ? button : $('#review-draft-status') || $('#review-heading'));
+  }, openPlan: () => {
+    if (state.run?.status === 'awaiting_review') openDeliveryStage('plan-approval');
+    else { showArtifact('task.md'); focusWorkspaceTarget($('#records-body')); }
   }, showArtifact });
+
+let meetingDisclosureContext = '';
+function syncSpecificationMeetingModule(run, historical) {
+  const module = $('#specification-meeting-module');
+  module.hidden = $('#specification-meeting-host').hidden;
+  const live = !historical && run?.status === 'awaiting_spec' && !specClarificationPending(run);
+  const context = `${run?.id ?? ''}/${live}/${module.hidden}`;
+  if (context !== meetingDisclosureContext) {
+    meetingDisclosureContext = context;
+    module.open = live && !module.hidden;
+  }
+  const summary = $('[data-meeting-summary]', module);
+  const label = specificationMeetingStatus(run, historical) || '待启用';
+  if (summary.textContent !== label) summary.textContent = label;
+}
 
 function renderProjects() {
   $('#project-count').textContent = state.projects.length;
@@ -814,6 +843,7 @@ function renderControls() {
   $('#workflow-confirmation-legend').textContent = run?.automaticDelivery ? '自动校验规格与计划' : run && run.workflowVersion !== 2 ? '旧版流程：导出前确认' : '先确认规格，再确认计划';
   $('#source-history-notice').hidden = !historical;
   planningReview.render(); specRepair.render(); specificationMeeting.render();
+  syncSpecificationMeetingModule(run, historical);
   if (automaticActive && automatic?.status !== 'needs_clarification') $('#review-banner').hidden = true;
   const issueOpen = planningIssue.render();
   if (issueOpen) $('#spec-repair-host').hidden = true;

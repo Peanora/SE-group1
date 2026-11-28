@@ -109,11 +109,15 @@
 .studio-demo-control summary { font-size: 12px; color: var(--surface-muted); }
 .studio-demo-control select { margin: 9px; max-width: 100%; }
 .studio-demo-control p { margin: 0; color: var(--surface-muted); }
+.studio-surface #specification-meeting-module { margin: 0 0 14px; }
+#specification-meeting-module > summary > small { margin-inline-start: auto; color: var(--surface-muted); font-weight: 500; text-align: end; }
+#specification-meeting-module > summary::after { margin-inline-start: 4px; flex: none; }
 .tf-workbench .studio-surface #specification-meeting-host {
   --sm-ink: var(--surface-ink); --sm-muted: var(--surface-muted); --sm-line: var(--surface-line);
   --sm-board: var(--surface-canvas); --sm-sage: #22674f;
   overflow: clip; border-radius: 5px;
 }
+.tf-workbench .studio-surface #specification-meeting-module #specification-meeting-host { margin: 0; border: 0; border-block-start: 1px solid var(--surface-line); border-radius: 0; }
 .tf-workbench .studio-surface #specification-meeting-host .sm-header { border-bottom: 1px solid var(--surface-line); background: var(--surface-canvas); }
 .tf-workbench .studio-surface :is(#review-banner, #planning-issue-host, #spec-repair-host) { border: 1px solid var(--surface-line); border-radius: 5px; }
 .studio-surface #review-banner .review-bottom { background: #f5f8fc; }

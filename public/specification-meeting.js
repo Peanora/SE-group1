@@ -51,6 +51,23 @@ const joined = (values, separator = '、') => list(values).map(escape).join(sepa
 const listMarkup = values => list(values).map(value => `<li>${escape(value)}</li>`).join('');
 const textMarkup = values => list(values).map(value => `<p>${escape(value)}</p>`).join('');
 
+function roundOf(run) {
+  return run?.specReview?.rounds?.find(round => round.id === run.specReview.currentRoundId);
+}
+
+function isCurrentRound(run, round) {
+  const approval = run?.approvals?.spec;
+  return Boolean(round && !run.sourceSuperseded && round.binding.specRevision === run.specRevision &&
+    (!round.confirmation || approval?.revision === run.specRevision && approval?.meetingRevision === round.bundleRevision));
+}
+
+export function specificationMeetingStatus(run, historical = false) {
+  const round = roundOf(run);
+  if (!round) return '';
+  if (historical || !isCurrentRound(run, round)) return '旧版评审';
+  return round.confirmation ? '已联合确认' : phaseLabel(round.status);
+}
+
 function field(title, value) {
   return `<div><dt>${escape(title)}</dt><dd>${escape(value)}</dd></div>`;
 }
@@ -335,23 +352,23 @@ function reviewActions({ round, current, run, busy, pending, canEdit, modelRevie
     body = '<p>按阻塞项修改相关条款并保存，在新版本重新发起评审。原意见和复核条件将随新轮次保留。</p>';
     if (round.discussion?.routes?.length) body += '<button type="button" class="button button-primary" data-meeting="view" data-view="routing">查看问题分流</button>';
   } else if (round.status === 'awaiting_confirmation') {
-    body = '<p>请核对设计规格、会议纪要和阶段清单，然后使用下方联合确认按钮。</p>';
+    body = '<button type="button" class="button button-primary" data-meeting="confirm">前往联合确认</button>';
   } else if (round.status === 'needs_source_revision') {
     body = '<p>先按此次裁决更新需求，再为新版本继续评审。</p>';
   }
   return body ? `<div class="sm-action-row">${body}</div>` : '';
 }
 
-export function createSpecificationMeeting({ container, getState, submit, inspectIssue, reviseClause = () => {}, showArtifact }) {
+export function createSpecificationMeeting({ container, getState, submit, inspectIssue, reviseClause, openConfirmation, openPlan, showArtifact }) {
   let pendingRun = '', signature = '', scenario = 'reservation', error = '', view = 'nodes', selectedNode = '';
   let contextId = '', selectedTopic = '';
-  const roundOf = run => run?.specReview?.rounds?.find(round => round.id === run.specReview.currentRoundId);
 
   function render() {
-    const { run, busy, canEdit = true, modelReview } = getState();
+    const { run, busy, canEdit = true, modelReview, clarifying } = getState();
     const round = roundOf(run);
-    const current = !!round && round.binding.specRevision === run?.specRevision && !run?.sourceSuperseded;
-    container.hidden = !run?.spec?.requirements?.length || run?.workflowVersion !== 2 || !!run?.automaticDelivery || (!round && run.status !== 'awaiting_spec');
+    const current = isCurrentRound(run, round);
+    container.hidden = !run?.spec?.requirements?.length || run?.workflowVersion !== 2 || !!run?.automaticDelivery ||
+      (!round && (run.status !== 'awaiting_spec' || run.sourceSuperseded || clarifying));
     if (container.hidden) return;
     const pending = pendingRun === run.id;
     const applying = Boolean(pendingRun);
@@ -365,7 +382,7 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
     }
     const activeNode = round?.nodes.find(node => node.status !== 'passed')?.id ?? (round ? 'confirmation' : 'baseline');
     const currentNode = selectedNode || activeNode;
-    const next = JSON.stringify([run.id, run.specRevision, run.status, round, pending, applying, busy, canEdit, modelReview, error, view, currentNode, selectedTopic]);
+    const next = JSON.stringify([run.id, run.specRevision, run.planRevision, run.status, round, current, pending, applying, busy, canEdit, clarifying, modelReview, error, view, currentNode, selectedTopic]);
     if (signature === next) return;
     signature = next;
     const active = container.contains(document.activeElement) ? document.activeElement?.dataset : null;
@@ -387,10 +404,10 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
         ${round ? `<div class="sm-header-state"><span class="sm-chip" data-tone="${escape(current ? round.confirmation ? 'passed' : round.status : 'superseded')}">${escape(roundStatus)}</span>
           <small>${model ? '模型评审' : '离线夹具'} · 第 ${round.number} 轮</small></div>` : ''}
       </header>
-      ${reviewStart({ run, pending: applying, busy, canEdit, modelReview, current, scenario })}
+      ${clarifying ? '' : reviewStart({ run, pending: applying, busy, canEdit, modelReview, current, scenario })}
       ${!model ? '<p class="sm-fixture-note">离线夹具用于核对流程和证据，业务规则仍需结合需求人工确认。</p>' : ''}
       ${stageMap(round, activeNode, currentNode, pending)}
-      ${reviewActions({ round, current, run, busy, pending: applying, canEdit, modelReview })}
+      ${clarifying ? '' : reviewActions({ round, current, run, busy, pending: applying, canEdit, modelReview })}
       <div class="sm-views" role="group" aria-label="评审视图">
         ${availableViews.map(option => `<button type="button" data-meeting="view" data-view="${option.id}" aria-pressed="${view === option.id}" aria-controls="spec-meeting-content">${option.label}</button>`).join('')}
       </div>
@@ -403,6 +420,7 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
           <button type="button" class="text-button" data-meeting="minutes">查看完整会议纪要与历史</button>
           <button type="button" class="text-button" data-meeting="checklist">查看阶段清单</button></div>
         ${round.confirmation ? `<p>联合确认时间 ${escape(round.confirmation.at)} · ${escape(round.confirmation.feedback || '用户确认当前规格、会议纪要及阶段清单')}</p>` : ''}
+        ${current && round.confirmation && run.planRevision ? '<button type="button" class="text-button" data-meeting="plan">查看本版开发计划</button>' : ''}
       </footer>` : ''}
       ${error ? `<p class="inline-error" role="alert">${escape(error)}</p>` : ''}
     </div>`;
@@ -441,6 +459,8 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
     }
     if (action === 'issues') { inspectIssue(); return; }
     if (action === 'revise-clause') { reviseClause(button.dataset.clause); return; }
+    if (action === 'confirm') { openConfirmation(); return; }
+    if (action === 'plan') { openPlan(); return; }
     const artifact = { 'design-spec': 'spec.md', minutes: 'spec-review-minutes.json', checklist: 'stage-review-checklist.json' }[action];
     if (artifact) {
       showArtifact(artifact);

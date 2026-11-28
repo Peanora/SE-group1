@@ -1,4 +1,4 @@
-import { BookOpenCheck, ChevronLeft, FileInput, FileStack, GitPullRequest, ListTree, Network, ScrollText, Workflow } from 'lucide-react';
+import { BookOpenCheck, ChevronLeft, FileInput, FileStack, GitPullRequest, ListTree, Network, ScrollText, Users, Workflow } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { DeliveryStationTabs } from './delivery-station';
@@ -78,8 +78,11 @@ export function PlanningPanel() {
       </p>
       <PlanningIssues />
       <section id="spec-repair-host" className="spec-repair" aria-labelledby="spec-repair-heading" hidden />
-      <div id="review-home">
+      <details id="specification-meeting-module" className="studio-stage-details" hidden>
+        <summary><Users aria-hidden="true" /><span>多 Agent 规格评审</span><small data-meeting-summary /></summary>
         <section id="specification-meeting-host" className="specification-meeting" hidden />
+      </details>
+      <div id="review-home">
         <section id="review-banner" className="review-banner" aria-labelledby="review-heading" hidden />
       </div>
       <PlanningStages />

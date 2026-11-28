@@ -337,6 +337,13 @@ export function createPlanningReview({ container, getState, submit, refresh, sho
       try { await refresh(); } catch { /* Keep the actionable error and the original draft. */ }
     } finally { pending = false; syncControls(); }
   }
+  function selectMode(mode) {
+    const { run, busy } = getState();
+    if (pending || busy || run?.workflowVersion !== 2 || run.status !== 'awaiting_review' || run.sourceSuperseded) return;
+    reviewModes.set(run.id, mode);
+    if (currentDraft) persist(currentDraft);
+    render();
+  }
   container.addEventListener('click', (event) => {
     const issue = event.target.closest('[data-review-issue]');
     if (issue && !issue.disabled) { inspectIssue(); return; }
@@ -356,11 +363,9 @@ export function createPlanningReview({ container, getState, submit, refresh, sho
     }
     const modeButton = event.target.closest('[data-review-mode]');
     if (modeButton) {
-      const { run, busy } = getState();
-      if (modeButton.disabled || pending || busy || run?.workflowVersion !== 2 || run.status !== 'awaiting_review') return;
-      reviewModes.set(run.id, modeButton.dataset.reviewMode);
-      if (currentDraft) persist(currentDraft);
-      render(); $('#review-heading')?.scrollIntoView({ block: 'nearest' });
+      if (modeButton.disabled) return;
+      selectMode(modeButton.dataset.reviewMode);
+      $('#review-heading')?.scrollIntoView({ block: 'nearest' });
       return;
     }
     const button = event.target.closest('[data-review-action]');
@@ -445,5 +450,5 @@ export function createPlanningReview({ container, getState, submit, refresh, sho
     await act('save', draft);
     onPlanDraft();
   }
-  return { render, openTask, openRequirement, taskDraft, changeDependency, saveTaskGraph };
+  return { render, selectMode, openTask, openRequirement, taskDraft, changeDependency, saveTaskGraph };
 }

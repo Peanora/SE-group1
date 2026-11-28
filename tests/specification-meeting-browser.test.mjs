@@ -39,11 +39,19 @@ test('Edge实际页面：六节点、业务裁决、新规格重审、刷新联�
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   await page.goto(`http://127.0.0.1:${app.server.address().port}`);
+  const module = page.locator('#specification-meeting-module');
+  const summary = module.locator(':scope > summary');
   const panel = page.locator('#specification-meeting-host');
   const heading = panel.getByRole('heading', { name: '多 Agent 规格评审', exact: true });
+  const specApproval = page.locator('[data-delivery-step="spec-approval"]');
+  await page.getByRole('tab', { name: '规格与计划', exact: true }).click();
+  await heading.waitFor();
+  assert.match(await summary.textContent(), /待启用/);
+  await summary.click();
+  await heading.waitFor({ state: 'hidden' });
   await page.getByRole('button', { name: '处理规格', exact: true }).click();
   assert.equal(await heading.evaluate(node => document.activeElement === node), true);
-  await page.locator('[data-delivery-step="spec-approval"]').click();
+  await specApproval.click();
   assert.equal(await heading.evaluate(node => document.activeElement === node), true);
   const livePhase = panel.locator('[data-phase-live="true"]');
   await page.getByRole('button', { name: '启用本版离线评审', exact: true }).click();
@@ -62,6 +70,7 @@ test('Edge实际页面：六节点、业务裁决、新规格重审、刷新联�
     releaseBaseline();
   }
   await page.getByRole('button', { name: '查看问题并裁决', exact: true }).waitFor();
+  await specApproval.getByText('等待用户裁决', { exact: true }).waitFor();
   await livePhase.waitFor({ state: 'detached' });
   assert.equal(currentMeeting(run).status, 'awaiting_decision');
   assert.equal(await page.getByRole('button', { name: '确认规格与阶段清单并继续', exact: true }).isDisabled(), true);
@@ -141,8 +150,25 @@ test('Edge实际页面：六节点、业务裁决、新规格重审、刷新联�
     host.scrollWidth <= host.clientWidth + 1 && host.querySelector('.sm-map').scrollWidth <= host.querySelector('.sm-map').clientWidth + 1), true);
   await panel.screenshot({ path: path.join(output, 'review-map-390.png'),
     style: '.skip-link, .topbar, #workspace-nav { visibility: hidden; }' });
-  await page.getByRole('button', { name: '确认规格与阶段清单并继续', exact: true }).click();
+  const jointApproval = page.getByRole('button', { name: '确认规格与阶段清单并继续', exact: true });
+  await panel.getByRole('button', { name: '前往联合确认', exact: true }).click();
+  assert.equal(await jointApproval.evaluate(node => document.activeElement === node), true);
+  await page.keyboard.press('Enter');
   await until(() => run.status === 'awaiting_review');
+  await summary.getByText('已联合确认', { exact: true }).waitFor();
+  await heading.waitFor({ state: 'hidden' });
+  await specApproval.click();
+  assert.equal(await heading.evaluate(node => document.activeElement === node), true);
+  await page.getByRole('button', { name: '返回规格修订', exact: true }).click();
+  await page.getByRole('heading', { name: '修订已确认规格', exact: true }).waitFor();
+  const specDraft = page.locator('[data-review-field="spec.title"]');
+  await specDraft.fill('未提交的规格标题');
+  const openPlan = panel.getByRole('button', { name: '查看本版开发计划', exact: true });
+  await openPlan.click();
+  assert.equal(await page.locator('#review-heading').evaluate(node => document.activeElement === node), true);
+  await page.getByRole('button', { name: '返回规格修订', exact: true }).click();
+  assert.equal(await specDraft.inputValue(), '未提交的规格标题');
+  await openPlan.click();
   await page.getByRole('button', { name: '确认计划并导出', exact: true }).click();
   await until(() => run.status === 'succeeded');
   assert.equal(currentMeeting(run).confirmation.bundleRevision, bundle);
@@ -158,5 +184,7 @@ test('Edge实际页面：六节点、业务裁决、新规格重审、刷新联�
   assert.ok(Buffer.from(await zip.arrayBuffer()).includes(Buffer.from('spec-review-minutes.json')));
   await page.screenshot({ path: path.join(output, 'mobile.png'), fullPage: true });
   await page.setViewportSize({ width: 1440, height: 1000 }); await page.screenshot({ path: path.join(output, 'desktop.png'), fullPage: true });
+  await openPlan.click();
+  await page.locator('[data-artifact="task.md"][aria-pressed="true"]').waitFor();
   assert.deepEqual(errors, []);
 });
