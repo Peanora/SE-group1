@@ -131,6 +131,38 @@ function requestUsage(round) {
   return `<span>请求 ${escape(used)} / ${escape(requests.limit)}${unsettled ? '（包含待核对额度）' : ''}</span>`;
 }
 
+function waitingAttempt(round) {
+  if (round?.status !== 'waiting') return null;
+  const node = list(round.nodes).find(item => item.status !== 'passed' && item.attempts?.length);
+  return node ? { node, attempt: node.attempts.at(-1) } : null;
+}
+
+function waitingEvidence(round) {
+  const waiting = waitingAttempt(round);
+  if (!waiting) return '';
+  const { node, attempt } = waiting;
+  const title = node.title ?? phases.find(phase => phase.id === node.id)?.title ?? '当前节点';
+  const failures = list(attempt.proposalFailures).filter(failure => failure.seat && failure.message);
+  const reasons = [...new Set(list(attempt.proposalWarnings))];
+  const reason = attempt.reason || failures[0]?.message || reasons[0] || '当前节点尚缺有效回执。';
+  const discussion = round.discussion;
+  const progress = node.id === 'proposals' && discussion
+    ? `已收 ${list(round.proposals).length} 份有效提案，待收 ${list(discussion.awaitingProposals).length} 份提案和 ${list(discussion.awaitingReviews).length} 份复核回执。`
+    : '';
+  const items = failures.length ? failures.map(failure => {
+    const seat = label(round, failure.seat);
+    const source = failure.role ? `${seat} · ${label(round, failure.role)}` : seat;
+    return `<li><strong>${escape(source)}</strong> ${escape(failure.message)}</li>`;
+  }).join('') : listMarkup(reasons.filter(message => message !== reason));
+  return `<section class="sm-evidence" aria-label="等待证据详情">
+    <p class="sm-message" role="status"><strong>${escape(title)}还缺有效证据</strong> · ${escape(reason)}
+      ${progress ? `<br>${escape(progress)}` : ''}
+    </p>
+    ${items ? `<details data-meeting-detail="waiting-evidence"><summary>查看回执失败详情</summary>
+      <ul class="sm-line-list">${items}</ul></details>` : ''}
+  </section>`;
+}
+
 function repairBudget(run, modelReview) {
   const max = modelReview?.specificationRepairMaxAttempts;
   const attempts = list(run.specReview?.repairAttempts);
@@ -558,6 +590,7 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
           : !automatic && !model && !readOnlyEmpty ? '<p class="sm-fixture-note">离线夹具用于核对流程和证据，业务规则仍需结合需求人工确认。</p>' : ''}
       ${roundHandoff(run, round)}
       ${pending && repairing ? '<p class="sm-message" role="status">正在自动修订规格并复核。</p>' : ''}
+      ${current ? waitingEvidence(round) : ''}
       ${clarifying || rejected && round?.status !== 'awaiting_decision' ? '' : reviewActions({ round, current, run, busy, pending: applying, canEdit, modelReview })}
       <div class="sm-content">${readOnlyEmpty ? '<p class="sm-message">本次运行未进行多 Agent 评审。</p>' : reviewDiagram(round, topic)}</div>
       ${round ? `<div class="sm-views" role="group" aria-label="评审资料">
@@ -607,17 +640,25 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
     }
   });
 
-  async function advanceReview(id) {
+  async function advanceReview(id, retriedNodes) {
     for (let step = 0; step < 18; step++) {
       const latest = getState().run;
       const round = roundOf(latest);
       if (latest?.id !== id || !isCurrentRound(latest, round) || !['in_progress', 'waiting'].includes(round.status)) return;
       await submit('advance_spec_meeting', { revision: latest.specRevision, roundId: round.id });
-      if (roundOf(getState().run)?.status === 'waiting') return;
+      const updated = getState().run;
+      const currentRound = roundOf(updated);
+      if (updated?.id !== id || !isCurrentRound(updated, currentRound)) return;
+      if (currentRound.status === 'waiting') {
+        if (currentRound.id !== round.id) return;
+        const waiting = waitingAttempt(currentRound);
+        if (!isModelRound(currentRound) || waiting?.attempt.retryable !== true || retriedNodes.has(waiting.node.id)) return;
+        retriedNodes.add(waiting.node.id);
+      }
     }
   }
 
-  async function repairAndReview(id, limit) {
+  async function repairAndReview(id, limit, retriedNodes) {
     for (let attempt = 0; attempt < limit; attempt++) {
       const { run, modelReview } = getState();
       const round = roundOf(run);
@@ -632,7 +673,7 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
         return;
       }
       await submit('start_spec_meeting', { revision: revised.specRevision, scenario: 'model_review' });
-      await advanceReview(id);
+      await advanceReview(id, retriedNodes);
     }
   }
 
@@ -682,14 +723,15 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
     error = '';
     render();
     try {
+      const retriedNodes = new Set();
       if (repairing) {
         const repair = repairBudget(context.run, context.modelReview);
-        await repairAndReview(id, repair.max - repair.used);
+        await repairAndReview(id, repair.max - repair.used, retriedNodes);
       } else {
         if (action !== 'continue') {
           await submit('start_spec_meeting', { revision: context.run.specRevision, scenario: action === 'start-model' ? 'model_review' : scenario });
         }
-        await advanceReview(id);
+        await advanceReview(id, retriedNodes);
       }
     } catch (failure) {
       if (getState().run?.id === id) error = failure.message;

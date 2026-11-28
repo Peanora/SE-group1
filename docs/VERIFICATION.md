@@ -1,5 +1,11 @@
 # 首版验证记录
 
+## 2026-11-28 规格评审回执恢复
+
+- `npm run check` 通过类型及 315 个脚本语法检查。Vite 构建通过。
+- `node --test --test-concurrency=2 tests/specification-meeting-model.test.mjs tests/specification-meeting.test.mjs tests/automatic-delivery-http.test.mjs` 通过 53 项。用本地模型回执模拟单条款规则对象、单项可观察结果及缺失可选保留项，并验证格式错误只向受影响席位反馈，已签收提案保留，完整复核后才开放联合确认。
+- 隔离 Edge 流程通过 1 项。另在 1440px 和 390px 验证回执席位、失败原因与次数边界。实机工单只核对持久化记录，未触发新增模型请求。
+
 ## 2026-11-28 自动规格返工与交付
 
 - `npm run check` 通过 TypeScript 检查及 315 个脚本语法检查。

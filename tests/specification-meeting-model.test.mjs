@@ -18,6 +18,7 @@ test('configured roles use independent requests and persist admission and exact-
   const calls = [];
   let persisted;
   let leaveUsageUnknown = true;
+  let firstUniquenessProposal = true;
   const upstream = http.createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
@@ -29,6 +30,14 @@ test('configured roles use independent requests and persist admission and exact-
       requirementId: requirement.id, rule: `${context.role} · ${requirement.description}`, exception: '拒绝不符合当前条款的操作。', observable: requirement.acceptance,
       formatAcceptance: ['界面反馈可关联对应条款。'],
     })), issues: [], reservations: [] } : { evidence: '对应版本逐项核对已给定条款及可观察条件。', findings: [], resolutions: [] };
+    if (context.role === 'business:R-CANCEL' && isProposal) {
+      reply.rules = { ...reply.rules[0], observable: reply.rules[0].observable[0] };
+      delete reply.reservations;
+    }
+    if (context.role === 'business:R-UNIQUE' && isProposal && firstUniquenessProposal) {
+      reply.rules[0].observable = { text: reply.rules[0].observable[0] };
+      firstUniquenessProposal = false;
+    }
     response.setHeader('Content-Type', 'application/json');
     response.end(JSON.stringify(upstreamEnvelope(reply, leaveUsageUnknown ? {} : { prompt_tokens: 52, completion_tokens: 18 })));
     leaveUsageUnknown = false;
@@ -61,9 +70,17 @@ test('configured roles use independent requests and persist admission and exact-
   const bypass = await operation({ action: 'approve_spec', revision: run.specRevision });
   assert.equal(bypass.status, 409);
   persisted = async () => currentMeeting((await app.store.getPersistedRun(project.id, run.id)).run).modelRequests.attempts.at(-1).reserved;
-  for (let index = 0; index < 6; index++) {
+  for (let index = 0; index < 7; index++) {
     const advanced = await operation({ action: 'advance_spec_meeting', roundId: currentMeeting(run).id, revision: run.specRevision });
     assert.equal(advanced.status, 200, await advanced.text());
+    if (index === 1) {
+      const partial = currentMeeting(run);
+      assert.equal(partial.status, 'waiting');
+      assert.deepEqual(partial.discussion.awaitingProposals, ['business:R-UNIQUE']);
+      const attempt = partial.nodes.find(node => node.id === 'proposals').attempts.at(-1);
+      assert.deepEqual(attempt.proposalFailures, [{ seat: 'business:R-UNIQUE', message: 'R-UNIQUE.observable 须为不超过 10 项的数组。', retryable: true }]);
+      assert.equal(attempt.retryable, true);
+    }
   }
   const round = currentMeeting(run);
   assert.equal(round.status, 'awaiting_confirmation');
@@ -73,6 +90,9 @@ test('configured roles use independent requests and persist admission and exact-
   assert.ok(calls.some(call => call.context.role === 'independent' && call.context.proposalSeat === 'access'));
   const firstChallenge = calls.findIndex(call => call.context.artifact?.discussion);
   const proposals = calls.filter(call => call.context.requirements);
+  assert.equal(proposals.filter(call => call.context.role === 'business:R-CANCEL').length, 1);
+  assert.deepEqual(proposals.filter(call => call.context.retryFeedback).map(call => [call.context.role, call.context.retryFeedback]),
+    [['business:R-UNIQUE', 'R-UNIQUE.observable 须为不超过 10 项的数组。']]);
   assert.ok(proposals.length >= 2 && firstChallenge > 0 && proposals.every(call => calls.indexOf(call) < firstChallenge));
   const issue = proposals.find(call => call.context.role === 'business:R-CANCEL').context.topics[0];
   assert.ok(issue.id && issue.requirementId === 'R-CANCEL' && issue.sourceQuote);
