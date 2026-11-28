@@ -84,7 +84,7 @@ function field(title, value) {
   return `<div><dt>${escape(title)}</dt><dd>${escape(value)}</dd></div>`;
 }
 
-function stageMap(round, active, selectedNode, pending) {
+function stageMap(round, active, selectedNode, pending, canConfirm, rejected) {
   const nodes = new Map(round?.nodes.map(node => [node.id, node]));
   return `<ol class="sm-map" aria-label="规格评审流程">
     ${phases.map((phase, index) => {
@@ -92,12 +92,14 @@ function stageMap(round, active, selectedNode, pending) {
       const selected = selectedNode === phase.id;
       const live = pending && active === phase.id;
       const waitingForConfirmation = phase.id === 'confirmation' && node?.status === 'passed' && !round.confirmation;
-      const visualStatus = waitingForConfirmation ? 'awaiting_confirmation' : node?.status ?? 'pending';
+      const visualStatus = waitingForConfirmation
+        ? rejected ? 'rejected' : canConfirm ? 'awaiting_confirmation' : 'superseded'
+        : node?.status ?? 'pending';
       return `<li data-phase-state="${escape(visualStatus)}" data-phase-live="${live}">
         <button type="button" class="sm-map-node" data-meeting="node" data-node="${phase.id}" aria-pressed="${selected}" aria-controls="spec-meeting-content" title="${escape(node?.title ?? phase.title)}">
           <span class="sm-map-stop" aria-hidden="true">${visualStatus === 'passed' ? '✓' : String(index + 1).padStart(2, '0')}</span>
           <strong>${round?.discussion && phase.id === 'decisions' ? '汇总与分流' : phase.label}</strong>
-          <span class="sm-map-state">${live ? '等待本次响应' : waitingForConfirmation ? '待用户确认' : escape(phaseLabel(visualStatus))}</span>
+          <span class="sm-map-state">${live ? '等待本次响应' : waitingForConfirmation && canConfirm ? '待用户确认' : escape(phaseLabel(visualStatus))}</span>
         </button>
       </li>`;
     }).join('')}
@@ -209,35 +211,107 @@ function issueEvidence(round) {
   </details>`;
 }
 
-function discussionEvidence(round, selectedTopic) {
+function collaborationRail(round) {
+  if (!round?.discussion) return '';
+  const discussion = round.discussion;
+  const proposals = list(round.proposals);
+  const pendingProposals = list(discussion.awaitingProposals).length;
+  const pendingReviews = list(discussion.awaitingReviews).length;
+  const received = proposals.reduce((total, proposal) => total + list(proposal.reviews).length, 0);
+  const routes = list(discussion.routes);
+  const blockers = routes.filter(route => route.blocking && route.status !== 'closed').length;
+  const reviewBlocked = proposals.some(proposal => proposal.status === 'rejected' || proposal.blocking?.length || list(proposal.reviews).some(review => review.passed === false));
+  const proposalTotal = proposals.length + pendingProposals;
+  const reviewTotal = received + pendingReviews;
+  const routingPassed = round.nodes.find(node => node.id === 'decisions')?.status === 'passed';
+  const steps = [
+    { id: 'proposals', view: 'discussion', title: '并行专业提案', detail: `${proposals.length} / ${proposalTotal} 已提交`,
+      tone: proposalTotal && !pendingProposals ? 'passed' : 'pending' },
+    { id: 'reviews', view: 'discussion', title: '交叉质疑', detail: !pendingProposals && reviewTotal ? `${received} / ${reviewTotal} 份回执` : '等待提案固定',
+      tone: reviewBlocked ? 'blocked' : received && !pendingReviews && !pendingProposals ? 'passed' : 'pending' },
+    { id: 'routing', view: 'routing', title: '问题分流与返工', detail: blockers ? `${blockers} 项阻塞` : routes.length ? `${routes.length} 项记录` : routingPassed ? '无待处理问题' : '待汇总',
+      tone: blockers ? 'blocked' : routingPassed ? 'passed' : 'pending' },
+  ];
+  return `<div class="sm-collab-rail" role="group" aria-label="从提案到问题分流">
+    ${steps.map(step => `<button type="button" class="sm-collab-jump" data-meeting="view" data-view="${step.view}" data-collab-stage="${step.id}"
+      data-tone="${step.tone}" aria-controls="spec-meeting-content">
+      <strong>${step.title}</strong><small>${step.detail}</small></button>`).join('')}
+  </div>`;
+}
+
+function roundHandoff(run, round) {
+  const rounds = run.specReview?.rounds ?? [];
+  const index = rounds.indexOf(round);
+  const previous = index > 0 ? rounds[index - 1] : null;
+  if (!previous || previous.binding.specRevision === round.binding.specRevision) return '';
+  return `<div class="sm-round-handoff" data-round-handoff aria-label="换版复核">
+    <span>第 ${escape(previous.number)} 轮 <code title="${escape(previous.binding.specRevision)}">${escape(short(previous.binding.specRevision))}</code></span>
+    <span aria-hidden="true">→</span>
+    <span>第 ${escape(round.number)} 轮 <code title="${escape(round.binding.specRevision)}">${escape(short(round.binding.specRevision))}</code></span>
+    <small>规格换版，重新评审</small>
+  </div>`;
+}
+
+function discussionEvidence(round, selectedTopic, selectedSeat, selectedReviewer) {
   const discussion = round.discussion;
   const topics = list(discussion.topics);
   const match = topics.find(topic => topic.id === selectedTopic);
   const related = list(discussion.routes).find(route => route.blocking && route.requirementIds?.length);
   const topic = match ?? topics.find(item => related?.requirementIds.includes(item.requirementId)) ?? topics[0];
   const positions = list(topic?.positions);
-  const challenges = list(topic?.challenges);
+  const proposals = new Map(list(round.proposals).map(proposal => [proposal.seat, proposal]));
+  const bySeat = new Map(positions.map(position => [position.seat, position]));
+  const scope = topic ? ['business:' + topic.requirementId, ...specialties].filter(seat => round.seats?.[seat]) : [];
+  const seats = [...new Set([...scope, ...bySeat.keys()])];
+  const rows = seats.map(seat => {
+    const proposal = proposals.get(seat);
+    const reviewers = list(topic.challenges).filter(challenge => challenge.proposalSeat === seat).map(challenge => {
+      const receipt = list(proposal?.reviews).find(review => review.role === challenge.role && review.proposalSeat === seat &&
+        review.artifactRevision === challenge.artifactRevision && review.artifactRevision === proposal.artifactRevision);
+      const tone = receipt?.passed === false ? 'blocked' : receipt?.passed === true ? 'passed' : 'pending';
+      return { ...challenge, tone, result: tone === 'blocked' ? '退回' : tone === 'passed' ? '通过' : '已记录' };
+    });
+    return { seat, proposal, position: bySeat.get(seat), reviewers };
+  });
+  const firstReview = selectedReviewer === null;
+  const selected = rows.find(row => row.seat === selectedSeat) ??
+    (firstReview ? rows.find(row => row.reviewers.length) : null) ?? rows.find(row => row.position) ?? rows[0];
+  const review = firstReview ? selected?.reviewers[0] : selected?.reviewers.find(item => item.role === selectedReviewer);
+  const headerPhase = discussion.awaitingProposals?.length ? discussionPhases.collecting
+    : discussion.awaitingReviews?.length ? discussionPhases.challenging : discussionPhases[discussion.phase] ?? discussion.phase;
+  const selection = selected ? `<section class="sm-collab-selection" id="sm-collab-selection" aria-live="polite" aria-labelledby="sm-collab-selection-title">
+    <h5 id="sm-collab-selection-title">${review ? `${escape(label(round, review.role))} → ${escape(label(round, selected.seat))}` : escape(label(round, selected.seat))}</h5>
+    ${review ? `<p>${review.result} · 复核产物 <code title="${escape(review.artifactRevision)}">${escape(short(review.artifactRevision))}</code></p><p>${escape(review.evidence)}</p>
+      ${review.findings?.length ? `<ul class="sm-findings">${findingsMarkup(review.findings, round)}</ul>` : ''}`
+      : selected.position ? `<p>提案 <code title="${escape(selected.position.proposalRevision)}">${escape(short(selected.position.proposalRevision))}</code></p><p>${escape(selected.position.rule)}</p>
+        ${selected.position.exception ? `<p>${escape(selected.position.exception)}</p>` : ''}` : '<p>本席还没有提交该议题的提案。</p>'}
+  </section>` : '';
   return `<section class="sm-sheet sm-discussion" aria-label="同议题提案与交叉质疑">
-    <div class="sm-evidence-head"><div><h4>同议题提案与交叉质疑</h4><p>各席先独立提交，提案固定后再交其他席位质疑。</p></div>
-      <span class="sm-chip">${escape(discussionPhases[discussion.phase] ?? discussion.phase)}</span></div>
+    <div class="sm-evidence-head"><h4>同议题提案与交叉质疑</h4><span class="sm-chip">${escape(headerPhase)}</span></div>
     ${topic ? `<label class="sm-topic-picker">业务议题 <select data-meeting="topic">
       ${topics.map(item => `<option value="${escape(item.id)}"${item === topic ? ' selected' : ''}>${escape(item.requirementId)} · ${escape(item.title)}</option>`).join('')}
       </select></label>
-    <div class="sm-discussion-columns">
-      <section><h5>独立提案 <span>${positions.length} 份</span></h5>
-        ${positions.length ? `<ul class="sm-line-list">${positions.map(position => `<li>
-          <strong>${escape(label(round, position.seat))}</strong><code>${escape(short(position.proposalRevision))}</code>
-          <p>${escape(position.rule)}</p>${position.exception ? `<p>${escape(position.exception)}</p>` : ''}
-        </li>`).join('')}</ul>` : '<p class="sm-message">等待独立提案。</p>'}</section>
-      <section><h5>交叉质疑 <span>${challenges.length} 份</span></h5>
-        ${challenges.length ? `<ul class="sm-line-list">${challenges.map(challenge => `<li>
-          <strong>${escape(label(round, challenge.role))} → ${escape(label(round, challenge.proposalSeat))}</strong>
-          <p>${escape(challenge.evidence)}</p>
-          ${challenge.findings?.length ? `<ul class="sm-findings">${findingsMarkup(challenge.findings, round)}</ul>` : ''}
-        </li>`).join('')}</ul>` : '<p class="sm-message">提案固定后接收交叉质疑。</p>'}</section>
-    </div>` : '<p class="sm-message">需求基线固定后会列出业务议题。</p>'}
-    ${discussion.awaitingProposals?.length ? `<p class="sm-message">等待 ${discussion.awaitingProposals.length} 份提案。</p>` : ''}
-    ${discussion.awaitingReviews?.length ? `<p class="sm-message">等待 ${discussion.awaitingReviews.length} 份有效质疑回执。</p>` : ''}
+    <div class="sm-topic-source"><strong>共同需求依据</strong>${topic.sourceQuote ? `<blockquote>${escape(topic.sourceQuote)}</blockquote>` : ''}</div>
+    <div class="sm-collab-headings"><span>独立提案 · ${positions.length} 份</span><span>交叉质疑 · ${list(topic.challenges).length} 份</span></div>
+    <ol class="sm-collab-rows" aria-label="提案席及其审阅者">
+      ${rows.map(({ seat, proposal, position, reviewers }) => {
+        const name = label(round, seat);
+        const pending = list(proposal?.requiredReviewers).filter(role => !reviewers.some(item => item.role === role));
+        return `<li class="sm-collab-row" data-seat="${escape(seat)}">
+          <button type="button" class="sm-collab-proposal" data-meeting="proposal" data-seat="${escape(seat)}" data-tone="${position ? 'submitted' : 'pending'}"
+            aria-controls="sm-collab-selection" aria-pressed="${selected?.seat === seat && !review}"><strong>${escape(name)}</strong>
+            <small>${position ? `提案 <code title="${escape(position.proposalRevision)}">${escape(short(position.proposalRevision))}</code>` : '待提交提案'}</small></button>
+          <span class="sm-collab-link" data-connected="${reviewers.length > 0}" aria-hidden="true"></span>
+          <ul class="sm-collab-reviewers" aria-label="审阅 ${escape(name)} 的席位">
+            ${reviewers.map(item => `<li><button type="button" class="sm-collab-review" data-meeting="challenge" data-seat="${escape(seat)}" data-reviewer="${escape(item.role)}"
+              data-tone="${item.tone}" aria-label="${escape(label(round, item.role))}审阅${escape(name)}，${item.result}" aria-pressed="${item === review}" aria-controls="sm-collab-selection">
+              <strong>${escape(label(round, item.role))}</strong><small>${item.result}</small></button></li>`).join('')}
+            ${pending.length || !reviewers.length ? `<li class="sm-collab-empty">${pending.length ? `待回执 · ${joined(pending.map(role => label(round, role)))}` : '等待提案固定'}</li>` : ''}
+          </ul>
+          ${selected?.seat === seat ? selection : ''}
+        </li>`;
+      }).join('')}
+    </ol>` : '<p class="sm-message">需求基线固定后会列出业务议题。</p>'}
   </section>`;
 }
 
@@ -252,7 +326,7 @@ function routingEvidence(round, canRevise) {
         const clauses = list(route.requirementIds);
         const open = route.status === 'open';
         return `<li><div class="sm-route-title"><strong>${escape(route.question || route.location || clauses.join('、') || '规格层问题')}</strong>
-          <span class="sm-chip" data-tone="${open ? route.blocking ? 'blocked' : 'pending' : 'passed'}">
+          <span class="sm-chip" data-tone="${route.status === 'closed' ? 'passed' : open && route.blocking ? 'blocked' : 'pending'}">
             ${open ? route.blocking ? '阻塞' : '保留' : route.status === 'resolved_pending_recheck' ? '待复核' : '已关闭'}</span></div>
           ${route.impact ? `<p>${escape(route.impact)}</p>` : ''}
           ${clauses.length || route.role ? `<p>${joined(clauses)}${clauses.length && route.role ? ' · ' : ''}${escape(route.role ? label(round, route.role) : '')}</p>` : ''}
@@ -375,7 +449,8 @@ function reviewActions({ round, current, run, busy, pending, canEdit, modelRevie
 
 export function createSpecificationMeeting({ container, getState, submit, inspectIssue, reviseClause, openConfirmation, openPlan, showArtifact }) {
   let pendingRun = '', signature = '', scenario = 'reservation', error = '', view = 'nodes', selectedNode = '';
-  let contextId = '', selectedTopic = '';
+  let contextId = '', selectedTopic = '', selectedSeat = '', selectedReviewer = '';
+  const focusKey = ({ meeting, node, view, clause, collabStage, seat, reviewer }) => JSON.stringify([meeting, node, view, clause, collabStage, seat, reviewer]);
 
   function render() {
     const { run, busy, canEdit = true, modelReview, clarifying } = getState();
@@ -392,24 +467,26 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
       contextId = nextContext;
       selectedNode = '';
       selectedTopic = '';
+      selectedSeat = '';
+      selectedReviewer = '';
       view = 'nodes';
       if (!pending) error = '';
     }
     const activeNode = round?.nodes.find(node => node.status !== 'passed')?.id ?? (round ? 'confirmation' : 'baseline');
     const currentNode = selectedNode || activeNode;
     const roundStatus = current ? round.confirmation ? '本版规格与阶段清单已联合确认' : specificationMeetingStatus(run) : '规格已变化，旧评审失效';
-    const next = JSON.stringify([run.id, run.specRevision, run.planRevision, run.status, round, current, roundStatus, rejected, pending, applying, busy, canEdit, clarifying, modelReview, error, view, currentNode, selectedTopic]);
+    const next = JSON.stringify([run.id, run.specRevision, run.planRevision, run.status, round, current, roundStatus, rejected, pending, applying, busy, canEdit, clarifying, modelReview, error, view, currentNode, selectedTopic, selectedSeat, selectedReviewer]);
     if (signature === next) return;
     signature = next;
     const active = container.contains(document.activeElement) ? document.activeElement?.dataset : null;
-    const focusKey = active?.meeting ? [active.meeting, active.node, active.view, active.clause].join('/') : null;
+    const focused = active?.meeting ? focusKey(active) : null;
     const open = new Set([...container.querySelectorAll('[data-meeting-detail][open]')].map(element => element.dataset.meetingDetail));
     const phase = phases.find(item => item.id === currentNode) ?? phases[0];
     const node = round?.nodes.find(item => item.id === currentNode);
     const availableViews = round?.discussion ? [views[0], ...discussionViews, ...views.slice(1)] : views;
     const canRevise = current && canEdit && !busy && !pending && round.status === 'blocked';
     const phasePanel = view === 'features' ? featureEvidence(round) : view === 'gates' ? gateEvidence(round)
-      : view === 'discussion' && round?.discussion ? discussionEvidence(round, selectedTopic)
+      : view === 'discussion' && round?.discussion ? discussionEvidence(round, selectedTopic, selectedSeat, selectedReviewer)
       : view === 'routing' && round?.discussion ? routingEvidence(round, canRevise) : `
       <div class="sm-work"><section class="sm-professions"><h4>并行专业席位</h4>${seatLanes(round)}${proposalEvidence(round)}</section>
         ${nodeEvidence(node, phase, round)}</div>${issueEvidence(round)}`;
@@ -422,7 +499,8 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
       ${rejected ? '<p class="sm-message">本版规格已退回。请保存修订后评审新版本。</p>'
         : clarifying ? '' : reviewStart({ run, pending: applying, busy, canEdit, modelReview, current, scenario })}
       ${!model ? '<p class="sm-fixture-note">离线夹具用于核对流程和证据，业务规则仍需结合需求人工确认。</p>' : ''}
-      ${stageMap(round, activeNode, currentNode, pending)}
+      ${stageMap(round, activeNode, currentNode, pending, Boolean(specificationMeetingBundle(run)), current && rejected)}
+      ${collaborationRail(round)}${roundHandoff(run, round)}
       ${clarifying || rejected && round?.status !== 'awaiting_decision' ? '' : reviewActions({ round, current, run, busy, pending: applying, canEdit, modelReview })}
       <div class="sm-views" role="group" aria-label="评审视图">
         ${availableViews.map(option => `<button type="button" data-meeting="view" data-view="${option.id}" aria-pressed="${view === option.id}" aria-controls="spec-meeting-content">${option.label}</button>`).join('')}
@@ -444,16 +522,15 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
     for (const details of container.querySelectorAll('[data-meeting-detail]')) {
       if (open.has(details.dataset.meetingDetail)) details.open = true;
     }
-    if (focusKey) [...container.querySelectorAll('[data-meeting]')].find(element => {
-      const key = element.dataset;
-      return [key.meeting, key.node, key.view, key.clause].join('/') === focusKey;
-    })?.focus({ preventScroll: true });
+    if (focused) [...container.querySelectorAll('[data-meeting]')].find(element => focusKey(element.dataset) === focused)?.focus({ preventScroll: true });
   }
 
   container.addEventListener('change', event => {
     if (event.target.dataset.meeting === 'scenario') scenario = event.target.value;
     if (event.target.dataset.meeting === 'topic') {
       selectedTopic = event.target.value;
+      selectedSeat = '';
+      selectedReviewer = '';
       render();
     }
   });
@@ -470,6 +547,17 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
     }
     if (action === 'view') {
       view = button.dataset.view;
+      if (button.dataset.collabStage === 'proposals' || button.dataset.collabStage === 'reviews') {
+        selectedSeat = '';
+        selectedReviewer = button.dataset.collabStage === 'reviews' ? null : '';
+      }
+      render();
+      if (button.dataset.collabStage) container.querySelector('#spec-meeting-content h4')?.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (action === 'proposal' || action === 'challenge') {
+      selectedSeat = button.dataset.seat;
+      selectedReviewer = button.dataset.reviewer ?? '';
       render();
       return;
     }

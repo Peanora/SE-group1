@@ -34,6 +34,7 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   browser = await chromium.launch({ channel: 'msedge', headless: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  const output = path.resolve('output/specification-meeting-verification'); await mkdir(output, { recursive: true });
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   const origin = `http://127.0.0.1:${app.server.address().port}`;
@@ -76,6 +77,10 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
     assert.equal(await livePhase.count(), 1);
     assert.equal(await livePhase.locator('button').getAttribute('data-node'), 'baseline');
     assert.equal(await panel.getByRole('button', { name: '继续离线评审', exact: true }).isDisabled(), true);
+    await panel.locator('[data-collab-stage="proposals"]').click();
+    assert.equal(await panel.locator('.sm-collab-proposal[data-tone="pending"]').count(), 6);
+    assert.equal(await panel.locator('.sm-collab-link[data-connected="true"]').count(), 0);
+    assert.equal(await panel.locator('[data-collab-stage="reviews"]').getAttribute('data-tone'), 'pending');
     const marker = livePhase.locator('.sm-map-stop');
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     assert.notEqual(await marker.evaluate(node => getComputedStyle(node).animationName), 'none');
@@ -86,6 +91,7 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   }
   await page.getByRole('button', { name: '查看问题并裁决', exact: true }).waitFor();
   await designSpec.getByText('等待用户裁决', { exact: true }).waitFor();
+  assert.equal(await panel.locator('[data-collab-stage="routing"]').getAttribute('data-tone'), 'blocked');
   assert.notEqual(await designSpec.getAttribute('data-state'), 'done');
   await livePhase.waitFor({ state: 'detached' });
   assert.equal(currentMeeting(run).status, 'awaiting_decision');
@@ -94,10 +100,45 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   await panel.getByRole('button', { name: '议题讨论', exact: true }).click();
   await panel.getByRole('combobox', { name: '业务议题' }).selectOption(topic.id);
   const discussion = panel.getByRole('region', { name: '同议题提案与交叉质疑' });
-  assert.equal(await discussion.locator('.sm-discussion-columns > section').count(), 2);
-  assert.ok(await discussion.locator('.sm-discussion-columns > section').first().locator('li').count() > 1);
-  assert.ok(await discussion.locator('.sm-discussion-columns > section').last().locator('li').count() > 1);
-  await panel.getByRole('button', { name: '问题分流', exact: true }).click();
+  const rail = panel.locator('.sm-collab-rail button[data-meeting="view"]');
+  assert.deepEqual(await rail.evaluateAll(buttons => buttons.map(button => button.dataset.view)), ['discussion', 'discussion', 'routing']);
+  const rows = discussion.locator('.sm-collab-row[data-seat]');
+  assert.deepEqual(await rows.evaluateAll(items => items.map(row => row.dataset.seat).sort()), topic.positions.map(position => position.seat).sort());
+  assert.equal(await discussion.locator('button[data-meeting="challenge"]').count(), topic.challenges.length);
+  for (const position of topic.positions) {
+    const row = rows.and(discussion.locator(`[data-seat="${position.seat}"]`));
+    const challenges = topic.challenges.filter(challenge => challenge.proposalSeat === position.seat);
+    assert.equal(await row.locator('button[data-meeting="proposal"]').count(), 1);
+    assert.equal(await row.locator('.sm-collab-link[data-connected="true"]').count(), challenges.length ? 1 : 0);
+    assert.deepEqual(await row.locator('button[data-meeting="challenge"]').evaluateAll(buttons => buttons.map(button => button.dataset.reviewer).sort()),
+      challenges.map(challenge => challenge.role).sort());
+  }
+  const receipt = topic.challenges.find(challenge => challenge.proposalSeat === 'business:R-CANCEL');
+  assert.ok(receipt);
+  const position = topic.positions.find(item => item.seat === receipt.proposalSeat);
+  const proposal = discussion.locator(`button[data-meeting="proposal"][data-seat="${receipt.proposalSeat}"]`);
+  const challenge = discussion.locator(`button[data-meeting="challenge"][data-seat="${receipt.proposalSeat}"][data-reviewer="${receipt.role}"]`);
+  const selection = discussion.locator('.sm-collab-selection');
+  await proposal.click();
+  assert.equal(await proposal.getAttribute('aria-pressed'), 'true');
+  assert.ok((await selection.innerText()).includes(position.proposalRevision.slice(0, 10)));
+  await challenge.press('Enter');
+  assert.equal(await challenge.getAttribute('aria-pressed'), 'true');
+  assert.equal(await proposal.getAttribute('aria-pressed'), 'false');
+  assert.equal(await challenge.evaluate(node => document.activeElement === node), true);
+  const selectedEvidence = await selection.innerText();
+  assert.ok(selectedEvidence.includes(receipt.evidence));
+  assert.ok(selectedEvidence.includes(receipt.artifactRevision.slice(0, 10)));
+  await panel.screenshot({ path: path.join(output, 'design-specification-collaboration.png'),
+    style: '#toast, .skip-link, .topbar, #workspace-nav { visibility: hidden; }' });
+  await discussion.screenshot({ path: path.join(output, 'collaboration-1440.png') });
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await discussion.evaluate(graph => document.documentElement.scrollWidth <= innerWidth + 1 &&
+    graph.scrollWidth <= graph.clientWidth + 1), true);
+  await discussion.screenshot({ path: path.join(output, 'collaboration-390.png'),
+    style: '#toast, .skip-link, .topbar, #workspace-nav { visibility: hidden; }' });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await rail.and(panel.locator('[data-view="routing"]')).click();
   await panel.getByRole('heading', { name: '由用户裁决', exact: true }).waitFor();
   assert.equal(await panel.locator('[data-route-kind="human_decision"] ul > li').count(), currentMeeting(run).issues.length);
   const original = run.specRevision;
@@ -106,6 +147,7 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   for (const issue of choices) await page.locator(`[data-issue-answer="${issue.id}"]`).fill(issue.options[0]);
   await page.locator('[data-issue-continue]').click();
   await until(() => run.specRevision !== original);
+  await panel.locator('[data-collab-stage="reviews"]').getByText('等待提案固定', { exact: true }).waitFor();
   await page.getByRole('button', { name: '继续离线评审', exact: true }).click();
   await until(() => currentMeeting(run).status === 'awaiting_confirmation');
   assert.equal(run.stages.find(s => s.id === 'architecture').attempt, 0);
@@ -114,6 +156,11 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   await page.getByRole('button', { name: '确认规格与阶段清单并继续', exact: true }).waitFor();
   const meeting = currentMeeting(run);
   assert.equal(meeting.bundleRevision, bundle);
+  const handoff = panel.locator('.sm-round-handoff[data-round-handoff]');
+  await handoff.waitFor();
+  const revisionEvidence = await handoff.innerText();
+  assert.ok(revisionEvidence.includes(original.slice(0, 10)));
+  assert.ok(revisionEvidence.includes(run.specRevision.slice(0, 10)));
   await panel.getByRole('button', { name: '查看设计规格', exact: true }).waitFor();
   assert.equal(await panel.locator('button[data-meeting="node"]').count(), meeting.nodes.length);
   const confirmationPhase = panel.locator('button[data-node="confirmation"]');
@@ -159,7 +206,6 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   }
   await panel.locator('button[data-node="proposals"]').click();
   assert.equal(await panel.locator('.sm-seats .sm-seat').count(), 6);
-  const output = path.resolve('output/specification-meeting-verification'); await mkdir(output, { recursive: true });
   await panel.screenshot({ path: path.join(output, 'review-map-1440.png') });
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await panel.evaluate(host => document.documentElement.scrollWidth <= innerWidth + 1 &&
