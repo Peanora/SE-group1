@@ -239,7 +239,7 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
             <div class="task-canvas-legend" aria-label="${specification ? '协作图图例' : '任务图图例'}">
               <span class="task-legend-selected">${specification ? '当前节点' : '当前模块'}</span><span class="task-legend-upstream">前置路径</span><span class="task-legend-downstream">${specification ? '后续路径' : '集成后核对后继'}</span><span class="task-legend-repair">${specification ? '阻塞时进入裁决或返工' : 'Review 阻塞时退回编码'}</span>
             </div>
-            <span class="task-canvas-note">${specification ? '单击节点展开评审证据' : '单击编码任务展开流程'}${enhanced ? '，拖动节点调整位置' : ''}。流动方向表示依赖走向。</span>
+            <span class="task-canvas-note">滚轮缩放，拖动空白处平移。${specification ? '单击节点展开评审证据' : '单击编码任务展开流程'}${enhanced ? '，拖动节点调整位置' : ''}。</span>
           </div>
           <button type="button" class="task-navigator" data-focus-key="task-canvas-navigator" aria-label="${specification ? '协作图' : '任务图'}小地图，方向键平移，回车居中" title="点击定位，方向键平移，回车居中">
             <svg class="task-navigator-map" viewBox="0 0 ${width} ${height}" aria-hidden="true">
@@ -409,7 +409,7 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
       const compactOverview = !expandedId && model.groups.length <= 3 && model.height <= 820;
       const fitHeight = compactOverview ? (viewport.clientHeight - 2) / model.height : 1;
       const fit = Math.max(.76, Math.min(1, (viewport.clientWidth - 2) / model.width, fitHeight));
-      if (Math.abs(fit - zoom) > .0005) setZoom(viewport, fit, true);
+      if (Math.abs(fit - zoom) > .0005) setZoom(viewport, fit, { fit: true });
     }
     if (centerPending) {
       centerPending = false;
@@ -424,10 +424,12 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
     }
   }
 
-  function setZoom(viewport, requested, fit = false) {
+  function setZoom(viewport, requested, { fit = false, anchor } = {}) {
     const oldZoom = zoom;
     zoom = Math.max(.001, Math.min(2, requested));
+    if (zoom === oldZoom && !fit) return;
     const sizer = viewport.querySelector('.task-graph-sizer');
+    const previousBounds = anchor && sizer.getBoundingClientRect();
     const centerX = (viewport.scrollLeft + Math.min(viewport.clientWidth, sizer.offsetWidth) / 2) / oldZoom;
     const centerY = (viewport.scrollTop + Math.min(viewport.clientHeight, sizer.offsetHeight) / 2) / oldZoom;
     sizer.style.cssText = sizerStyle(model.width, model.height, zoom);
@@ -437,10 +439,32 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
     if (canvas) canvas.render(model);
     else sizer.firstElementChild.style.transform = `scale(${zoom})`;
     host.querySelector('[data-task-zoom-value]').textContent = zoomLabel(zoom);
-    viewport.scrollLeft = fit ? (viewport.scrollWidth - viewport.clientWidth) / 2 : centerX * zoom - Math.min(viewport.clientWidth, sizer.offsetWidth) / 2;
-    viewport.scrollTop = fit ? 0 : centerY * zoom - Math.min(viewport.clientHeight, sizer.offsetHeight) / 2;
+    if (anchor) {
+      // The sizer's auto margins change when the graph starts or stops overflowing.
+      const bounds = sizer.getBoundingClientRect();
+      const ratio = zoom / oldZoom;
+      viewport.scrollLeft += (anchor.x - previousBounds.left) * ratio + bounds.left - anchor.x;
+      viewport.scrollTop += (anchor.y - previousBounds.top) * ratio + bounds.top - anchor.y;
+    } else {
+      viewport.scrollLeft = fit ? (viewport.scrollWidth - viewport.clientWidth) / 2 : centerX * zoom - Math.min(viewport.clientWidth, sizer.offsetWidth) / 2;
+      viewport.scrollTop = fit ? 0 : centerY * zoom - Math.min(viewport.clientHeight, sizer.offsetHeight) / 2;
+    }
     scheduleNavigator();
   }
+
+  host.addEventListener('wheel', event => {
+    const viewport = event.target.closest('.task-graph-scroll');
+    if (!viewport || viewport !== observedViewport) return;
+    const evidence = event.target.closest('.sm-canvas-detail-body');
+    if (evidence && evidence.scrollHeight > evidence.clientHeight) return;
+    event.preventDefault();
+    if (!event.deltaY || viewport.classList.contains('is-panning')) return;
+    const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+      : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? viewport.clientHeight : 1;
+    const delta = Math.max(-240, Math.min(240, event.deltaY * unit));
+    manualZoom = true;
+    setZoom(viewport, zoom * 1.25 ** (-delta / 120), { anchor: { x: event.clientX, y: event.clientY } });
+  }, { passive: false });
 
   host.addEventListener('click', event => {
     if (event.target.closest('[data-collapse-module]')) {
@@ -490,7 +514,7 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
     } else if (action.dataset.taskCanvas === 'fit') {
       manualZoom = true;
       const fit = Math.min(viewport.clientWidth / Number(viewport.dataset.graphWidth), viewport.clientHeight / Number(viewport.dataset.graphHeight), 1);
-      setZoom(viewport, fit, true);
+      setZoom(viewport, fit, { fit: true });
     } else {
       manualZoom = true;
       setZoom(viewport, zoom * (action.dataset.taskCanvas === 'in' ? 1.25 : .8));
@@ -499,7 +523,8 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
 
   host.addEventListener('pointerdown', event => {
     const viewport = event.target.closest('.task-graph-scroll');
-    if (!viewport || event.pointerType !== 'mouse' || event.button !== 0 || event.target.closest('button,[data-task-connector],.task-expanded-flow')) return;
+    if (!viewport || viewport !== observedViewport || !event.isPrimary || event.button !== 0
+        || event.target.closest('button,[data-task-connector],.task-expanded-flow')) return;
     const bounds = viewport.getBoundingClientRect();
     if (event.clientX >= bounds.left + viewport.clientWidth || event.clientY >= bounds.top + viewport.clientHeight) return;
     const { clientX, clientY, pointerId } = event;
@@ -508,6 +533,7 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
     viewport.setPointerCapture(pointerId);
     viewport.classList.add('is-panning');
     viewport.addEventListener('pointermove', move => {
+      if (move.pointerId !== pointerId) return;
       viewport.scrollLeft = scrollLeft + clientX - move.clientX;
       viewport.scrollTop = scrollTop + clientY - move.clientY;
     }, { signal: drag.signal });

@@ -215,9 +215,9 @@ export function projectWorkflow({ tasks, graph, narrow = false, nodes, edges, or
   const bands = phaseBands(depthOrder, groupByTask, laneOrder, narrow ? 2 : 3);
   const nodeWidth = narrow ? 196 : 212, nodeHeight = 84, step = nodeWidth + (narrow ? 60 : 74);
   const slots = Math.max(1, ...bands.flatMap(band => band.rows.map(row => row.length)));
-  const firstX = narrow ? 26 : 166, rowHeight = 138, laneGap = 37;
+  const firstX = narrow ? 26 : 166, rowHeight = 222, laneGap = 37;
   const { width: detailWidth = 860, height: detailHeight = 260 } = detailSize ?? {};
-  const rowWidth = Math.max(narrow ? 296 : 1120, firstX + (slots - 1) * step + nodeWidth + 58);
+  const rowWidth = Math.max(narrow ? 320 : 1120, firstX + (slots - 1) * step + nodeWidth + 58);
   const width = Math.max(rowWidth, definitions.has(expandedId) ? firstX + detailWidth + 36 : 0);
   const modules = [], groups = [];
   const rowById = new Map(), columnCenters = new Map(), appearances = new Map();

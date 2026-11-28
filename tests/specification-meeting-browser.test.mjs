@@ -133,8 +133,9 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   assert.equal(await edge('route:human_decision', 'specification').count(), 0);
   const zoomLabel = graph.locator('[data-task-zoom-value]');
   const originalZoom = Number.parseFloat(await zoomLabel.innerText());
-  await graph.locator('[data-task-canvas="in"]').click();
-  assert.ok(Number.parseFloat(await zoomLabel.innerText()) > originalZoom);
+  await canvas.hover({ position: { x: 20, y: 55 } });
+  await page.mouse.wheel(0, -120);
+  await page.waitForFunction(zoom => Number.parseFloat(document.querySelector('.sm-collab-canvas [data-task-zoom-value]').textContent) > zoom, originalZoom);
   await graph.locator('[data-task-canvas="fit"]').click();
   const minimap = graph.locator('.task-navigator');
   await minimap.waitFor();
@@ -182,6 +183,16 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   const selectedEvidence = await selection.innerText();
   assert.ok(selectedEvidence.includes(receipt.evidence));
   assert.ok(selectedEvidence.includes(receipt.artifactRevision.slice(0, 10)));
+  const evidenceBody = detail.locator('.sm-canvas-detail-body');
+  await evidenceBody.evaluate(element => { element.style.maxHeight = '48px'; element.scrollTop = 0; });
+  await evidenceBody.hover();
+  const evidenceZoom = await zoomLabel.innerText();
+  const canvasTop = await canvas.evaluate(element => element.scrollTop);
+  await page.mouse.wheel(0, 120);
+  await page.waitForFunction(() => document.querySelector('.sm-canvas-detail-body').scrollTop > 0);
+  assert.equal(await zoomLabel.innerText(), evidenceZoom);
+  assert.equal(await canvas.evaluate(element => element.scrollTop), canvasTop);
+  await evidenceBody.evaluate(element => { element.style.removeProperty('max-height'); });
   await panel.screenshot({ path: path.join(output, 'design-specification-collaboration.png'),
     style: '#toast, .skip-link, .topbar, #workspace-nav { visibility: hidden; }' });
   await discussion.screenshot({ path: path.join(output, 'collaboration-1440.png') });

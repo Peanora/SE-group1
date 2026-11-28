@@ -731,6 +731,7 @@
 .task-orchestration-root .task-graph-scroll[data-plan-canvas] {
   block-size: clamp(410px, 57dvh, 650px);
   overscroll-behavior: contain;
+  touch-action: none;
   scrollbar-color: #b3c1de var(--task-board);
   background-size: 16px 16px;
 }

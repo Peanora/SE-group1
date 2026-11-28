@@ -237,7 +237,7 @@
   overflow-wrap: anywhere;
 }
 #specification-meeting-host .sm-collab-canvas { min-inline-size: 0; }
-#specification-meeting-host .sm-canvas-detail-body { max-height: 188px; overflow: auto; padding: 8px 12px 12px; }
+#specification-meeting-host .sm-canvas-detail-body { max-height: 188px; overflow: auto; overscroll-behavior: contain; padding: 8px 12px 12px; }
 #specification-meeting-host .sm-canvas-receipts { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 #specification-meeting-host .sm-canvas-receipts .sm-collab-review { min-block-size: 36px; }
 #specification-meeting-host .sm-collab-selection {

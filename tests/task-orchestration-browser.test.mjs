@@ -58,33 +58,39 @@ await page.getByRole('tab', { name: /任务编排/ }).click();
   return root;
 }
 
-async function panOverflowingCanvas(page, canvas) {
+async function canvasGesturePoint(canvas) {
   await canvas.scrollIntoViewIfNeeded();
-  const overflow = await canvas.evaluate(element => {
+  const point = await canvas.evaluate(element => {
+    if (element.scrollHeight - element.clientHeight <= 200) throw new Error('放大后画布有纵向平移空间');
     element.scrollLeft = 0;
     element.scrollTop = 0;
-    return { x: element.scrollWidth - element.clientWidth, y: element.scrollHeight - element.clientHeight };
-  });
-  assert.ok(Math.max(overflow.x, overflow.y) > 100, '放大后在画布的实际方向可滚动');
-  const axis = overflow.y > overflow.x ? 'y' : 'x';
-  const point = await canvas.evaluate((element, axis) => {
     const rect = element.getBoundingClientRect();
     const left = Math.max(rect.left, 0), top = Math.max(rect.top, 0);
-    const right = Math.min(rect.right - 18, innerWidth), bottom = Math.min(rect.bottom - 18, innerHeight);
-    for (const inset of [8, 14, 20]) {
-      const x = axis === 'x' ? Math.min(left + 120, right - 8) : left + inset;
-      const y = axis === 'y' ? Math.min(top + 120, bottom - 8) : top + inset;
-      const target = document.elementFromPoint(x, y);
-      if (target && element.contains(target) && !target.closest('button')) return { x, y };
+    for (const y of [top + 120, top + 160, top + 200]) {
+      for (const x of [left + 8, left + 14, left + 20]) {
+        const target = document.elementFromPoint(x, y);
+        if (target && element.contains(target) && !target.closest('button,.task-expanded-flow')) return { x, y };
+      }
     }
     return null;
-  }, axis);
-  assert.ok(point, '有可用于平移的画布空白');
-  await page.mouse.move(point.x, point.y);
-  await page.mouse.down();
-  await page.mouse.move(point.x - (axis === 'x' ? 75 : 0), point.y - (axis === 'y' ? 75 : 0), { steps: 5 });
-  await page.mouse.up();
-  assert.ok(await canvas.evaluate((element, axis) => axis === 'x' ? element.scrollLeft > 0 : element.scrollTop > 0, axis), '拖动空白只平移画布');
+  });
+  assert.ok(point, '有可用于手势操作的画布空白');
+  return point;
+}
+
+async function touchPan(page, point) {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+    for (const offset of [25, 50, 75]) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: point.x, y: point.y - offset }] });
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } finally {
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+    await cdp.detach();
+  }
 }
 
 const taskCard = (canvas, id) => canvas.locator(`.dev-task[data-task="${id}"]`);
@@ -176,7 +182,37 @@ for (const width of [1440, 390]) test(`真实 Edge ${width}px：开发任务依�
   const increasedZoom = await zoomPercent();
   assert.ok(increasedZoom > baselineZoom);
   const canvas = root.locator('.task-graph-scroll[data-plan-canvas]');
-  await panOverflowingCanvas(page, canvas);
+  const point = await canvasGesturePoint(canvas);
+  await canvas.evaluate(element => { element.scrollTop = 120; });
+  const wheelPosition = () => canvas.evaluate((element, y) => {
+    const graph = element.querySelector('.task-graph-sizer');
+    const transform = getComputedStyle(graph.querySelector('.react-flow__viewport')).transform;
+    return { pageY: scrollY, graphY: (y - graph.getBoundingClientRect().top) / new DOMMatrixReadOnly(transform).a };
+  }, point.y);
+  const initialWheelPosition = await wheelPosition();
+  await page.mouse.move(point.x, point.y);
+  for (const direction of [-120, 120]) {
+    const before = await zoomPercent();
+    await page.mouse.wheel(0, direction);
+    await page.waitForFunction(([before, direction]) => {
+      const percent = Number.parseInt(document.querySelector('[data-task-zoom-value]').textContent, 10);
+      return direction < 0 ? percent > before : percent < before;
+    }, [before, direction]);
+    const after = await wheelPosition();
+    assert.equal(after.pageY, initialWheelPosition.pageY, '画布缩放不滚动页面');
+    assert.ok(Math.abs(after.graphY - initialWheelPosition.graphY) <= 2, '缩放保留鼠标所在的画布纵向坐标');
+  }
+
+  const dragPoint = await canvasGesturePoint(canvas);
+  const target = { x: dragPoint.x, y: dragPoint.y - 75 };
+  await dragPointer(page, dragPoint, target);
+  assert.ok(await canvas.evaluate(element => element.scrollLeft === 0 && element.scrollTop >= 65), '向上拖空白处可查看下方节点');
+  await dragPointer(page, target, dragPoint);
+  assert.equal(await canvas.evaluate(element => element.scrollTop), 0, '向下拖空白处可返回顶部');
+  if (width === 390) {
+    await touchPan(page, dragPoint);
+    assert.ok(await canvas.evaluate(element => element.scrollTop >= 65), '窄屏可用触摸拖动空白处纵向平移');
+  }
   const navigator = root.getByRole('button', { name: /任务图小地图/ });
   const viewportMarker = navigator.locator('.task-navigator-viewport');
   assert.equal(await navigator.locator('[data-map-task]').count(), 5);
@@ -225,12 +261,13 @@ for (const width of [1440, 390]) test(`真实 Edge ${width}px：开发任务依�
   const edge = dependency(canvas, 'A', 'B');
   await edge.waitFor({ state: 'attached' });
   const startPath = await edge.getAttribute('d');
+  await task.scrollIntoViewIfNeeded();
   const dragStart = await centerOf(task);
   const scale = Number.parseFloat(await zoom.innerText()) / 100;
-  await dragPointer(page, dragStart, { x: dragStart.x + Math.max(8, 36 * scale), y: dragStart.y + Math.max(3, 14 * scale) });
+  await dragPointer(page, dragStart, { x: dragStart.x + 36 * scale, y: dragStart.y + 64 * scale });
   await page.waitForFunction(x => Number(document.querySelector('[data-map-task="B"]').getAttribute('x')) !== x, start.x);
   const moved = await position('B');
-  assert.notEqual(moved.y, start.y, '节点可以在两个方向调整位置');
+  assert.ok(moved.y - start.y >= 35, `节点纵向位移 ${moved.y - start.y}px 应超过旧的移动边界`);
   assertSameSlot(await position('C'), other);
   assert.equal(await task.getAttribute('data-workflow-group'), groups.B);
   assert.notEqual(await edge.getAttribute('d'), startPath, '连线和小地图跟随拖动');
