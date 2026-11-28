@@ -592,6 +592,7 @@ function openDeliveryStage(stage) {
   if (stage === 'spec-approval' || stage === 'plan-approval') {
     workspaceLayout.show('plan');
     if (stage === 'spec-approval' && specClarificationPending() && planningIssue.open()) { renderControls(); return; }
+    if (stage === 'spec-approval' && run?.automaticDelivery && automaticOwnsRun() && !$('#specification-meeting-module').hidden) { focusPlanningReview(true); return; }
     if (stage === 'spec-approval' && !historicalRun(run) && specificationMeetingBundle(run)) { focusSpecificationConfirmation(); return; }
     if (stage === 'spec-approval' && ($('#specification-meeting-module').hidden || !run?.specReview?.currentRoundId) && run?.approvals?.spec?.revision && run.status !== 'awaiting_spec') { showArtifact('spec.md'); focusWorkspaceTarget($('#records-body')); return; }
     if (stage === 'plan-approval') planningReview.selectMode('plan');
@@ -832,13 +833,16 @@ function renderControls() {
   const changing = state.busy || state.selectionPending;
   const autoConfig = state.health?.automaticDelivery, autoStart = $('#start-automatic');
   const mayOwn = !state.health?.teamAccess?.enabled || state.actorRole === 'owner';
-  const knownAutoBudget = ['specificationMaxCalls', 'engineeringMaxCalls', 'verificationMaxAttempts'].every(key => Number.isSafeInteger(autoConfig?.[key]) && autoConfig[key] > 0);
+  const knownAutoBudget = ['specificationMaxCalls', 'specificationReviewMaxCalls', 'specificationRepairMaxAttempts',
+    'engineeringMaxCalls', 'verificationMaxAttempts'].every(key => Number.isSafeInteger(autoConfig?.[key]) && autoConfig[key] > 0);
   autoStart.hidden = !autoConfig || !mayOwn;
   const autoReady = autoConfig?.available === true && autoConfig.ready === true && knownAutoBudget;
   autoStart.disabled = !state.project || changing || active || planningPending || !autoReady;
   const autoUnavailable = $('#automatic-unavailable');
   autoUnavailable.hidden = autoStart.hidden || autoReady;
-  autoUnavailable.textContent = autoConfig?.reason || '自动交付暂不可用。请核对 Agent 角色的模型服务配置。';
+  autoUnavailable.textContent = autoConfig?.reason || (autoConfig?.ready === true && !knownAutoBudget
+    ? '当前服务未提供自动规格评审的用量上限。请更新本地服务后启动。'
+    : '自动交付暂不可用。请核对 Agent 角色的模型服务配置。');
   $$('[data-delete-project]').forEach(button => { button.disabled = changing || planningPending && button.dataset.deleteProject === state.project?.id; });
   $('#start-run').disabled = !state.project || changing || active || planningPending || ($('#mode-select').value === 'model' && (!knownSpecBudget || !knownBudget));
   $('#start-run span').textContent = run ? '再次编排' : '开始编排';
@@ -1214,12 +1218,10 @@ async function startRun(expectedSource, { automatic = false } = {}) {
   state.selectionPending = true; syncExecutionPanel();
   try {
     const source = expectedSource || { revision: state.project.currentSourceRevision, generation: state.project.sourceGeneration };
-    const options = { mode: automatic ? 'model' : $('#mode-select').value, expectedSourceRevision: source.revision, expectedSourceGeneration: source.generation };
+    const options = { mode: automatic ? 'model' : $('#mode-select').value, expectedSourceRevision: source.revision,
+      expectedSourceGeneration: source.generation, specificationReview: 'required' };
     if (automatic) options.automaticDelivery = { modelUsageConfirmed: true };
-    else {
-      options.specificationReview = 'required';
-      if ($('#failure-select').value) options.failOnceStage = $('#failure-select').value;
-    }
+    else if ($('#failure-select').value) options.failOnceStage = $('#failure-select').value;
     const { run } = await api(`/api/projects/${encodeURIComponent(state.project.id)}/runs`, { method: 'POST', body: JSON.stringify(options) });
     if (epoch !== state.epoch) return;
     state.selectionPending = false;
@@ -1328,16 +1330,17 @@ $('#file-input').addEventListener('change', (event) => importFile(event.target.f
 $('#clear-file').addEventListener('click', resetFile);
 $('#start-run').addEventListener('click', () => { void startRun(); });
 function showAutomaticConsent(retry = null) {
-  const { specificationMaxCalls, engineeringMaxCalls, verificationMaxAttempts, developmentTimeoutMs } = state.health.automaticDelivery;
+  const { specificationMaxCalls, specificationReviewMaxCalls, specificationRepairMaxAttempts,
+    engineeringMaxCalls, verificationMaxAttempts, developmentTimeoutMs } = state.health.automaticDelivery;
   const budget = $('#automatic-budget');
   automaticRetryConsent = retry;
   $('#automatic-delivery-title').textContent = retry ? '从验收清单继续' : '启动自动交付';
   $('#automatic-delivery-form .dialog-body > p').textContent = retry
     ? '沿用本次已确认的规格和开发计划，保留原提案和用量记录。清单校验通过后，系统自动启动一次开发。'
-    : '系统会整理需求、拟订计划与验收清单，再自动编码、测试、审查和返工。遇到必须补充的业务信息时，会在工作台显示具体问题。完成后可下载当前通过验收的源码。';
+    : '系统会整理需求，评审并修订设计规格，再准备计划与验收清单，完成编码、测试、审查和返工。需要业务裁决时，工作台会列出问题。验收通过后可下载本版源码。';
   budget.textContent = retry
     ? retry.maxAttempts ? `本轮最多新增 ${retry.maxAttempts} 次验收清单模型调用。` : '将使用已保存的合格清单继续，本轮只产生开发和审查的模型用量。'
-    : `规格最多 ${specificationMaxCalls} 次，工程设计最多 ${engineeringMaxCalls} 次，验收清单最多 ${verificationMaxAttempts} 次。`;
+    : `规格整理最多 ${specificationMaxCalls} 次。规格评审和返工合计最多 ${specificationReviewMaxCalls} 次模型请求，其中自动修订最多 ${specificationRepairMaxAttempts} 次。工程设计最多 ${engineeringMaxCalls} 次，验收清单最多 ${verificationMaxAttempts} 次。`;
   budget.textContent += '整体验收的编码及审查合计最多 6 次，按任务开发时合计最多 48 次。';
   if (Number.isSafeInteger(developmentTimeoutMs) && developmentTimeoutMs > 0) {
     const duration = developmentTimeoutMs % 60000 === 0 ? `${developmentTimeoutMs / 60000} 分钟` : `${developmentTimeoutMs / 1000} 秒`;

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readFile, stat } from 'node:fs/promises';
 import { ProjectStore } from './lib/store.mjs';
-import { Orchestrator } from './lib/orchestrator.mjs';
+import { SPECIFICATION_REPAIR_MAX_ATTEMPTS, Orchestrator } from './lib/orchestrator.mjs';
 import { HttpError, parseDocument } from './lib/documents.mjs';
 import { createZip } from './lib/zip.mjs';
 import { SimulatedTaskService } from './lib/simulated-tasks.mjs';
@@ -307,7 +307,7 @@ export async function createApp(options = {}) {
             engineeringRouteContractRevision: { available: true, version: 1 },
             planningIssueConversation: { available: true, version: 3 },
             specificationMeeting: { available: true, version: 3, adapter: 'offline_fixture',
-              modelReview: meetingModelReadiness(resolveMeetingModel) },
+              modelReview: { ...meetingModelReadiness(resolveMeetingModel), specificationRepairMaxAttempts: SPECIFICATION_REPAIR_MAX_ATTEMPTS } },
             automaticDelivery: { available: automaticDelivery.available, ...automaticDelivery.readiness(), ...AUTOMATIC_BUDGET,
               developmentTimeoutMs: plannedExecutionService?.timeoutMs },
             modelPlanning: { engineeringMaxCalls: orchestrator.engineeringMaxCalls, engineeringCallLimit: orchestrator.engineeringMaxCalls !== null, engineeringTimeoutMs: orchestrator.engineeringTimeoutMs,
@@ -762,7 +762,9 @@ export async function createApp(options = {}) {
           const input = await readJson(request);
           if (automaticDelivery.ownsProject(projectId)) {
             const clarification = automaticDelivery.ownsRun(projectId, runId) && run.automaticDelivery?.status === 'needs_clarification';
-            if (!clarification || !['answer_planning_issue', 'clarify_spec', 'revise_spec', 'supplement_spec'].includes(input.action)) {
+            const actions = orchestrator.planningIssue(project, run)?.kind === 'specification_meeting'
+              ? ['answer_planning_issue'] : ['answer_planning_issue', 'clarify_spec', 'revise_spec', 'supplement_spec'];
+            if (!clarification || !actions.includes(input.action)) {
               throw new HttpError(409, '当前项目由自动流程推进。有待澄清的业务问题时，可提交答复。');
             }
             automaticDelivery.assertDispatch(run);
@@ -772,7 +774,7 @@ export async function createApp(options = {}) {
           if (input.action === 'revise_plan' && run.status === 'succeeded') {
             updated = await atPlanRevisionCheckpoint(projectId, apply);
           } else updated = await apply();
-          const issueAction = ['explain_planning_issue', 'answer_planning_issue', 'start_spec_meeting', 'advance_spec_meeting'].includes(input.action);
+          const issueAction = ['explain_planning_issue', 'answer_planning_issue', 'start_spec_meeting', 'advance_spec_meeting', 'repair_spec_meeting'].includes(input.action);
           return respond(response, 200, { run: issueAction ? await orchestrator.describeRun(project, updated) : updated });
         }
         if (segments.length === 7 && segments[5] === 'artifacts' && method === 'GET') {

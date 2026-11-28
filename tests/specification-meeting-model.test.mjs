@@ -7,7 +7,7 @@ import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createApp } from '../server.mjs';
 import { currentMeeting, OfflineSpecificationRoles } from '../lib/specification-meeting.mjs';
-import { createSpecificationMeetingModels } from '../lib/specification-meeting-model.mjs';
+import { createSpecificationMeetingModels, SPECIFICATION_MEETING_MAX_CALLS } from '../lib/specification-meeting-model.mjs';
 import { reservationMeetingPlanner, reservationMeetingSource } from '../examples/specification-meeting.mjs';
 
 const stop = server => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
@@ -240,4 +240,73 @@ test('model messages cannot forge platform binding or smuggle provider credentia
   assert.equal(result.passed, false);
   reply.evidence = key;
   await assert.rejects(models.review(request), error => error.message.includes('凭据') && !error.message.includes(key));
+});
+
+test('specification repair uses the bounded specification role and accepts a no-change escalation', async () => {
+  const source = { content: '每页固定20条。' };
+  const spec = { requirements: [{ id: 'R-006', description: source.content, acceptance: ['列表每页最多20条。'] }] };
+  const confirmedAnswers = [{ id: 'Q-001', answer: '分页按筛选结果计数。' }];
+  const findings = [{ id: 'MF-1', requirementIds: ['R-006'], condition: '定义满页和末页的验收。', blocking: true }];
+  const changes = [{ requirementId: 'R-006', description: '筛选后分页，每页20条。', acceptance: ['21条匹配项分为20条和1条。'] }];
+  let reply = { changes, basis: '原文固定20条，答复确认筛选后的计数。' };
+  const key = 'internal-spec-token-for-tests';
+  const admission = { seat: 'specification_repair', role: 'spec', nodeId: 'repair' };
+  const receipt = {};
+  const events = [];
+  const models = createSpecificationMeetingModels({
+    resolve: role => ({ baseUrl: 'http://127.0.0.1:9999', model: `repair-test-${role}`, apiKey: key }),
+    onRequest(info) { events.push('request'); assert.deepEqual(info, admission); return receipt; },
+    onUsage(saved, usage) { events.push('usage'); assert.equal(saved, receipt); assert.deepEqual(usage, { inputTokens: 42, outputTokens: null }); },
+    fetchImpl: async (url, { headers, body, signal }) => {
+      events.push('fetch');
+      assert.equal(url.pathname, '/chat/completions');
+      assert.equal(signal.aborted, false);
+      assert.equal(headers.Authorization, `Bearer ${key}`);
+      assert.equal(body.includes(key), false);
+      const payload = JSON.parse(body);
+      assert.equal(payload.model, 'repair-test-spec');
+      assert.deepEqual(JSON.parse(payload.messages[1].content),
+        { role: 'specification_repair', stage: 'repair', spec, source: source.content, confirmedAnswers, findings });
+      return new Response(JSON.stringify(upstreamEnvelope(reply, { prompt_tokens: 42 })));
+    },
+  });
+  const request = { spec, source, confirmedAnswers, findings };
+  assert.equal(models.maxCalls, SPECIFICATION_MEETING_MAX_CALLS);
+  assert.deepEqual(await models.repair(request), reply);
+  assert.deepEqual(events, ['request', 'fetch', 'usage']);
+  reply = { changes: [], basis: '确认业务权限后才可修订。' };
+  assert.deepEqual(await models.repair(request), reply);
+  await assert.rejects(models.repair({ ...request, signal: AbortSignal.abort() }), { code: 'meeting_model_timeout' });
+  assert.deepEqual(events, ['request', 'fetch', 'usage', 'request', 'fetch', 'usage']);
+});
+
+test('specification repair classifies unsafe output, malformed patches and transport failures', async () => {
+  const spec = { requirements: [{ id: 'R-A' }, { id: 'R-B' }] };
+  const basis = '返工依据';
+  const allowed = { requirementId: 'R-A', acceptance: ['可观察结果'] };
+  let reply, upstreamStatus = 200;
+  const models = createSpecificationMeetingModels({
+    resolve: () => ({ baseUrl: 'http://127.0.0.1:9999', model: 'repair-test', apiKey: 'provider-secret-that-must-remain-private' }),
+    fetchImpl: async () => new Response(JSON.stringify(upstreamEnvelope(reply)), { status: upstreamStatus }),
+  });
+  for (const changes of [
+    [{ ...allowed, title: '新增业务范围' }],
+    [{ ...allowed, sourceQuote: '伪造原文' }],
+    [{ ...allowed, requirementId: 'R-UNKNOWN' }],
+    [allowed, allowed],
+    [{ requirementId: 'R-A' }],
+    [{ ...allowed, acceptance: [] }],
+    [{ ...allowed, acceptance: ['相同条件', ' 相同条件 '] }],
+    [{ ...allowed, description: '长'.repeat(12001) }],
+    [{ ...allowed, formatAcceptance: ['长'.repeat(1201)] }],
+  ]) {
+    reply = { changes, basis };
+    await assert.rejects(models.repair({ spec }), { code: 'meeting_model_invalid_output' });
+  }
+  reply = { changes: [allowed], basis, resolutions: ['伪造复核通过'] };
+  await assert.rejects(models.repair({ spec }), { code: 'meeting_model_invalid_output' });
+  reply = { changes: [allowed], basis: 'provider-secret-that-must-remain-private' };
+  await assert.rejects(models.repair({ spec }), { code: 'meeting_model_content_rejected', message: /含有服务凭据/ });
+  upstreamStatus = 503;
+  await assert.rejects(models.repair({ spec }), { code: 'meeting_model_transport_failed' });
 });

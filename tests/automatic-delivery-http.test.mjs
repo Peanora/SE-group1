@@ -47,7 +47,7 @@ async function waitFor(read, matches, label) {
 }
 
 async function fixture(t, { clarify = false, verificationDefinition = definition, allowDevelopment = true, teamEnabled = false, slowPlanningIntent,
-  specFixture = spec, engineeringFixture = engineeringDraft, firstVerificationAllowance, specificationGate, verificationGate } = {}) {
+  specFixture = spec, engineeringFixture = engineeringDraft, firstVerificationAllowance, specificationGate, verificationGate, meeting } = {}) {
   const temporaryRoot = await realpath(os.tmpdir());
   const directory = await mkdtemp(path.join(temporaryRoot, 'automatic-delivery-http-'));
   let store;
@@ -131,7 +131,11 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
     verification = await openVerification();
     app = await createApp({ store, executionService: null, sourceChangeService: null, verificationPlanningService: verification, teamEnabled,
     ...(slowPlanningIntent ? { [`${slowPlanningIntent}TimeoutMs`]: 40 } : {}),
-    plannedExecutionService, stepDelayMs: 0, agentEnvironment: {
+    plannedExecutionService, stepDelayMs: 0, specificationMeetingModelFetch: async (_url, init) => {
+      assert.ok(meeting, 'an unexpected specification meeting may not use a live provider');
+      const input = JSON.parse(JSON.parse(init.body).messages[1].content);
+      return modelResponse(await meeting(input));
+    }, agentEnvironment: {
       LLM_BASE_URL: config.baseUrl, LLM_MODEL: config.model, LLM_API_KEY: config.apiKey, ...environment,
     }, planner: { ...planner, getModelConfig: () => ({ configured: true, model: config.model }),
       analyzeWithModel: (text, name, options) => {
@@ -194,6 +198,186 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
     } };
   } };
 }
+
+const reviewedConsent = { ...consent, specificationReview: 'required' };
+const specificAcceptance = '成员打开资源列表后可看到资源编号。';
+const reviewPass = input => ({ evidence: '检查当前版本及相关条款', findings: [],
+  resolutions: input.obligations.map(item => ({ id: item.id, resolved: true, evidence: '当前验收条款已补齐' })) });
+const meetingProposal = input => ({ issues: [], reservations: [], rules: input.requirements.map(item => ({
+  requirementId: item.id, rule: item.description, exception: '未满足前置条件时提示失败', observable: item.acceptance,
+})) });
+const baselineFinding = {
+  requirementId: 'R-001', location: '资源列表的验收条件', impact: '当前列表验收未写明可观察结果。',
+  condition: '在当前条款补充打开列表后可观察的结果。', blocking: true,
+};
+
+test('reviewed automatic delivery repairs the blocked version, rechecks the original finding and continues to delivery', async t => {
+  let repairs = 0, priorObligationChecked = false;
+  const f = await fixture(t, { meeting(input) {
+    if (input.stage === 'repair') {
+      repairs++;
+      assert.equal(input.findings.length, 1);
+      assert.deepEqual(input.findings[0].requirementIds, ['R-001']);
+      return { changes: [{ requirementId: 'R-001', acceptance: ['成员可查看资源列表', specificAcceptance] }], basis: '补充原条款的可观察结果' };
+    }
+    if (!input.stage) return meetingProposal(input);
+    if (input.stage === 'baseline' && !input.artifact.requirements[0].acceptance.includes(specificAcceptance)) {
+      return { ...reviewPass(input), findings: [baselineFinding] };
+    }
+    if (input.stage === 'baseline' && input.obligations.length) {
+      assert.equal(input.obligations[0].condition, baselineFinding.condition);
+      assert.ok(input.artifact.requirements[0].acceptance.includes(specificAcceptance));
+      priorObligationChecked = true;
+    }
+    return reviewPass(input);
+  } });
+  const delivery = await f.start(reviewedConsent);
+  await waitFor(delivery.status, state => state.stage === 'coding' && state.executionId, '同版评审后进入开发');
+  const { body: { run } } = await f.request(delivery.route);
+  assert.equal(repairs, 1);
+  assert.ok(priorObligationChecked);
+  assert.equal(run.specVersion, 2);
+  assert.equal(run.spec.requirements[0].sourceQuote, spec.requirements[0].sourceQuote);
+  assert.deepEqual(run.spec.requirements.map(item => item.id), ['R-001']);
+  const [first, second] = run.specReview.rounds;
+  assert.equal(first.status, 'superseded');
+  assert.equal(run.specReview.repairAttempts[0].newRevision, second.binding.specRevision);
+  assert.equal(second.confirmation.kind, 'authorized_automatic_confirmation_of_model_review');
+  assert.equal(run.approvals.spec.meetingRevision, second.bundleRevision);
+  assert.ok((await delivery.status()).usageByStage.specification.confirmedCalls > 1);
+  const execution = f.executions.get(delivery.id);
+  Object.assign(execution, { active: false, status: 'completed', accepted: true, candidateCommit: 'a'.repeat(40), actions: { canDownload: true } });
+  assert.equal((await waitFor(delivery.status, state => state.status === 'completed', '待交付候选')).downloadAvailable, true);
+});
+
+test('reviewer business decisions pause one run and keep automatic repair from changing permissions', async t => {
+  let repairs = 0;
+  const permissionQuestion = '审核者可以转交他人的资源吗？';
+  const choices = ['审核者只能转交自己的资源', '审核者也可以转交他人的资源'];
+  const f = await fixture(t, { meeting(input) {
+    if (input.stage === 'repair') { repairs++; throw new Error('business scope is not repairable'); }
+    if (!input.stage) return meetingProposal(input);
+    if (input.stage === 'baseline' && !input.artifact.confirmedAnswers.length) {
+      return { ...reviewPass(input), findings: [{ ...baselineFinding, kind: 'human_decision', question: permissionQuestion, options: choices }] };
+    }
+    return reviewPass(input);
+  } });
+  const delivery = await f.start(reviewedConsent);
+  await waitFor(delivery.status, state => state.status === 'needs_clarification', '等待关键业务裁决');
+  const { body: { run } } = await f.request(delivery.route);
+  assert.equal(run.planningIssue.kind, 'specification_meeting');
+  assert.equal(run.planningIssue.qa.length, 1);
+  assert.match(run.planningIssue.qa[0].question, new RegExp(permissionQuestion.replace('？', '')));
+  assert.equal(f.calls.engineering, 0);
+  assert.equal((await f.request(delivery.route + '/action', { action: 'approve_spec', revision: run.specRevision })).status, 409);
+  const saved = await f.request(delivery.route + '/action', { action: 'answer_planning_issue', issueId: run.planningIssue.id,
+    answers: { [run.planningIssue.qa[0].id]: choices[0] }, continue: true });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  await waitFor(delivery.status, state => state.stage === 'coding' && state.executionId, '裁决后自动重审并继续');
+  assert.equal(repairs, 0);
+});
+
+test('no safe specification patch stops with the existing review intact and uses only one repair request', async t => {
+  let repairs = 0;
+  const f = await fixture(t, { meeting(input) {
+    if (input.stage === 'repair') { repairs++; return { changes: [], basis: '条件需要业务确认。' }; }
+    return { ...reviewPass(input), findings: [baselineFinding] };
+  } });
+  const delivery = await f.start(reviewedConsent);
+  const status = await waitFor(delivery.status, state => state.status === 'failed', '安全返工停止');
+  assert.match(status.message, /安全/);
+  const { body: { run } } = await f.request(delivery.route);
+  assert.equal(repairs, 1);
+  assert.equal(run.specVersion, 1);
+  assert.equal(run.specReview.rounds[0].status, 'blocked');
+  assert.equal(run.approvals.spec, null);
+  assert.equal(f.calls.engineering, 0);
+  const revised = structuredClone(run.spec);
+  revised.requirements[0].acceptance.push(specificAcceptance);
+  const response = await f.request(delivery.route + '/action', { action: 'revise_spec', revision: run.specRevision, spec: revised });
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  const restart = await f.request(delivery.route + '/action', {
+    action: 'start_spec_meeting', revision: response.body.run.specRevision, scenario: 'model_review',
+  });
+  assert.equal(restart.status, 200, JSON.stringify(restart.body));
+  assert.equal(restart.body.run.specReview.rounds.length, 2);
+});
+
+test('reviewed automation corrects a settled invalid repair response without applying it', async t => {
+  let repairs = 0;
+  const f = await fixture(t, { meeting(input) {
+    if (input.stage === 'repair') {
+      if (++repairs === 1) return { changes: [{ requirementId: 'R-001', title: '未授权改标题' }], basis: '不合法的回复' };
+      assert.match(input.retryFeedback, /格式或条款范围/);
+      return { changes: [], basis: '需要核对业务规则。' };
+    }
+    return { ...reviewPass(input), findings: [baselineFinding] };
+  } });
+  const delivery = await f.start(reviewedConsent);
+  await waitFor(delivery.status, state => state.status === 'failed', '自动修订后需要手动核对');
+  const { body: { run } } = await f.request(delivery.route);
+  assert.equal(repairs, 2);
+  assert.equal(run.specVersion, 1);
+  assert.equal(run.spec.requirements[0].title, spec.requirements[0].title);
+  assert.deepEqual(run.specReview.repairAttempts.map(item => item.status), ['failed', 'no_change']);
+});
+
+test('reviewed automation preserves three successive failed rework versions and exhausts the repair budget', async t => {
+  let repairs = 0;
+  const f = await fixture(t, { meeting(input) {
+    if (input.stage === 'repair') return { basis: '逐版检查不同表现形式。', changes: [
+      { requirementId: 'R-001', acceptance: [...spec.requirements[0].acceptance, `尝试 ${++repairs} 的结果。`] },
+    ] };
+    return { ...reviewPass(input), findings: [baselineFinding],
+      resolutions: input.obligations.map(item => ({ id: item.id, resolved: false, evidence: '原验收观察条件仍缺失。' })) };
+  } });
+  const delivery = await f.start(reviewedConsent);
+  const status = await waitFor(delivery.status, state => state.status === 'failed', '返工额度已用完');
+  assert.match(status.message, /次数已用尽/);
+  const { body: { run } } = await f.request(delivery.route);
+  assert.equal(repairs, 3);
+  assert.equal(run.specVersion, 4);
+  assert.equal(run.specReview.rounds.length, 4);
+  assert.equal(run.specReview.rounds.at(-1).status, 'blocked');
+  assert.equal(run.approvals.spec, null);
+  assert.equal(f.calls.engineering, 0);
+});
+
+test('a stop during reviewed automation settles received usage and prevents new meeting calls', async t => {
+  let release, entered = false, calls = 0;
+  const pendingReview = new Promise(resolve => { release = resolve; });
+  const f = await fixture(t, { async meeting(input) {
+    calls++;
+    entered = true;
+    await pendingReview;
+    return reviewPass(input);
+  } });
+  try {
+    const delivery = await f.start(reviewedConsent);
+    await waitFor(() => entered, Boolean, '评审模型已开始');
+    const response = await f.request(delivery.route + '/automatic-delivery/stop', {});
+    assert.equal(response.status, 202);
+    release();
+    const status = await waitFor(delivery.status, state => state.status === 'stopped', '评审节点已停止');
+    assert.equal(calls, 1);
+    assert.equal(status.usageByStage.specification.totalModelCalls, 2);
+    assert.equal(status.usageUncertain, undefined);
+    const { body: { run } } = await f.request(delivery.route);
+    assert.equal(run.approvals.spec, null);
+    assert.equal(f.calls.engineering, 0);
+  } finally { release(); }
+});
+
+test('a specification meeting transport error retains unknown usage and is not resent', async t => {
+  let calls = 0;
+  const f = await fixture(t, { meeting() { calls++; throw new Error('simulated connection failure'); } });
+  const delivery = await f.start(reviewedConsent);
+  const status = await waitFor(delivery.status, state => state.status === 'interrupted', '评审回执待核对');
+  assert.equal(calls, 1);
+  assert.equal(status.usageUncertain, true);
+  assert.equal(status.usageByStage.specification.totalModelCalls, null);
+  assert.equal(f.calls.engineering, 0);
+});
 
 test('stopping at clarification is idempotent and survives reopening without spending additional model calls', async t => {
   const f = await fixture(t, { clarify: true });

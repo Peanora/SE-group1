@@ -65,12 +65,19 @@ function specificationRejected(run) {
   return run.decisions?.some(decision => decision.action === 'reject_spec' && decision.revision === run.specRevision);
 }
 
+function automaticOwnsMeeting(run) {
+  return Boolean(run?.automaticDelivery && !['failed', 'stopped', 'interrupted'].includes(run.automaticDelivery.status));
+}
+
+const confirmedAutomatically = round => round?.confirmation?.kind === 'authorized_automatic_confirmation_of_model_review';
+
 export function specificationMeetingStatus(run, historical = false) {
   const round = roundOf(run);
   if (!historical && run?.status === 'awaiting_spec' && specificationRejected(run)) return '规格已退回';
   if (!round) return '';
   if (historical || !isCurrentRound(run, round)) return '旧版评审';
-  return round.confirmation ? '已联合确认' : phaseLabel(round.status);
+  if (!round.confirmation) return phaseLabel(round.status);
+  return confirmedAutomatically(round) ? '已自动确认' : '已联合确认';
 }
 
 export function specificationMeetingBundle(run) {
@@ -122,6 +129,19 @@ function requestUsage(round) {
   const used = attempts.reduce((sum, attempt) => sum + (attempt.used ?? attempt.reserved ?? 0), 0);
   const unsettled = attempts.filter(attempt => attempt.used === null).length;
   return `<span>请求 ${escape(used)} / ${escape(requests.limit)}${unsettled ? '（包含待核对额度）' : ''}</span>`;
+}
+
+function repairBudget(run, modelReview) {
+  const max = modelReview?.specificationRepairMaxAttempts;
+  const attempts = list(run.specReview?.repairAttempts);
+  const roundId = roundOf(run)?.id;
+  return { max: Number.isSafeInteger(max) && max > 0 ? max : 0, used: attempts.length,
+    latest: attempts.findLast(item => item.roundId === roundId && item.revision === run.specRevision),
+    unsettled: attempts.findLast(item => ['running', 'uncertain'].includes(item.status)) };
+}
+
+function mayRepair({ max, used, latest, unsettled }) {
+  return used < max && !unsettled && latest?.status !== 'no_change';
 }
 
 function nodeEvidence(node, phase, round) {
@@ -340,7 +360,7 @@ function gateEvidence(round) {
 function reviewStart({ run, pending, busy, canEdit, modelReview, current, scenario }) {
   if (current || run.status !== 'awaiting_spec' || run.sourceSuperseded) return '';
   const disabled = busy || pending || !canEdit ? ' disabled' : '';
-  const modelRequired = run.specReview?.rounds?.some(isModelRound);
+  const modelRequired = run.automaticDelivery || run.specReview?.rounds?.some(isModelRound);
   const canStartModel = modelReview?.available && Number.isInteger(modelReview.maxCalls);
   const choices = [
     ['reservation', '业务规则与裁决'],
@@ -364,6 +384,13 @@ function reviewStart({ run, pending, busy, canEdit, modelReview, current, scenar
 
 function reviewActions({ round, current, run, busy, pending, canEdit, modelReview }) {
   if (!round || !current || run.status !== 'awaiting_spec') return '';
+  if (automaticOwnsMeeting(run)) {
+    if (round.status === 'awaiting_decision') return '<div class="sm-action-row"><button type="button" class="button button-primary" data-meeting="issues">查看问题并裁决</button></div>';
+    if (round.status === 'blocked' && round.discussion?.routes?.length) {
+      return '<div class="sm-action-row"><button type="button" class="button button-outline" data-meeting="view" data-view="routing">查看问题分流</button></div>';
+    }
+    return '';
+  }
   const model = isModelRound(round);
   const disabled = busy || pending || !canEdit || (model && !modelReview?.available) ? ' disabled' : '';
   let body = '';
@@ -374,7 +401,13 @@ function reviewActions({ round, current, run, busy, pending, canEdit, modelRevie
     body = '<button type="button" class="button button-primary" data-meeting="issues">查看问题并裁决</button>';
   } else if (round.status === 'blocked') {
     body = '<p>按阻塞项修改相关条款并保存，在新版本重新发起评审。原意见和复核条件将随新轮次保留。</p>';
-    if (round.discussion?.routes?.length) body += '<button type="button" class="button button-primary" data-meeting="view" data-view="routing">查看问题分流</button>';
+    const repair = repairBudget(run, modelReview);
+    const canRepair = model && canEdit && modelReview?.available && mayRepair(repair);
+    if (round.discussion?.routes?.length) body += `<button type="button" class="button ${canRepair ? 'button-outline' : 'button-primary'}" data-meeting="view" data-view="routing">查看问题分流</button>`;
+    if (canRepair) {
+      body += `<div class="sm-model-start"><button type="button" class="button button-primary" data-meeting="repair"${disabled}>${repair.latest?.status === 'failed' ? '重试自动修订并复核' : '自动修订并复核'}</button>
+        <p>点击授权将本版规格和阻塞意见提交给已配置的模型服务。还可尝试 ${repair.max - repair.used} 次规格修订，每次最多调用 1 次。保存新版后会按已授权的评审额度重新复核。</p></div>`;
+    }
   } else if (round.status === 'awaiting_confirmation') {
     body = specificationMeetingBundle(run) ? '<button type="button" class="button button-primary" data-meeting="confirm">前往联合确认</button>'
       : '<p>请核对当前规格的修订和确认状态。</p>';
@@ -386,6 +419,7 @@ function reviewActions({ round, current, run, busy, pending, canEdit, modelRevie
 
 export function createSpecificationMeeting({ container, getState, submit, inspectIssue, reviseClause, openConfirmation, openPlan, showArtifact }) {
   let pendingRun = '', signature = '', scenario = 'reservation', error = '', view = '';
+  let repairing = false;
   let contextId = '', selectedTopic = '', selectedGraphNode = 'baseline', selectedReviewer = '';
   let canvasContext;
   const canvasHost = document.createElement('div');
@@ -471,13 +505,16 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
     const { run, busy, canEdit = true, modelReview, clarifying } = getState();
     const round = roundOf(run);
     const current = isCurrentRound(run, round);
+    const automatic = Boolean(run?.automaticDelivery);
+    const managed = automaticOwnsMeeting(run);
     const draftReady = run?.stages?.some(stage => stage.id === 'spec' && stage.status === 'succeeded');
-    container.hidden = !run?.spec?.requirements?.length || run?.workflowVersion !== 2 || !!run?.automaticDelivery ||
+    container.hidden = !run?.spec?.requirements?.length || run?.workflowVersion !== 2 || (automatic && !run.specReview?.required && !round) ||
       (!round && (!draftReady || clarifying));
     if (container.hidden) return;
     const readOnlyEmpty = !round && (run.status !== 'awaiting_spec' || run.sourceSuperseded);
     const pending = pendingRun === run.id;
     const applying = Boolean(pendingRun);
+    const repair = repairBudget(run, modelReview);
     const rejected = run.status === 'awaiting_spec' && specificationRejected(run);
     const nextContext = `${run.id}/${round?.id ?? ''}`;
     if (nextContext !== contextId) {
@@ -489,8 +526,13 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
       if (!pending) error = '';
     }
     const activeNode = round?.nodes.find(node => node.status !== 'passed')?.id ?? (round ? 'confirmation' : 'baseline');
-    const roundStatus = current ? round.confirmation ? '本版规格与阶段清单已联合确认' : specificationMeetingStatus(run) : '规格已变化，旧评审失效';
-    const next = JSON.stringify([run.id, run.specRevision, run.planRevision, run.status, round, current, roundStatus, readOnlyEmpty, rejected, pending, applying, busy, canEdit, clarifying, modelReview, error, selectedTopic]);
+    const automaticConfirmation = confirmedAutomatically(round);
+    const roundStatus = current ? round.confirmation ? automaticConfirmation ? '本版规格与阶段清单已自动确认' : '本版规格与阶段清单已联合确认'
+      : specificationMeetingStatus(run) : '规格已变化，旧评审失效';
+    const repairState = repair.unsettled ?? repair.latest;
+    const repairMessage = !repairing && ['uncertain', 'no_change', 'failed'].includes(repairState?.status) ? repairState.message : '';
+    const next = JSON.stringify([run.id, run.specRevision, run.planRevision, run.status, round, current, roundStatus, readOnlyEmpty, rejected,
+      pending, applying, repairing, busy, canEdit, managed, clarifying, modelReview, repair, error, selectedTopic]);
     if (signature === next) return;
     signature = next;
     const active = document.activeElement;
@@ -500,19 +542,22 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
     const focusedGraphControl = inGraph ? data?.focusKey ?? (data?.meeting ? focusKey(data) : null) : null;
     const open = new Set([...container.querySelectorAll('[data-meeting-detail][open]')].map(element => element.dataset.meetingDetail));
     const availableViews = round?.discussion ? views : views.filter(option => option.id !== 'routing');
-    const canRevise = current && canEdit && !busy && !pending && round.status === 'blocked';
+    const canRevise = current && canEdit && !managed && !busy && !pending && round.status === 'blocked';
     const topic = round?.discussion ? discussionTopic(round, selectedTopic) : null;
-    const canConfirm = Boolean(specificationMeetingBundle(run));
+    const canConfirm = !managed && Boolean(specificationMeetingBundle(run));
     const model = isModelRound(round);
     container.innerHTML = `<div class="sm-flow">
       <header class="sm-header"><div><h3>多 Agent 规格评审</h3><p>从需求条款到设计规格，保留同版本的决议、Review 与放行依据。</p></div>
         ${round ? `<div class="sm-header-state"><span class="sm-chip" data-tone="${escape(current ? round.confirmation ? 'passed' : round.status : 'superseded')}">${escape(roundStatus)}</span>
           <small>${model ? '模型评审' : '离线夹具'} · 第 ${round.number} 轮</small></div>` : ''}
       </header>
-      ${readOnlyEmpty || clarifying ? '' : rejected ? '<p class="sm-message">本版规格已退回。请保存修订后评审新版本。</p>'
+      ${readOnlyEmpty || clarifying || managed ? '' : rejected ? '<p class="sm-message">本版规格已退回。请保存修订后评审新版本。</p>'
         : reviewStart({ run, pending: applying, busy, canEdit, modelReview, current, scenario })}
-      ${!model && !readOnlyEmpty ? '<p class="sm-fixture-note">离线夹具用于核对流程和证据，业务规则仍需结合需求人工确认。</p>' : ''}
+      ${managed ? '<p class="sm-message">规格评审由本次自动交付推进。</p>'
+        : automatic && !run.sourceSuperseded && run.status === 'awaiting_spec' && canEdit ? '<p class="sm-message">自动交付已停止推进。可接管当前运行的规格修订与模型评审。</p>'
+          : !automatic && !model && !readOnlyEmpty ? '<p class="sm-fixture-note">离线夹具用于核对流程和证据，业务规则仍需结合需求人工确认。</p>' : ''}
       ${roundHandoff(run, round)}
+      ${pending && repairing ? '<p class="sm-message" role="status">正在自动修订规格并复核。</p>' : ''}
       ${clarifying || rejected && round?.status !== 'awaiting_decision' ? '' : reviewActions({ round, current, run, busy, pending: applying, canEdit, modelReview })}
       <div class="sm-content">${readOnlyEmpty ? '<p class="sm-message">本次运行未进行多 Agent 评审。</p>' : reviewDiagram(round, topic)}</div>
       ${round ? `<div class="sm-views" role="group" aria-label="评审资料">
@@ -521,19 +566,21 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
       ${round ? `<footer class="sm-footer">
         <p class="sm-versions"><span>规格 <code title="${escape(round.binding.specRevision)}">${escape(short(round.binding.specRevision))}</code></span>
           <span>联合包 <code title="${escape(round.bundleRevision)}">${escape(short(round.bundleRevision))}</code></span>${requestUsage(round)}
+          ${model && repair.max ? `<span>自动修订 ${repair.used} / ${repair.max}</span>` : ''}
         </p>
         <div><button type="button" class="text-button" data-meeting="design-spec">查看设计规格</button>
           <button type="button" class="text-button" data-meeting="minutes">查看完整会议纪要与历史</button>
           <button type="button" class="text-button" data-meeting="checklist">查看阶段清单</button></div>
-        ${round.confirmation ? `<p>联合确认时间 ${escape(round.confirmation.at)} · ${escape(round.confirmation.feedback || '用户确认当前规格、会议纪要及阶段清单')}</p>` : ''}
+        ${round.confirmation ? `<p>${automaticConfirmation ? '自动' : '联合'}确认时间 ${escape(round.confirmation.at)} · ${escape(round.confirmation.feedback || (automaticConfirmation ? '依据启动时授权确认当前规格、会议纪要及阶段清单' : '用户确认当前规格、会议纪要及阶段清单'))}</p>` : ''}
         ${current && round.confirmation && run.planRevision ? '<button type="button" class="text-button" data-meeting="plan">查看本版开发计划</button>' : ''}
       </footer>` : ''}
-      ${error ? `<p class="inline-error" role="alert">${escape(error)}</p>` : ''}
+      ${error || repairMessage ? `<p class="inline-error" role="alert">${escape(error || repairMessage)}</p>` : ''}
     </div>`;
 
     const canvasSlot = container.querySelector('[data-spec-canvas-host]');
     if (canvasSlot) {
-      const scene = projectSpecificationCanvas({ round, topic, livePhase: pending ? activeNode : undefined, canConfirm, rejected, current });
+      const livePhase = pending && (!repairing || round?.status === 'in_progress') ? activeNode : undefined;
+      const scene = projectSpecificationCanvas({ round, topic, livePhase, canConfirm, rejected, current });
       canvasContext = { key: `${contextId}/${topic?.id ?? ''}`, scene, round, topic, canConfirm, current, canRevise, specRevision: run.specRevision };
       canvasSlot.append(canvasHost);
       drawCanvas();
@@ -559,6 +606,35 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
       render();
     }
   });
+
+  async function advanceReview(id) {
+    for (let step = 0; step < 18; step++) {
+      const latest = getState().run;
+      const round = roundOf(latest);
+      if (latest?.id !== id || !isCurrentRound(latest, round) || !['in_progress', 'waiting'].includes(round.status)) return;
+      await submit('advance_spec_meeting', { revision: latest.specRevision, roundId: round.id });
+      if (roundOf(getState().run)?.status === 'waiting') return;
+    }
+  }
+
+  async function repairAndReview(id, limit) {
+    for (let attempt = 0; attempt < limit; attempt++) {
+      const { run, modelReview } = getState();
+      const round = roundOf(run);
+      if (run?.id !== id || !isCurrentRound(run, round) || !isModelRound(round) || round.status !== 'blocked') return;
+      const repair = repairBudget(run, modelReview);
+      if (!modelReview?.available || !mayRepair(repair)) return;
+      const revised = await submit('repair_spec_meeting', { revision: run.specRevision, roundId: round.id });
+      if (revised?.id !== id || getState().run?.id !== id) return;
+      if (revised.specRevision === run.specRevision) {
+        const latest = repairBudget(revised, modelReview).latest;
+        error = latest?.roundId === round.id && latest.message ? latest.message : '自动修订未产生新版本。请查看阻塞原因。';
+        return;
+      }
+      await submit('start_spec_meeting', { revision: revised.specRevision, scenario: 'model_review' });
+      await advanceReview(id);
+    }
+  }
 
   container.addEventListener('click', async event => {
     const button = event.target.closest('button[data-meeting]');
@@ -599,26 +675,27 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
 
     const context = getState();
     const id = context.run?.id;
-    if (!id || pendingRun || context.busy || context.canEdit === false || !['start', 'start-model', 'continue'].includes(action)) return;
-    if (action === 'start-model' && !context.modelReview?.available) return;
+    if (!id || automaticOwnsMeeting(context.run) || pendingRun || context.busy || context.canEdit === false || !['start', 'start-model', 'continue', 'repair'].includes(action)) return;
+    if (['start-model', 'repair'].includes(action) && !context.modelReview?.available) return;
     pendingRun = id;
+    repairing = action === 'repair';
     error = '';
     render();
     try {
-      if (action !== 'continue') {
-        await submit('start_spec_meeting', { revision: context.run.specRevision, scenario: action === 'start-model' ? 'model_review' : scenario });
-      }
-      for (let step = 0; step < 18; step++) {
-        const latest = getState().run;
-        const current = roundOf(latest);
-        if (latest?.id !== id || !current || !['in_progress', 'waiting'].includes(current.status)) break;
-        await submit('advance_spec_meeting', { revision: latest.specRevision, roundId: current.id });
-        if (roundOf(getState().run)?.status === 'waiting') break;
+      if (repairing) {
+        const repair = repairBudget(context.run, context.modelReview);
+        await repairAndReview(id, repair.max - repair.used);
+      } else {
+        if (action !== 'continue') {
+          await submit('start_spec_meeting', { revision: context.run.specRevision, scenario: action === 'start-model' ? 'model_review' : scenario });
+        }
+        await advanceReview(id);
       }
     } catch (failure) {
       if (getState().run?.id === id) error = failure.message;
     } finally {
       pendingRun = '';
+      repairing = false;
       render();
     }
   });

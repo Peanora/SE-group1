@@ -22,12 +22,13 @@
 
 `GET /api/health` 提供 `specificationMeeting:{available:true,version:3,adapter:"offline_fixture",modelReview:{available,maxCalls,modelNames?}}`。健康检查只核对本地角色配置。就绪时 `maxCalls` 为单个规划运行的模型评审请求上限。
 
-手动 `POST /api/projects/:projectId/runs` 可传 `specificationReview:"required"`，工作台创建的手动运行默认传入。运行建立时即保存 `specReview:{required:true,currentRoundId:null,rounds:[]}`。缺少当前版有效评审联合包时，`approve_spec` 返回 409。参数省略时兼容原客户端，新策略不和自动交付一同使用。创建运行不会启动评审席位。仍有规格澄清或未回答的阻塞问题时，评审动作返回 409。
+手动 `POST /api/projects/:projectId/runs` 可传 `specificationReview:"required"`，工作台创建的手动运行默认传入。运行建立时即保存 `specReview:{required:true,currentRoundId:null,rounds:[]}`。缺少当前版有效评审联合包时，`approve_spec` 返回 409。参数省略时兼容原客户端。工作台启动自动交付时也传入该字段，并在初始授权中包括规格模型评审和返工。创建手动运行不会启动评审席位。仍有规格澄清或未回答的阻塞问题时，评审动作返回 409。
 
-复用 `POST /api/projects/:projectId/runs/:runId/action`，启用和推进仅在手动 v2 `awaiting_spec` 状态由负责人操作，联合确认沿用原审批权限：
+复用 `POST /api/projects/:projectId/runs/:runId/action`，启用、推进和修订使用 v2 `awaiting_spec` 状态。手动运行和已停止的自动运行由负责人操作，活动中的自动运行交控制器推进：
 
 - 启用使用 `{action:"start_spec_meeting",revision:specRevision,scenario:"reservation"}`。另有 `reject_review`、`late_review` 离线场景，以及可能计费的 `model_review`。显式选择模型模式授权后续提交当前项目材料至配置的服务。选择动作本身发出零次请求。同一基线已有会议时应继续原轮次。启用模型模式后，修订和裁决继续使用模型 Review。
 - 推进使用 `{action:"advance_spec_meeting",revision:specRevision,roundId}`，一次最多通过一个节点。返回最新运行及 `planningIssue`，结论和版本绑定由后端核验。模型请求先保存额度预留，再派发至配置服务。`round.modelRequests` 保存每轮额度、各次预留及角色回执摘要。用量未知表示为 `null`。中断后未结算的预留计入上限。
+- 自动修订使用 `{action:"repair_spec_meeting",revision:specRevision,roundId}`，要求同版模型轮次已阻塞并可定位到既有条款。账本在派发前保存，次数及返工结果持久化于 `run.specReview.repairAttempts`。修订成功生成新规格，旧意见仍需在新轮复核。每个运行最多 3 次修订请求，计入同一个评审模型额度。
 - 裁决复用 `answer_planning_issue`。`issueId` 取当前问题，`answers` 为议题 ID 到列出的准确选项的映射，`continue:false` 保存草稿，`true` 要求全部阻塞已答。新答案生成新版规格和会议。
 - 联合确认：`{action:"approve_spec",revision:specRevision,meetingRevision:bundleRevision,feedback}`。已启用会议时缺失联合包版本、自测/必审未通过、旧版本、未关阻塞或包变化均返回409。成功才继续原架构/任务及计划确认。
 
@@ -37,7 +38,7 @@
 
 可通过现有规格修订保存每条需求的可选 `formatAcceptance`（1 至 20 项，每项至多 1200 字）。逐条定义同时记录当前规格版本、行为、格式、主责、独立席、提交证据、返工和后继。采用提案中的格式定义须绑定同版 Reviewer 通过的提案。缺少具体格式时显示待定义。
 
-通过原产物接口读取 `spec-review-minutes.json`、`stage-review-checklist.json` 和新轮次的 `reviewed-design-specification.json`。规格汇编产物记录权威规格、裁决及已放行专业提案的同版证据。随原规划 ZIP 导出。清单标记 `definitionOnly:true`、逐规则 `executed:false`。确认类型按模式为 `human_confirmation_of_offline_review` 或 `human_confirmation_of_model_review`。接口和版本限制见 [详细说明](SPECIFICATION_MEETING.md)。
+通过原产物接口读取 `spec-review-minutes.json`、`stage-review-checklist.json` 和新轮次的 `reviewed-design-specification.json`。规格汇编产物记录权威规格、裁决及已放行专业提案的同版证据。随原规划 ZIP 导出。清单标记 `definitionOnly:true`、逐规则 `executed:false`。确认类型按来源为 `human_confirmation_of_offline_review`、`human_confirmation_of_model_review` 或 `authorized_automatic_confirmation_of_model_review`。新自动确认记录绑定启动授权、规格版本与联合包。接口和版本限制见 [详细说明](SPECIFICATION_MEETING.md)。
 
 ## 自动交付入口
 

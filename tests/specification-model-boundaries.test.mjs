@@ -38,6 +38,46 @@ test('stop preserves raw/fenced JSON compatibility, source quotes and the public
   }
 });
 
+test('initial, follow-up and planning-issue requests share the same limits on asking users', async () => {
+  const openQuestions = ['项目负责人是否能删除他人创建的工单？'];
+  const issue = { message: '需确定关闭权限', questions: openQuestions, allowQuestions: true };
+  const issueResult = { explanation: '删除权限影响首版验收。', questions: openQuestions };
+  for (const { options, expected, followUp } of [
+    { options: {}, expected: fakeSpec(), followUp: false },
+    { options: { openQuestions, afterClarification: true }, expected: fakeSpec(), followUp: true },
+    { options: { planningIssue: issue }, expected: issueResult, followUp: false },
+    { options: { planningIssue: { ...issue, allowQuestions: false } }, expected: { ...issueResult, questions: [] }, followUp: false },
+  ]) {
+    let messages;
+    const result = await invoke({ ...options, fetchImpl: async (_url, request) => {
+      ({ messages } = JSON.parse(request.body));
+      return response(expected);
+    } });
+    const prompt = messages[0].content;
+    const input = JSON.parse(messages[1].content);
+    assert.match(prompt, /沿用已有决定/);
+    assert.match(prompt, /可逆设计细节及未指定的工期或人员安排无需询问/);
+    assert.match(prompt, /仅列为可选且不影响已承诺首版流程的增强功能，默认首版暂不包含/);
+    assert.match(prompt, /默认和假设不得作为用户决定、原文引用或硬性验收门槛/);
+    assert.match(prompt, /仅当原文和已保存答复仍无法确定，且不同选择会实质改变已承诺的首版功能、角色权限/);
+    assert.doesNotMatch(prompt, /优先询问目标平台|预算或交付时间有缺失时再提问/);
+    assert.equal(input.document, source);
+    assert.deepEqual(result.questions, expected.questions);
+    if (options.planningIssue) {
+      assert.deepEqual(input.issue, options.planningIssue);
+      assert.match(prompt, /allowQuestions 为 false，questions 必须为空/);
+    } else {
+      assert.match(prompt, /先整理材料中已能确定的需求/);
+      assert.equal(result.requirements[0].sourceQuote, source);
+    }
+    if (followUp) {
+      assert.deepEqual(input.openQuestions, openQuestions);
+      assert.match(prompt, /以最近且更具体的实际答复解释此前简答/);
+      assert.match(prompt, /questions 返回空数组，平台另行核对原有问题中仍未明确的答复/);
+    }
+  }
+});
+
 test('only stop can pass; all known non-stop, missing and unexpected reasons preserve bounded receipt enums', async () => {
   for (const reason of ['length', 'content_filter', 'tool_calls', 'function_call', 'insufficient_system_resource', 'private.invalid', null, true]) {
     let receipt, calls = 0;

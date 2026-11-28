@@ -159,7 +159,9 @@ test('Edge can stop automatic advancement while a specification request is still
 
 test('automatic delivery in Edge pauses only for the missing business answer and delivers the repaired candidate', { timeout: 180000, skip: !native }, async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'tf-automatic-delivery-'));
-  const calls = [], modelErrors = [], pageErrors = [];
+  const calls = [], meetingCalls = [], modelErrors = [], pageErrors = [];
+  const observable = '访问公告页后可见一条固定公告。';
+  let recheckedBlocker = false;
   let app, browser, identity, completed;
   let releaseCoding;
   const waitForProgressAssertion = new Promise(resolve => { releaseCoding = resolve; });
@@ -173,6 +175,32 @@ test('automatic delivery in Edge pauses only for the missing business answer and
       assert.equal(payload.model, `automatic-${role}`);
       assert.equal(req.headers.authorization, `Bearer synthetic-automatic-${role}-secret`);
       const input = JSON.parse(payload.messages.at(-1).content);
+      const isMeetingReview = input.artifact && input.selfTest && Array.isArray(input.obligations);
+      const isMeetingProposal = typeof input.role === 'string' && Array.isArray(input.requirements);
+      if (input.stage === 'repair' || isMeetingReview || isMeetingProposal) {
+        meetingCalls.push({ role, stage: input.stage });
+        let output;
+        if (input.stage === 'repair') {
+          assert.deepEqual(input.findings[0].requirementIds, requirementIds);
+          output = { changes: [{ requirementId: requirementIds[0], acceptance: [...spec.requirements[0].acceptance, observable] }],
+            basis: '明确首页显示一条固定公告。' };
+        } else if (!input.stage) {
+          output = { issues: [], reservations: [], rules: input.requirements.map(item => ({
+            requirementId: item.id, rule: item.description, exception: '查询方式非法时返回 405', observable: item.acceptance,
+          })) };
+        } else {
+          const findings = input.stage === 'baseline' && !input.artifact.requirements[0].acceptance.includes(observable)
+            ? [{ requirementId: requirementIds[0], location: '公告验收条件', impact: '数量未作为可见行为核对。',
+              condition: '补上首页显示一条固定公告。', blocking: true }] : [];
+          if (input.stage === 'baseline' && input.obligations.length) recheckedBlocker = true;
+          output = { evidence: '对照同版验收条件检查', findings,
+            resolutions: input.obligations.map(item => ({ id: item.id, resolved: true, evidence: observable })) };
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(output) } }],
+          usage: { prompt_tokens: 3, completion_tokens: 2 } }));
+        return;
+      }
       calls.push(role);
       const round = calls.filter(call => call === role).length;
       let output = { engineering: plan, verification: definition }[role];
@@ -338,7 +366,11 @@ test('automatic delivery in Edge pauses only for the missing business answer and
   assert.equal(valid.candidateCommit, execution.candidateCommit);
   assert.equal(new Set(execution.reviewHistory.map(item => item.candidateCommit)).size, 3);
   assert.deepEqual(calls, ['spec', 'spec', 'engineering', 'verification', 'verification', 'coding', 'coding', 'review', 'coding', 'review']);
-  for (const [stage, callCount] of [['specification', 2], ['engineering', 1], ['verification', 2], ['development', 5]]) {
+  assert.equal(meetingCalls.filter(call => call.stage === 'repair').length, 1);
+  assert.equal(recheckedBlocker, true);
+  const { run: reviewed } = await responseJson(runUrl);
+  assert.equal(reviewed.specReview.rounds[1].confirmation.kind, 'authorized_automatic_confirmation_of_model_review');
+  for (const [stage, callCount] of [['specification', 2 + meetingCalls.length], ['engineering', 1], ['verification', 2], ['development', 5]]) {
     const actual = completed.usageByStage[stage];
     assert.equal(actual.totalModelCalls, callCount);
     assert.deepEqual(actual.usage, { inputTokens: callCount * 3, outputTokens: callCount * 2 });
@@ -362,6 +394,6 @@ test('automatic delivery in Edge pauses only for the missing business answer and
   assert.ok(!zip.includes(Buffer.from('-secret')));
   assert.deepEqual(pageErrors, []);
   t.diagnostic(JSON.stringify({ candidateCommit: execution.candidateCommit, self: execution.checks.self.length,
-    http: execution.checks.http.length, browser: execution.checks.browser.length, reviews: 2, calls: calls.length }));
+    http: execution.checks.http.length, browser: execution.checks.browser.length, reviews: 2, calls: calls.length + meetingCalls.length }));
   if (process.env.TASKFLOW_AUTOMATIC_E2E_ARCHIVE) await writeFile(process.env.TASKFLOW_AUTOMATIC_E2E_ARCHIVE, zip, { flag: 'wx' });
 });

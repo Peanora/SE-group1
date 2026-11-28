@@ -72,11 +72,11 @@ export function WorkspaceDialogs() {
         <form id="automatic-delivery-form">
           <DialogTitle icon={Play} title="启动自动交付" id="automatic-delivery-title" />
           <div className="dialog-body studio-dialog-body">
-            <p>本次运行将依次准备规格、开发计划和验收清单，并推进编码、测试与审查。需要补充业务规则时，运行会等待你的答复。</p>
+            <p>本次运行将评审并修订设计规格，再推进开发计划、验收清单、编码及独立验收。</p>
             <p id="automatic-budget" className="studio-budget-facts" />
             <label className="studio-consent">
               <input type="checkbox" id="automatic-consent" required />
-              <span>我同意本次运行按所示上限调用已配置的模型服务。</span>
+              <span>我同意将本次需求和所需材料发送至已配置的模型服务，并按所示上限产生用量。</span>
             </label>
           </div>
           <footer className="studio-dialog-actions">
