@@ -543,11 +543,11 @@ function focusWorkspaceTarget(target, block = 'nearest') {
   target.scrollIntoView({ block });
   target.focus({ preventScroll: true });
 }
-function focusPlanningReview(focusSpecification = false, showDiscussion = false) {
+function focusPlanningReview(focusSpecification = false, focusCanvas = false) {
   const meeting = $('#specification-meeting-module');
   if (focusSpecification && !specClarificationPending() && !meeting.hidden) {
     meeting.open = true;
-    const heading = showDiscussion ? specificationMeeting.showDiscussion() : null;
+    const heading = focusCanvas ? specificationMeeting.canvasHeading() : null;
     focusWorkspaceTarget(heading || $('.sm-header h3', meeting), heading ? 'center' : 'nearest');
     return;
   }
@@ -738,10 +738,10 @@ function syncSpecificationMeetingModule(run, historical) {
   const module = $('#specification-meeting-module');
   module.hidden = $('#specification-meeting-host').hidden;
   const live = !historical && run?.status === 'awaiting_spec' && !specClarificationPending(run);
-  const context = `${run?.id ?? ''}/${live}/${module.hidden}`;
+  const context = `${run?.id ?? ''}/${module.hidden}`;
   if (context !== meetingDisclosureContext) {
     meetingDisclosureContext = context;
-    module.open = live && !module.hidden;
+    module.open = !module.hidden && Boolean(live || run?.specReview?.currentRoundId);
   }
   const summary = $('[data-meeting-summary]', module);
   const label = specificationMeetingStatus(run, historical) || (live ? '待启用' : '无评审记录');

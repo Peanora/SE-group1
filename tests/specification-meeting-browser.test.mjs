@@ -56,7 +56,8 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   const panel = page.locator('#specification-meeting-host');
   const heading = panel.getByRole('heading', { name: '多 Agent 规格评审', exact: true });
   const discussion = panel.getByRole('region', { name: '同议题提案与交叉质疑' });
-  const graph = discussion.locator('.sm-collab-canvas');
+  const collaborationHeading = panel.locator('.sm-discussion h4');
+  const graph = panel.locator('.sm-collab-canvas');
   const canvas = graph.locator('.task-graph-scroll[data-plan-canvas]');
   const card = id => canvas.locator(`.task-flow-card[data-collaboration-node="${id}"]`);
   const edge = (from, to) => canvas.locator(`[data-visual-from="${from}"][data-visual-to="${to}"]`);
@@ -64,6 +65,8 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   const specApproval = page.locator('[data-delivery-step="spec-approval"]');
   await page.getByRole('tab', { name: '规格与计划', exact: true }).click();
   await heading.waitFor();
+  await canvas.waitFor();
+  assert.equal(await panel.locator('.sm-map, .sm-collab-rail').count(), 0);
   assert.notEqual(await designSpec.getAttribute('data-state'), 'done');
   await page.locator('#workflow-graph [data-stage="spec"]').getByText('待启动规格评审', { exact: true }).waitFor();
   await specApproval.getByText('等待规格评审', { exact: true }).waitFor();
@@ -73,37 +76,30 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   await page.getByRole('button', { name: '处理规格', exact: true }).click();
   assert.equal(await heading.evaluate(node => document.activeElement === node), true);
   await designSpec.click();
-  assert.equal(await heading.evaluate(node => document.activeElement === node), true);
-  const livePhase = panel.locator('[data-phase-live="true"]');
+  assert.equal(await collaborationHeading.evaluate(node => document.activeElement === node), true);
+  const livePhase = card('baseline').getByText('等待本次响应', { exact: true });
   const zoomIn = graph.locator('[data-task-canvas="in"]');
   await page.getByRole('button', { name: '启动离线评审演示', exact: true }).click();
   try {
     await until(() => baselineRequested);
-    await livePhase.getByText('等待本次响应', { exact: true }).waitFor();
-    assert.equal(await livePhase.count(), 1);
-    assert.equal(await livePhase.locator('button').getAttribute('data-node'), 'baseline');
+    await livePhase.waitFor();
+    assert.equal(await card('baseline').getAttribute('data-gate-state'), 'checking');
     assert.equal(await panel.getByRole('button', { name: '继续离线评审', exact: true }).isDisabled(), true);
-    await panel.locator('[data-collab-stage="proposals"]').click();
     await card('reviews').waitFor();
     const pendingCards = canvas.locator('.task-flow-card[data-collaboration-node^="proposal:"]');
     assert.equal(await pendingCards.count(), 6);
     assert.deepEqual(await pendingCards.evaluateAll(items => Array.from(new Set(items.map(item => item.dataset.gateState)))), ['waiting']);
     assert.equal(await canvas.locator('button[data-meeting="challenge"]').count(), 0);
-    assert.equal(await panel.locator('[data-collab-stage="reviews"]').getAttribute('data-tone'), 'pending');
-    const marker = livePhase.locator('.sm-map-stop');
-    await page.emulateMedia({ reducedMotion: 'no-preference' });
-    assert.notEqual(await marker.evaluate(node => getComputedStyle(node).animationName), 'none');
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    assert.equal(await marker.evaluate(node => getComputedStyle(node).animationName), 'none');
+    assert.equal(await card('reviews').getAttribute('data-gate-state'), 'waiting');
     await zoomIn.focus();
   } finally {
     releaseBaseline();
   }
   await page.getByRole('button', { name: '查看问题并裁决', exact: true }).waitFor();
   await designSpec.getByText('等待用户裁决', { exact: true }).waitFor();
-  assert.equal(await panel.locator('[data-collab-stage="routing"]').getAttribute('data-tone'), 'blocked');
+  await card('route:human_decision').waitFor();
   assert.notEqual(await designSpec.getAttribute('data-state'), 'done');
-  await livePhase.waitFor({ state: 'detached' });
+  await livePhase.waitFor({ state: 'hidden' });
   assert.equal(await zoomIn.evaluate(node => document.activeElement === node), true);
   assert.equal(currentMeeting(run).status, 'awaiting_decision');
   assert.equal(await page.getByRole('button', { name: '确认规格与阶段清单并继续', exact: true }).isDisabled(), true);
@@ -111,21 +107,14 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`${planLink}#specification-meeting-module`);
   await page.reload();
-  const collaborationHeading = panel.getByRole('heading', { name: '同议题提案与交叉质疑', exact: true });
   await collaborationHeading.waitFor();
   assert.equal(await collaborationHeading.evaluate(element => {
     const top = element.getBoundingClientRect().top;
     return element === document.activeElement && top > 0 && top < innerHeight;
   }), true);
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await panel.getByRole('button', { name: '节点证据', exact: true }).click();
-  await designSpec.click();
-  assert.equal(await collaborationHeading.evaluate(element => element === document.activeElement), true);
   const topic = currentMeeting(run).discussion.topics.find(item => item.requirementId === 'R-CANCEL');
-  await panel.getByRole('button', { name: '议题讨论', exact: true }).click();
   await panel.getByRole('combobox', { name: '业务议题' }).selectOption(topic.id);
-  const rail = panel.locator('.sm-collab-rail button[data-meeting="view"]');
-  assert.deepEqual(await rail.evaluateAll(buttons => buttons.map(button => button.dataset.view)), ['discussion', 'discussion', 'routing']);
   await canvas.locator('.task-flow-surface .react-flow').waitFor();
   assert.ok(await canvas.locator('[data-phase-frame]').count() > 1);
   const proposalCards = canvas.locator('.task-flow-card[data-collaboration-node^="proposal:"]');
@@ -202,16 +191,42 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   await discussion.screenshot({ path: path.join(output, 'collaboration-390.png'),
     style: '#toast, .skip-link, .topbar, #workspace-nav { visibility: hidden; }' });
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await rail.and(panel.locator('[data-view="routing"]')).click();
-  await panel.getByRole('heading', { name: '由用户裁决', exact: true }).waitFor();
+  await zoomIn.click();
+  const selectedZoom = await zoomLabel.innerText();
+  const mountedCanvas = await canvas.elementHandle();
+  const assertSameCanvas = async () => {
+    await canvas.waitFor();
+    assert.equal(await canvas.evaluate((element, previous) => element === previous, mountedCanvas), true);
+    assert.equal(await zoomLabel.innerText(), selectedZoom);
+    assert.equal(await proposal.getAttribute('aria-expanded'), 'true');
+    assert.equal(await challenge.getAttribute('aria-pressed'), 'true');
+  };
+  const routing = panel.getByRole('button', { name: '问题分流', exact: true });
+  const routingHeading = panel.getByRole('heading', { name: '由用户裁决', exact: true });
+  await routing.click();
+  await routingHeading.waitFor();
   assert.equal(await panel.locator('[data-route-kind="human_decision"] ul > li').count(), currentMeeting(run).issues.length);
+  await assertSameCanvas();
+  await routing.click();
+  await routingHeading.waitFor({ state: 'hidden' });
+  await assertSameCanvas();
+  await page.getByRole('tab', { name: /任务编排/u }).click();
+  await canvas.waitFor({ state: 'hidden' });
+  await page.getByRole('tab', { name: '规格与计划', exact: true }).click();
+  await assertSameCanvas();
+  await page.locator('[data-delivery-step="source"]').click();
+  await canvas.waitFor({ state: 'hidden' });
+  await designSpec.click();
+  await assertSameCanvas();
+  assert.equal(await collaborationHeading.evaluate(element => element === document.activeElement), true);
+  await mountedCanvas.dispose();
   const original = run.specRevision;
   await page.getByRole('button', { name: '查看问题并裁决', exact: true }).click();
   const choices = currentMeeting(run).issues;
   for (const issue of choices) await page.locator(`[data-issue-answer="${issue.id}"]`).fill(issue.options[0]);
   await page.locator('[data-issue-continue]').click();
   await until(() => run.specRevision !== original);
-  await panel.locator('[data-collab-stage="reviews"]').getByText('等待提案固定', { exact: true }).waitFor();
+  await card('reviews').getByText(/等待.*提案固定/u).waitFor();
   await page.getByRole('button', { name: '继续离线评审', exact: true }).click();
   await until(() => currentMeeting(run).status === 'awaiting_confirmation');
   assert.equal(run.stages.find(s => s.id === 'architecture').attempt, 0);
@@ -226,12 +241,11 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   assert.ok(revisionEvidence.includes(original.slice(0, 10)));
   assert.ok(revisionEvidence.includes(run.specRevision.slice(0, 10)));
   await panel.getByRole('button', { name: '查看设计规格', exact: true }).waitFor();
-  assert.equal(await panel.locator('button[data-meeting="node"]').count(), meeting.nodes.length);
-  const confirmationPhase = panel.locator('button[data-node="confirmation"]');
-  await confirmationPhase.getByText('待用户确认', { exact: true }).waitFor();
-  const specPhase = panel.locator('button[data-node="specification"]');
+  const confirmationPhase = card('confirmation');
+  await confirmationPhase.getByText('待用户联合确认', { exact: true }).waitFor();
+  const specPhase = card('specification');
   await specPhase.click();
-  assert.equal(await specPhase.getAttribute('aria-pressed'), 'true');
+  assert.equal(await specPhase.getAttribute('aria-expanded'), 'true');
   assert.equal(await specPhase.evaluate(node => document.activeElement === node), true);
   const specNode = meeting.nodes.find(node => node.id === 'specification');
   await panel.getByRole('heading', { name: specNode.title, exact: true }).waitFor();
@@ -268,12 +282,13 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
     assert.equal(await record.getByText(stage.requiredEvidence, { exact: false }).isVisible(), true);
     assert.equal(await record.getByText(stage.rework, { exact: false }).isVisible(), true);
   }
-  await panel.locator('button[data-node="proposals"]').click();
+  await panel.getByRole('button', { name: '评审记录', exact: true }).click();
   assert.equal(await panel.locator('.sm-seats .sm-seat').count(), 6);
   await panel.screenshot({ path: path.join(output, 'review-map-1440.png') });
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await panel.evaluate(host => document.documentElement.scrollWidth <= innerWidth + 1 &&
-    host.scrollWidth <= host.clientWidth + 1 && host.querySelector('.sm-map').scrollWidth <= host.querySelector('.sm-map').clientWidth + 1), true);
+    host.scrollWidth <= host.clientWidth + 1), true);
+  await canvas.waitFor();
   await panel.screenshot({ path: path.join(output, 'review-map-390.png'),
     style: '.skip-link, .topbar, #workspace-nav { visibility: hidden; }' });
   const jointApproval = page.getByRole('button', { name: '确认规格与阶段清单并继续', exact: true });
@@ -287,7 +302,7 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   await page.keyboard.press('Enter');
   await until(() => run.status === 'awaiting_review');
   await summary.getByText('已联合确认', { exact: true }).waitFor();
-  await heading.waitFor({ state: 'hidden' });
+  await canvas.waitFor();
   await specApproval.click();
   assert.equal(await heading.evaluate(node => document.activeElement === node), true);
   await page.getByRole('button', { name: '返回规格修订', exact: true }).click();
@@ -305,7 +320,7 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   assert.equal(currentMeeting(run).confirmation.bundleRevision, bundle);
   assert.equal(run.approvals.spec.meetingRevision, bundle);
   await page.getByText('本版规格与阶段清单已联合确认', { exact: true }).waitFor();
-  await confirmationPhase.getByText('通过', { exact: true }).waitFor();
+  await confirmationPhase.getByText('已联合确认', { exact: true }).waitFor();
   const minutes = await (await fetch(`${base}/artifacts/spec-review-minutes.json`)).json();
   const checklist = await (await fetch(`${base}/artifacts/stage-review-checklist.json`)).json();
   assert.equal(minutes.rounds.length, 2); assert.equal(checklist.bundleRevision, bundle);
@@ -324,7 +339,7 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   await until(() => existingRun.status === 'awaiting_review');
   await page.goto(`${origin}/?${new URLSearchParams({ project: existingProject.id, run: existingRun.id, view: 'plan' })}#specification-meeting-module`);
   await panel.getByText('本次运行未进行多 Agent 评审。', { exact: true }).waitFor();
-  await panel.locator('.sm-collab-rail').waitFor();
+  assert.equal(await canvas.count(), 0);
   assert.equal(await panel.locator('[data-meeting="start"], [data-meeting="continue"]').count(), 0);
   assert.equal(existingRun.specReview, undefined);
   assert.deepEqual(errors, []);

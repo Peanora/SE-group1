@@ -104,9 +104,13 @@ export function projectSpecificationCanvas({ round, topic, livePhase, canConfirm
       { kind: 'proposal', label: '独立提案', ...(identifier ? { identifier } : {}) }, { kind: 'proposal', phase: 'proposals', seat });
     return id;
   });
+  if (!proposalIds.length) {
+    phase('proposals', '形成专业提案', '专业提案与评审', ['baseline']);
+    proposalIds.push('proposals');
+  }
 
   const reviews = proposalReviewState({ round, proposals, topicSeats, reviewing: current && livePhase === 'proposals', proposalsNode: phaseNodes.get('proposals') });
-  add('reviews', '交叉 Review', '专业提案与评审', proposalIds.length ? proposalIds : ['baseline'], reviews,
+  add('reviews', '交叉 Review', '专业提案与评审', proposalIds, reviews,
     { kind: 'review', label: '同版回执' }, { kind: 'review', phase: 'proposals' });
   phase('decisions', '汇总与分流', '问题处理', ['reviews']);
 

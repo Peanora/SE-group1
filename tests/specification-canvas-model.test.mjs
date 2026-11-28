@@ -39,6 +39,11 @@ test('草案画布从一份基线扇出所选议题的六席，再汇入同版 R
   assert.ok(graph.nodes.every(node => node.gateState === 'planned'));
   const order = new Map(graph.tasks.map((task, index) => [task.id, index]));
   assert.ok(graph.edges.every(edge => order.get(edge.source) < order.get(edge.target)));
+
+  const beforeReview = build({ topic: undefined });
+  assert.equal(beforeReview.node('proposals').gateState, 'planned');
+  assert.deepEqual(beforeReview.tasks.find(task => task.id === 'reviews').dependsOn, ['proposals']);
+  assert.ok(!beforeReview.tasks.some(task => task.id.startsWith('proposal:')));
 });
 
 test('交叉 Review 忽略旧版回执，等待其他议题的必审，并识别同版阻塞', () => {
