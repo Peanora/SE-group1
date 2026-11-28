@@ -285,6 +285,40 @@ test('business proposal receives only its assigned requirement plus related cont
   await assert.rejects(models.propose(request), { code: 'meeting_model_invalid_output', message: /issues\[0\]\.sourceQuote/u });
 });
 
+test('reference proposals preserve current rules and give reviewers the full specification', async () => {
+  const source = { content: '测试人员可以确认已解决或填写原因退回处理中。' };
+  const requirement = { id: 'R-05', title: '测试复核', sourceQuote: source.content,
+    description: '测试人员只能复核待验证工单。', acceptance: ['拒绝时状态不变且不新增变更记录。'] };
+  const request = { seat: 'data', explicitScope: true, proposalMode: 'spec_references', source,
+    spec: { requirements: [requirement] }, topics: [{ id: 'MT-05', requirementId: 'R-05' }] };
+  const models = createSpecificationMeetingModels({
+    resolve: () => ({ baseUrl: 'http://127.0.0.1:9999', model: 'reference-test' }),
+    fetchImpl: async (_url, { body }) => {
+      const [system, user] = JSON.parse(body).messages;
+      const input = JSON.parse(user.content);
+      if (input.stage === 'proposals') {
+        assert.match(system.content, /未截断/u);
+        assert.deepEqual(input.currentRequirements, [requirement]);
+        assert.equal(input.artifact.proposal.rules[0].rule, requirement.description);
+        return new Response(JSON.stringify(upstreamEnvelope({ evidence: '本版尚未说明缺少退回原因时的提示。', resolutions: [],
+          findings: [{ requirementId: 'R-05', location: 'R-05 验收', impact: '无法判定空原因退回是否被拒绝。',
+            condition: '核对未填写退回原因时的可观察结果。', blocking: true }] })));
+      }
+      assert.match(system.content, /禁止重新拟写规则或验收/u);
+      return new Response(JSON.stringify(upstreamEnvelope({ issues: [], rules: [{ requirementId: 'R-05',
+        rule: '测试人员只能复核已解决工单。', observable: ['拒绝时新增操作记录。'], formatAcceptance: ['私增字段。'] }] })));
+    },
+  });
+  const proposal = await models.propose(request);
+  assert.deepEqual(proposal.rules, [{ requirementId: 'R-05', topicId: 'MT-05', sourceQuote: source.content,
+    rule: requirement.description, observable: requirement.acceptance }]);
+  const review = await models.review({ role: 'independent', nodeId: 'proposals', proposalSeat: 'data',
+    explicitScope: true, proposalMode: request.proposalMode, currentRequirements: [requirement], source,
+    artifact: { proposal, discussion: { topics: [] } }, obligations: [], allowedRequirementIds: ['R-05'], focusRequirementIds: ['R-05'] });
+  assert.equal(review.passed, false);
+  assert.equal(review.findings[0].blocking, true);
+});
+
 test('review receipts resolve each scoped historical blocker and identify exact invalid fields', async () => {
   const obligations = Array.from({ length: 14 }, (_, index) => ({ id: `historical-obligation-${index}`, location: 'R-07 F05',
     condition: `检查当前验收项 ${index}`, role: 'acceptance', fromSpecRevision: 'earlier-version' }));

@@ -29,6 +29,8 @@
 
 模型席先使用原文、已确认答复和已保存裁决。仅引用待确认或后续事项的扩展退出首版，可逆细节使用可核对的保守默认。已经承诺的核心行为仍缺少可实施规则时，用逐字来源工作并将需要用户决定的问题合并到一轮。同一需求运行最多提交一次人工澄清或裁决。之后仍缺少核心规则时，界面提示补充原需求，已有证据继续保留。
 
+新开的首版范围模型评审统一引用同版规格的描述、行为验收和格式验收。各专业席独立提交有依据的业务疑问与保留意见。交叉质疑可以读取完整规格，发现实质冲突或遗漏仍可发回主笔修订。各席回执继续绑定冻结提案及同版证据，已有轮次沿用原来的提案方式。
+
 工作台自动交付在新规格上自动推进各评审节点。阻塞意见能定位到现有条款时，由规格主笔生成限范围的修订，系统保存新版并要求原席复核全部历史阻塞。修订只涉及需求描述、行为验收或格式验收。通过后，控制器按本次授权确认当前规格和联合包，再推进工程规划。手动模型评审可从同一位置点击「自动修订并复核」，最后由负责人联合确认。
 
 模型评审与规格返工共用一个调用额度，单运行最多 384 次，其中自动规格修订最多 3 次。已结算的无效修订格式可带反馈重试。没有安全改法、未产生实际变更、达到额度、缺少有效回执或已有请求用量待核对时，自动推进停在现有版本与证据处。在终止的自动运行中，负责人可接管规格评审。
@@ -64,7 +66,7 @@ npm start
 
 ## 可替换接口与边界
 
-`createApp` 可注入 `specificationMeetingExecutor`，实现 `propose({seat,spec,source,confirmedAnswers,binding,topics?,signal})` 和 `review({role,nodeId,proposalSeat?,artifact,selfTest,binding,artifactRevision,scenario,attempt,obligations,signal})`。新轮次提案请求的 `topics` 只包含议题和来源。交叉质疑的 `artifact.discussion` 包含同议题其他立场。Review 回执必须匹配角色、节点、提案和产物版本，并包含结论、证据和可复核的意见，既有阻塞通过 `resolutions` 逐个复核。默认 `OfflineSpecificationRoles` 使用确定性夹具。模型模式通过配置的 Chat Completions 服务发起独立无工具调用，由平台绑定席位和版本，并按结构校验输出。
+`createApp` 可注入 `specificationMeetingExecutor`，实现 `propose({seat,spec,source,confirmedAnswers,binding,topics?,signal})` 和 `review({role,nodeId,proposalSeat?,artifact,selfTest,binding,artifactRevision,scenario,attempt,obligations,signal})`。新轮次提案请求的 `topics` 只包含议题和来源。交叉质疑的 `artifact.discussion` 包含同议题其他立场。首版范围模型的新轮次向提案和复核传入 `proposalMode: "spec_references"`，并向复核提供 `currentRequirements`。Review 回执必须匹配角色、节点、提案和产物版本，并包含结论、证据和可复核的意见，既有阻塞通过 `resolutions` 逐个复核。默认 `OfflineSpecificationRoles` 使用确定性夹具。模型模式通过配置的 Chat Completions 服务发起独立无工具调用，由平台绑定席位和版本，并按结构校验输出。
 
 离线单次席位等待默认 3 秒。每运行最多 20 轮、每节点最多 20 次尝试，单份节点产物上限 2MB。当前角色逻辑固定，同一个模型服务可承接多个独立角色。模型适配通过本机模拟 HTTP 服务回归，多模型语义审阅质量及供应商实际计费待实测。后续开发、测试及交付门禁在本工作台展示定义。
 

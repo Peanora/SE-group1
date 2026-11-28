@@ -7,13 +7,11 @@ import { chromium } from 'playwright-core';
 import * as planner from '../lib/planner.mjs';
 import { createApp } from '../server.mjs';
 
-for (const width of [1440, 390]) test(`Edge ${width}px automatically generates and follows up on individual questions in the same run`, { timeout: 60000 }, async t => {
+for (const width of [1440, 390]) test(`Edge ${width}px saves one clarification and continues without repeating questions`, { timeout: 60000 }, async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'planning-issue-ui-'));
   const source = '我想做一个资源查看系统。';
   const questions = ['首版谁可以查看资源？', '首版能否编辑资源？'];
   const answers = ['首版仅让访客查看可用资源列表。', '不确定'];
-  const followUp = questions[1];
-  const followUpAnswer = '首版不开放修改。';
   const extraQuestion = '列表的筛选按钮用什么颜色？';
   const specification = {
     title: '资源查看', summary: '首版展示可用资源', goals: [], roles: [], acceptanceScenarios: [],
@@ -95,31 +93,15 @@ for (const width of [1440, 390]) test(`Edge ${width}px automatically generates a
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
   await second.fill(answers[1]);
   await submit.click();
-  const next = panel.getByRole('textbox', { name: followUp, exact: true });
-  await panel.getByText(/上次回答「不确定」/u).waitFor();
-  await first.waitFor({ state: 'detached' });
-  assert.equal(await panel.locator('h3').evaluate(heading => document.activeElement === heading), true);
-  assert.equal(await panel.getByRole('textbox').count(), 1);
-  assert.equal(await panel.getByText(extraQuestion, { exact: true }).count(), 0);
-  assert.match(await page.locator('[data-stage="spec"] .node-meta').innerText(), /等待补充需求/u);
-  assert.match(await page.locator('#run-progress').innerText(), /^1 \/ 6/u);
-  assert.equal(calls.length, 4);
-  assert.equal(current.approvals.spec, null);
-  assert.ok(questions.every((question, index) => calls[3].text.includes(`${question}\n答复：${answers[index]}`)));
-  assert.deepEqual(JSON.parse(calls[3].input.messages[1].content).openQuestions, questions);
-  await next.fill('不确定');
-  await submit.click();
-  await panel.getByText(/第 1 题仍需明确答复/u).waitFor();
-  assert.equal(calls.length, 4);
-  await next.fill(followUpAnswer);
-  await submit.click();
   await page.getByRole('button', { name: '启动离线评审演示', exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: '确认规格与阶段清单并继续', exact: true }).isDisabled(), true);
   await panel.waitFor({ state: 'hidden' });
-  assert.equal(calls.length, 5);
-  assert.ok(calls[4].text.includes(`${followUp}\n答复：${followUpAnswer}`));
+  assert.equal(calls.length, 4);
+  assert.ok(questions.every((question, index) => calls[3].text.includes(`${question}\n答复：${answers[index]}`)));
+  assert.deepEqual(JSON.parse(calls[3].input.messages[1].content).openQuestions, questions);
+  assert.deepEqual(current.specQuestions, []);
   assert.equal(current.sourceSnapshot.content, source);
-  assert.deepEqual(current.clarificationHistory.map(round => round.answers.map(item => item.answer)), [answers, [followUpAnswer]]);
+  assert.deepEqual(current.clarificationHistory.map(round => round.answers.map(item => item.answer)), [answers]);
   assert.equal(current.approvals.spec, null);
   assert.equal(current.planningIssueDraft, undefined);
   assert.equal(app.store.get(project.id).runs.length, 1);
@@ -132,10 +114,10 @@ for (const width of [1440, 390]) test(`Edge ${width}px automatically generates a
     assert.equal((await validation).status(), 400);
     await review.locator('[data-review-issue]').click();
     await panel.getByText('需求摘要为空，请概括要解决的问题和首版要实现的内容。', { exact: true }).waitFor();
-    await panel.getByRole('textbox', { name: '首版要解决什么问题？', exact: true }).waitFor();
+    assert.equal(await panel.getByRole('textbox').count(), 0);
     assert.equal(await summary.inputValue(), '');
     assert.notEqual(current.spec.summary, '');
-    assert.equal(calls.length, 6);
+    assert.equal(calls.length, 4);
   }
   assert.deepEqual(errors, []);
 });
