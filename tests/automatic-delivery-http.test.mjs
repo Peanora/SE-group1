@@ -258,7 +258,7 @@ test('reviewer business decisions pause one run and keep automatic repair from c
     if (input.stage === 'repair') { repairs++; throw new Error('business scope is not repairable'); }
     if (!input.stage) return meetingProposal(input);
     if (input.stage === 'baseline' && !input.artifact.confirmedAnswers.length) {
-      return { ...reviewPass(input), findings: [{ ...baselineFinding, kind: 'human_decision', question: permissionQuestion, options: choices }] };
+      return { ...reviewPass(input), findings: [{ ...baselineFinding, kind: 'human_decision', sourceQuote: source, question: permissionQuestion, options: choices }] };
     }
     return reviewPass(input);
   } });

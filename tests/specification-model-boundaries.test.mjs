@@ -38,15 +38,16 @@ test('stop preserves raw/fenced JSON compatibility, source quotes and the public
   }
 });
 
-test('initial, follow-up and planning-issue requests share the same limits on asking users', async () => {
+test('explicit scope is preserved and genuine blocking questions are batched only before an answer', async () => {
   const openQuestions = ['项目负责人是否能删除他人创建的工单？'];
-  const issue = { message: '需确定关闭权限', questions: openQuestions, allowQuestions: true };
+  const confirmedSources = [JSON.stringify({ id: 'C-1-1', question: openQuestions[0], answer: '仅能删除自己创建的工单。' })];
+  const issue = { message: '需确定删除权限', questions: openQuestions, allowQuestions: true };
   const issueResult = { explanation: '删除权限影响首版验收。', questions: openQuestions };
-  for (const { options, expected, followUp } of [
-    { options: {}, expected: fakeSpec(), followUp: false },
-    { options: { openQuestions, afterClarification: true }, expected: fakeSpec(), followUp: true },
-    { options: { planningIssue: issue }, expected: issueResult, followUp: false },
-    { options: { planningIssue: { ...issue, allowQuestions: false } }, expected: { ...issueResult, questions: [] }, followUp: false },
+  for (const { options, expected, asksOnce } of [
+    { options: {}, expected: fakeSpec(), asksOnce: true },
+    { options: { openQuestions, confirmedSources, afterClarification: true, repairUnsupportedDraft: true }, expected: fakeSpec(), asksOnce: false },
+    { options: { planningIssue: issue }, expected: issueResult, asksOnce: true },
+    { options: { planningIssue: { ...issue, allowQuestions: false } }, expected: { ...issueResult, questions: [] }, asksOnce: false },
   ]) {
     let messages;
     const result = await invoke({ ...options, fetchImpl: async (_url, request) => {
@@ -57,22 +58,29 @@ test('initial, follow-up and planning-issue requests share the same limits on as
     const input = JSON.parse(messages[1].content);
     assert.match(prompt, /沿用已有决定/);
     assert.match(prompt, /可逆设计细节及未指定的工期或人员安排无需询问/);
-    assert.match(prompt, /仅列为可选且不影响已承诺首版流程的增强功能，默认首版暂不包含/);
-    assert.match(prompt, /默认和假设不得作为用户决定、原文引用或硬性验收门槛/);
-    assert.match(prompt, /仅当原文和已保存答复仍无法确定，且不同选择会实质改变已承诺的首版功能、角色权限/);
+    assert.match(prompt, /首版只包含原文或已保存答复明示要求交付的功能和约束/);
+    assert.match(prompt, /未承诺的邮件通知、自助找回密码、外部协作和其他增强功能默认排除/);
+    assert.match(prompt, /用户明示要求的同类功能仍须完整保留/);
+    assert.match(prompt, /不得扩大权限、改变明示验收结果或新增硬性验收门槛/);
+    assert.match(prompt, /只有明示核心流程中的实质缺项无法由原文、已保存答复或保守默认方案确定时才提问/);
+    assert.equal(prompt.includes('在首轮一次列齐'), asksOnce);
     assert.doesNotMatch(prompt, /优先询问目标平台|预算或交付时间有缺失时再提问/);
     assert.equal(input.document, source);
     assert.deepEqual(result.questions, expected.questions);
     if (options.planningIssue) {
       assert.deepEqual(input.issue, options.planningIssue);
       assert.match(prompt, /allowQuestions 为 false，questions 必须为空/);
+      assert.match(prompt, /模型生成、格式或服务故障仅说明原因与可用处理方式/);
     } else {
       assert.match(prompt, /先整理材料中已能确定的需求/);
       assert.equal(result.requirements[0].sourceQuote, source);
     }
-    if (followUp) {
+    if (options.afterClarification) {
       assert.deepEqual(input.openQuestions, openQuestions);
+      assert.deepEqual(input.confirmedSources, confirmedSources);
       assert.match(prompt, /以最近且更具体的实际答复解释此前简答/);
+      assert.match(prompt, /优先使用保守、可逆的实现约定补足可推定的细节/);
+      assert.match(prompt, /对有依据的明示要求补正引用/);
       assert.match(prompt, /questions 返回空数组，平台另行核对原有问题中仍未明确的答复/);
     }
   }

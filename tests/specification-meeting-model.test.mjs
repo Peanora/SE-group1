@@ -244,6 +244,106 @@ test('the adapter separates shared blind topics from versioned comparisons and p
   await assert.rejects(models.review(request), /为空或重复/);
 });
 
+test('business proposal receives only its assigned requirement plus related context and confirmed rules', async () => {
+  const source = { content: '负责人可以分派工单。待确认事项：是否发送邮件。' };
+  const requirements = [
+    { id: 'R-01', dependsOn: ['R-02'], sourceQuote: '负责人可以分派工单。', privateDraftMetadata: '不用于评审' },
+    { id: 'R-02', sourceQuote: '角色和项目' },
+    { id: 'R-03', dependsOn: ['R-01'], sourceQuote: '可查到变更记录' },
+    { id: 'R-04', sourceQuote: '无关条款' },
+  ];
+  const confirmedAnswers = [{ id: 'Q-01', answer: '负责人是当前项目的负责人。' }];
+  const meetingDecisions = [{ requirementIds: ['R-02'], answer: confirmedAnswers[0].answer }, { requirementIds: ['R-04'], answer: '其他业务决定' }];
+  const issue = { topic: '分派受理人', requirementIds: ['R-01'], question: '受理人范围如何确定？', options: ['同项目', '所有项目'],
+    impact: '影响分派可用人员。', sourceQuote: requirements[0].sourceQuote, blocking: true };
+  let observed;
+  const models = createSpecificationMeetingModels({
+    resolve: () => ({ baseUrl: 'http://127.0.0.1:9999', model: 'proposal-test' }),
+    fetchImpl: async (_url, { body }) => {
+      const [system, user] = JSON.parse(body).messages;
+      observed = JSON.parse(user.content);
+      assert.match(system.content, /clarificationUsed=true/u);
+      return new Response(JSON.stringify(upstreamEnvelope({
+        rules: [{ requirementId: 'R-01', rule: '项目内负责人可分派。', observable: ['执行后可查处理人。'], exception: '拒绝非负责人。' }],
+        issues: [issue], reservations: [],
+      })));
+    },
+  });
+  const request = { seat: 'business:R-01', source, confirmedAnswers, explicitScope: true, clarificationUsed: true,
+    spec: { requirements, meetingDecisions, roles: ['项目负责人'], constraints: ['保留变更记录'] } };
+  const proposal = await models.propose(request);
+  assert.deepEqual(proposal.issues, [issue]);
+  assert.deepEqual(observed.requirements, [{ id: 'R-01', dependsOn: ['R-02'], sourceQuote: issue.sourceQuote }]);
+  assert.deepEqual(observed.relatedRequirements.map(item => item.id), ['R-02', 'R-03']);
+  assert.deepEqual(observed.previousDecisions, [meetingDecisions[0]]);
+  assert.deepEqual(observed.projectRules, { roles: ['项目负责人'], constraints: ['保留变更记录'] });
+  assert.deepEqual(observed.confirmedAnswers, confirmedAnswers);
+  assert.equal(observed.source, source.content);
+  assert.equal(observed.explicitScope, true);
+  assert.equal(observed.clarificationUsed, true);
+  issue.sourceQuote = '原文不存在的引文';
+  await assert.rejects(models.propose(request), { code: 'meeting_model_invalid_output', message: /issues\[0\]\.sourceQuote/u });
+});
+
+test('review receipts resolve each scoped historical blocker and identify exact invalid fields', async () => {
+  const obligations = Array.from({ length: 14 }, (_, index) => ({ id: `historical-obligation-${index}`, location: 'R-07 F05',
+    condition: `检查当前验收项 ${index}`, role: 'acceptance', fromSpecRevision: 'earlier-version' }));
+  const allowedRequirementIds = ['R-07', 'R-08'], focusRequirementIds = ['R-07'];
+  const request = { role: 'acceptance', nodeId: 'proposals', proposalSeat: 'business:R-07', artifactRevision: 'frozen',
+    binding: { specRevision: 'spec-r5' }, artifact: {}, obligations, allowedRequirementIds, focusRequirementIds,
+    explicitScope: true, clarificationUsed: true };
+  const resolutions = obligations.map(item => ({ id: item.id, resolved: true, evidence: '当前版本可见。' }));
+  const finding = { requirementId: 'R-07', requirementIds: ['R-07', 'R-08'], location: '原文 F05', impact: '影响验收',
+    condition: '核对处理结果', blocking: false };
+  const valid = { evidence: '与固定版本材料逐条比对。', findings: [finding], resolutions };
+  let reply = valid, malformed = false, observed;
+  const models = createSpecificationMeetingModels({
+    resolve: () => ({ baseUrl: 'http://127.0.0.1:9999', model: 'review-test' }),
+    fetchImpl: async (_url, { body }) => {
+      const [system, user] = JSON.parse(body).messages;
+      observed = JSON.parse(user.content);
+      assert.match(system.content, /包含 14 项/u);
+      const envelope = upstreamEnvelope(reply);
+      if (malformed) envelope.choices[0].message.content = '{"PRIVATE-SYNTHETIC-TEXT",}';
+      return new Response(JSON.stringify(envelope));
+    },
+  });
+  const accepted = await models.review(request);
+  assert.equal(accepted.passed, true);
+  assert.deepEqual(observed.requiredResolutionIds, obligations.map(item => item.id));
+  assert.ok(observed.obligations.every(item => item.condition && item.role === undefined && item.fromSpecRevision === undefined));
+  assert.deepEqual(observed.allowedRequirementIds, allowedRequirementIds);
+  assert.deepEqual(observed.focusRequirementIds, focusRequirementIds);
+  assert.equal(observed.explicitScope, true);
+  assert.equal(observed.clarificationUsed, true);
+
+  reply = { ...valid, resolutions: [...resolutions, { ...resolutions[0] }] };
+  assert.deepEqual((await models.review(request)).resolutions, resolutions);
+  reply = { ...valid, resolutions: [...resolutions, { ...resolutions[0], resolved: false }] };
+  await assert.rejects(models.review(request), { code: 'meeting_model_invalid_output', message: /resolutions\[14\]\.id 重复且.*冲突/u });
+  reply = { ...valid, resolutions: [...resolutions, { ...resolutions[0], id: 'unassigned-history' }] };
+  await assert.rejects(models.review(request), { code: 'meeting_model_invalid_output', message: /resolutions\[14\]\.id.*requiredResolutionIds/u });
+  reply = { ...valid, resolutions: resolutions.slice(1) };
+  await assert.rejects(models.review(request), { code: 'meeting_model_invalid_output', message: /缺失编号 historical-obligation-0/u });
+  reply = { ...valid, resolutions: [{ ...resolutions[0], evidence: [] }, ...resolutions.slice(1)] };
+  await assert.rejects(models.review(request), { code: 'meeting_model_invalid_output', message: /resolutions\[0\]\.evidence/u });
+  reply = { ...valid, findings: [{ ...finding, requirementIds: ['R-07', 'F05'] }] };
+  await assert.rejects(models.review(request), { code: 'meeting_model_invalid_output', message: /findings\[0\]\.requirementIds\[1\].*location/u });
+  reply = { ...valid, findings: [{ ...finding, requirementId: 'R-08', requirementIds: ['R-08'] }] };
+  await assert.rejects(models.review(request), { code: 'meeting_model_invalid_output', message: /findings\[0\]\.requirementIds.*focusRequirementIds/u });
+  reply = { ...valid, findings: [{ ...finding, condition: null }] };
+  await assert.rejects(models.review(request), { code: 'meeting_model_invalid_output', message: /findings\[0\]\.condition/u });
+  reply = { ...valid, findings: [{ ...finding, blocking: true }] };
+  assert.equal((await models.review(request)).passed, false);
+  reply = { ...valid, resolutions: [{ ...resolutions[0], resolved: false }, ...resolutions.slice(1)] };
+  const settled = await models.review({ ...request, retryFeedback: 'resolutions[0].evidence 必填' });
+  assert.equal(settled.passed, false);
+  assert.equal(observed.retryFeedback, 'resolutions[0].evidence 必填');
+  malformed = true;
+  await assert.rejects(models.review(request), error => error.code === 'meeting_model_invalid_output'
+    && /没有返回有效 JSON/u.test(error.message) && !error.message.includes('PRIVATE-SYNTHETIC-TEXT'));
+});
+
 test('model messages cannot forge platform binding or smuggle provider credentials into review evidence', async () => {
   const key = 'test-credential-should-never-appear';
   const request = { nodeId: 'baseline', role: 'independent', artifactRevision: 'known-revision', binding: { specRevision: 'known-spec' },

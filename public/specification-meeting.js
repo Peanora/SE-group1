@@ -416,6 +416,10 @@ function reviewStart({ run, pending, busy, canEdit, modelReview, current, scenar
 
 function reviewActions({ round, current, run, busy, pending, canEdit, modelReview }) {
   if (!round || !current || run.status !== 'awaiting_spec') return '';
+  if (round.clarificationLimitReached) {
+    return `<div class="sm-action-row"><p class="sm-message" role="status">${escape(round.clarificationLimitReached)}</p>
+      <button type="button" class="button button-outline" data-meeting="view" data-view="routing">查看问题分流</button></div>`;
+  }
   if (automaticOwnsMeeting(run)) {
     if (round.status === 'awaiting_decision') return '<div class="sm-action-row"><button type="button" class="button button-primary" data-meeting="issues">查看问题并裁决</button></div>';
     if (round.status === 'blocked' && round.discussion?.routes?.length) {

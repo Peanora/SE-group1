@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { mkdtemp, rm, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -399,4 +400,151 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   assert.equal(await panel.locator('[data-meeting="start"], [data-meeting="continue"]').count(), 0);
   assert.equal(existingRun.specReview, undefined);
   assert.deepEqual(errors, []);
+});
+
+const resourceQuote = '申请者可以查看其所属业务组的可预约资源。';
+const availabilityQuote = '资源列表中的可预约状态应随所属组停用更新。';
+const optionalQuote = '是否通过邮件通知申请者。';
+const scopedSource = ['# 首版需求', resourceQuote, availabilityQuote, '', '## 待确认事项', optionalQuote].join('\n');
+const scopedSpec = {
+  title: '可预约资源列表', summary: resourceQuote, goals: [], roles: ['申请者'], constraints: [],
+  assumptions: [], questions: [], acceptanceScenarios: [], stack: { frontend: 'HTML', backend: 'Node.js', storage: 'SQLite' },
+  requirements: [{ title: '查看可预约资源', description: resourceQuote + availabilityQuote, sourceQuote: resourceQuote + "\n" + availabilityQuote,
+    acceptance: ['申请者能看到所属业务组的可预约资源。', '组停用后，相关资源的可预约状态同步更新。'] }],
+};
+const scopedEngineering = {
+  version: 1, title: '资源列表工程', summary: '实现首版可预约资源列表',
+  entities: [{ id: 'RESOURCE', name: '资源', fields: [{ name: 'id', type: 'string', required: true }], constraints: [] }],
+  routes: [{ id: 'LIST', method: 'GET', path: '/api/resources', roles: ['ROLE-001'], request: '无',
+    response: '显示可预约资源', errors: [{ status: 401, reason: '未登录' }], requirementIds: ['R-001'] }],
+  views: [{ id: 'HOME', path: '/', title: '资源列表', requirementIds: ['R-001'], selectors: [{ testId: 'resources', role: 'list' }] }],
+  tasks: [{ id: 'RESOURCE-LIST', title: '资源列表', description: '实现可预约资源列表', requirementIds: ['R-001'], dependsOn: [],
+    writePaths: ['src/app.mjs'], inputs: ['确认规格'], outputs: ['资源接口和页面'], acceptance: ['展示可预约资源。'] }],
+};
+const firstCoreIssue = {
+  topic: '所属组范围', requirementIds: ['R-001'], question: '申请者同时属于多个业务组时，应显示哪个范围？',
+  options: ['只显示当前选择的所属业务组', '显示申请者所属的所有业务组'],
+  impact: '决定申请者可查看的实际数据范围。', sourceQuote: resourceQuote, blocking: true,
+};
+const emailIssue = {
+  topic: '邮件通知', requirementIds: ['R-001'], question: '创建资源时是否发送邮件通知？',
+  options: ['默认发送邮件', '不发送邮件'], impact: '涉及一项待确认的额外功能。', sourceQuote: optionalQuote, blocking: true,
+};
+const secondCoreIssue = {
+  topic: '停用组可预约状态', requirementIds: ['R-001'], question: '所属业务组停用时，已有资源记录如何显示？',
+  options: ['保留记录并显示不可预约', '列表隐藏停用组的资源'], impact: '影响已承诺的停用状态展示验收。',
+  sourceQuote: availabilityQuote, blocking: true,
+};
+
+const listen = server => new Promise(resolve => {
+  server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`));
+});
+
+for (const { name, askFirst, secondCore } of [
+  { name: '未承诺扩展无需回答，首版规格、工程规划与导出可继续', askFirst: false, secondCore: false },
+  { name: '回覆一次核心问题后，新增可选扩展无法打开第二轮问答', askFirst: true, secondCore: false },
+  { name: '用完一轮人工裁决后，新增核心阻塞保留且没有第二轮问答', askFirst: true, secondCore: true },
+]) test(`Edge 仅明确范围 · ${name}`, { timeout: 60000 }, async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'spec-scope-browser-'));
+  const upstreamErrors = [];
+  let issuedSecondFinding = false;
+  const upstream = createServer(async (request, response) => {
+    try {
+      assert.equal(request.url, '/chat/completions');
+      const input = JSON.parse(await Array.fromAsync(request).then(chunks => Buffer.concat(chunks)));
+      const context = JSON.parse(input.messages[1].content);
+      let reply;
+      if (typeof context.document === 'string') {
+        reply = askFirst ? scopedSpec : { ...scopedSpec, questions: [emailIssue.question], requirements: [
+          ...scopedSpec.requirements, { title: '邮件通知', description: '创建资源后发送邮件。', sourceQuote: optionalQuote,
+            acceptance: ['申请者收到邮件。'] },
+        ] };
+      }
+      else if (context.spec && context.binding) reply = scopedEngineering;
+      else if (context.requirements && context.role) {
+        const issue = askFirst && !context.previousDecisions?.length ? firstCoreIssue : emailIssue;
+        reply = { rules: context.requirements.map(row => ({
+          requirementId: row.id, rule: row.description, exception: '拒绝未获授权的读取。', observable: row.acceptance,
+        })), issues: context.role === 'business:R-001' ? [issue] : [], reservations: [] };
+      } else if (context.artifact && context.role) {
+        const disputed = askFirst && context.clarificationUsed && context.proposalSeat === 'business:R-001'
+          && context.role === 'independent' ? (secondCore ? secondCoreIssue : emailIssue) : null;
+        issuedSecondFinding ||= Boolean(disputed);
+        reply = { evidence: '已对照当前版本和条款中的可观察结果。', findings: disputed ? [{
+          ...disputed, kind: 'human_decision', location: 'R-001', condition: '明确本条款中的处理方式。',
+        }] : [], resolutions: context.obligations.map(item => ({
+          id: item.id, resolved: true, evidence: '对照本版规则核实历史复核条件。',
+        })) };
+      } else throw new Error('模型夹具收到未知请求类型。');
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(reply) } }],
+        usage: { prompt_tokens: 10, completion_tokens: 10 } }));
+    } catch (error) {
+      upstreamErrors.push(error.message);
+      response.writeHead(500).end();
+    }
+  });
+  let app, browser;
+  t.after(async () => {
+    await browser?.close();
+    await app?.close();
+    await new Promise(resolve => upstream.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  });
+  const modelOrigin = await listen(upstream);
+  app = await createApp({ dataDir: directory, stepDelayMs: 0, executionService: null,
+    agentEnvironment: { LLM_BASE_URL: modelOrigin, LLM_MODEL: 'explicit-scope-fixture' } });
+  const project = await app.store.create({ name: '首版可预约资源', source: { filename: 'scope.md', content: scopedSource } });
+  const origin = await listen(app.server);
+  browser = await chromium.launch({ channel: 'msedge', headless: true });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  await page.goto(`${origin}/?view=plan`);
+  await page.locator('#mode-select').selectOption('model');
+  await page.locator('#start-run').click();
+  await until(() => project.runs.at(-1)?.status === 'awaiting_spec');
+  const run = project.runs.at(-1);
+  assert.equal(run.mode, 'model');
+  assert.equal(run.specReview.required, true);
+  assert.deepEqual(run.spec.requirements.map(row => row.id), ['R-001']);
+  assert.equal(run.specQuestions.length, 0);
+  const ask = page.getByRole('button', { name: '查看问题并裁决', exact: true });
+  const decisionForm = page.locator('#planning-issue-host form');
+  const answerHistory = () => run.clarificationHistory.filter(entry => entry.kind === 'specification_meeting_decision');
+  await page.getByRole('button', { name: '启用本版模型评审', exact: true }).click();
+  if (askFirst) {
+    await ask.click();
+    const question = decisionForm.getByRole('group', { name: firstCoreIssue.question, exact: true });
+    assert.equal(await decisionForm.locator('fieldset').count(), 1);
+    await question.getByRole('radio', { name: firstCoreIssue.options[0], exact: true }).check();
+    await decisionForm.locator('[data-issue-continue]').click();
+    await until(() => answerHistory().length === 1);
+    await page.getByRole('button', { name: '继续模型评审', exact: true }).click();
+  }
+
+  const panel = page.locator('#specification-meeting-host');
+  if (secondCore) {
+    await until(() => currentMeeting(run)?.status === 'blocked');
+    assert.ok(currentMeeting(run).clarificationLimitReached);
+    await panel.getByText(/已提交一轮澄清.*补充明确规则/u).first().waitFor();
+    assert.equal(run.stages.find(stage => stage.id === 'architecture').attempt, 0);
+  } else {
+    await panel.getByRole('button', { name: '前往联合确认', exact: true }).click();
+    await page.getByRole('button', { name: '确认规格与阶段清单并继续', exact: true }).click();
+    await page.getByRole('button', { name: '确认计划并导出', exact: true }).click();
+    await until(() => run.status === 'succeeded');
+    assert.ok(run.tasks.length > 0 && run.engineeringPlan);
+    assert.deepEqual(run.spec.requirements.map(row => row.id), ['R-001']);
+    assert.doesNotMatch(JSON.stringify(run.spec.requirements), /邮件/u);
+    const download = page.waitForEvent('download');
+    await page.locator('#download-bundle').click();
+    assert.match((await download).suggestedFilename(), /\.zip$/u);
+  }
+  assert.equal(await ask.count(), 0);
+  assert.equal(await decisionForm.isVisible(), false);
+  assert.equal(answerHistory().length, askFirst ? 1 : 0);
+  assert.equal(issuedSecondFinding, askFirst);
+  assert.deepEqual(upstreamErrors, []);
+  assert.deepEqual(pageErrors, []);
 });
