@@ -47,6 +47,7 @@ type WorkflowProps = {
   labels: Record<string, string>;
   stageId?: string | null;
   specWaiting: boolean;
+  specReviewStatus: string;
 };
 type InspectorProps = WorkflowProps & {
   stageTitle: (id: string) => string;
@@ -69,14 +70,14 @@ function findStage(definition: StageDefinition, run?: Run | null): Stage {
   return run?.stages?.find(stage => stage.id === definition.id) ?? { ...definition, status: 'pending', attempt: 0 };
 }
 
-function waitingForStage(id: string, run: Run | null | undefined, specWaiting: boolean) {
-  if (id === 'spec' && specWaiting) return '等待补充需求';
+function waitingForStage(id: string, run: Run | null | undefined, specWaiting: boolean, specReviewStatus: string) {
+  if (id === 'spec') return specWaiting ? '等待补充需求' : specReviewStatus;
   if (id === 'export' && run?.status === 'awaiting_review') return '等待计划确认';
-  if (engineeringStages.has(id) && run?.status === 'awaiting_spec') return specWaiting ? '等待补充需求' : '等待规格确认';
+  if (engineeringStages.has(id) && run?.status === 'awaiting_spec') return specWaiting ? '等待补充需求' : specReviewStatus ? '等待规格评审' : '等待规格确认';
   return '';
 }
 
-function WorkflowEvidence({ run, stages, labels, stageId, specWaiting }: WorkflowProps) {
+function WorkflowEvidence({ run, stages, labels, stageId, specWaiting, specReviewStatus }: WorkflowProps) {
   return (
     <ol className="studio-stage-sequence" onClick={event => {
       if (event.detail > 0 && (event.target as Element).closest('[data-stage]') && window.matchMedia('(max-width: 720px)').matches) {
@@ -85,8 +86,8 @@ function WorkflowEvidence({ run, stages, labels, stageId, specWaiting }: Workflo
     }}>
       {stages.map(definition => {
         const stage = findStage(definition, run);
-        const waiting = waitingForStage(stage.id, run, specWaiting);
-        const visualStatus = stage.id === 'spec' && specWaiting ? 'awaiting_spec' : stage.status;
+        const waiting = waitingForStage(stage.id, run, specWaiting, specReviewStatus);
+        const visualStatus = stage.id === 'spec' && waiting ? 'awaiting_spec' : stage.status;
         const label = waiting || labels[stage.status] || stage.status;
         const Icon = stageIcons[stage.id as keyof typeof stageIcons] ?? FilePenLine;
         const dependencies = stage.dependsOn.map(id => run?.stages?.find(item => item.id === id)?.title
@@ -121,14 +122,15 @@ function inspectorNote(stage: Stage, run: Run | null | undefined, specWaiting: b
   return '阶段成功后发布产物，下游可读取已发布的结果。';
 }
 
-function StageEvidence({ run, stages, labels, stageId, specWaiting, stageTitle, duration, busy, readOnly }: InspectorProps) {
+function StageEvidence({ run, stages, labels, stageId, specWaiting, specReviewStatus, stageTitle, duration, busy, readOnly }: InspectorProps) {
   const definition = stages.find(stage => stage.id === stageId) ?? stages[0];
   if (!definition) return null;
   const stage = findStage(definition, run);
   const artifacts = run?.artifacts?.filter(artifact => artifact.stageId === stage.id) ?? [];
   const waitingOnQuestions = stage.id === 'spec' && specWaiting;
-  const visualStatus = waitingOnQuestions ? 'awaiting_spec' : stage.status;
-  const label = waitingOnQuestions ? '等待补充需求' : labels[stage.status] || stage.status;
+  const waiting = stage.id === 'spec' ? waitingForStage(stage.id, run, specWaiting, specReviewStatus) : '';
+  const visualStatus = waiting ? 'awaiting_spec' : stage.status;
+  const label = waiting || labels[stage.status] || stage.status;
   const failure = stage.id === 'spec' ? run?.specificationFailure : engineeringStages.has(stage.id) ? run?.engineeringFailure : undefined;
   const failureDetail = failure?.detail !== failure?.message ? failure?.detail : undefined;
   const failureText = failure ? [failure.message, failureDetail, failure.nextStep].filter(Boolean).join(' ') : stage.error;

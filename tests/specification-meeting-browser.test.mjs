@@ -10,7 +10,7 @@ import { currentMeeting, OfflineSpecificationRoles } from '../lib/specification-
 import { reservationMeetingPlanner, reservationMeetingSource } from '../examples/specification-meeting.mjs';
 
 const until = async check => { for (let i = 0; i < 1000; i++) { if (check()) return; await delay(10); } throw new Error('等待规格评审页面超时'); };
-test('Edge实际页面：六节点、业务裁决、新规格重审、刷新联合确认与同版导出', { timeout: 60000 }, async t => {
+test('Edge新建手动规划：设计规格依次通过六节点、业务裁决、重审、联合确认与同版导出', { timeout: 60000 }, async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'spec-meeting-browser-'));
   const roles = new OfflineSpecificationRoles();
   let releaseBaseline;
@@ -31,30 +31,45 @@ test('Edge实际页面：六节点、业务裁决、新规格重审、刷新联�
   let browser;
   t.after(async () => { releaseBaseline(); await browser?.close(); await app.close(); await rm(directory, { recursive: true, force: true }); });
   const project = await app.store.create({ name: '规格多 Agent 评审', source: { filename: 'reservation.md', content: reservationMeetingSource } });
-  const run = await app.orchestrator.createRun(project.id);
-  await until(() => run.status === 'awaiting_spec');
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   browser = await chromium.launch({ channel: 'msedge', headless: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
-  await page.goto(`http://127.0.0.1:${app.server.address().port}`);
+  const origin = `http://127.0.0.1:${app.server.address().port}`;
+  await page.goto(origin);
+  await page.locator('#start-run').click();
+  await until(() => project.runs.at(-1)?.status === 'awaiting_spec');
+  const run = project.runs.at(-1);
+  assert.deepEqual(run.specReview, { required: true, currentRoundId: null, rounds: [] });
+  assert.equal(baselineRequested, false);
+  const base = `${origin}/api/projects/${project.id}/runs/${run.id}`;
+  const bypass = await fetch(`${base}/action`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'approve_spec', revision: run.specRevision }),
+  });
+  assert.equal(bypass.status, 409);
+  assert.equal(run.stages.find(stage => stage.id === 'architecture').attempt, 0);
   const module = page.locator('#specification-meeting-module');
   const summary = module.locator(':scope > summary');
   const panel = page.locator('#specification-meeting-host');
   const heading = panel.getByRole('heading', { name: '多 Agent 规格评审', exact: true });
+  const designSpec = page.locator('[data-delivery-step="spec"]');
   const specApproval = page.locator('[data-delivery-step="spec-approval"]');
   await page.getByRole('tab', { name: '规格与计划', exact: true }).click();
   await heading.waitFor();
-  assert.match(await summary.textContent(), /待启用/);
+  assert.notEqual(await designSpec.getAttribute('data-state'), 'done');
+  await page.locator('#workflow-graph [data-stage="spec"]').getByText('待启动规格评审', { exact: true }).waitFor();
+  await specApproval.getByText('等待规格评审', { exact: true }).waitFor();
+  assert.equal(await page.locator('#approve-button').isDisabled(), true);
   await summary.click();
   await heading.waitFor({ state: 'hidden' });
   await page.getByRole('button', { name: '处理规格', exact: true }).click();
   assert.equal(await heading.evaluate(node => document.activeElement === node), true);
-  await specApproval.click();
+  await designSpec.click();
   assert.equal(await heading.evaluate(node => document.activeElement === node), true);
   const livePhase = panel.locator('[data-phase-live="true"]');
-  await page.getByRole('button', { name: '启用本版离线评审', exact: true }).click();
+  await page.getByRole('button', { name: '启动离线评审演示', exact: true }).click();
   try {
     await until(() => baselineRequested);
     await livePhase.getByText('等待本次响应', { exact: true }).waitFor();
@@ -70,7 +85,8 @@ test('Edge实际页面：六节点、业务裁决、新规格重审、刷新联�
     releaseBaseline();
   }
   await page.getByRole('button', { name: '查看问题并裁决', exact: true }).waitFor();
-  await specApproval.getByText('等待用户裁决', { exact: true }).waitFor();
+  await designSpec.getByText('等待用户裁决', { exact: true }).waitFor();
+  assert.notEqual(await designSpec.getAttribute('data-state'), 'done');
   await livePhase.waitFor({ state: 'detached' });
   assert.equal(currentMeeting(run).status, 'awaiting_decision');
   assert.equal(await page.getByRole('button', { name: '确认规格与阶段清单并继续', exact: true }).isDisabled(), true);
@@ -151,6 +167,11 @@ test('Edge实际页面：六节点、业务裁决、新规格重审、刷新联�
   await panel.screenshot({ path: path.join(output, 'review-map-390.png'),
     style: '.skip-link, .topbar, #workspace-nav { visibility: hidden; }' });
   const jointApproval = page.getByRole('button', { name: '确认规格与阶段清单并继续', exact: true });
+  assert.equal(await designSpec.getAttribute('data-state'), 'done');
+  assert.equal(run.stages.find(stage => stage.id === 'tasks').attempt, 0);
+  await specApproval.getByText('待联合确认', { exact: true }).waitFor();
+  await specApproval.click();
+  assert.equal(await jointApproval.evaluate(node => document.activeElement === node), true);
   await panel.getByRole('button', { name: '前往联合确认', exact: true }).click();
   assert.equal(await jointApproval.evaluate(node => document.activeElement === node), true);
   await page.keyboard.press('Enter');
@@ -175,7 +196,6 @@ test('Edge实际页面：六节点、业务裁决、新规格重审、刷新联�
   assert.equal(run.approvals.spec.meetingRevision, bundle);
   await page.getByText('本版规格与阶段清单已联合确认', { exact: true }).waitFor();
   await confirmationPhase.getByText('通过', { exact: true }).waitFor();
-  const base = `http://127.0.0.1:${app.server.address().port}/api/projects/${project.id}/runs/${run.id}`;
   const minutes = await (await fetch(`${base}/artifacts/spec-review-minutes.json`)).json();
   const checklist = await (await fetch(`${base}/artifacts/stage-review-checklist.json`)).json();
   assert.equal(minutes.rounds.length, 2); assert.equal(checklist.bundleRevision, bundle);

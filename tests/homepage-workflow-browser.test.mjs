@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
 import { createApp } from '../server.mjs';
 import { deliverySteps } from '../public/delivery-workflow.js';
+import { approveSpecificationThroughOfflineReview } from './helpers/specification-review-browser.mjs';
 
 const request = '我想做个小组公告网页，让大家看到一条共享公告。';
 const announcement = '明天下午开会';
@@ -235,9 +236,9 @@ test('homepage follows automatic repair of a failed browser round and a blocked 
   await page.getByRole('textbox', { name: /公告默认显示哪一句话/u }).fill(announcement);
   await page.getByRole('button', { name: '提交本轮回答', exact: true }).click();
   await openFlow(page);
-  await stage(page, 'spec-approval').getByText('待你确认', { exact: true }).waitFor();
-  await stage(page, 'spec-approval').click();
-  await page.locator('#approve-button').click();
+  await stage(page, 'spec').getByText('待启动规格评审', { exact: true }).waitFor();
+  await stage(page, 'spec').click();
+  await approveSpecificationThroughOfflineReview(page);
   await openFlow(page);
   await stage(page, 'plan-approval').getByText('待你确认', { exact: true }).waitFor();
   await stage(page, 'plan-approval').click();

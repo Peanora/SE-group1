@@ -22,6 +22,8 @@
 
 `GET /api/health` 提供 `specificationMeeting:{available:true,version:3,adapter:"offline_fixture",modelReview:{available,maxCalls,modelNames?}}`。健康检查只核对本地角色配置。就绪时 `maxCalls` 为单个规划运行的模型评审请求上限。
 
+手动 `POST /api/projects/:projectId/runs` 可传 `specificationReview:"required"`，工作台创建的手动运行默认传入。运行建立时即保存 `specReview:{required:true,currentRoundId:null,rounds:[]}`。缺少当前版有效评审联合包时，`approve_spec` 返回 409。参数省略时兼容原客户端，新策略不和自动交付一同使用。创建运行不会启动评审席位。仍有规格澄清或未回答的阻塞问题时，评审动作返回 409。
+
 复用 `POST /api/projects/:projectId/runs/:runId/action`，启用和推进仅在手动 v2 `awaiting_spec` 状态由负责人操作，联合确认沿用原审批权限：
 
 - 启用使用 `{action:"start_spec_meeting",revision:specRevision,scenario:"reservation"}`。另有 `reject_review`、`late_review` 离线场景，以及可能计费的 `model_review`。显式选择模型模式授权后续提交当前项目材料至配置的服务。选择动作本身发出零次请求。同一基线已有会议时应继续原轮次。启用模型模式后，修订和裁决继续使用模型 Review。

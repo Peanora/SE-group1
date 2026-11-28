@@ -1,4 +1,4 @@
-import { specificationMeetingStatus } from './specification-meeting.js';
+import { specificationMeetingBundle, specificationMeetingStatus } from './specification-meeting.js';
 
 const TERMINAL_FAILURES = new Set(['failed', 'stopped', 'timed_out', 'reconciliation_required', 'diagnostic_passed']);
 const EXECUTION_STATES = {
@@ -36,7 +36,9 @@ export function deliverySteps({ project, run, historical, verification, developm
   const spec = stage('spec');
   const legacy = Boolean(run && run.workflowVersion !== 2);
   const specApproved = !legacy && !!run?.specRevision && run.approvals?.spec?.revision === run.specRevision;
+  const meetingRequired = !legacy && !historical && run?.specReview?.required === true;
   const meetingStatus = historical ? '' : specificationMeetingStatus(run);
+  const meetingReady = meetingRequired && Boolean(specificationMeetingBundle(run));
   const planApproved = !!run?.planRevision && run.approvals?.plan?.revision === run.planRevision && run.approvals?.plan?.specRevision === run.specRevision && specApproved;
   const unanswered = (run?.specQuestions ?? []).filter(question => question.blocking && !question.answer?.trim()).length;
   const clarifying = !legacy && run?.status === 'awaiting_spec' && (unanswered > 0 || run.spec?.clarificationRequired);
@@ -46,12 +48,19 @@ export function deliverySteps({ project, run, historical, verification, developm
   const planGenerated = legacy ? planStages.every(item => item?.status === 'succeeded')
     : run?.planRevision && stage('review')?.status === 'succeeded';
   const steps = [project ? step('source', '需求输入', 'done', '已导入', run?.sourceSnapshot?.filename || project.source?.filename) : waiting('source', '需求输入')];
-  steps.push(clarifying ? step('spec', '设计规格', 'waiting', '等待补充需求', run?.planningIssue?.qa?.length ? `${run.planningIssue.qa.length} 个问题` : '查看待处理内容')
+  const specDraft = clarifying ? step('spec', '设计规格', 'waiting', '等待补充需求', run?.planningIssue?.qa?.length ? `${run.planningIssue.qa.length} 个问题` : '查看待处理内容')
     : spec?.status === 'failed' ? step('spec', '设计规格', 'failed', '整理失败', '查看原因')
       : spec?.status === 'succeeded' ? step('spec', '设计规格', 'done', legacy ? '已生成' : '草案已生成', `${run.spec?.requirements?.length ?? 0} 条需求`)
-        : spec?.status === 'running' ? step('spec', '设计规格', 'working', '正在整理') : waiting('spec', '设计规格'));
+        : spec?.status === 'running' ? step('spec', '设计规格', 'working', '正在整理') : waiting('spec', '设计规格');
+  if (meetingRequired && specDraft.state === 'done') {
+    const complete = meetingReady || specApproved;
+    const reviewDetail = meetingStatus && meetingStatus !== '旧版评审' ? meetingStatus : '待启动规格评审';
+    steps.push(step('spec', '设计规格', complete ? 'done' : 'waiting', complete ? '规格评审已完成' : reviewDetail, '多 Agent 规格评审'));
+  } else steps.push(specDraft);
   steps.push(legacy ? unavailable('spec-approval', '确认规格')
     : specApproved ? step('spec-approval', '确认规格', 'done', meetingStatus || '已确认')
+    : meetingReady && !clarifying ? step('spec-approval', '确认规格', 'waiting', '待联合确认')
+    : meetingRequired ? waiting('spec-approval', '确认规格', '等待规格评审')
     : run?.status === 'awaiting_spec' && !clarifying ? step('spec-approval', '确认规格', 'waiting', meetingStatus || '待你确认') : waiting('spec-approval', '确认规格', '等待规格草案'));
   steps.push(failedPlan ? step('plan', '开发计划', 'failed', '生成失败', failedPlan.title)
     : activePlan.length ? step('plan', '开发计划', 'working', '正在规划', activePlan.map(item => item.title).join('、'))

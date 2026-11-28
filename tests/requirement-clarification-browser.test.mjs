@@ -63,7 +63,8 @@ for (const width of [1440, 390]) test(`Edge ${width}px：一句话需求可澄�
   assert.equal(calls, 2); assert.ok(received.includes('首版只做文字聊天'));
   const run = app.store.get(project.id).runs[0];
   assert.equal(run.status, 'awaiting_spec'); assert.equal(run.approvals.spec, null); assert.equal(run.sourceSnapshot.content, source);
-  assert.equal(await page.getByRole('button', { name: '确认规格并继续', exact: true }).isEnabled(), true);
+  await page.getByRole('button', { name: '启动离线评审演示', exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '确认规格与阶段清单并继续', exact: true }).isDisabled(), true);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
   assert.deepEqual(errors, []);
 });

@@ -8,6 +8,7 @@ import { createApp } from '../server.mjs';
 import * as planner from '../lib/planner.mjs';
 import { createEngineeringModel } from '../lib/engineering-model.mjs';
 import { planningRevision } from '../lib/planning-review.mjs';
+import { approveSpecificationThroughOfflineReview, offlineSpecificationReviewStart } from './helpers/specification-review-browser.mjs';
 
 test('actual model-planning UI discloses its budget, preserves engineering task boundaries and confirms the edited version', { timeout: 90000 }, async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'engineering-planning-browser-'));
@@ -44,9 +45,9 @@ test('actual model-planning UI discloses its budget, preserves engineering task 
   assert.match(await page.locator('#planning-model-notice').textContent(), /工程调用次数不限.*单次工程设计最多 60 秒，每轮自动修正最多 10 分钟/u);
   assert.match(await page.locator('#planning-model-notice').textContent(), /确认规格后.*工程设计.*产生模型用量/u);
   await page.locator('#start-run').click();
-  await page.getByRole('button', { name: '确认规格并继续', exact: true }).waitFor();
+  await offlineSpecificationReviewStart(page).waitFor();
   assert.equal(specs, 1); assert.equal(designs, 0);
-  await page.getByRole('button', { name: '确认规格并继续', exact: true }).click();
+  await approveSpecificationThroughOfflineReview(page);
   await page.getByRole('button', { name: '确认计划并导出', exact: true }).waitFor();
   assert.equal(designs, 1);
   assert.match(await page.locator('#planning-model-notice').textContent(), /输入 23、输出 34 token/u);

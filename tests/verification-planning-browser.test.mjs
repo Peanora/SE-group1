@@ -8,6 +8,7 @@ import { chromium } from 'playwright-core';
 import { createApp } from '../server.mjs';
 import { ProjectStore } from '../lib/store.mjs';
 import { createVerificationPlanningService, verificationPlanningPolicy } from '../lib/verification-planning-service.mjs';
+import { approveSpecificationThroughOfflineReview, offlineSpecificationReviewStart } from './helpers/specification-review-browser.mjs';
 
 const content = '用户可以读取资源列表，响应为JSON数组。';
 const changed = '用户可以读取资源列表，响应为JSON数组，并显示资源的说明字段。';
@@ -117,10 +118,10 @@ async function fixture(t, { unknownReceipt = false, invalidDefinition = false, r
     await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve)); f.url = `http://127.0.0.1:${app.server.address().port}`;
   };
   await f.page.goto(f.url + '/?view=details'); await ready(f.page.locator('#start-run')); await f.page.locator('#mode-select').selectOption('model');
-  await f.page.locator('#start-run').click(); await f.page.getByRole('button', { name: '确认规格并继续', exact: true }).waitFor();
+  await f.page.locator('#start-run').click(); await offlineSpecificationReviewStart(f.page).waitFor();
   f.run = app.store.get(f.project.id).runs.at(-1);
   assert.deepEqual(f.calls, { spec: 1, engineering: 0, verification: 0 }); assert.equal(f.run.specificationHistory[0].receiptState, 'saved'); assert.deepEqual(f.run.specificationHistory[0].usage, { inputTokens: 17, outputTokens: 19 });
-  await f.page.getByRole('button', { name: '确认规格并继续', exact: true }).click(); await f.page.getByRole('button', { name: '确认计划并导出', exact: true }).waitFor();
+  await approveSpecificationThroughOfflineReview(f.page); await f.page.getByRole('button', { name: '确认计划并导出', exact: true }).waitFor();
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 0 });
   await f.page.getByRole('button', { name: '确认计划并导出', exact: true }).click(); await f.page.locator('#download-bundle').waitFor({ state: 'visible' });
   await openChecklist(f.page); f.panel = f.page.locator('.verification-plans');
@@ -303,10 +304,10 @@ test('real three-service checkpoints preserve a pending source during proposal g
   const old = await f.state(); assert.equal(old.capabilities.canPropose, false); for (const row of old.proposals) { assert.equal(row.current, false); assert.equal(row.approved, false); assert.ok(Object.values(row.actions).every(value => !value)); }
   await f.request(`${f.base()}/${approved.id}/approve`, { revision: approved.revision, feedback: '旧输入不得恢复许可' }, 409);
   assert.equal(f.app.store.get(f.project.id).sourceGeneration, 1); assert.equal(f.app.store.get(f.project.id).source.content, changed); assert.equal(f.run.sourceSnapshot.content, content);
-  const counts = { ...f.calls }; await f.page.locator('#start-run').click(); await f.page.getByRole('button', { name: '确认规格并继续', exact: true }).waitFor();
+  const counts = { ...f.calls }; await f.page.locator('#start-run').click(); await offlineSpecificationReviewStart(f.page).waitFor();
   const next = f.app.store.get(f.project.id).runs.at(-1); assert.notEqual(next.id, f.run.id); assert.equal(next.sourceGeneration, 1); assert.deepEqual(next.approvals, { spec: null, plan: null });
   assert.equal(f.calls.spec, counts.spec + 1); assert.equal(f.calls.engineering, counts.engineering); assert.equal(f.calls.verification, 2);
-  await f.page.getByRole('button', { name: '确认规格并继续', exact: true }).click(); await f.page.getByRole('button', { name: '确认计划并导出', exact: true }).waitFor();
+  await approveSpecificationThroughOfflineReview(f.page); await f.page.getByRole('button', { name: '确认计划并导出', exact: true }).waitFor();
   await f.page.getByRole('button', { name: '确认计划并导出', exact: true }).click(); await f.page.locator('#download-bundle').waitFor({ state: 'visible' });
   const newState = await f.request(`/api/projects/${f.project.id}/runs/${next.id}/verification-plans`); assert.equal(newState.capabilities.canPropose, true); assert.deepEqual(newState.proposals, []); assert.equal(newState.capabilities.budget.remainingAttempts, 3);
   await f.page.locator('#run-select').selectOption(f.run.id); await f.page.getByRole('heading', { name: '历史需求输入：确认记录只读', exact: true }).waitFor();

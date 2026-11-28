@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { chromium } from 'playwright-core';
 import { createApp } from '../server.mjs';
+import { approveSpecificationThroughOfflineReview, offlineSpecificationReviewStart } from './helpers/specification-review-browser.mjs';
 
 const source = '# 图书参考流程\n\n## 目标\n开发用于检查工作台连接的图书网页。\n\n## 功能需求\n### F01 登录与借阅\n用户登录后可以查看图书并借阅，归还后库存恢复。\n\n## 技术约束\n前端使用原生 HTML CSS JavaScript，后端使用 Node.js，数据使用 SQLite。\n\n## 验收场景\n用户可以登录并完成借阅和归还。';
 const profile = { id: 'library-web-v1', title: '固定图书借阅参考项目', description: '仅执行参考契约，不代表任意上传业务已实现。', contractRevision: 'c'.repeat(64) };
@@ -64,12 +65,14 @@ test('real workbench confirms both planning versions before its execution panel 
     await page.getByRole('tab', { name: '参考实验', exact: true }).click();
   };
   await page.locator('#start-run').click();
-  await page.getByRole('button', { name: '确认规格并继续', exact: true }).waitFor();
+  const confirmSpecification = page.getByRole('button', { name: '确认规格与阶段清单并继续', exact: true });
+  await confirmSpecification.waitFor();
+  assert.equal(await confirmSpecification.isDisabled(), true);
   assert.equal(await start.isDisabled(), true); assert.equal(starts.length, 0);
   for (const answer of await page.locator('[data-review-field^="answer."]').all()) await answer.fill('本次由测试负责人完成，优先打通参考流程，完成后按现有依赖验收；无额外交付期限。');
   await page.getByRole('button', { name: '保存修订', exact: true }).click();
-  await page.waitForFunction(() => !document.querySelector('#approve-button')?.disabled);
-  await page.getByRole('button', { name: '确认规格并继续', exact: true }).click();
+  await offlineSpecificationReviewStart(page).waitFor();
+  await approveSpecificationThroughOfflineReview(page);
   await page.getByRole('button', { name: '确认计划并导出', exact: true }).waitFor();
   assert.equal(await start.isDisabled(), true); assert.equal(starts.length, 0);
   await openDelivery();

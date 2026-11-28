@@ -4,6 +4,7 @@ import path from 'node:path';
 import { mkdir, mkdtemp } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import { roleCase, until } from './helpers/engineering-role-case.mjs';
+import { approveSpecificationThroughOfflineReview } from './helpers/specification-review-browser.mjs';
 
 for (const width of [1440, 390]) test(`actual ${width}px route-role editor preserves rejected drafts and saves a newly confirmed plan without another model`, { timeout: 90000 }, async t => {
   const f = await roleCase(t), project = await f.app.store.create({ name: '接口权限浏览器', source: { filename: 'r.md', content: '成员可以查看资源，审核者复核预约。' } });
@@ -12,7 +13,7 @@ for (const width of [1440, 390]) test(`actual ${width}px route-role editor prese
   page.on('pageerror', e => errors.push(e.message)); page.on('console', e => { if (e.type() === 'error') errors.push(e.text()); });
   await page.goto(f.origin + '/?view=details'); await page.waitForFunction(() => document.querySelector('#start-run') && !document.querySelector('#start-run').disabled);
   await page.locator('#mode-select').selectOption('model'); await page.locator('#start-run').click();
-  await page.getByRole('button', { name: '确认规格并继续', exact: true }).click();
+  await approveSpecificationThroughOfflineReview(page);
   await page.getByRole('button', { name: '确认计划并导出', exact: true }).waitFor();
   const original = f.app.store.get(project.id).runs.at(-1), oldRevision = original.planRevision, route = `/api/projects/${project.id}/runs/${original.id}`;
   await page.locator('.engineering-role-editor > summary').click(); await page.locator('.engineering-role-editor .review-item > summary').click();

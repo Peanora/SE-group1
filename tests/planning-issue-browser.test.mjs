@@ -113,7 +113,8 @@ for (const width of [1440, 390]) test(`Edge ${width}px automatically generates a
   assert.equal(calls.length, 4);
   await next.fill(followUpAnswer);
   await submit.click();
-  await page.getByRole('button', { name: '确认规格并继续', exact: true }).waitFor();
+  await page.getByRole('button', { name: '启动离线评审演示', exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '确认规格与阶段清单并继续', exact: true }).isDisabled(), true);
   await panel.waitFor({ state: 'hidden' });
   assert.equal(calls.length, 5);
   assert.ok(calls[4].text.includes(`${followUp}\n答复：${followUpAnswer}`));

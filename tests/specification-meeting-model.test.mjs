@@ -41,7 +41,7 @@ test('configured roles use independent requests and persist admission and exact-
   t.after(async () => { await app.close(); await rm(directory, { recursive: true, force: true }); });
   const origin = await start(app.server);
   const project = await app.store.create({ name: '模型规格评审', source: { filename: 'reservation.md', content: reservationMeetingSource } });
-  const run = await app.orchestrator.createRun(project.id);
+  const run = await app.orchestrator.createRun(project.id, { specificationReview: 'required' });
   for (let count = 0; run.status !== 'awaiting_spec' && count < 350; count++) await delay(10);
   assert.equal(run.status, 'awaiting_spec');
   const health = await (await fetch(origin + '/api/health')).json();
@@ -49,6 +49,11 @@ test('configured roles use independent requests and persist admission and exact-
   const operation = payload => fetch(`${origin}/api/projects/${project.id}/runs/${run.id}/action`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
   });
+  assert.equal(run.specReview.required, true);
+  assert.equal(currentMeeting(run), null);
+  const unreviewed = await operation({ action: 'approve_spec', revision: run.specRevision });
+  assert.equal(unreviewed.status, 409);
+  assert.equal(calls.length, 0);
   const begun = await operation({ action: 'start_spec_meeting', scenario: 'model_review', revision: run.specRevision });
   assert.equal(begun.status, 200, await begun.text());
   assert.equal(currentMeeting(run).kind, 'model_review');
@@ -93,6 +98,9 @@ test('configured roles use independent requests and persist admission and exact-
   const confirmed = await operation({ action: 'approve_spec', revision: run.specRevision, meetingRevision: round.bundleRevision });
   assert.equal(confirmed.status, 200, await confirmed.text());
   assert.equal(round.confirmation.kind, 'human_confirmation_of_model_review');
+  for (let count = 0; run.status !== 'awaiting_review' && count < 350; count++) await delay(10);
+  assert.equal(run.status, 'awaiting_review');
+  assert.equal(run.approvals.spec.meetingRevision, round.bundleRevision);
 });
 
 test('draft and client metadata cannot close undecided review issues; recorded user decisions survive later revisions', async t => {

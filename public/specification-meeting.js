@@ -61,11 +61,23 @@ function isCurrentRound(run, round) {
     (!round.confirmation || approval?.revision === run.specRevision && approval?.meetingRevision === round.bundleRevision));
 }
 
+function specificationRejected(run) {
+  return run.decisions?.some(decision => decision.action === 'reject_spec' && decision.revision === run.specRevision);
+}
+
 export function specificationMeetingStatus(run, historical = false) {
   const round = roundOf(run);
+  if (!historical && run?.status === 'awaiting_spec' && specificationRejected(run)) return '规格已退回';
   if (!round) return '';
   if (historical || !isCurrentRound(run, round)) return '旧版评审';
   return round.confirmation ? '已联合确认' : phaseLabel(round.status);
+}
+
+export function specificationMeetingBundle(run) {
+  const round = roundOf(run);
+  if (run?.status === 'awaiting_spec' && isCurrentRound(run, round) && !specificationRejected(run) && !round.confirmation && round.status === 'awaiting_confirmation') {
+    return round.bundleRevision;
+  }
 }
 
 function field(title, value) {
@@ -329,12 +341,13 @@ function reviewStart({ run, pending, busy, canEdit, modelReview, current, scenar
       <label>离线场景 <select data-meeting="scenario" aria-label="规格评审离线场景"${disabled}>
         ${choices.map(([value, title]) => `<option value="${value}"${scenario === value ? ' selected' : ''}>${title}</option>`).join('')}
       </select></label>
-      <button type="button" class="button button-outline" data-meeting="start"${disabled}>启用本版离线评审</button>
+      <button type="button" class="button button-outline" data-meeting="start"${disabled}>启动离线评审演示</button>
     </div>` : ''}
     ${canStartModel ? `<div class="sm-model-start">
       <button type="button" class="button button-primary" data-meeting="start-model"${disabled}>启用本版模型评审</button>
       <p>当前项目的需求与规格将发送至已配置的模型服务${modelReview.modelNames?.length ? `（${joined(modelReview.modelNames)}）` : ''}。每个规划运行最多 ${modelReview.maxCalls} 次请求，按服务商计费。点击即授权。</p>
-    </div>` : modelRequired ? '<p class="sm-message">本项目的评审修订需使用模型评审。请在 Agent 角色中恢复模型服务配置。</p>' : ''}
+    </div>` : modelRequired ? '<p class="sm-message">本项目的评审修订需使用模型评审。请在 Agent 角色中恢复模型服务配置。</p>'
+      : '<p class="sm-message">可在「Agent 角色」配置模型服务，启用模型评审。</p>'}
   </div>`;
 }
 
@@ -352,7 +365,8 @@ function reviewActions({ round, current, run, busy, pending, canEdit, modelRevie
     body = '<p>按阻塞项修改相关条款并保存，在新版本重新发起评审。原意见和复核条件将随新轮次保留。</p>';
     if (round.discussion?.routes?.length) body += '<button type="button" class="button button-primary" data-meeting="view" data-view="routing">查看问题分流</button>';
   } else if (round.status === 'awaiting_confirmation') {
-    body = '<button type="button" class="button button-primary" data-meeting="confirm">前往联合确认</button>';
+    body = specificationMeetingBundle(run) ? '<button type="button" class="button button-primary" data-meeting="confirm">前往联合确认</button>'
+      : '<p>请核对当前规格的修订和确认状态。</p>';
   } else if (round.status === 'needs_source_revision') {
     body = '<p>先按此次裁决更新需求，再为新版本继续评审。</p>';
   }
@@ -372,6 +386,7 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
     if (container.hidden) return;
     const pending = pendingRun === run.id;
     const applying = Boolean(pendingRun);
+    const rejected = run.status === 'awaiting_spec' && specificationRejected(run);
     const nextContext = `${run.id}/${round?.id ?? ''}`;
     if (nextContext !== contextId) {
       contextId = nextContext;
@@ -382,7 +397,8 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
     }
     const activeNode = round?.nodes.find(node => node.status !== 'passed')?.id ?? (round ? 'confirmation' : 'baseline');
     const currentNode = selectedNode || activeNode;
-    const next = JSON.stringify([run.id, run.specRevision, run.planRevision, run.status, round, current, pending, applying, busy, canEdit, clarifying, modelReview, error, view, currentNode, selectedTopic]);
+    const roundStatus = current ? round.confirmation ? '本版规格与阶段清单已联合确认' : specificationMeetingStatus(run) : '规格已变化，旧评审失效';
+    const next = JSON.stringify([run.id, run.specRevision, run.planRevision, run.status, round, current, roundStatus, rejected, pending, applying, busy, canEdit, clarifying, modelReview, error, view, currentNode, selectedTopic]);
     if (signature === next) return;
     signature = next;
     const active = container.contains(document.activeElement) ? document.activeElement?.dataset : null;
@@ -398,16 +414,16 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
       <div class="sm-work"><section class="sm-professions"><h4>并行专业席位</h4>${seatLanes(round)}${proposalEvidence(round)}</section>
         ${nodeEvidence(node, phase, round)}</div>${issueEvidence(round)}`;
     const model = isModelRound(round);
-    const roundStatus = current ? round.confirmation ? '本版规格与阶段清单已联合确认' : phaseLabel(round.status) : '规格已变化，旧评审失效';
     container.innerHTML = `<div class="sm-flow">
       <header class="sm-header"><div><h3>多 Agent 规格评审</h3><p>从需求条款到设计规格，保留同版本的决议、Review 与放行依据。</p></div>
         ${round ? `<div class="sm-header-state"><span class="sm-chip" data-tone="${escape(current ? round.confirmation ? 'passed' : round.status : 'superseded')}">${escape(roundStatus)}</span>
           <small>${model ? '模型评审' : '离线夹具'} · 第 ${round.number} 轮</small></div>` : ''}
       </header>
-      ${clarifying ? '' : reviewStart({ run, pending: applying, busy, canEdit, modelReview, current, scenario })}
+      ${rejected ? '<p class="sm-message">本版规格已退回。请保存修订后评审新版本。</p>'
+        : clarifying ? '' : reviewStart({ run, pending: applying, busy, canEdit, modelReview, current, scenario })}
       ${!model ? '<p class="sm-fixture-note">离线夹具用于核对流程和证据，业务规则仍需结合需求人工确认。</p>' : ''}
       ${stageMap(round, activeNode, currentNode, pending)}
-      ${clarifying ? '' : reviewActions({ round, current, run, busy, pending: applying, canEdit, modelReview })}
+      ${clarifying || rejected && round?.status !== 'awaiting_decision' ? '' : reviewActions({ round, current, run, busy, pending: applying, canEdit, modelReview })}
       <div class="sm-views" role="group" aria-label="评审视图">
         ${availableViews.map(option => `<button type="button" data-meeting="view" data-view="${option.id}" aria-pressed="${view === option.id}" aria-controls="spec-meeting-content">${option.label}</button>`).join('')}
       </div>

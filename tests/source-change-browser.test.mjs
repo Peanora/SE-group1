@@ -8,6 +8,7 @@ import { chromium } from 'playwright-core';
 import { createApp } from '../server.mjs';
 import * as planner from '../lib/planner.mjs';
 import { createZip } from '../lib/zip.mjs';
+import { approveSpecificationThroughOfflineReview, offlineSpecificationReviewStart } from './helpers/specification-review-browser.mjs';
 
 const original = '用户可以读取资源。';
 const changed = '用户可以读取资源，并查看新增的说明字段。';
@@ -59,9 +60,9 @@ test('actual workbench parses Word into a pending draft, applies it, keeps histo
   assert.equal(await page.locator('[data-review-action]').count(), 0); assert.equal(await page.locator('#start-run').isEnabled(), true);
   await page.locator('#source-button').click(); assert.equal(await page.locator('#source-content').textContent(), original);
   await page.locator('#source-dialog [data-close-dialog]').first().click();
-  await page.locator('#start-run').click(); await page.getByRole('button', { name: '确认规格并继续', exact: true }).waitFor();
+  await page.locator('#start-run').click(); await offlineSpecificationReviewStart(page).waitFor();
   const next = project.runs.at(-1); assert.notEqual(next.id, run.id); assert.equal(next.sourceGeneration, 1); assert.equal(next.sourceSnapshot.content, changed); assert.deepEqual(next.approvals, { spec: null, plan: null });
-  await page.getByRole('button', { name: '确认规格并继续', exact: true }).click(); await page.getByRole('button', { name: '确认计划并导出', exact: true }).waitFor();
+  await approveSpecificationThroughOfflineReview(page); await page.getByRole('button', { name: '确认计划并导出', exact: true }).waitFor();
   await page.getByRole('button', { name: '确认计划并导出', exact: true }).click(); await page.locator('#download-bundle').waitFor({ state: 'visible' });
   const exported = await request(`/api/projects/${project.id}/runs/${next.id}/artifacts/plan.json`);
   assert.equal(exported.sourceGeneration, 1); assert.equal(exported.sourceRevision, next.sourceRevision);
@@ -151,7 +152,7 @@ test('新增功能在真实工作台经草稿、保存、应用和单独重新�
     assert.equal(run.sourceSuperseded, true); assert.deepEqual(run.sourceSnapshot, oldSnapshot); assert.match(await panel.getByLabel('新增功能流程').innerText(), /后端已确认新版本/);
     const shots = path.resolve('output/verification/source-feature-browser'); await mkdir(shots, { recursive: true }); await page.screenshot({ path: path.join(shots, `applied-${viewport.width}.png`), fullPage: true });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-    await replan.click(); await page.getByRole('button', { name: '确认规格并继续', exact: true }).waitFor();
+    await replan.click(); await offlineSpecificationReviewStart(page).waitFor();
     assert.equal(project.runs.length, 2); const next = project.runs.at(-1);
     assert.notEqual(next.id, run.id); assert.equal(next.sourceGeneration, 1); assert.equal(next.sourceSnapshot.content, merged); assert.equal(next.status, 'awaiting_spec');
     assert.deepEqual(next.approvals, { spec: null, plan: null }); assert.equal(run.sourceSuperseded, true);

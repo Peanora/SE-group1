@@ -192,7 +192,7 @@ for (const size of [{ width: 1440, height: 1000 }, { width: 390, height: 667 }, 
   assert.equal(await workflow.evaluate(element => element.open), false, '后台失败也不能强行展开当前图');
   await page.locator('#dismiss-error').click();
   await page.locator('#mode-select').selectOption('local'); await page.locator('#start-run').click();
-  await page.getByRole('button', { name: '确认规格并继续', exact: true }).waitFor();
+  await page.getByRole('button', { name: '启动离线评审演示', exact: true }).waitFor();
   assert.notEqual(project.runs.at(-1).id, first.id);
   assert.equal(await workflow.evaluate(element => element.open), true, '新运行默认重新展开流程图');
   const documentY = await wheelDocument(page, 420);
