@@ -136,7 +136,8 @@
   min-inline-size: 0;
   margin: 0 0 9px;
 }
-.tf-workbench .review-field > span { color: var(--tf-ink); padding-block-start: 6px; font-size: 13px; font-weight: 620; }
+.tf-workbench .review-field > span,
+.tf-workbench .planning-issue .review-field > label { color: var(--tf-ink); padding-block-start: 6px; font-size: 13px; font-weight: 620; }
 .tf-workbench .review-field :is(input, textarea),
 .tf-workbench .specification-meeting select {
   display: block;

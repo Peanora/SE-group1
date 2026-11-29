@@ -122,8 +122,8 @@ export function createPlanningIssue({ container, getState, submit }) {
   function renderQuestions(qa, answers) {
     fields.replaceChildren(...qa.map(({ id, question, previousAnswer, options, choices }) => {
       const item = document.createElement('li');
+      const field = document.createElement('div');
       const label = document.createElement('label');
-      const title = document.createElement('span');
       const input = document.createElement('textarea');
       const suggested = suggestQuestionOptions(question, options ?? choices ?? null);
       const choiceBar = document.createElement('div');
@@ -151,15 +151,17 @@ export function createPlanningIssue({ container, getState, submit }) {
         choiceBar.append(btn);
       }
 
-      label.className = 'review-field';
-      title.textContent = question;
+      field.className = 'review-field';
+      input.id = `planning-answer-${id}`;
+      label.htmlFor = input.id;
+      label.textContent = question;
       input.dataset.issueAnswer = id;
       input.rows = 2;
       input.maxLength = 4000;
       input.placeholder = '点选上方选项，或在此输入自定义说明…';
       input.value = answers[id] ?? '';
-      label.append(title, choiceBar, input);
-      item.append(label);
+      field.append(label, choiceBar, input);
+      item.append(field);
       if (previousAnswer) {
         const prior = document.createElement('p');
         prior.id = `planning-prior-${id}`;
