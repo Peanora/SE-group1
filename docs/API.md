@@ -189,6 +189,7 @@ Cookie为8小时HttpOnly/SameSite=Strict的随机会话，数据库仅保存令�
 | POST `/:id/resume` | `{}` | 仅当前任务图`pause_requested/paused`，继续同版本就绪任务；不直接把失败检查标为通过。 |
 | POST `/:id/repair` | `{contractRevision}`，可加 `repairNote`，适用时可加 `renewedDefinition:{proposalId,revision}` | 服务从自有私有账本定位正常停止候选，核对 Git、回执和全部历史阻塞后创建新执行。`repairNote` 是 1 至 2000 字符的可选诊断。若验收运行规则已更新，必须提交由同源规则续认并重新批准的定义身份。原代码范围、验收步骤和独立 Review 均由已确认版本决定。 |
 | GET `/:id/download` | 无 | 当前版本全部验收、阻塞关闭且可信原始结论仍有效才返回源码ZIP；存储JSON或POST通过声明不能授权。 |
+| GET `/:id/delivery-manifest` | 无 | 使用下载接口的同版本准入，读取 ZIP 内的文件清单并校验各文件 SHA-256，返回 `{filename, manifest}`。清单包含归档 SHA-256、逐文件信息与 `verifyCommand`。 |
 
 `actions.canRepair/canCancel/canDownload`只表示当前后端能力。前端收费动作还需本次预算勾选；POST后通过GET核对新id及定义版本，不能先显示通过。JSON DTO不包含工作区、回执路径、配置凭据或数据库。
 
