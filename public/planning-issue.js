@@ -1,4 +1,87 @@
+const STYLE = `
+.planning-issue-choices{display:flex;flex-wrap:wrap;gap:7px;margin:6px 0 8px}
+.planning-issue-choice{display:inline-flex;align-items:center;gap:5px;min-height:32px;padding:4px 11px;border:1px solid #d7dce5;border-radius:999px;background:#fff;color:#1f2937;font:500 12.5px/1.35 inherit;cursor:pointer;transition:background-color 140ms ease,border-color 140ms ease,color 140ms ease,box-shadow 140ms ease}
+.planning-issue-choice:hover:not(:disabled){border-color:#94a3b8;background:#f8fafc}
+.planning-issue-choice[aria-pressed="true"]{border-color:#14171f;background:#14171f;color:#fff;box-shadow:0 1px 3px rgba(15,23,42,.15)}
+.planning-issue-choice:disabled{opacity:.5;cursor:not-allowed}
+.planning-issue-choice-rec{font-size:10.5px;padding:1px 5px;border-radius:999px;background:#eef2ff;color:#4338ca;font-weight:600}
+.planning-issue-choice[aria-pressed="true"] .planning-issue-choice-rec{background:rgba(255,255,255,.18);color:#fff}
+.planning-issue-custom-hint{margin:0;font-size:11.5px;color:#64748b}
+`;
+
+function ensureChoiceStyles() {
+  if (typeof document === 'undefined' || document.getElementById('planning-issue-choices-style')) return;
+  const style = document.createElement('style');
+  style.id = 'planning-issue-choices-style';
+  style.textContent = STYLE;
+  document.head.append(style);
+}
+
+/**
+ * Generates direct clickable choices for clarification questions so users can
+ * click an option instead of typing every answer from scratch.
+ */
+export function suggestQuestionOptions(question = '', explicitOptions = null) {
+  if (Array.isArray(explicitOptions) && explicitOptions.length > 0) {
+    const normalized = explicitOptions
+      .map(item => (typeof item === 'string'
+        ? { label: item.trim(), value: item.trim(), recommended: false }
+        : { label: String(item?.label || item?.value || '').trim(), value: String(item?.value || item?.label || '').trim(), recommended: Boolean(item?.recommended) }))
+      .filter(item => item.label && item.value);
+    if (normalized.length > 0) {
+      if (!normalized.some(item => item.recommended)) normalized[0].recommended = true;
+      return normalized;
+    }
+  }
+
+  const text = String(question || '').trim();
+  const paren = text.match(/[（(](?:例如|比如|如)?([^）)]{2,48})[）)]/u);
+  if (paren) {
+    const raw = paren[1].replace(/[等。；;]+$/u, '').trim();
+    const parts = raw.split(/[、,，/／或]/u).map(s => s.trim()).filter(Boolean);
+    if (parts.length >= 2 && parts.length <= 6) {
+      const joined = parts.join('、');
+      return [
+        { label: `采用：${joined}`, value: `采用「${joined}」作为可选值。`, recommended: true },
+        { label: '由平台按常见实践精简定义', value: '由平台按该领域的常见简洁方案统一定义。', recommended: false },
+        { label: '首版暂不细化，后续补充', value: '首版仅保留基础文本字段，后续迭代再细化。', recommended: false },
+      ];
+    }
+  }
+
+  if (/是否允许|能否允许|允许[^？?]{1,24}[吗？?]/u.test(text)) {
+    return [
+      { label: '首版暂不允许', value: '首版暂不允许，仅限项目内部已登录成员使用。', recommended: true },
+      { label: '首版允许（基础权限）', value: '首版允许，按基础角色权限控制访问范围。', recommended: false },
+      { label: '由平台按常规实践决定', value: '由平台按常见安全实践决定。', recommended: false },
+    ];
+  }
+
+  if (/是否需要|要不要|需不需要|是否支持|能否支持|是否包含/u.test(text)) {
+    return [
+      { label: '首版暂不需要', value: '首版暂不包含该功能，聚焦核心主流程。', recommended: true },
+      { label: '首版需要（基础可用）', value: '首版需要包含该功能，按简洁可验证的基础方案实现。', recommended: false },
+      { label: '由平台按常规实践决定', value: '由平台按常见实践决定首版范围。', recommended: false },
+    ];
+  }
+
+  if (/权限|角色|谁可以|审核|审批/u.test(text)) {
+    return [
+      { label: '管理员与普通成员两级权限', value: '区分管理员与普通成员两级权限，敏感操作仅管理员可执行。', recommended: true },
+      { label: '所有已登录成员均可操作', value: '所有已登录成员均具有同等操作权限。', recommended: false },
+      { label: '由平台按常规实践决定', value: '由平台按常见安全权限实践决定。', recommended: false },
+    ];
+  }
+
+  return [
+    { label: '按简洁通用方案实现', value: '按简洁、通用的首版默认方案实现。', recommended: true },
+    { label: '首版暂不包含', value: '首版暂不包含该项，后续版本再补充。', recommended: false },
+    { label: '由平台决定', value: '由平台按常见工程实践决定。', recommended: false },
+  ];
+}
+
 export function createPlanningIssue({ container, getState, submit }) {
+  ensureChoiceStyles();
   const heading = container.querySelector('h3');
   const message = container.querySelector('[data-issue-message]');
   const draft = container.querySelector('[data-issue-draft]');
@@ -11,6 +94,7 @@ export function createPlanningIssue({ container, getState, submit }) {
   const fields = form.querySelector('[data-issue-fields]');
   const retry = container.querySelector('[data-issue-retry]');
   const recover = container.querySelector('[data-issue-recover]');
+  const fillDefaults = form.querySelector('[data-issue-fill-defaults]');
   const save = form.querySelector('[data-issue-save]');
   const proceed = form.querySelector('[data-issue-continue]');
   const status = container.querySelector('[data-issue-status]');
@@ -22,19 +106,59 @@ export function createPlanningIssue({ container, getState, submit }) {
     return run?.id && run.planningIssue?.id ? `${run.id}:${run.planningIssue.id}` : '';
   }
 
+  function syncDraftAndChoiceStates() {
+    drafts.set(key(), Object.fromEntries(answerFields().map(input => [input.dataset.issueAnswer, input.value])));
+    if (drafts.size > 30) drafts.delete(drafts.keys().next().value);
+    for (const group of fields.querySelectorAll('[data-issue-choice-group]')) {
+      const id = group.dataset.issueChoiceGroup;
+      const input = fields.querySelector(`textarea[data-issue-answer="${CSS.escape(id)}"]`);
+      const currentValue = input?.value.trim() ?? '';
+      for (const btn of group.querySelectorAll('[data-issue-choice]')) {
+        btn.setAttribute('aria-pressed', String(currentValue === btn.dataset.issueChoiceValue));
+      }
+    }
+  }
+
   function renderQuestions(qa, answers) {
-    fields.replaceChildren(...qa.map(({ id, question, previousAnswer }) => {
+    fields.replaceChildren(...qa.map(({ id, question, previousAnswer, options, choices }) => {
       const item = document.createElement('li');
       const label = document.createElement('label');
       const title = document.createElement('span');
       const input = document.createElement('textarea');
+      const suggested = suggestQuestionOptions(question, options ?? choices ?? null);
+      const choiceBar = document.createElement('div');
+      choiceBar.className = 'planning-issue-choices';
+      choiceBar.dataset.issueChoiceGroup = id;
+      choiceBar.setAttribute('role', 'group');
+      choiceBar.setAttribute('aria-label', `${question} 快捷选项`);
+
+      const currentVal = (answers[id] ?? '').trim();
+      for (const opt of suggested) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'planning-issue-choice';
+        btn.dataset.issueChoice = id;
+        btn.dataset.issueChoiceValue = opt.value;
+        if (opt.recommended) btn.dataset.issueRecommended = 'true';
+        btn.setAttribute('aria-pressed', String(currentVal === opt.value));
+        btn.textContent = opt.label;
+        if (opt.recommended) {
+          const badge = document.createElement('span');
+          badge.className = 'planning-issue-choice-rec';
+          badge.textContent = '推荐';
+          btn.append(badge);
+        }
+        choiceBar.append(btn);
+      }
+
       label.className = 'review-field';
       title.textContent = question;
       input.dataset.issueAnswer = id;
-      input.rows = 3;
+      input.rows = 2;
       input.maxLength = 4000;
+      input.placeholder = '点选上方选项，或在此输入自定义说明…';
       input.value = answers[id] ?? '';
-      label.append(title, input);
+      label.append(title, choiceBar, input);
       item.append(label);
       if (previousAnswer) {
         const prior = document.createElement('p');
@@ -86,6 +210,11 @@ export function createPlanningIssue({ container, getState, submit }) {
     previous.closest('details').hidden = !previous.textContent;
     form.hidden = !inputs.length;
     for (const input of inputs) input.disabled = locked || !issue.canSave;
+    for (const btn of fields.querySelectorAll('[data-issue-choice]')) btn.disabled = locked || !issue.canSave;
+    if (fillDefaults) {
+      fillDefaults.hidden = !canEdit || !inputs.length;
+      fillDefaults.disabled = locked || !issue.canSave;
+    }
     save.hidden = proceed.hidden = !canEdit;
     save.disabled = locked || !issue.canSave || answered === 0;
     proceed.disabled = locked || !issue.canContinue || answered !== inputs.length;
@@ -99,7 +228,7 @@ export function createPlanningIssue({ container, getState, submit }) {
       : ['continue', 'retrySpec'].includes(pending) ? '正在用已保存的信息重新整理规格…'
         : pending === 'save' ? '正在保存回答…'
           : localMessage || issue.explanationError || (issue.pending ? '前次请求仍待核对。'
-            : inputs.length ? `已填写 ${answered} / ${inputs.length} 项。提交后会自动核对是否还需要补充。`
+            : inputs.length ? `已选择 / 填写 ${answered} / ${inputs.length} 项。可直接点选快捷选项，提交后自动核对。`
               : '');
     if (submittedIssue && submittedIssue !== current) {
       submittedIssue = '';
@@ -152,9 +281,38 @@ export function createPlanningIssue({ container, getState, submit }) {
     }
   }
 
+  fields.addEventListener('click', event => {
+    const btn = event.target.closest('[data-issue-choice]');
+    if (!btn || btn.disabled) return;
+    event.preventDefault();
+    const id = btn.dataset.issueChoice;
+    const input = fields.querySelector(`textarea[data-issue-answer="${CSS.escape(id)}"]`);
+    if (!input || input.disabled) return;
+    input.value = btn.dataset.issueChoiceValue || '';
+    syncDraftAndChoiceStates();
+    localMessage = '';
+    render();
+  });
+
+  if (fillDefaults) {
+    fillDefaults.addEventListener('click', () => {
+      if (fillDefaults.disabled) return;
+      for (const group of fields.querySelectorAll('[data-issue-choice-group]')) {
+        const id = group.dataset.issueChoiceGroup;
+        const input = fields.querySelector(`textarea[data-issue-answer="${CSS.escape(id)}"]`);
+        const rec = group.querySelector('[data-issue-recommended="true"]') || group.querySelector('[data-issue-choice]');
+        if (input && !input.disabled && rec && !input.value.trim()) {
+          input.value = rec.dataset.issueChoiceValue || '';
+        }
+      }
+      syncDraftAndChoiceStates();
+      localMessage = '已为未填问题填入推荐选项，可直接提交或点击任意选项调整。';
+      render();
+    });
+  }
+
   fields.addEventListener('input', () => {
-    drafts.set(key(), Object.fromEntries(answerFields().map(input => [input.dataset.issueAnswer, input.value])));
-    if (drafts.size > 30) drafts.delete(drafts.keys().next().value);
+    syncDraftAndChoiceStates();
     localMessage = '';
     render();
   });
