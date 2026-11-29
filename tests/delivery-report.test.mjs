@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { createZip } from '../lib/zip.mjs';
+import { deliveryColdStartCommand } from '../lib/delivery-gates.mjs';
 import {
   evaluateDeliveryGates,
   inspectDeliveryManifest,
@@ -13,6 +15,25 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const SPEC_HASH = hash('spec-v1');
 const PLAN_HASH = hash('plan-v1');
 const COMMIT_HASH = 'a'.repeat(40);
+const ARCHIVE_NAME = 'planned-web-123e4567-e89b-42d3-a456-426614174000.zip';
+
+test('cold-start copy command passes the archive path and mode to the CLI', () => {
+  const sample = 'node scripts/verify-planned-delivery.mjs --archive "delivery.zip" --cold-start';
+  assert.equal(deliveryColdStartCommand(), sample);
+  assert.equal(deliveryColdStartCommand('other archive.zip'), sample);
+  assert.equal(deliveryColdStartCommand(`${ARCHIVE_NAME}" & echo unexpected`), sample);
+  assert.equal(deliveryColdStartCommand(`${ARCHIVE_NAME}\n`), sample);
+  const command = deliveryColdStartCommand().replace('delivery.zip', `review case ${randomUUID()}.zip`);
+  const result = spawnSync(command, {
+    cwd: new URL('..', import.meta.url),
+    encoding: 'utf8',
+    shell: true,
+    timeout: 10000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /规划源码包未获得有效复核结论/u);
+});
 
 test('evaluateDeliveryGates fails closed until all 6 gates and backend acceptance pass', () => {
   const blocked = evaluateDeliveryGates({ specApproved: false, planApproved: false });
@@ -86,11 +107,14 @@ test('inspectDeliveryManifest parses verified ZIP entries and rejects tampered c
     { name: 'delivery/manifest.json', content: JSON.stringify(manifestObj, null, 2) },
   ]);
 
-  const parsed = inspectDeliveryManifest(zip);
+  const parsed = inspectDeliveryManifest(zip, ARCHIVE_NAME);
   assert.equal(parsed.totalFiles, 3);
   assert.deepEqual(parsed.counts, { source: 1, runtime: 1, delivery: 1 });
   assert.equal(parsed.binding.candidateCommit, COMMIT_HASH);
   assert.match(parsed.archiveHash, /^[a-f0-9]{64}$/u);
+  assert.equal(parsed.verifyCommand, `node scripts/verify-planned-delivery.mjs --archive "${ARCHIVE_NAME}" --cold-start`);
+  assert.ok(renderDeliveryReportMarkdown({ manifest: parsed }).includes(parsed.verifyCommand));
+  assert.ok(renderDeliveryReportHtml({ manifest: parsed }).includes(parsed.verifyCommand.replaceAll('"', '&quot;')));
 
   const tamperedZip = createZip([
     { name: 'src/app.mjs', content: appContent + '// tampered\n' },

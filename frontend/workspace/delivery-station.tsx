@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { Button } from '../components/button';
 import {
+  deliveryColdStartCommand,
   GATE_LABELS,
   renderDeliveryReportHtml,
   renderDeliveryReportMarkdown,
@@ -137,14 +138,13 @@ export function DeliveryOverview({
     url: string;
     loading: boolean;
     error: string;
-    filename: string;
     manifest: ArchiveManifest | null;
-  }>({ url: '', loading: false, error: '', filename: '', manifest: null });
+  }>({ url: '', loading: false, error: '', manifest: null });
   const [categoryFilter, setCategoryFilter] = useState<'all' | 'source' | 'runtime' | 'delivery'>('all');
 
   useEffect(() => {
     if (manifestState.url && manifestState.url !== (manifestUrl || '')) {
-      setManifestState({ url: '', loading: false, error: '', filename: '', manifest: null });
+      setManifestState({ url: '', loading: false, error: '', manifest: null });
     }
   }, [manifestUrl, manifestState.url]);
 
@@ -161,7 +161,7 @@ export function DeliveryOverview({
 
   async function loadManifest() {
     if (!manifestUrl || manifestState.loading) return;
-    setManifestState({ url: manifestUrl, loading: true, error: '', filename: '', manifest: null });
+    setManifestState({ url: manifestUrl, loading: true, error: '', manifest: null });
     try {
       const response = await fetch(manifestUrl, { headers: { Accept: 'application/json' } });
       const payload = await response.json();
@@ -170,7 +170,6 @@ export function DeliveryOverview({
         url: manifestUrl,
         loading: false,
         error: '',
-        filename: String(payload.filename || 'delivery.zip'),
         manifest: payload.manifest ?? null,
       });
     } catch (error) {
@@ -178,11 +177,12 @@ export function DeliveryOverview({
         url: manifestUrl,
         loading: false,
         error: error instanceof Error ? error.message : '读取交付包清单失败。',
-        filename: '',
         manifest: null,
       });
     }
   }
+
+  const activeManifest = manifestState.url === (manifestUrl || '') ? manifestState.manifest : null;
 
   function exportReport(format: 'md' | 'html') {
     const safeName = (projectName || 'taskflow').replace(/[^\w\u4e00-\u9fa5-]+/gu, '-').slice(0, 40) || 'taskflow';
@@ -193,7 +193,7 @@ export function DeliveryOverview({
       evaluation,
       versions,
       evidence,
-      manifest: manifestState.manifest,
+      manifest: activeManifest,
     };
     if (format === 'md') {
       downloadTextFile(`${safeName}-delivery-report.md`, renderDeliveryReportMarkdown(snapshot), 'text/markdown;charset=utf-8');
@@ -202,13 +202,10 @@ export function DeliveryOverview({
     }
   }
 
-  const activeManifest = manifestState.url === (manifestUrl || '') ? manifestState.manifest : null;
   const visibleFiles = activeManifest
     ? activeManifest.files.filter(file => categoryFilter === 'all' || file.category === categoryFilter)
     : [];
-  const verifyCmd = manifestState.filename
-    ? `node scripts/verify-planned-delivery.mjs ${manifestState.filename}`
-    : 'node scripts/verify-planned-delivery.mjs <delivery.zip>';
+  const verifyCmd = activeManifest?.verifyCommand ?? deliveryColdStartCommand();
 
   return (
     <div className="studio-delivery-overview">
@@ -362,7 +359,7 @@ export function DeliveryOverview({
           </div>
         ) : (
           <p className="delivery-manifest-placeholder">
-            交付包采用可信外壳 + 独立源码结构；下载后可在任意新目录解压并执行独立冷启动复验，验证文件完整性与运行结果。
+            下载 ZIP 后，在 Taskflow 仓库根目录运行下方命令，将双引号内的文件名替换为 ZIP 的本地路径。
           </p>
         )}
 

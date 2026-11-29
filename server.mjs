@@ -615,7 +615,7 @@ export async function createApp(options = {}) {
           }
           if (segments.length === 8 && segments[7] === 'delivery-manifest' && method === 'GET') {
             const file = await plannedExecutionService.download({ ...identity, executionId: segments[6] });
-            return respond(response, 200, { filename: file.filename, manifest: inspectDeliveryManifest(file.buffer) });
+            return respond(response, 200, { filename: file.filename, manifest: inspectDeliveryManifest(file.buffer, file.filename) });
           }
           throw new HttpError(['GET', 'POST'].includes(method) ? 404 : 405, '未找到该研发执行接口或方法不支持。');
         }
