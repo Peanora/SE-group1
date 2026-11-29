@@ -116,9 +116,9 @@ const sidePositions: Record<Side, Position> = {
   top: Position.Top, bottom: Position.Bottom, left: Position.Left, right: Position.Right,
 };
 const planMarkerColors: Record<Relation, string> = {
-  muted: '#7896bd',
-  upstream: '#477bb6',
-  downstream: '#336cba',
+  muted: '#9ca3af',
+  upstream: '#64748b',
+  downstream: '#4f46e5',
 };
 const gateHelp = '同一代码版本的自检、独立 HTTP、Edge 和 Review 均通过且完成代码集成后，才释放后续任务。';
 const portSize = 6;
