@@ -15,6 +15,7 @@ import { createSimulatedTasks, SIM_STATUS } from '../../public/simulated-tasks.j
 import { createWorkspaceLayout, WORKSPACE_VIEWS } from '../../public/workspace-layout.js';
 import { createWorkspaceNotices } from '../../public/workspace-notices.js';
 import { deliverySteps } from '../../public/delivery-workflow.js';
+import { evaluateDeliveryGates } from '../../lib/delivery-gates.mjs';
 import { createTaskOrchestration } from '../../public/task-orchestration-view.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -400,8 +401,33 @@ function currentDeliveryOverview(steps, next, hint) {
       : '确认规格与开发计划后，可为同一版本准备验收清单。';
     action = { label: historical ? '查看历史规划' : '打开规格与计划', stage: 'planning' };
   }
-  return { state: historical || legacy ? 'idle' : next.state, status: legacy ? '旧版规划' : historical ? '历史版本' : next.text, title, note, action,
+  const plannedProgress = !historical && !legacy && run ? plannedPanel?.workflowProgress() : null;
+  const evaluation = evaluateDeliveryGates({
+    legacy,
+    historical,
+    specApproved,
+    planApproved,
+    specRevision: run?.specRevision || '',
+    planRevision: run?.planRevision || '',
+    hasDefinition: Boolean(plannedProgress?.hasDefinition),
+    candidateCommit: candidate?.candidateCommit || '',
+    writingIntegration,
+    httpChecks: candidate?.checks?.http,
+    browserChecks: candidate?.checks?.browser,
+    reviewStatus: review,
+    openBlockers,
+    accepted: Boolean(plannedProgress?.accepted),
+  });
+  const manifestUrl = plannedProgress?.accepted && candidate?.id && state.project?.id && run?.id
+    ? `/api/projects/${encodeURIComponent(state.project.id)}/runs/${encodeURIComponent(run.id)}/development-executions/${encodeURIComponent(candidate.id)}/delivery-manifest`
+    : null;
+  return {
+    projectName: state.project?.name || '当前项目',
+    runId: run?.id || '',
+    state: historical || legacy ? 'idle' : next.state, status: legacy ? '旧版规划' : historical ? '历史版本' : next.text, title, note, action,
     busy: state.busy || state.selectionPending,
+    evaluation,
+    manifestUrl,
     versions: [
       { kind: '需求快照', reference: run?.sourceRevision || '', status: run?.sourceRevision ? '已关联' : '尚未固定' },
       { kind: '设计规格', reference: run?.specRevision || '', status: legacy ? steps.find(step => step.id === 'spec').text : specApproved ? '已确认' : run?.specRevision ? '待确认' : '尚未生成' },

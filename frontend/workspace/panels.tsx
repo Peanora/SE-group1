@@ -56,6 +56,7 @@ function PlanningIssues() {
       <form hidden>
         <ol data-issue-fields />
         <div className="spec-repair-actions">
+          <button type="button" className="button button-outline" data-issue-fill-defaults>一键填入推荐</button>
           <button type="button" className="button button-outline" data-issue-save>保存草稿</button>
           <button type="submit" className="button button-primary" data-issue-continue>提交本轮回答</button>
         </div>

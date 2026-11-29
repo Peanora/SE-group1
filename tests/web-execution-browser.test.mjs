@@ -78,6 +78,11 @@ test('real workbench confirms both planning versions before its execution panel 
   await openDelivery();
   const overview = page.getByRole('tabpanel', { name: '交付总览', exact: true });
   await overview.getByRole('heading', { name: '请先确认开发计划', exact: true }).waitFor();
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: url });
+  const coldStartCommand = 'node scripts/verify-planned-delivery.mjs --archive "delivery.zip" --cold-start';
+  assert.equal(await overview.locator('.delivery-coldstart-bar code').textContent(), coldStartCommand);
+  await overview.getByRole('button', { name: '复制冷启动复验命令', exact: true }).click();
+  await page.waitForFunction(async expected => await navigator.clipboard.readText() === expected, coldStartCommand);
   assert.equal(await page.locator('#execution-panel-host').isVisible(), false);
   assert.equal(await page.locator('#project-evolution-host').isVisible(), false);
   assert.equal(await page.locator('#verification-plans-host').isVisible(), false);

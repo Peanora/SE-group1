@@ -136,7 +136,8 @@
   min-inline-size: 0;
   margin: 0 0 9px;
 }
-.tf-workbench .review-field > span { color: var(--tf-ink); padding-block-start: 6px; font-size: 13px; font-weight: 620; }
+.tf-workbench .review-field > span,
+.tf-workbench .planning-issue .review-field > label { color: var(--tf-ink); padding-block-start: 6px; font-size: 13px; font-weight: 620; }
 .tf-workbench .review-field :is(input, textarea),
 .tf-workbench .specification-meeting select {
   display: block;
@@ -203,31 +204,50 @@
 
 .tf-workbench .review-task-picker {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
-  max-block-size: 168px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
+  gap: 6px;
+  max-block-size: 230px;
   overflow: auto;
+  padding: 6px;
   border: 1px solid var(--tf-line);
+  border-radius: 8px;
+  background: #f8fafc;
   margin-block: 8px;
 }
 .tf-workbench .review-task-picker button {
   display: flex;
-  align-items: baseline;
-  gap: 6px;
+  align-items: center;
+  gap: 7px;
   min-inline-size: 0;
-  min-block-size: 35px;
-  border: 1px solid transparent;
-  padding: 5px 7px;
+  min-block-size: 38px;
+  border: 1px solid var(--tf-line);
+  border-radius: 7px;
+  padding: 6px 9px;
   background: var(--tf-paper);
   color: var(--tf-ink);
   text-align: start;
   font: inherit;
-  font-size: 12px;
-  overflow-wrap: anywhere;
+  font-size: 12.5px;
+  line-height: 1.35;
+  overflow-wrap: break-word;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
-.tf-workbench .review-task-picker button:hover { background: #f1f4fd; }
-.tf-workbench .review-task-picker button[aria-pressed="true"] { border-color: #bdc8f2; background: var(--tf-accent-soft); }
+.tf-workbench .review-task-picker button:hover { border-color: #cbd2dc; background: #ffffff; }
+.tf-workbench .review-task-picker button[aria-pressed="true"] { border-color: #4f46e5; background: #eef2ff; }
 .tf-workbench .review-task-picker button:focus-visible { outline-offset: -2px; }
-.tf-workbench .review-task-picker span { color: var(--tf-accent-hover); font: 11px var(--mono-type, monospace); }
+.tf-workbench .review-task-picker span {
+  flex: none;
+  white-space: nowrap;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: #f1f2f6;
+  color: #374151;
+  font: 600 11px/1.2 var(--mono-type, monospace);
+}
+.tf-workbench .review-task-picker button[aria-pressed="true"] span {
+  background: #4f46e5;
+  color: #ffffff;
+}
 .tf-workbench .review-plan-preview { padding: 7px 9px; border: 1px solid var(--tf-line); background: #f8fafc; }
 .tf-workbench .review-plan-preview h4 { margin: 0; }
 .tf-workbench .review-change { padding-block: 5px; border-block-start: 1px solid var(--tf-line); }

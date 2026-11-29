@@ -243,6 +243,7 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   const saveDecision = decisionPanel.getByRole('button', { name: '保存草稿', exact: true });
   const submitDecisions = decisionPanel.locator('[data-issue-continue]');
   assert.equal(await decisionPanel.getByRole('textbox').count(), 0);
+  assert.equal(await decisionPanel.getByRole('button', { name: '一键填入推荐', exact: true }).count(), 0);
   assert.equal(await submitDecisions.isDisabled(), true);
   for (const issue of choices) {
     const group = decisionGroup(issue);
