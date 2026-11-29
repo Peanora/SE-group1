@@ -1,13 +1,13 @@
 /* Tokens used by the React work area and its evidence panels. */
 .tf-workbench {
-  --display-type: "Noto Serif SC", "Source Han Serif SC", "Songti SC", SimSun, Georgia, serif;
-  --mono-type: "Cascadia Code", Consolas, monospace;
-  --green: #187551;
-  --green-tint: #e7f6ed;
-  --amber: #945e14;
-  --amber-tint: #fff3da;
-  --red: #ab383b;
-  --red-tint: #fff0ee;
+  --display-type: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --mono-type: "JetBrains Mono", "SF Mono", "Cascadia Code", Consolas, monospace;
+  --green: #0d6e59;
+  --green-tint: #ecfdf5;
+  --amber: #9a580a;
+  --amber-tint: #fffbeb;
+  --red: #b4233c;
+  --red-tint: #fff1f2;
 }
 
 .tf-workbench .tf-button > svg {
