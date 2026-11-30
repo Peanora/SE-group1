@@ -125,8 +125,10 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
         report.status = 'failed';
         const executed = !active.mode.endsWith('-unexecuted');
         Object.assign(report.checks.find(check => check.id === 'ARTIFACT_layout'), { passed: false, executed, actual: '{"invalidReferenceCount":1}' });
-        Object.assign(report.checks.find(check => check.id === 'ARTIFACT_node-suite'), { passed: false, executed, actual: '{"files":1,"tests":2,"passed":1,"failed":1}' });
-        Object.assign(report.artifactProcesses[0], { exitCode: 1, stopAcknowledged: false, stopReason: null });
+        if (active.mode !== 'artifact-feedback-readme-tree') {
+          Object.assign(report.checks.find(check => check.id === 'ARTIFACT_node-suite'), { passed: false, executed, actual: '{"files":1,"tests":2,"passed":1,"failed":1}' });
+          Object.assign(report.artifactProcesses[0], { exitCode: 1, stopAcknowledged: false, stopReason: null });
+        }
       }
     }
     if (active.mode === 'missing-http-checks') report.checks = [];
@@ -265,7 +267,8 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
         : assetLoadError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/index.html', 'public/actions.js', 'public/other.html'] }] }
         : domBindingError || editBinding ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/index.html', 'public/actions.js'] }] }
         : queryError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/scripts/board.js', 'public/scripts/api.js', 'public/scripts/query.js'] }] }
-        : artifactError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'README.md', 'public/scripts/board.js', 'tests/board.test.mjs'] }] }
+        : artifactError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'README.md', 'public/scripts/board.js', 'tests/board.test.mjs',
+          ...(mode === 'artifact-feedback-readme-tree' ? ['src/routes/tasks.mjs'] : [])] }] }
         : serverModuleLinkError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'src/routes/tasks.mjs', 'src/db.mjs',
           ...(missingServerModule ? ['src/first/format.mjs', 'src/second/format.mjs'] : [])] }] }
         : entrypointMode ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'src/db.mjs', 'src/routes/tasks.mjs'] }] } : task;
@@ -285,6 +288,11 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
           call === 1 ? "assert.ok(module.includes('export function refresh'));" : "assert.ok(module.includes('export async function refresh'));",
           "// assert.ok(module.includes('export function falseComment'));", "assert.ok(module.includes('export function nonexistent'));"].join('\n') },
       );
+      if (mode === 'artifact-feedback-readme-tree') {
+        files.find(file => file.path === 'README.md').content = ['# App', '`src/app.mjs`', '`public/scripts/board.js`', '`src/routes/tasks.mjs`',
+          '```', 'src/', '  routes/', `    tasks.mjs          ${call > 1 ? '# ' : ''}GET /api/tasks/:id private-layout-text`, '```'].join('\n');
+        files.push({ path: 'src/routes/tasks.mjs', content: 'export const tasks = [];\n' });
+      }
       if (queryIngressError) {
         assert.deepEqual(JSON.parse(input.task).sharedIngressQueryPaths, ['/api/stats', '/api/tasks']);
         const forwardsQuery = call > 1 || mode === 'query-ingress-preserved';
@@ -628,6 +636,15 @@ export async function load() {
     assert.equal(f.record.versions[0].nodeTestDiagnostics, undefined);
     assert.equal(f.record.versions[1].nodeTestDiagnostics[0].diagnostics[0].line, 9);
     assert.equal(f.seen.code, 2);
+  });
+  test('the unchanged layout predicate identifies the README tree line whose API prose has no comment delimiter', async t => {
+    const f = await execute(t, 'artifact-feedback-readme-tree', { maxCalls: 2, maxReviewCalls: 1 });
+    const feedback = JSON.parse(f.seen.feedbacks[1]);
+    assert.deepEqual(feedback.artifactRepair.ambiguousReadmeTreeLines, [{ file: 'README.md', line: 8 }]);
+    assert.match(feedback.artifactRepair.readmeHint, /用 # 明确分隔注释/u);
+    assert.doesNotMatch(f.seen.feedbacks[1], /private-layout-text/u);
+    assert.equal(f.record.versions[0].selfCheck.status, 'failed');
+    assert.equal(f.record.status, 'accepted');
   });
   for (const phase of ['self', 'independent']) test(`unexpected HTTP 404 during ${phase} checks reports only the approved ingress templates`, async t => {
     const f = await execute(t, `ingress-${phase}`, { maxCalls: 2, maxReviewCalls: 1 });

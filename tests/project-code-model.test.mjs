@@ -111,6 +111,7 @@ test('integration coding distinguishes empty HTML from controls rendered in a br
   const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
     const { messages } = JSON.parse(options.body);
     assert.match(messages[0].content, /^最终集成。/u);
+    assert.match(messages[0].content, /README 的项目结构请用代码块外的 Markdown 列表/u);
     assert.match(messages[0].content, /task-card、task-edit-button、task-delete-button/u);
     assert.match(messages[0].content, /不应强制出现在空页面的 HTTP 正文/u);
     assert.match(messages[0].content, /不得直接导入到没有 DOM 的 Node 测试/u);
