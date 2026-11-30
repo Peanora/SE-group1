@@ -92,12 +92,14 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
           : { operation: 'visible', observed: { count: active.mode === 'changed-browser-failure' ? active.browser - 1 : 0, visible: false } });
       }
     }
-    if (active.mode === 'browser-module-link-error' && active.browser === 1) {
+    if (['browser-module-link-error', 'browser-asset-load-error'].includes(active.mode) && active.browser === 1) {
       report.status = 'failed';
       for (const view of ['DESKTOP', 'MOBILE']) {
         const check = report.checks.find(item => item.id === `BROWSER-${view}-home`);
         check.passed = false;
-        check.actual = JSON.stringify({ operation: 'goto', observed: { status: 200, sameTarget: true }, guardFailures: { page_error: 1 } });
+        const guard = active.mode === 'browser-asset-load-error' ? 'console_error' : 'page_error';
+        check.actual = JSON.stringify({ operation: 'goto', observed: { status: 200, sameTarget: true }, guardFailures: { [guard]: 1 },
+          ...(guard === 'console_error' ? { text: 'private-not-for-model' } : {}) });
       }
     }
     return report;
@@ -110,10 +112,12 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     t.after(async () => { assert.equal(path.dirname(outputDir), path.resolve(os.tmpdir())); assert.ok(path.basename(outputDir).startsWith('planned-core-test-')); await rm(outputDir, { recursive: true, force: true }); });
     const loginIssue = mode.startsWith('missing-browser-login');
     const moduleLinkError = mode === 'browser-module-link-error';
+    const assetLoadError = mode === 'browser-asset-load-error';
     const serverModuleLinkError = mode.startsWith('startup-server-module-');
     const approved = manifest(loginIssue ? loginProposal() : proposal()), seen = active = { mode, preflights: 0, code: 0, review: 0, http: 0, browser: 0, previous: [], feedbacks: [], responseFeedbacks: [] };
     const executionTask = loginIssue ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/resources.js', 'public/api.js'] }] }
       : moduleLinkError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/main.js', 'public/api.js', 'public/reexports.js'] }] }
+        : assetLoadError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/index.html', 'public/actions.js', 'public/other.html'] }] }
         : serverModuleLinkError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'src/routes/tasks.mjs', 'src/db.mjs'] }] } : task;
     const provider = async input => {
       assert.deepEqual(JSON.parse(input.task).acceptedVerification.browser.steps, approved.compiled.browser.steps, 'coding receives approved exact acceptance before changing source');
@@ -126,6 +130,22 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
         { path: 'public/main.js', content: call === 1 ? "import { createTask,\n  updateTask as save, deleteTask } from './api.js';\nimport { reexported } from './reexports.js';\n// private module content is not part of feedback\n" : "import { createTask } from './api.js';\n" },
         { path: 'public/api.js', content: 'export function createTask() {}\n' },
         { path: 'public/reexports.js', content: "export * from './another.js';\n" });
+      if (assetLoadError) files.push(
+        { path: 'public/index.html', content: call === 1 ? [
+          '<!-- <script src="/ignored-comment.js"></script> -->',
+          '<script type="module" src="/missing.js"></script>',
+          "<link href='./missing.css' rel='stylesheet'>",
+          '<script src=/actions.js></script>',
+          '<script src="https://external.invalid/ignored-external.js"></script>',
+          '<script src="/ignored-query.js?secret=query"></script>',
+          '<script src="/%69gnored-escaped.js"></script>',
+          '<script src="../ignored-parent.js"></script>',
+          '<script type="application/json" src="/ignored-data.js"></script>',
+          '<script>const value = \'<link rel="stylesheet" href="/ignored-dynamic.css">\';</script>',
+          '<script data-src="/ignored-lazy.js"></script>',
+        ].join('\n') : '<script src="/actions.js"></script>' },
+        { path: 'public/actions.js', content: 'export function draw() {}\n' },
+        { path: 'public/other.html', content: '<script src="/ignored-other-page.js"></script>' });
       if (serverModuleLinkError) {
         const name = call === 1 || mode === 'startup-server-module-repeated' ? 'updateTask' : 'deleteTask';
         files.push({ path: 'src/routes/tasks.mjs', content: call <= 2
@@ -240,6 +260,24 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     }
     assert.doesNotMatch(f.seen.feedbacks[1], /private module content|reexported/u);
     assert.equal(f.seen.code, 2);
+    assert.equal(f.seen.review, 1);
+    assert.equal(f.record.status, 'accepted');
+  });
+  test('console failures on successful navigation identify bounded literal candidate assets for repair', async t => {
+    const f = await execute(t, 'browser-asset-load-error', { maxCalls: 2, maxReviewCalls: 1 });
+    assert.equal(f.record.versions[0].acceptance.browser.status, 'failed');
+    assert.equal(f.record.versions[0].acceptance.review, null);
+    const feedback = JSON.parse(f.seen.feedbacks[1]);
+    assert.equal(feedback.browser.length, 2);
+    for (const item of feedback.browser) {
+      assert.deepEqual(item.possibleMissingLocalAssets, [
+        { htmlPath: 'public/index.html', assetPath: 'public/missing.js' },
+        { htmlPath: 'public/index.html', assetPath: 'public/missing.css' },
+      ]);
+      assert.deepEqual(item.localAssetsToCheck, [{ htmlPath: 'public/index.html', assetPath: 'public/actions.js' }]);
+      assert.match(item.repairAssetHint, /虚拟资源/u);
+    }
+    assert.doesNotMatch(f.seen.feedbacks[1], /private-not-for-model|ignored-|secret=query/u);
     assert.equal(f.seen.review, 1);
     assert.equal(f.record.status, 'accepted');
   });

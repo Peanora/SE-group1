@@ -86,6 +86,32 @@ test('explicit scope is preserved and genuine blocking questions are batched onl
   }
 });
 
+test('specification extraction keeps separate repository promises and excludes invented platform constraints', async () => {
+  const promises = [
+    ['网页持久化', '刷新或重新打开网页后数据不丢失。', '刷新后重新读取同一数据。', 'functional'],
+    ['清晰的工程结构', '保持清晰的项目目录结构，合理划分模块，避免代码过度耦合。', '目录清晰，模块职责分离。'],
+    ['测试与运行检查', '编写必要的测试，实际运行项目并检查功能是否正常。', '实际运行测试和项目并核对功能。'],
+    ['README 文档', '提供 README，说明项目结构、技术选型和启动方式。', 'README 说明目录、技术和启动方式。'],
+    ['完整开发流程', '完成从需求分析、架构设计、代码编写到测试验收的完整开发流程。', '交付可实际运行的完整项目。'],
+  ];
+  const document = ['自主选择合适的技术栈。', ...promises.map(item => item[1])].join('\n');
+  const raw = { ...fakeSpec(), assumptions: ['采用原生网页和本地 HTTP 服务。'], requirements: promises.map(([title, sourceQuote, acceptance, kind = 'constraint']) => ({
+    title, description: sourceQuote, acceptance: [acceptance], sourceQuote, kind,
+  })) };
+  const result = await invoke({ fetchImpl: async (_url, request) => {
+    const [system, input] = JSON.parse(request.body).messages;
+    assert.equal(JSON.parse(input.content).document, document);
+    assert.match(system.content, /标题、描述和验收条件都要由该条 sourceQuote 所指的同一明示承诺支持/);
+    assert.match(system.content, /目录与模块布局、必要测试与实际运行、README 文档、完整项目交付，分别使用具体标题、各自原句/);
+    assert.match(system.content, /把所选框架和运行方式记入 stack 或 assumptions/);
+    assert.match(system.content, /操作系统和打包方式不能自行写成用户需求、原文约束或硬性验收条件/);
+    assert.doesNotMatch(system.content, /Windows使用浏览器|不生成原生安装包/);
+    return response(raw);
+  } }, document);
+  assert.deepEqual(result.requirements.map(item => item.sourceQuote), promises.map(item => item[1]));
+  assert.deepEqual(result.assumptions, raw.assumptions);
+});
+
 test('only stop can pass; all known non-stop, missing and unexpected reasons preserve bounded receipt enums', async () => {
   for (const reason of ['length', 'content_filter', 'tool_calls', 'function_call', 'insufficient_system_resource', 'private.invalid', null, true]) {
     let receipt, calls = 0;

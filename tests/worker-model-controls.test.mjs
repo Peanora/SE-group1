@@ -8,10 +8,10 @@ import {createProjectCodeModel} from '../lib/project-code-model.mjs';
 import {createProjectReviewModel} from '../lib/project-review-model.mjs';
 import {getModelRequestEvidence} from '../lib/model-request-evidence.mjs';
 import {snapshotModelControls} from '../lib/planner.mjs';
-import {normalizeWorkerModelConfig,workerModelConfigRevision,workerHash,createApprovedWorkerJob} from '../lib/planned-worker-contract.mjs';
+import {normalizeWorkerModelConfig,workerModelConfigRevision,workerHash,createApprovedWorkerJob,workerBootstrapNonce,inspectWorkerAuthorization} from '../lib/planned-worker-contract.mjs';
 import {openPlannedWorkerStore} from '../lib/planned-worker-store.mjs';
 import {launchPlannedWorker,launchResumedPlannedWorker} from '../lib/planned-worker-client.mjs';
-import {createWorkerAuthority,signWorkerAuthorization} from '../lib/planned-worker-seals.mjs';
+import {createWorkerAuthority,signWorkerAuthorization,verifyWorkerAuthorization,createWorkerResultSigner,signStoppedWorkerResult,readSettledFailedWorkerGraph} from '../lib/planned-worker-seals.mjs';
 import {preflightPlannedTasks} from '../scripts/check-planned-tasks.mjs';
 
 async function environment(values,work){const before=Object.fromEntries(Object.keys(values).map(k=>[k,process.env[k]]));try{for(const[k,v]of Object.entries(values)){if(v===undefined)delete process.env[k];else process.env[k]=v;}return await work();}finally{for(const[k,v]of Object.entries(before)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}}
@@ -69,4 +69,49 @@ test('invalid or mismatched first/resume settings reject before reserve, markDis
   store.reserve(job,signWorkerAuthorization({authority:createWorkerAuthority({store}),job}));const before=store.get('control-job');
   for(const invalid of [{...config,jsonMode:'bad'},{...config,thinking:'enabled'},{...config,jsonMode:true}])await assert.rejects(launchResumedPlannedWorker({store,jobId:'control-job',permit:{},manifest:approved.manifest,config:invalid,executable:process.execPath}),error=>error.code==='worker_model_config_revision');
   assert.deepEqual(store.get('control-job'),before);
+});
+
+test('a settled signed graph failure supplies bounded diagnostics to a new immutable task grant', async t => {
+  const rootDir = await mkdtemp(path.join(tmpdir(), 'worker-retry-evidence-'));
+  const store = openPlannedWorkerStore({ rootDir });
+  t.after(async () => { store.close(); await rm(rootDir, { recursive: true, force: true }); });
+  const { manifest, task, binding } = await preflightPlannedTasks();
+  const revision = 'a'.repeat(64), sourceRevision = 'd'.repeat(64), proposalId = 'retry-proposal';
+  const common = { manifest, task, binding, proposalId, revision, contextHash: 'b'.repeat(64), engineeringHash: 'c'.repeat(64), sourceRevision,
+    sourceGeneration: 0, rootIdentity: store.identity, configRevision: 'e'.repeat(64), deadlineAt: Date.now() + 60000, assertCurrent: () => true };
+  const old = createApprovedWorkerJob({ ...common, jobId: 'first-worker', executionId: 'first-execution' });
+  const grantHash = store.reserve(old, store.signAuthorization(old)).grant_hash;
+  store.markDispatch(old.id);
+  const signer = createWorkerResultSigner();
+  const lease = store.claim(old.id, workerBootstrapNonce(old), { instanceId: 'worker-instance', generation: 1,
+    publicKey: signer.publicKey, endpoint: 'test-endpoint', pid: process.pid });
+  const graph = { ...binding, manifestHash: manifest.manifestHash, status: 'failed', finishedAt: new Date().toISOString(),
+    modelCalls: [], totalModelCalls: 0, usage: { inputTokens: 0, outputTokens: 0 }, terminationConfirmed: true,
+    tasks: [{ id: task.tasks[0].id, status: 'failed', record: { problem: 'Browser could not see the created item.' } }] };
+  const outcome = signStoppedWorkerResult({ signer, store, lease, manifest, record: graph, graph });
+  const args = { store, jobId: old.id, executionId: 'first-execution', grantHash, resultHash: workerHash(outcome), record: graph,
+    binding: { ...binding, sourceRevision, sourceGeneration: 0 }, proposalId, revision, manifestHash: manifest.manifestHash };
+  assert.throws(() => readSettledFailedWorkerGraph(args));
+  store.finish(lease, { outcome, record: graph, graph }, outcome.body.settlement);
+  const signedGraph = readSettledFailedWorkerGraph(args);
+  assert.deepEqual(signedGraph, graph);
+  assert.ok(Object.isFrozen(signedGraph.tasks[0].record));
+  assert.throws(() => readSettledFailedWorkerGraph({ ...args, resultHash: 'f'.repeat(64) }), { code: 'worker_retry_source_changed' });
+  assert.throws(() => readSettledFailedWorkerGraph({ ...args, record: { ...graph, tasks: [] } }), { code: 'worker_retry_source_changed' });
+  assert.throws(() => readSettledFailedWorkerGraph({ ...args, revision: 'f'.repeat(64) }), { code: 'worker_retry_source_changed' });
+
+  const diagnostic = { taskId: task.tasks[0].id, message: signedGraph.tasks[0].record.problem };
+  const nextInput = { ...common, jobId: 'second-worker', executionId: 'second-execution' };
+  for (const invalid of [[diagnostic, diagnostic], [{ ...diagnostic, taskId: 'unknown-task' }],
+    [{ ...diagnostic, message: 'x'.repeat(501) }], [{ ...diagnostic, message: 'not\nallowed' }]]) {
+    assert.throws(() => createApprovedWorkerJob({ ...nextInput, retryDiagnostics: invalid }), { code: 'worker_retry_diagnostics_invalid' });
+  }
+  const next = createApprovedWorkerJob({ ...nextInput, retryDiagnostics: [diagnostic] });
+  const envelope = store.signAuthorization(next);
+  store.reserve(next, envelope);
+  const grant = verifyWorkerAuthorization({ store, jobId: next.id });
+  assert.deepEqual(inspectWorkerAuthorization(grant).retryDiagnostics, [diagnostic]);
+  assert.ok(Object.isFrozen(grant.retryDiagnostics[0]));
+  assert.equal(grant.definition.manifestHash, manifest.manifestHash);
+  assert.equal(grant.budget.maxModelCalls, outcome.body.settlement.releasedReservation);
 });

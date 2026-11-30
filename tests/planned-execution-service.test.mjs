@@ -37,7 +37,7 @@ function planning(dependencyExecution = false, taskCount = 2) {
 }
 async function fixture(t, options = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'planned-service-test-')), data = planning(options.dependencyExecution, options.taskCount);
-  const ledger = [], contexts = [], coreBudgets = [], providerSettings = [], services = [], releases = [], checkpoint = deferred(); let service, verification, row, mode = options.mode ?? 'known', coreCalls = 0, modeCancelled = false;
+  const ledger = [], contexts = [], coreBudgets = [], coreDiagnostics = [], providerSettings = [], services = [], releases = [], checkpoint = deferred(); let service, verification, row, mode = options.mode ?? 'known', coreCalls = 0, modeCancelled = false;
   const query = sql => { const db = new DatabaseSync(path.join(directory, 'planned', 'planned.sqlite'), { readOnly: true }); try { return db.prepare(sql).all(); } finally { db.close(); } };
   const seedLegacyBudget = () => {
     const db = new DatabaseSync(path.join(directory, 'planned', 'planned.sqlite'));
@@ -60,13 +60,16 @@ async function fixture(t, options = {}) {
       dependencies: { ...(options.loadBrowserDriver ? { loadBrowserDriver: options.loadBrowserDriver } : {}), createProvider: value => { providerSettings.push(structuredClone(value.config)); verifyReservation(); return async () => assert.fail('inert core must not call a real provider'); }, createReviewer: () => async () => assert.fail('inert core must not call a real reviewer'),
         startExecution: input => {
           contexts.push(structuredClone(input.task));
+          coreDiagnostics.push(structuredClone(input.retryDiagnostics));
           coreBudgets.push({ maxCalls: input.maxCalls, maxReviewCalls: input.maxReviewCalls, maxConcurrency: input.maxConcurrency });
           verifyReservation(); coreCalls++;
           const callEntries = [{ role: 'coding', kind: 'model', dispatched: true }, { role: 'review', kind: 'model', dispatched: true,
             candidateCommit: options.versions?.at(0)?.commit, reviewRejection: options.reviewRejection }];
           const owned = { id: randomUUID(), ...input.binding, status: mode === 'fake-accepted' ? 'accepted' : 'failed', terminationConfirmed: true, totalModelCalls: 2,
             modelCalls: callEntries.map((item, index) => ({ ...item, ...options.receipts?.[index], receiptPath: path.join(directory, 'private-receipt.json') })),
-            versions: structuredClone(options.versions ?? []), usage: options.usage ?? { inputTokens: null, outputTokens: null }, workspace: path.join(directory, 'private-workspace'), reportPath: path.join(directory, 'private-report.json'), error: 'synthetic inert failure' };
+            versions: structuredClone(options.versions ?? []), usage: options.usage ?? { inputTokens: null, outputTokens: null }, workspace: path.join(directory, 'private-workspace'), reportPath: path.join(directory, 'private-report.json'), error: 'synthetic inert failure',
+            ...(options.graphResults ? { profileId: 'planned-task-run-v1', manifestHash: input.manifest.manifestHash,
+              tasks: structuredClone(options.graphResults[coreCalls - 1] ?? []) } : {}) };
           const gate = deferred(); releases.push(() => gate.resolve({ ...owned, status: modeCancelled ? 'stopped' : owned.status }));
           const result = mode === 'foreign' ? { ...owned, id: 'foreign-core', terminationConfirmed: false }
             : mode === 'malformed' ? null
@@ -89,7 +92,7 @@ async function fixture(t, options = {}) {
   row = await until(async () => (await verification.list(ids)).proposals.find(item => item.id === candidate.id && item.status === 'draft'));
   if (options.approved !== false) row = (await verification.approve({ ...ids, proposalId: row.id, revision: row.revision, feedback: '认可结构定义，不代表执行验收' })).proposal;
   await open(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs });
-  return { directory, data, ledger, contexts, coreBudgets, providerSettings, query, seedLegacyBudget, checkpoint, get service() { return service; }, get verification() { return verification; }, get row() { return row; }, coreCalls: () => coreCalls,
+  return { directory, data, ledger, contexts, coreBudgets, coreDiagnostics, providerSettings, query, seedLegacyBudget, checkpoint, get service() { return service; }, get verification() { return verification; }, get row() { return row; }, coreCalls: () => coreCalls,
     release: () => { for (const release of releases) release(); }, mode: value => { mode = value; }, open,
     async reopen(extra = {}, both = false) { await service.shutdown(); if (both) { await verification.shutdown(); await openVerification(); } return open(extra); },
     async input(extra = {}) { return { ...ids, proposalId: row.id, revision: row.revision, contractRevision: (await service.list(ids)).capabilities.contractRevision, ...extra }; },
@@ -209,6 +212,72 @@ test('task graph quotes preserve the 48-call ceiling and dispatch a twenty-task 
       }
     });
   }
+});
+
+test('same-plan retries take per-task failure diagnostics from settled attempts and discard a task’s superseded failures', async t => {
+  const complete = id => ({ id, status: 'completed' });
+  const failed = (id, version) => ({ id, status: 'failed', record: { versions: [version] } });
+  const browser = failed('implement', { acceptance: { browser: { checks: [{ id: 'BROWSER-DESKTOP-read', passed: false,
+    actual: JSON.stringify({ operation: 'containsItem', testId: 'resources', expected: 'Known item', observed: { itemCount: 0, targetCount: 1, text: 'PRIVATE DOM TEXT' } }) }] } } });
+  const review = failed('module-1', { acceptance: { issues: [{ severity: 'blocking', status: 'open', message: 'Deleting the item must request confirmation first.' }] } });
+  const integration = failed('integrate', { selfCheck: { checks: [{ id: 'SYS_START', passed: false, actual: 'The app did not start.' }] } });
+  const f = await fixture(t, { dependencyExecution: true, taskCount: 3, approved: false, expectedGraphReservation: 18,
+    graphResults: [[complete('implement'), review], [browser], [complete('implement'), complete('module-1'), integration]] });
+  const proposal = { ...f.row.proposal, taskScopes: f.data.run.tasks.map(task => ({ taskId: task.id, httpStepIds: ['read'], browserStepIds: ['list'] })) };
+  const action = { ...ids, proposalId: f.row.id, revision: f.row.revision, feedback: '核对完整验收' };
+  const revised = (await f.verification.revise({ ...action, proposal })).proposal;
+  await f.verification.approve({ ...action, revision: revised.revision });
+
+  const start = async (retryOf, count) => {
+    const input = await f.input({ revision: revised.revision });
+    const { execution } = await f.service.start(input, retryOf ? { retryOf } : {});
+    await until(() => f.query("SELECT id FROM executions WHERE status='failed'").length === count);
+    return execution.id;
+  };
+  const first = await start(null, 1);
+  const second = await start(first, 2);
+  assert.deepEqual(f.coreDiagnostics[1].map(item => item.taskId), ['module-1']);
+  assert.match(f.coreDiagnostics[1][0].message, /Deleting the item must request confirmation first/u);
+  await assert.rejects(f.service.start(await f.input({ revision: revised.revision }), { retryOf: first }), { code: 'stale_development_retry' });
+  const third = await start(second, 3);
+  const current = f.coreDiagnostics[2];
+  assert.deepEqual(current.map(item => item.taskId), ['implement', 'module-1']);
+  assert.match(current[0].message, /BROWSER-DESKTOP-read.*"itemCount":0.*"targetCount":1/u);
+  assert.doesNotMatch(current[0].message, /PRIVATE DOM TEXT/u);
+  await start(third, 4);
+  assert.deepEqual(f.coreDiagnostics[3].map(item => item.taskId), ['integrate']);
+  assert.match(f.coreDiagnostics[3][0].message, /SYS_START.*The app did not start/u);
+  assert.deepEqual(f.coreBudgets, Array.from({ length: 4 }, () => ({ maxCalls: 3, maxReviewCalls: 3, maxConcurrency: 2 })));
+});
+
+test('a retry awaiting browser preflight cannot reserve after another same-plan attempt has settled', async t => {
+  const preflightEntered = deferred(), releasePreflight = deferred();
+  let holdPreflight = false;
+  const f = await fixture(t, { dependencyExecution: true, approved: false, expectedGraphReservation: 12, graphResults: [],
+    loadBrowserDriver: async () => {
+      if (holdPreflight) { holdPreflight = false; preflightEntered.resolve(); await releasePreflight.promise; }
+      return { chromium: { launchServer() {}, connect() {} } };
+    } });
+  const proposal = { ...f.row.proposal, taskScopes: f.data.run.tasks.map(task => ({ taskId: task.id, httpStepIds: ['read'], browserStepIds: ['list'] })) };
+  const action = { ...ids, proposalId: f.row.id, revision: f.row.revision, feedback: '核对完整验收' };
+  const revised = (await f.verification.revise({ ...action, proposal })).proposal;
+  await f.verification.approve({ ...action, revision: revised.revision });
+  const waitForFailure = id => until(async () => (await f.service.list(ids)).executions.find(row => row.id === id && row.status === 'failed'));
+  const first = (await f.service.start(await f.input({ revision: revised.revision }))).execution;
+  await waitForFailure(first.id);
+  const payload = await f.input({ revision: revised.revision });
+  holdPreflight = true;
+  const delayed = f.service.start(payload, { retryOf: first.id });
+  await Promise.race([preflightEntered.promise, delayed.then(() => assert.fail('the delayed retry must await browser preflight'))]);
+  try {
+    const intervening = (await f.service.start(payload, { retryOf: first.id })).execution;
+    await waitForFailure(intervening.id);
+  } finally { releasePreflight.resolve(); }
+
+  await assert.rejects(delayed, { code: 'stale_development_retry' });
+  assert.equal(f.coreCalls(), 2);
+  assert.equal(f.query('SELECT id FROM executions').length, 2);
+  assert.deepEqual(f.query('SELECT reserved_calls,used_calls FROM budgets').map(row => ({ ...row })), [{ reserved_calls: 0, used_calls: 4 }]);
 });
 
 test('a newly approved explicit graph can replace an older run budget scope without rewriting history or dropping costs', async t => {

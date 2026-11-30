@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -766,6 +766,42 @@ test('automatic delivery stops when a repeated incomplete definition does not ma
   const { body: { proposals } } = await f.request(`${delivery.route}/verification-plans`);
   assert.equal(proposals.length, 2);
   assert.ok(proposals.every(item => item.status === 'draft' && !item.approved));
+});
+
+test('an approved revalidated engineering plan can resume automatic verification without a new engineering request', async t => {
+  const { browser: _browser, ...httpOnly } = definition;
+  const f = await fixture(t, { verificationDefinition: attempt => attempt < 3 ? httpOnly : definition });
+  const delivery = await f.start();
+  await waitFor(delivery.status, state => state.status === 'failed', 'fixture plan approval');
+  const { body: { run: plan } } = await f.request(delivery.route);
+  const file = directory => path.join(directory, `${plan.projectId}.json`);
+  async function restorePlanFailure(directory, { revalidated, uncertain = false }) {
+    const project = JSON.parse(await readFile(file(directory), 'utf8'));
+    const run = project.runs.find(item => item.id === plan.id);
+    run.automaticDelivery.stage = 'plan';
+    const [attempt] = run.engineeringHistory;
+    attempt.coordinationRequired = uncertain;
+    attempt.requestState = uncertain ? 'unconfirmed' : 'settled';
+    attempt.transport.responseComplete = !uncertain;
+    run.engineeringRevalidations = revalidated ? [{ attemptId: attempt.id, proposalHash: run.engineeringPlan.hash }] : [];
+    await writeFile(file(directory), JSON.stringify(project), 'utf8');
+  }
+  await f.restart({ afterClose: directory => restorePlanFailure(directory, { revalidated: false }) });
+  assert.equal((await delivery.status()).retryVerification, undefined);
+  await f.restart({ afterClose: directory => restorePlanFailure(directory, { revalidated: true, uncertain: true }) });
+  assert.equal((await delivery.status()).retryVerification, undefined);
+  await f.restart({ afterClose: directory => restorePlanFailure(directory, { revalidated: true }) });
+  const state = await delivery.status();
+  assert.equal(state.retryVerification?.mode, 'generate');
+  const route = `${delivery.route}/automatic-delivery/retry-verification`;
+  const payload = { modelUsageConfirmed: true, updatedAt: state.updatedAt, planRevision: plan.planRevision };
+  assert.equal((await f.request(route, { ...payload, planRevision: '0'.repeat(64) })).status, 409);
+  const resumed = await f.request(route, payload);
+  assert.equal(resumed.status, 202, JSON.stringify(resumed.body));
+  await waitFor(delivery.status, item => item.executionId, 'revalidated plan development');
+  const { body: { run: next } } = await f.request(delivery.route);
+  assert.deepEqual(next.approvals, plan.approvals);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 3, start: 1 });
 });
 
 test('the owner can resume verification more than once without changing the confirmed plan', async t => {

@@ -61,7 +61,9 @@
 
 旧版开发已失败且确认停止后，可修订并确认工程计划。此时 `retry-verification` 可按当前已确认版本生成新清单，并用新清单派发研发。旧开发和验收保留原版本归属。有活动开发或失败候选仍属于当前计划时，继续请求返回 409。
 
-若已确认计划和清单仍适用，GET 自动交付状态可返回 `retryDevelopment:{executionId}`。负责人向 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-development` 提交 `{modelUsageConfirmed:true,executionId,planRevision,updatedAt}`。只有同一已批准定义的最新开发已失败、已结算且没有活动或待核对记录时才可派发新执行。原定义、预算和并发配方沿用，旧执行完整保留。
+自动运行停在工程阶段后，如果负责人用 `revalidate_engineering` 从保存的同版回执恢复计划并重新确认，`retry-verification` 可继续独立验收。当前计划必须绑定该重校结果，且工程回执没有待核对状态。
+
+若已确认计划和清单仍适用，GET 自动交付状态可返回 `retryDevelopment:{executionId}`。负责人向 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-development` 提交 `{modelUsageConfirmed:true,executionId,planRevision,updatedAt}`。只有同一已批准定义的最新开发已失败、已结算且没有活动或待核对记录时才可派发新执行。原定义、预算和并发配方沿用，旧执行完整保留。Worker 可以从同一清单已签名结算的历史记录提取仍未解决的任务诊断。诊断只提供给对应任务的首次编码请求。新候选接受独立 Review 和完整验收。
 
 **停止自动推进。** 本机负责人可以在规格、规划或验收清单阶段请求 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/stop`，正文为 `{}`，返回 202 和自动交付状态。GET 的 `canRequestStop` 指示当前账户与阶段是否可用。已有研发派发意图或执行记录时，此接口返回 409，研发记录的取消接口负责实际开发进程。
 

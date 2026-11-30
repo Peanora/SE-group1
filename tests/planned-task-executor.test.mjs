@@ -54,26 +54,29 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
   const { isPlannedWebDeliveryAccepted, isPlannedWebTaskAccepted } = await import('../lib/planned-web-executor.mjs');
   const { runModelRequestWithEvidence } = await import('../lib/model-request-evidence.mjs');
 
-  async function execute(t, mode = 'normal', { executionTasks = tasks, dependencyExecution = false } = {}) {
+  async function execute(t, mode = 'normal', { executionTasks = tasks, dependencyExecution = false, retryDiagnostics } = {}) {
     const outputDir = await mkdtemp(path.join(os.tmpdir(), 'planned-leased-'));
     t.after(async () => { assert.equal(path.dirname(outputDir), path.resolve(os.tmpdir())); assert.ok(path.basename(outputDir).startsWith('planned-leased-')); await rm(outputDir, { recursive: true, force: true }); });
-    const accepted = approved(executionTasks); seen = { code: [], review: [], http: [], readonly: [] };
+    const accepted = approved(executionTasks); seen = { code: [], review: [], http: [], readonly: [], priorDiagnostics: [], reviewPriorDiagnostics: [] };
     const provider = async input => {
       const context = JSON.parse(input.task), id = context.activeTask.id; seen.code.push(id); seen.readonly.push({ id, paths: context.readonlyPaths });
+      seen.priorDiagnostics.push(input.feedback ? JSON.parse(input.feedback).priorDiagnosis : undefined);
       if (mode === 'not-dispatched') return runModelRequestWithEvidence(async () => { throw new Error('confirmed native pre-dispatch failure'); });
       if (mode === 'pause' && id === 'base') { execution.pause(); setTimeout(() => execution.resume(), 50); }
+      const denied = mode === 'readonly' || mode === 'retry-diagnostic' && seen.code.filter(active => active === 'feature').length === 1;
       const files = id === 'base' ? [{ path: 'src/app.mjs', content: 'export async function createApp(){return {handle:async()=>({status:200,headers:{},body:"base"})}}\n' }, { path: 'public/index.html', content: '<div data-testid="base">基础</div>\n' }]
-        : id === 'feature' ? [{ path: mode === 'readonly' ? 'src/app.mjs' : 'src/feature.mjs', content: 'export const feature = true;\n' }]
+        : id === 'feature' ? [{ path: denied ? 'src/app.mjs' : 'src/feature.mjs', content: 'export const feature = true;\n' }]
           : id === 'integration' ? [{ path: 'docs/README.md', content: '# 集成完成的候选说明\n' }]
             : [{ path: `src/${id}.mjs`, content: 'export const ready = true;\n' }];
       await input.onReceipt({ model: 'synthetic-code', finishReason: 'stop', usage: { inputTokens: 3, outputTokens: 4 }, content: JSON.stringify({ files }) }); return { files };
     };
     const reviewer = async input => {
       const id = JSON.parse(input.task).activeTask.id; seen.review.push(id);
+      seen.reviewPriorDiagnostics.push(input.priorDiagnosis);
       const value = { summary: 'synthetic review transport', issues: mode === 'blocking' && id === 'base' ? [{ severity: 'blocking', file: 'src/app.mjs', line: 1, message: '基础业务尚有问题', evidence: input.files.find(file => file.path === 'src/app.mjs').content.split('\n')[0] }] : [], resolutions: [] };
       await input.onReceipt({ model: 'synthetic-review', finishReason: 'stop', usage: { inputTokens: 5, outputTokens: 6 }, content: JSON.stringify(value) }); return value;
     };
-    const execution = startPlannedTaskExecution({ outputDir, binding, task: { title: '任务图工程', tasks: executionTasks, ...(dependencyExecution ? { dependencyExecution: true } : {}) }, manifest: accepted.manifest, provider, reviewer, maxCalls: 1, maxReviewCalls: 1, timeoutMs: 60000, assertCurrent: () => true });
+    const execution = startPlannedTaskExecution({ outputDir, binding, task: { title: '任务图工程', tasks: executionTasks, ...(dependencyExecution ? { dependencyExecution: true } : {}) }, manifest: accepted.manifest, provider, reviewer, maxCalls: mode === 'retry-diagnostic' ? 2 : 1, maxReviewCalls: 1, timeoutMs: 60000, assertCurrent: () => true, retryDiagnostics });
     const record = await execution.done; return { ...accepted, execution, record, outputDir, seen };
   }
   test('three actual tasks claim immutable attempts, preserve real Git bases, release dependencies after gates and rerun full integration', async t => {
@@ -115,6 +118,25 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
   test('a later task cannot overwrite the accepted foundation outside its exact domain', async t => {
     const result = await execute(t, 'readonly'); assert.equal(result.record.status, 'failed'); assert.equal(result.record.terminationConfirmed, true);
     assert.deepEqual(result.seen.code, ['base', 'feature']); assert.equal(result.record.tasks[2].status, 'pending');
+  });
+  test('a settled retry diagnosis reaches only the first coding request of its approved task', async t => {
+    const message = '前次功能的删除操作缺少页面内确认。';
+    const { record, manifest, seen } = await execute(t, 'retry-diagnostic', { retryDiagnostics: [{ taskId: 'feature', message }] });
+    assert.equal(isPlannedTaskRunAccepted(record, manifest), true, JSON.stringify(record.error));
+    assert.deepEqual(seen.code, ['base', 'feature', 'feature', 'integration']);
+    assert.deepEqual(seen.priorDiagnostics, [undefined, message, undefined, undefined]);
+    assert.deepEqual(seen.review, ['base', 'feature', 'integration']);
+    assert.deepEqual(seen.reviewPriorDiagnostics, [undefined, undefined, undefined]);
+    assert.equal(record.budget.maxModelCalls, 9);
+    assert.equal(record.totalModelCalls, 7);
+    assert.equal(JSON.stringify(record).includes(message), false);
+  });
+  test('retry diagnoses require distinct approved tasks and bounded readable messages', () => {
+    const { manifest } = approved();
+    const item = { taskId: 'feature', message: '之前的独立验收失败。' };
+    for (const retryDiagnostics of [[item, item], [{ ...item, taskId: 'unapproved' }], [{ ...item, message: '界'.repeat(501) }], [{ ...item, message: '控制\u202e字符' }]]) {
+      assert.throws(() => startPlannedTaskExecution({ binding, task: { tasks }, manifest, retryDiagnostics, assertCurrent: () => true }), /逐任务执行/u);
+    }
   });
   test('pause keeps in-flight results and resume continues only after their same-version gate', async t => {
     const result = await execute(t, 'pause'); assert.equal(result.record.status, 'accepted'); assert.ok(result.record.events.some(event => event.message.includes('暂停')));

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { canonicalJSON, createVerificationControl, inspectVerificationProposal, compileManifest, compileTaskManifest, assertCompiledManifest, assertTaskCompiledManifest, isTaskCompiledManifest, compiledManifestDefinition } from '../lib/verification-contract.mjs';
 import { browserScenarioChecks } from '../lib/browser-scenario-contract.mjs';
-import { browserEngineeringIssues, browserTaskScopePrefixIssues, missingHttpTaskChecks, planVerificationTaskScopes } from '../lib/verification-task-scope-inference.mjs';
+import { browserEngineeringIssues, browserTaskScopePrefixIssues, httpTaskScopeClosureIssues, missingHttpTaskChecks, planVerificationTaskScopes } from '../lib/verification-task-scope-inference.mjs';
 import { createVerificationModel, verificationModelPolicy } from '../lib/verification-model.mjs';
 import { createVerificationPlanningService } from '../lib/verification-planning-service.mjs';
 import { contentRevision, planningRevision } from '../lib/planning-review.mjs';
@@ -155,6 +155,34 @@ test('staged column results can prove membership of precise card labels without 
   assert.match(browserEngineeringIssues(browser, engineeringContract)[0].message, /undeclared-card/u);
 });
 
+test('staged board detects sort and filter expectations that restore an already confirmed drag without action', () => {
+  const engineeringContract = { views: [{ path: '/', requirementIds: ['R1'], selectors: [
+    { testId: 'column-todo', role: 'list' }, { testId: 'column-doing', role: 'list' }, { testId: 'task-card', role: 'listitem' },
+    { testId: 'sort-direction', role: 'combobox' }, { testId: 'priority-filter', role: 'combobox' }, { testId: 'reset', role: 'button' },
+  ] }] };
+  const action = (id, op, fields) => ({ id, op, session: 'owner', requirementIds: ['R1'], ...fields });
+  const membership = (id, testId, value) => action(id, 'containsItem', { testId, itemTestId: 'task-card', value });
+  const themeIndependent = [action('open', 'goto', { path: '/' }), membership('before', 'column-todo', 'Alpha'),
+    action('move', 'drag', { testId: 'task-card', targetTestId: 'column-doing', sourceText: 'Alpha' }),
+    membership('just_moved', 'column-doing', 'Alpha'), action('reload', 'goto', { path: '/' }),
+    membership('persisted', 'column-doing', 'Alpha'), membership('stayed', 'column-todo', 'Beta')];
+  const sort = action('sort', 'select', { testId: 'sort-direction', value: 'asc' });
+  const order = action('wrong_order', 'itemOrder', { testId: 'column-todo', itemTestId: 'task-card', values: ['Alpha', 'Beta'] });
+  const filter = action('filter', 'select', { testId: 'priority-filter', value: 'high' });
+  const count = action('wrong_count', 'count', { testId: 'column-todo', value: 0 });
+  const issues = steps => browserEngineeringIssues({ steps }, engineeringContract);
+  const conflicts = issues([...themeIndependent, sort, order, filter, membership('wrong_column', 'column-todo', 'Alpha'), count]);
+  assert.deepEqual(conflicts.map(issue => issue.stepId), ['wrong_order', 'wrong_column', 'wrong_count']);
+  assert.match(conflicts[0].message, /move.*persisted.*wrong_order.*column-todo/u);
+  assert.match(conflicts[2].message, /wrong_column.*选择器匹配数量/u);
+
+  const moveBack = action('move_back', 'drag', { testId: 'task-card', targetTestId: 'column-todo', sourceText: 'Alpha' });
+  assert.deepEqual(issues([...themeIndependent, moveBack, sort, order]), []);
+  assert.deepEqual(issues([...themeIndependent, action('reset', 'click', { testId: 'reset' }), sort, order]), []);
+  assert.deepEqual(issues([...themeIndependent.slice(0, -2), sort, order]), []);
+  assert.deepEqual(issues([...themeIndependent, filter, count]), []);
+});
+
 test('staged scope inference can select a confirmed concurrent HTTP assertion group', () => {
   const raw = proposal();
   delete raw.taskScopes;
@@ -176,13 +204,53 @@ test('staged HTTP task proof excludes assertions reaching a later page through d
   raw.steps.unshift(http('editor', 'R2', [], { path: '/editor' }));
   raw.steps.find(step => step.id === 'a').dependsOn.push('editor');
   const setup = { steps: raw.steps, tasks: current, requirements: ['R1', 'R2', 'R3'] };
-  assert.deepEqual(missingHttpTaskChecks(setup), [{ taskId: 'A', requirementId: 'R1' }]);
+  assert.deepEqual(missingHttpTaskChecks(setup), [{ taskId: 'A', requirementId: 'R1', checkId: 'a', stepId: 'editor',
+    requirementIds: ['R2'], unavailableFiles: ['public/editor.html'] }]);
   assert.deepEqual(planVerificationTaskScopes(input(raw, current)).missing, [
     { taskId: 'A', requirementId: 'R1', modality: 'http' },
   ]);
   raw.steps.push(http('early', 'R1', [], { path: '/' }));
   assert.deepEqual(missingHttpTaskChecks(setup), []);
   assert.deepEqual(planVerificationTaskScopes(input(raw, current)).taskScopes[0].httpStepIds, ['early']);
+});
+
+test('staged HTTP checks cannot depend on requests with requirements only in unrelated tasks', () => {
+  const raw = proposal();
+  raw.steps.unshift(raw.steps.splice(1, 1)[0]);
+  raw.steps.find(step => step.id === 'a').dependsOn.push('c');
+  const setup = { steps: raw.steps, tasks: tasks(), requirements: ['R1', 'R2', 'R3'] };
+  const first = { taskId: 'A', checkId: 'a', stepId: 'c', requirementIds: ['R3'] };
+  assert.deepEqual(httpTaskScopeClosureIssues({ ...setup, taskScopes: raw.taskScopes }), [first, { ...first, taskId: 'B', checkId: 'b' }]);
+  assert.deepEqual(missingHttpTaskChecks(setup), [{ ...first, requirementId: 'R1' },
+    { ...first, taskId: 'B', requirementId: 'R2', checkId: 'b' }]);
+});
+
+test('staged HTTP closure rejects a later exact route even with an overlapping requirement and source module', () => {
+  const raw = proposal(), current = tasks();
+  current[0].outputs = ['src/a.mjs provides the task collection'];
+  current[1].writePaths.push('src/a.mjs');
+  current[1].outputs = ['src/a.mjs adds PATCH /api/tasks/:recordId/status', 'src/a.mjs adds filtering to GET /api/tasks'];
+  const engineeringContract = { ...stagedEngineering, routes: [
+    ...stagedEngineering.routes,
+    { method: 'GET', path: '/api/tasks', requirementIds: ['R1', 'R2'] },
+    { method: 'PATCH', path: '/api/tasks/:parameter/status', requirementIds: ['R2'] },
+  ] };
+  const target = raw.steps.find(step => step.id === 'a');
+  target.request.path = '/api/tasks';
+  target.dependsOn = ['future_restart'];
+  raw.steps.unshift(http('future_status', 'R1', [], { method: 'PATCH', path: '/api/tasks/12/status' }),
+    { id: 'future_restart', type: 'restart', dependsOn: ['future_status'], requirementIds: ['R1'] });
+  const setup = { ...input(raw, current), steps: raw.steps, engineeringContract };
+  const blocked = { taskId: 'A', checkId: 'a', stepId: 'future_status', requirementIds: ['R1'],
+    method: 'PATCH', path: '/api/tasks/:parameter/status', ownerTaskIds: ['B'] };
+  assert.deepEqual(httpTaskScopeClosureIssues({ ...setup, taskScopes: raw.taskScopes }), [blocked]);
+  assert.deepEqual(missingHttpTaskChecks(setup), [{ ...blocked, requirementId: 'R1' }]);
+  assert.deepEqual(planVerificationTaskScopes(setup).blockedHttpClosures, [{ ...blocked, requirementId: 'R1' }]);
+  raw.steps.push(http('independent', 'R1', [], { path: '/api/tasks' }));
+  assert.deepEqual(missingHttpTaskChecks(setup), []);
+  const inferred = planVerificationTaskScopes(setup);
+  assert.deepEqual(inferred.taskScopes.map(scope => scope.httpStepIds), [['independent'], ['b'], ['c']]);
+  assert.ok(target.dependsOn.includes('future_restart'));
 });
 
 const stagedEngineering = {
