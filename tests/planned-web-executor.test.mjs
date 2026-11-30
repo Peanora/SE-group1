@@ -129,6 +129,14 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
           ...(guard === 'console_error' ? { text: 'private-not-for-model' } : {}) });
       }
     }
+    if (active.mode === 'browser-dom-binding-error' && active.browser === 1) {
+      report.status = 'failed';
+      for (const view of ['DESKTOP', 'MOBILE']) {
+        const check = report.checks.find(item => item.id === `BROWSER-${view}-resources`);
+        check.passed = false;
+        check.actual = JSON.stringify({ operation: 'text', observed: { count: 1, visible: true, text: '0' } });
+      }
+    }
     return report;
   } } });
   const { startPlannedWebExecution, isPlannedWebTaskAccepted } = await import('../lib/planned-web-executor.mjs');
@@ -140,11 +148,15 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     const loginIssue = mode.startsWith('missing-browser-login');
     const moduleLinkError = mode === 'browser-module-link-error';
     const assetLoadError = mode === 'browser-asset-load-error';
+    const domBindingError = mode === 'browser-dom-binding-error';
     const serverModuleLinkError = mode.startsWith('startup-server-module-');
-    const approved = manifest(loginIssue ? loginProposal() : mode.startsWith('ingress-') ? ingressProposal() : proposal()), seen = active = { mode, preflights: 0, code: 0, review: 0, http: 0, browser: 0, previous: [], feedbacks: [], responseFeedbacks: [] };
+    const definition = loginIssue ? loginProposal() : mode.startsWith('ingress-') ? ingressProposal() : proposal();
+    if (domBindingError) Object.assign(definition.browser.steps[1], { op: 'text', value: '1' });
+    const approved = manifest(definition), seen = active = { mode, preflights: 0, code: 0, review: 0, http: 0, browser: 0, previous: [], feedbacks: [], responseFeedbacks: [] };
     const executionTask = loginIssue ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/resources.js', 'public/api.js'] }] }
       : moduleLinkError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/main.js', 'public/api.js', 'public/reexports.js'] }] }
         : assetLoadError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/index.html', 'public/actions.js', 'public/other.html'] }] }
+        : domBindingError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/index.html', 'public/actions.js'] }] }
         : serverModuleLinkError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'src/routes/tasks.mjs', 'src/db.mjs'] }] } : task;
     const provider = async input => {
       assert.deepEqual(JSON.parse(input.task).acceptedVerification.browser.steps, approved.compiled.browser.steps, 'coding receives approved exact acceptance before changing source');
@@ -173,6 +185,8 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
         ].join('\n') : '<script src="/actions.js"></script>' },
         { path: 'public/actions.js', content: 'export function draw() {}\n' },
         { path: 'public/other.html', content: '<script src="/ignored-other-page.js"></script>' });
+      if (domBindingError) files.push({ path: 'public/index.html', content: '<span data-testid="resources">0</span>' },
+        { path: 'public/actions.js', content: call === 1 ? "const resources = document.getElementById('resources');" : 'const resources = document.querySelector(\'[data-testid="resources"]\');' });
       if (serverModuleLinkError) {
         const name = call === 1 || mode === 'startup-server-module-repeated' ? 'updateTask' : 'deleteTask';
         files.push({ path: 'src/routes/tasks.mjs', content: call <= 2
@@ -305,6 +319,19 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       assert.match(item.repairAssetHint, /虚拟资源/u);
     }
     assert.doesNotMatch(f.seen.feedbacks[1], /private-not-for-model|ignored-|secret=query/u);
+    assert.equal(f.seen.review, 1);
+    assert.equal(f.record.status, 'accepted');
+  });
+  test('a fixed candidate binding the wrong DOM attribute receives a bounded rework diagnosis', async t => {
+    const f = await execute(t, 'browser-dom-binding-error', { maxCalls: 2, maxReviewCalls: 1 });
+    const feedback = JSON.parse(f.seen.feedbacks[1]);
+    assert.equal(feedback.browser.length, 2);
+    for (const item of feedback.browser) {
+      assert.equal(item.possibleDomBindingMismatch.testId, 'resources');
+      assert.deepEqual(item.possibleDomBindingMismatch.scripts, ['public/actions.js']);
+      assert.match(item.possibleDomBindingMismatch.hint, /data-testid/u);
+    }
+    assert.equal(f.record.versions[0].acceptance.browser.status, 'failed');
     assert.equal(f.seen.review, 1);
     assert.equal(f.record.status, 'accepted');
   });

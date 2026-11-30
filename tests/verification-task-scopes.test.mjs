@@ -283,6 +283,44 @@ test('confirmed same-board creation and reload detect definite overdue undercoun
   assert.deepEqual(issue([...confirmed, assertion], engineeringContract, [...requirements, { id: 'R5', text: '测试采用固定时钟。' }]), []);
 });
 
+test('due-date order uses confirmed edited dates and skips unresolved board mutations', () => {
+  const requirements = [{ id: 'sort', text: '可按照截止日期对任务进行排序，展示顺序符合所选方向。' },
+    { id: 'board', text: '保存后的任务信息在刷新后保持。标题为空时保存被阻止。允许切换主题。' }];
+  const engineeringContract = { views: [{ path: '/', requirementIds: ['board', 'sort'], selectors: [
+    { testId: 'column-todo', role: 'list' }, { testId: 'task-card', role: 'listitem' },
+    { testId: 'task-title-input', role: 'textbox' }, { testId: 'task-due-input', role: 'textbox' },
+    { testId: 'task-save-button', role: 'button' }, { testId: 'task-edit-button', role: 'button' },
+    { testId: 'stats-total', role: 'status' }, { testId: 'sort-direction', role: 'combobox' },
+    { testId: 'theme-toggle', role: 'button' }, { testId: 'priority-filter', role: 'combobox' }, { testId: 'reset', role: 'button' },
+  ] }] };
+  const step = (id, op, fields, req = 'board') => ({ id, op, session: 'owner', requirementIds: [req], ...fields });
+  const begin = id => step(id, 'goto', { path: '/' });
+  const field = (id, testId, value) => step(id, 'fill', { testId, value });
+  const member = (id, value) => step(id, 'containsItem', { testId: 'column-todo', itemTestId: 'task-card', value });
+  const save = id => step(id, 'click', { testId: 'task-save-button' });
+  const put = (id, title, date) => [field(`${id}-title`, 'task-title-input', title), field(`${id}-date`, 'task-due-input', date), save(`${id}-save`), member(`${id}-proof`, title)];
+  const total = id => step(id, 'text', { testId: 'stats-total', value: '2' });
+  const sort = value => step(`choose-${value}`, 'select', { testId: 'sort-direction', value }, 'sort');
+  const order = (id, values) => step(id, 'itemOrder', { testId: 'column-todo', itemTestId: 'task-card', values }, 'sort');
+  const prefix = [begin('open'), ...put('a', 'A', '2021-01-01'), ...put('c', 'C', '2031-01-03'), total('total'), begin('reload'),
+    step('edit-a', 'click', { testId: 'task-edit-button', itemTestId: 'task-card', sourceText: 'A' }), ...put('rename', 'A revised', '2031-02-01')];
+  const retained = [...prefix, field('empty', 'task-title-input', '   '), save('blocked'), total('unchanged'),
+    step('theme', 'click', { testId: 'theme-toggle' }), begin('reopen')];
+  const wrong = [sort('desc'), order('wrong-desc', ['C', 'A revised']), sort('asc'), order('wrong-asc', ['A revised', 'C'])];
+  const issues = (steps, clauses = requirements) => browserEngineeringIssues({ steps }, engineeringContract, clauses);
+  const detected = issues([...retained, ...wrong]);
+  assert.deepEqual(detected.map(issue => issue.stepId), ['wrong-desc', 'wrong-asc']);
+  assert.match(detected[0].message, /2031-01-03（c-date）.*2031-02-01（rename-date）/u);
+  const ordered = [sort('desc'), order('right-desc', ['A revised', 'C']), sort('asc'), order('right-asc', ['C', 'A revised'])];
+  assert.deepEqual(issues([...retained, ...ordered]), []);
+  assert.deepEqual(issues([...prefix.slice(0, -1), ...wrong]), []);
+  assert.deepEqual(issues([...retained, ...wrong], [requirements[1]]), []);
+  const filter = step('filter', 'select', { testId: 'priority-filter', value: 'high' });
+  assert.deepEqual(issues([...retained, filter, ...wrong]), []);
+  assert.deepEqual(issues([...retained, step('unknown', 'click', { testId: 'reset' }), ...wrong]), []);
+  assert.deepEqual(issues([...retained, { ...begin('other'), session: 'different' }, ...wrong]), []);
+});
+
 test('staged scope inference can select a confirmed concurrent HTTP assertion group', () => {
   const raw = proposal();
   delete raw.taskScopes;
