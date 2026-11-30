@@ -131,6 +131,17 @@ test('query coding immediately clears local state before a subsequent sort', asy
   await model({ task: JSON.stringify({ ...task, writablePaths: ['public/scripts/query.js'] }), files });
 });
 
+test('a concatenating readonly API receives the exact optional query separator', async () => {
+  const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
+    const { messages } = JSON.parse(options.body);
+    assert.match(messages[0].content, /^固定前置 API 中的 query_suffix 方法/u);
+    assert.match(messages[0].content, /非空参数必须以一个且仅一个 \? 开头/u);
+    return responseFor();
+  } });
+  await model({ task: JSON.stringify({ ...task, writablePaths: ['public/scripts/query.js'],
+    readonlyQueryHelpers: [{ name: 'getTasks', endpoint: '/api/tasks', convention: 'query_suffix' }] }), files });
+});
+
 test('integration coding distinguishes empty HTML from controls rendered in a browser', async () => {
   const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
     const { messages } = JSON.parse(options.body);

@@ -201,7 +201,8 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
         check.passed = false;
         check.actual = JSON.stringify({ operation: order ? 'itemOrder' : 'count', currentGuardSatisfied: true,
           observed: active.mode === 'browser-query-delayed-clear-order' ? { targetCount: 1, count: 1, values: ['first'] }
-            : order ? { targetCount: 1, values: ['second', 'first'] } : { count: 3 }, guardFailures: {} });
+            : order ? { targetCount: 1, values: ['second', 'first'] } : { count: 3 },
+          guardFailures: active.mode === 'browser-query-bootstrap-guard' ? { console_error: 1 } : {} });
       }
     }
     if (active.mode === 'browser-select-option-failure' && active.browser === 1) {
@@ -395,6 +396,21 @@ export async function load() {
       if (mode === 'browser-query-delayed-clear-order') files.find(file => file.path === 'public/scripts/query.js').content = call === 1
         ? "search.addEventListener('input', () => { setTimeout(() => { state.q = search.value.trim(); emit(); }, 200); });\nfunction syncControls(){ search.value = state.q; }\nsort.addEventListener('change', () => { syncControls(); emit(); });"
         : "search.addEventListener('input', () => { state.q = search.value.trim(); setTimeout(emit, 200); });\nsort.addEventListener('change', emit);";
+      if (mode === 'browser-query-bootstrap-guard') {
+        files.find(file => file.path === 'public/scripts/api.js').content = 'export function getTasks(query = \'\') { return requestJson(`/api/tasks${query}`); }\nexport function getStats(query = \'\') { return requestJson(\'/api/stats\' + query); }';
+        const returnQuery = call === 1 ? 'return p.toString();' : "return p.size ? `?${p}` : '';";
+        files.find(file => file.path === 'public/scripts/query.js').content = [
+          "function buildQueryString() { const p = new URLSearchParams(); p.set('order', 'asc');",
+          returnQuery,
+          '}',
+          'const query = buildQueryString();',
+          'getTasks(query);',
+          'getStats(query);'
+        ].join('\n');
+        files.find(file => file.path === 'public/scripts/board.js').content = call === 1
+          ? 'export function initBoard() { bindControls(); setSubmitDisabled(true); return Promise.resolve(); }'
+          : 'export function initBoard() { bindControls(); setSubmitDisabled(true); return refresh().finally(() => setSubmitDisabled(false)); }';
+      }
       if (missingServerModule) {
         files.push({ path: 'src/routes/tasks.mjs', content: call === 1 ? [
           "import { createTask } from './db.mjs'; // private diagnostic canary",
@@ -618,6 +634,16 @@ export async function load() {
     const evidence = JSON.parse(f.seen.feedbacks[1]).browser;
     assert.deepEqual(evidence.map(item => item.searchReset), Array(2).fill({ scripts: ['public/scripts/query.js'], clearStepId: 'clear_search', sortStepId: 'query_input' }));
     assert.match(evidence[0].repairSearchResetHint, /只延迟请求/u);
+    assert.equal(f.record.versions[0].acceptance.browser.status, 'failed');
+    assert.equal(f.record.status, 'accepted');
+  });
+  test('browser startup feedback follows the fixed suffix API and the permanently disabled create form', async t => {
+    const f = await execute(t, 'browser-query-bootstrap-guard', { maxCalls: 2, maxReviewCalls: 1 });
+    const evidence = JSON.parse(f.seen.feedbacks[1]).browser;
+    for (const item of evidence) {
+      assert.deepEqual(item.querySuffix, { file: 'public/scripts/query.js', api: 'public/scripts/api.js', helpers: ['getTasks', 'getStats'] });
+      assert.deepEqual(item.formReadiness, { file: 'public/scripts/board.js', function: 'initBoard' });
+    }
     assert.equal(f.record.versions[0].acceptance.browser.status, 'failed');
     assert.equal(f.record.status, 'accepted');
   });
