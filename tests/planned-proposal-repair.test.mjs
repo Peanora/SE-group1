@@ -30,18 +30,24 @@ if (!process.env.TASKFLOW_PROPOSAL_REPAIR_CHILD) {
   let active; const stopped = { status: 'stopped', exitCode: 0, terminationConfirmed: true, sourceUnchanged: true, stopAcknowledged: true };
   mock.module(new URL('../lib/windows-sandbox.mjs', import.meta.url).href, { namedExports: { createWindowsSandbox: () => ({ preflight: async () => ({ kind: 'inert-repair-infrastructure' }) }) } });
   mock.module(new URL('../lib/http-scenarios.mjs', import.meta.url).href, { namedExports: { runHttpScenarios: async input => {
-    const ready = !(active.mode === 'self-failure' && ++active.http === 1);
+    const ready = !(++active.http === 1 && ['self-failure', 'unchanged-assisted', 'repeat-unchanged'].includes(active.mode));
     return { status: ready ? 'passed' : 'failed', binding: structuredClone(input.binding), manifestHash: input.manifest.manifestHash, policyHash: input.manifest.policyHash, sourceHash: hash(validateProjectFiles(input.files)), terminationConfirmed: true, processes: [{ ...stopped, pid: 1 }], checks: input.manifest.checks.map(rule => ({ ...rule,
       passed: ready || rule.id !== 'ok', actual: !ready && rule.id === 'ok' ? 'HTTP 503' : rule.name,
     })) };
   } } });
-  mock.module(new URL('../lib/browser-scenarios.mjs', import.meta.url).href, { namedExports: { runBrowserScenarios: async input => ({ status: 'passed', binding: structuredClone(input.binding), manifestHash: input.manifest.manifestHash, browserPolicyHash: browserScenarioPolicyHash, sourceHash: hash(validateProjectFiles(input.files)), terminationConfirmed: true, browser: { closed: true, version: 'inert-repair-edge' }, processes: [{ ...stopped, kind: 'runtime', pid: 2 }, { ...stopped, kind: 'runtime', pid: 3 }, { ...stopped, kind: 'browser', pid: 4 }], checks: browserScenarioChecks(input.manifest.browser).map(rule => ({ ...rule, passed: true })) }) } });
+  mock.module(new URL('../lib/browser-scenarios.mjs', import.meta.url).href, { namedExports: { runBrowserScenarios: async input => {
+    const ready = !(++active.browser === 1 && active.mode === 'unchanged-after-browser');
+    return { status: ready ? 'passed' : 'failed', binding: structuredClone(input.binding), manifestHash: input.manifest.manifestHash, browserPolicyHash: browserScenarioPolicyHash, sourceHash: hash(validateProjectFiles(input.files)), terminationConfirmed: true, browser: { closed: true, version: 'inert-repair-edge' }, processes: [{ ...stopped, kind: 'runtime', pid: 2 }, { ...stopped, kind: 'runtime', pid: 3 }, { ...stopped, kind: 'browser', pid: 4 }], checks: browserScenarioChecks(input.manifest.browser).map(rule => {
+      const passed = ready || !rule.id.endsWith('-visible');
+      return { ...rule, passed, actual: passed ? rule.name : JSON.stringify({ operation: 'visible', observed: { count: 0, visible: false } }) };
+    }) };
+  } } });
   const { createProjectCodeModel } = await import('../lib/project-code-model.mjs');
   const { createProjectReviewModel } = await import('../lib/project-review-model.mjs');
   const { startPlannedWebExecution, isPlannedWebTaskAccepted } = await import('../lib/planned-web-executor.mjs');
   const { inspectPlannedSource, assertPlannedSource } = await import('../lib/planned-source.mjs');
   async function execute(t, mode = 'invalid-first', maxCalls = 2) {
-    const root = await mkdtemp(path.join(os.tmpdir(), 'proposal-repair-')), approval = approved(), f = active = { root, mode, coding: 0, review: 0, http: 0, requests: [], persisted: [], live: true }; let handle;
+    const root = await mkdtemp(path.join(os.tmpdir(), 'proposal-repair-')), approval = approved(), f = active = { root, mode, coding: 0, review: 0, http: 0, browser: 0, requests: [], persisted: [], live: true }; let handle;
     const server = createServer(async (req, res) => {
       try {
         let raw = ''; for await (const chunk of req) raw += chunk; const request = JSON.parse(raw), input = JSON.parse(request.messages[1].content), coding = Object.hasOwn(input, 'feedback'), number = coding ? ++f.coding : ++f.review;
@@ -49,7 +55,9 @@ if (!process.env.TASKFLOW_PROPOSAL_REPAIR_CHILD) {
         assert.ok(disk.modelCalls.some(call => call.id === pending.id && call.inputSourceHash === pending.inputSourceHash && call.startedAt && call.requestState === 'prepared'), 'request identity must be persisted before actual native HTTP dispatch'); f.persisted.push(pending.id); f.requests.push({ role: coding ? 'coding' : 'review', input });
         if (mode === 'unknown' && coding) { res.destroy(); return; }
         const bad = coding && (['invalid-first', 'unknown-usage', 'tamper-receipt', 'cancel', 'stale', 'tamper-source', 'spoof-native-error'].includes(mode) && number === 1 || mode === 'all-invalid' || mode === 'blocking-format' && number === 2);
-        const files = [{ path: mode === 'outside-first' && number === 1 ? rejectedLoginPath : 'src/app.mjs', content: `export async function createApp(){return {handle:async()=>({status:200,body:"resource",headers:{}})}}\n// actual candidate ${number}\n` }];
+        const echoesCandidate = coding && (['unchanged-assisted', 'unchanged-after-browser'].includes(mode) && number === 2 || mode === 'repeat-unchanged' && number >= 2);
+        const files = echoesCandidate ? input.files : [{ path: mode === 'outside-first' && number === 1 ? rejectedLoginPath : 'src/app.mjs',
+          content: `export async function createApp(){return {handle:async()=>({status:200,body:"resource",headers:{}})}}\n// actual candidate ${number}\n` }];
         if (coding && number === 1) assert.match(request.messages[0].content, /每个 files\[i\]\.path 都必须逐字等于 writablePaths/u);
         if (coding && mode === 'outside-first' && number === 1) files.push({ path: `docs/${privateReviewKey}.md`, content: 'The distinct configured Review key is private.' },
           { path: `docs/${'a'.repeat(161)}.md`, content: 'Exclude overlong path hints.' });
@@ -122,6 +130,80 @@ if (!process.env.TASKFLOW_PROPOSAL_REPAIR_CHILD) {
     assert.equal(record.totalModelCalls, 3);
     assert.equal(isPlannedWebTaskAccepted(record, f.manifest), true);
     assert.equal(assertPlannedSource(await inspect(f), binding, ['src/app.mjs']).provenance.sourceModelReceiptHashes.length, 3);
+  });
+  test('one byte-identical response after a real candidate failure consumes a call but runs a real repair in the next original slot', async t => {
+    const f = await execute(t, 'unchanged-assisted', 3), { record } = f;
+    assert.equal(record.status, 'accepted', record.error);
+    assert.deepEqual(record.versions.map(version => version.attempt), [1, 3]);
+    assert.equal(f.http, 3, 'an unchanged response runs neither self-check nor acceptance');
+    assert.equal(f.coding, 3);
+    assert.equal(f.review, 1);
+    assert.equal(record.totalModelCalls, 4);
+    assert.equal(isPlannedWebTaskAccepted(record, f.manifest), true);
+    const [, rejected, repaired] = record.modelCalls;
+    assert.deepEqual(rejected.proposalRejection, { version: 1, stage: 'before_apply', reason: 'unchanged_candidate', callId: rejected.id,
+      baseCommit: record.versions[0].commit, inputSourceHash: rejected.inputSourceHash, receiptHash: rejected.receiptHash, applied: false, terminationConfirmed: true });
+    assert.equal(repaired.inputSourceHash, rejected.inputSourceHash);
+    const feedback = JSON.parse(f.requests.filter(request => request.role === 'coding')[2].input.feedback);
+    assert.equal(feedback.reason, 'unchanged_candidate');
+    assert.match(JSON.stringify(feedback), /HTTP 503/u);
+    assert.deepEqual(feedback.allowedPaths, ['src/app.mjs']);
+    assert.equal(assertPlannedSource(await inspect(f), binding, ['src/app.mjs']).provenance.sourceModelReceiptHashes.length, 4);
+
+    const originalReport = await readFile(record.reportPath), originalReceipt = await readFile(rejected.receiptPath);
+    try {
+      const changed = JSON.parse(originalReport);
+      changed.versions[0].selfCheck.binding.candidateCommit = record.candidateCommit;
+      await writeFile(record.reportPath, JSON.stringify(changed));
+      await assert.rejects(inspect(f), 'a no-op retry needs same-candidate failure evidence');
+      const exhausted = JSON.parse(originalReport);
+      exhausted.budget.maxCalls = rejected.attempt;
+      await writeFile(record.reportPath, JSON.stringify(exhausted));
+      await assert.rejects(inspect(f), 'a terminal no-op must be the last model request');
+      const forgedReport = JSON.parse(originalReport), forgedReceipt = JSON.parse(originalReceipt);
+      const proposal = JSON.parse(forgedReceipt.content);
+      proposal.files[0].content += '\n// different bytes\n';
+      forgedReceipt.content = JSON.stringify(proposal);
+      const bytes = Buffer.from(JSON.stringify(forgedReceipt)), hash = createHash('sha256').update(bytes).digest('hex');
+      forgedReport.modelCalls[1].receiptHash = hash;
+      forgedReport.modelCalls[1].proposalRejection.receiptHash = hash;
+      await writeFile(rejected.receiptPath, bytes);
+      await writeFile(record.reportPath, JSON.stringify(forgedReport));
+      await assert.rejects(inspect(f), 'rehashing different bytes cannot prove an unchanged proposal');
+    } finally {
+      await writeFile(record.reportPath, originalReport);
+      await writeFile(rejected.receiptPath, originalReceipt);
+    }
+  });
+  test('same failed candidate gets at most one no-op reprompt within the original model call limit', async t => {
+    const repeated = await execute(t, 'repeat-unchanged', 4);
+    assert.equal(repeated.record.status, 'failed');
+    assert.equal(repeated.record.errorCode, 'unchanged_candidate');
+    assert.equal(repeated.coding, 3);
+    assert.equal(repeated.review, 0);
+    assert.equal(repeated.http, 1);
+    assert.equal(repeated.record.versions.length, 1);
+    assert.equal(repeated.record.modelCalls.filter(call => call.proposalRejection?.reason === 'unchanged_candidate').length, 2);
+    await inspect(repeated);
+    const exhausted = await execute(t, 'unchanged-assisted', 2);
+    assert.equal(exhausted.record.errorCode, 'unchanged_candidate');
+    assert.equal(exhausted.coding, 2);
+    assert.equal(exhausted.review, 0);
+    assert.equal(exhausted.record.versions.length, 1);
+    assert.equal(exhausted.record.modelCalls.at(-1).proposalRejection?.reason, 'unchanged_candidate');
+    await inspect(exhausted);
+  });
+  test('confirmed Browser evidence survives an unchanged response and the fresh candidate repeats every gate', async t => {
+    const f = await execute(t, 'unchanged-after-browser', 3), { record } = f;
+    assert.equal(record.status, 'accepted', record.error);
+    assert.deepEqual(record.versions.map(version => version.attempt), [1, 3]);
+    assert.equal(record.versions[0].acceptance.browser.status, 'failed');
+    assert.equal(record.versions[1].acceptance.browser.status, 'passed');
+    assert.equal(f.browser, 2);
+    assert.equal(f.review, 1);
+    const third = f.requests.filter(request => request.role === 'coding')[2];
+    assert.match(third.input.feedback, /BROWSER-DESKTOP-visible/u);
+    assert.equal((await inspect(f)).kind, 'owned_planned_source');
   });
   test('bounded repeated malformed proposals exhaust original calls without versions, source edits or Review', async t => {
     const f = await execute(t, 'all-invalid', 3); assert.equal(f.record.status, 'failed'); assert.equal(f.record.errorCode, 'retry_exhausted'); assert.equal(f.coding, 3); assert.equal(f.review, 0); assert.equal(f.record.totalModelCalls, 3); assert.equal(f.record.versions.length, 0); assert.equal(f.record.modelCalls.filter(c => c.proposalRejection).length, 3); assert.deepEqual(await readProjectFiles(f.record.workspace), []);

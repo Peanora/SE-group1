@@ -197,6 +197,15 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
           observed: { count: 1, visible: true, value: 'private-current-value' }, guardFailures: {} }) });
       }
     }
+    if (active.mode === 'browser-drag-hit-area' && active.browser === 1) {
+      report.status = 'failed';
+      for (const view of ['DESKTOP', 'MOBILE']) {
+        const check = report.checks.find(item => item.id === `BROWSER-${view}-resources`);
+        Object.assign(check, { passed: false, actual: JSON.stringify({ operation: 'drag', currentGuardSatisfied: true,
+          observed: { sourceCount: 1, sourceVisible: true, targetCount: 1, targetVisible: true,
+            ...(view === 'MOBILE' ? { movedIntoTarget: false } : {}) }, guardFailures: {} }) });
+      }
+    }
     return report;
   } } });
   const { startPlannedWebExecution, isPlannedWebTaskAccepted } = await import('../lib/planned-web-executor.mjs');
@@ -221,6 +230,12 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       : queryError ? queryProposal(mode.endsWith('-order')) : artifactError ? artifactProposal() : proposal();
     if (selectOptionError) Object.assign(definition.browser.steps[1], { testId: 'priority-filter', value: 'all' });
     if (domBindingError) Object.assign(definition.browser.steps[1], { op: 'text', value: '1' });
+    if (mode === 'browser-drag-hit-area') {
+      delete definition.browser.steps[1].value;
+      Object.assign(definition.browser.steps[1], { op: 'drag', testId: 'task-card', targetTestId: 'column-doing', sourceText: '任务一' });
+      definition.browser.steps.push({ id: 'placed', op: 'containsItem', session: 'visitor', requirementIds: ['R1'],
+        testId: 'column-doing', itemTestId: 'task-card', value: '任务一' });
+    }
     const approved = manifest(definition), seen = active = { mode, preflights: 0, code: 0, review: 0, http: 0, browser: 0, previous: [], feedbacks: [], responseFeedbacks: [] };
     const executionTask = loginIssue ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/resources.js', 'public/api.js'] }] }
       : moduleLinkError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/main.js', 'public/api.js', 'public/reexports.js'] }] }
@@ -535,6 +550,18 @@ export async function load() {
     assert.doesNotMatch(f.seen.feedbacks[1], /private-current-value/u);
     assert.equal(f.record.versions[0].acceptance.browser.status, 'failed');
     assert.equal(f.seen.review, 1);
+    assert.equal(f.record.status, 'accepted');
+  });
+  test('drag feedback separates missing post-drop observation from observed incorrect placement', async t => {
+    const f = await execute(t, 'browser-drag-hit-area', { maxCalls: 2, maxReviewCalls: 1 });
+    const evidence = JSON.parse(f.seen.feedbacks[1]).browser.map(item => item.drag);
+    assert.deepEqual(evidence.map(item => [item.source, item.target, item.movedIntoTarget]), [
+      ['task-card', 'column-doing', null], ['task-card', 'column-doing', false],
+    ]);
+    assert.match(evidence[0].hint, /目标 data-testid 自身的实际命中区域/u);
+    assert.match(evidence[1].hint, /持久化/u);
+    assert.equal(f.record.versions[0].acceptance.browser.status, 'failed');
+    assert.equal(f.record.versions[0].acceptance.review, null);
     assert.equal(f.record.status, 'accepted');
   });
   for (const phase of ['self', 'independent']) test(`unexpected HTTP 404 during ${phase} checks reports only the approved ingress templates`, async t => {

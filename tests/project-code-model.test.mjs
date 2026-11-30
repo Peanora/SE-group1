@@ -84,6 +84,18 @@ test('the approved same-control delete is the first instruction for its coding t
   await model({ task: JSON.stringify({ ...task, browserDeleteConfirmation: { testId: 'task-delete-button' } }), files });
 });
 
+test('drag coding makes the approved empty list itself a usable drop target', async () => {
+  const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
+    const { messages } = JSON.parse(options.body);
+    assert.match(messages[0].content, /^本轮负责真实拖放。已批准的投放目标是 column-doing/u);
+    assert.match(messages[0].content, /设置外层列高度不会撑开空列表/u);
+    assert.match(messages[0].content, /用可写的外部 drag.js 对真实列表设置 element.style.minBlockSize/u);
+    return responseFor();
+  } });
+  await model({ task: JSON.stringify({ ...task, writablePaths: ['public/scripts/drag.js'],
+    acceptedVerification: { browser: { steps: [{ op: 'drag', targetTestId: 'column-doing' }] } } }), files });
+});
+
 test('integration coding distinguishes empty HTML from controls rendered in a browser', async () => {
   const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
     const { messages } = JSON.parse(options.body);
