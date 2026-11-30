@@ -124,8 +124,10 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
         || ['artifact-feedback-node-distinct', 'artifact-feedback-node-availability'].includes(active.mode) && active.http === 2) {
         report.status = 'failed';
         const executed = !active.mode.endsWith('-unexecuted');
-        Object.assign(report.checks.find(check => check.id === 'ARTIFACT_layout'), { passed: false, executed, actual: '{"invalidReferenceCount":1}' });
-        if (active.mode !== 'artifact-feedback-readme-tree') {
+        if (active.mode === 'artifact-feedback-readme-tech') {
+          Object.assign(report.checks.find(check => check.id === 'ARTIFACT_readme'), { passed: false, executed, actual: '{"technology":false}' });
+        } else Object.assign(report.checks.find(check => check.id === 'ARTIFACT_layout'), { passed: false, executed, actual: '{"invalidReferenceCount":1}' });
+        if (!active.mode.startsWith('artifact-feedback-readme-')) {
           Object.assign(report.checks.find(check => check.id === 'ARTIFACT_node-suite'), { passed: false, executed, actual: '{"files":1,"tests":2,"passed":1,"failed":1}' });
           Object.assign(report.artifactProcesses[0], { exitCode: 1, stopAcknowledged: false, stopReason: null });
         }
@@ -251,6 +253,8 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       : queryError ? queryProposal(mode.endsWith('-order')) : artifactError ? artifactProposal() : proposal();
     if (selectOptionError) Object.assign(definition.browser.steps[1], { testId: 'priority-filter', value: 'all' });
     if (domBindingError) Object.assign(definition.browser.steps[1], { op: 'text', value: '1' });
+    if (mode === 'artifact-feedback-readme-tech') definition.steps.push({ id: 'readme', type: 'artifact', requirementIds: ['R1'], dependsOn: [],
+      artifact: { kind: 'readme', path: 'README.md' } });
     if (editBinding) definition.browser.steps.push(
       { id: 'edit_task', op: 'click', session: 'visitor', requirementIds: ['R1'], testId: 'task-edit-button', itemTestId: 'task-card', sourceText: '旧任务' },
       { id: 'card_count', op: 'count', session: 'visitor', requirementIds: ['R1'], testId: 'task-card', value: 3 },
@@ -293,6 +297,8 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
           '```', 'src/', '  routes/', `    tasks.mjs          ${call > 1 ? '# ' : ''}GET /api/tasks/:id private-layout-text`, '```'].join('\n');
         files.push({ path: 'src/routes/tasks.mjs', content: 'export const tasks = [];\n' });
       }
+      if (mode === 'artifact-feedback-readme-tech') files.find(file => file.path === 'README.md').content = call === 1
+        ? 'Node.js SQLite HTML5 CSS3 ES Modules <!-- JavaScript -->' : 'Node.js SQLite HTML CSS JavaScript';
       if (queryIngressError) {
         assert.deepEqual(JSON.parse(input.task).sharedIngressQueryPaths, ['/api/stats', '/api/tasks']);
         const forwardsQuery = call > 1 || mode === 'query-ingress-preserved';
@@ -644,6 +650,13 @@ export async function load() {
     assert.deepEqual(feedback.artifactRepair.ambiguousReadmeTreeLines, [{ file: 'README.md', line: 8 }]);
     assert.match(feedback.artifactRepair.readmeHint, /用 # 明确分隔注释/u);
     assert.doesNotMatch(f.seen.feedbacks[1], /private-layout-text/u);
+    assert.equal(f.record.versions[0].selfCheck.status, 'failed');
+    assert.equal(f.record.status, 'accepted');
+  });
+  test('README evidence maps a false technology result to exact missing visible documentation', async t => {
+    const f = await execute(t, 'artifact-feedback-readme-tech', { maxCalls: 2, maxReviewCalls: 1 });
+    const feedback = JSON.parse(f.seen.feedbacks[1]);
+    assert.deepEqual(feedback.artifactRepair.readmeTechnology, [{ file: 'README.md', missing: ['HTML', 'CSS', 'JavaScript'] }]);
     assert.equal(f.record.versions[0].selfCheck.status, 'failed');
     assert.equal(f.record.status, 'accepted');
   });
