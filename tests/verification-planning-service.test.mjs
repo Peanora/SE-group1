@@ -1184,6 +1184,136 @@ test('an unfinished HTTP stage reopens and adds only missing checks before brows
   assert.deepEqual((await reopened.list(ids)).proposals.map(row => row.receiptState), ['saved', 'saved', 'saved']);
 });
 
+test('failed HTTP supplement retries the earliest phase that can repair its frozen task scope gap', async t => {
+  for (const reachable of [false, true]) await t.test(reachable ? 'retains the append-only prefix when a missing REQ can cover the route' : 'restarts HTTP when only already covered REQs can fix the route', async t => {
+    const prepared = planning(ids.projectId, ids.runId, 16), { run } = prepared;
+    const requirements = run.spec.requirements.map(item => item.id);
+    const draft = structuredClone(run.engineeringPlan.proposal);
+    draft.tasks[0].outputs = ['src/app.mjs provides GET /resources and DELETE /resources/:id'];
+    draft.routes.push({ id: 'REMOVE', method: 'DELETE', path: '/resources/:id', roles: [], request: '指定资源编号', response: '返回删除结果',
+      errors: [], requirementIds: reachable ? ['R1', 'R16'] : ['R1'] });
+    run.engineeringPlan = validateEngineeringPlan({ spec: run.spec, binding: { ...ids, specRevision: run.specRevision }, proposal: draft });
+    run.tasks = engineeringTasks(run.engineeringPlan);
+    run.dependencyExecution = true;
+    run.planRevision = planningRevision(run);
+    run.approvals.plan.revision = run.planRevision;
+    const partial = proposal();
+    partial.steps[0].requirementIds = requirements.slice(0, -1);
+    const extra = { ...structuredClone(partial.steps[0]), id: 'extra', requirementIds: ['R16'], request: {
+      id: 'get-extra', method: 'GET', path: '/resources', assertions: [{ id: 'extra-status', op: 'status', value: 200 }],
+    } };
+    const remove = { id: 'remove', type: 'request', dependsOn: [], requirementIds: [reachable ? 'R16' : 'R1'], request: {
+      id: 'delete-resource', method: 'DELETE', path: '/resources/1', assertions: [{ id: 'removed-status', op: 'status', value: 204 }],
+    } };
+    const ineffective = { sessions: [], steps: [extra] };
+    const corrected = reachable ? { sessions: [], steps: [remove] } : { ...partial, steps: [...partial.steps, extra, remove] };
+    const sent = [];
+    const f = await fixture(t, { getPlanning: () => prepared, getPlanningSync: () => prepared, dependencies: {
+      createModel: fakeModel(async input => {
+        sent.push({ stage: input.generationStage, previousHttp: input.previousHttp, feedback: input.retryFeedback, repair: input.repair });
+        const body = [partial, ineffective, corrected][sent.length - 1];
+        await input.onReceipt(receipt(body));
+        return result(body);
+      }),
+    } });
+    const original = await wait(f.service, (await propose(f.service)).id, 'draft');
+    const failed = await wait(f.service, (await propose(f.service)).id, 'failed');
+    assert.equal(failed.generationStage, 'http-supplement');
+    assert.equal(failed.errorCode, 'invalid_model_response');
+    const failedReceipt = path.join(f.rootDir, 'receipts', failed.id + '.json');
+    const saved = await readFile(failedReceipt, 'utf8');
+    const repaired = await wait(f.service, (await propose(f.service)).id, 'draft');
+    assert.equal(repaired.generationStage, reachable ? 'http-supplement' : 'http');
+    assert.equal(repaired.nextGenerationStage, 'browser');
+    assert.equal(repaired.repairOf, failed.id);
+    assert.equal(repaired.agentRole, 'verification_repair');
+    assert.match(sent[2].feedback, /DELETE \/resources\/:parameter/u);
+    assert.deepEqual(sent[2].previousHttp, reachable ? original.proposal : undefined);
+    assert.deepEqual(sent[2].repair, { fromProposalId: failed.id, proposal: reachable ? ineffective : null });
+    assert.deepEqual(repaired.proposal.steps[0], original.proposal.steps[0]);
+    assert.equal(await readFile(failedReceipt, 'utf8'), saved);
+    assert.equal(sent.length, 3);
+  });
+});
+
+test('a current browser phase can reuse a complete authentic historical HTTP draft without approving it', async t => {
+  for (const tamperParent of [false, true]) await t.test(tamperParent ? 'tampered ancestor is unusable' : 'exact historical draft and browser repair', async t => {
+    const prepared = planning(ids.projectId, ids.runId, 16), requirements = prepared.run.spec.requirements.map(req => req.id);
+    const partial = proposal();
+    partial.steps[0].requirementIds = requirements.slice(0, -1);
+    const supplement = { sessions: [], steps: [{ ...structuredClone(partial.steps[0]), id: 'extra', requirementIds: ['R16'],
+      request: { ...partial.steps[0].request, id: 'get-extra' } }] };
+    const browser = { version: 1, sessions: ['visitor'], steps: [
+      { id: 'home', op: 'goto', session: 'visitor', path: '/', requirementIds: requirements },
+      { id: 'listed', op: 'visible', session: 'visitor', testId: 'resources', value: true, requirementIds: requirements },
+    ] };
+    const badBrowser = structuredClone(browser);
+    badBrowser.steps[1].testId = 'outside-contract';
+    const sent = [];
+    const f = await fixture(t, { getPlanning: () => prepared, getPlanningSync: () => prepared, dependencies: {
+      createModel: fakeModel(async input => {
+        sent.push({ stage: input.generationStage, repair: input.repair, feedback: input.retryFeedback });
+        const next = [partial, supplement, badBrowser, tamperParent ? supplement : browser][sent.length - 1];
+        await input.onReceipt(receipt(next));
+        return result(next);
+      }),
+    } });
+    const first = await wait(f.service, (await propose(f.service)).id, 'draft');
+    const complete = await wait(f.service, (await propose(f.service)).id, 'draft');
+    const browserFailure = await wait(f.service, (await propose(f.service)).id, 'failed');
+    assert.equal(complete.nextGenerationStage, 'browser');
+    assert.equal(browserFailure.generationStage, 'browser');
+    await f.service.shutdown();
+
+    // Simulate the preceding generator fingerprint while keeping the DSL,
+    // exact planning context and every private provider receipt unchanged.
+    const previousPolicy = '9'.repeat(64), newerIncompleteId = 'newer-incomplete-http';
+    const db = new DatabaseSync(path.join(f.rootDir, 'verification.sqlite'));
+    let priorRevision;
+    try {
+      const newer = db.prepare('SELECT * FROM proposals WHERE id=?').get(first.id);
+      const update = db.prepare('UPDATE proposals SET snapshot=?,context_key=?,revision=? WHERE id=?');
+      for (const { id } of [first, complete, browserFailure]) {
+        const row = db.prepare('SELECT * FROM proposals WHERE id=?').get(id), snapshot = JSON.parse(row.snapshot);
+        snapshot.binding.policyHash = previousPolicy;
+        snapshot.key = contentRevision(snapshot.binding);
+        const revision = row.proposal ? contentRevision({ proposal: JSON.parse(row.proposal), binding: snapshot.binding, policyHash: previousPolicy }) : null;
+        if (id === complete.id) priorRevision = revision;
+        update.run(JSON.stringify(snapshot), snapshot.key, revision, id);
+      }
+      Object.assign(newer, { id: newerIncompleteId, attempt: 4 });
+      const columns = Object.keys(newer);
+      db.prepare(`INSERT INTO proposals (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`).run(...Object.values(newer));
+    } finally { db.close(); }
+    const parentFilename = path.join(f.rootDir, 'receipts', first.id + '.json');
+    const originalParent = await readFile(parentFilename);
+    const completeFilename = path.join(f.rootDir, 'receipts', complete.id + '.json'), originalComplete = await readFile(completeFilename);
+    await writeFile(path.join(f.rootDir, 'receipts', newerIncompleteId + '.json'), originalParent, { flag: 'wx' });
+    if (tamperParent) await writeFile(parentFilename, Buffer.concat([originalParent, Buffer.from(' ')]));
+    const reopened = await f.open(), next = await wait(reopened, (await propose(reopened)).id, 'draft');
+    assert.deepEqual(await readFile(completeFilename), originalComplete);
+    const old = (await reopened.list(ids)).proposals.find(row => row.id === complete.id);
+    assert.equal(old.revision, priorRevision);
+    assert.equal(old.manifestHash, complete.manifestHash);
+    assert.equal(old.current, false);
+    assert.equal(old.actions.canApprove, false);
+    assert.equal(old.approved, false);
+    if (tamperParent) {
+      assert.equal(next.generationStage, 'http-supplement');
+      assert.equal(next.approved, false);
+      assert.equal(sent.at(-1).repair, undefined);
+    } else {
+      assert.equal(next.generationStage, 'browser');
+      assert.deepEqual(next.proposal.steps, complete.proposal.steps);
+      assert.equal(next.policyHash, verificationPlanningPolicy.hash);
+      assert.equal(sent.at(-1).repair.fromProposalId, browserFailure.id);
+      assert.match(sent.at(-1).feedback, /outside-contract/u);
+      assert.equal(next.approved, false);
+      assert.equal((await reopened.approve(edit(next))).proposal.approved, true);
+    }
+  });
+});
+
 const wireConfig = { ...config, baseUrl: 'https://api.deepseek.com', model: 'deepseek-v4-pro', thinking: 'disabled', wireFormat: strictHttpWire };
 
 test('strict wire receipts survive re-open, are explicit in the quote and become an ordinary reviewed joint draft', async t => {

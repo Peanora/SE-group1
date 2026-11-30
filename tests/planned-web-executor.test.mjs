@@ -18,6 +18,26 @@ function proposal() {
   return { version: 1, id: 'resource-check', name: '资源读取', sessions: [], steps: [{ id: 'read', type: 'request', dependsOn: [], requirementIds: ['R1'], request: { id: 'resource', method: 'GET', path: '/resources', assertions: [{ id: 'ok', op: 'status', value: 200 }] } }],
     browser: { version: 1, sessions: ['visitor'], steps: [{ id: 'home', session: 'visitor', requirementIds: ['R1'], op: 'goto', path: '/' }, { id: 'resources', session: 'visitor', requirementIds: ['R1'], op: 'visible', testId: 'resources', value: true }] } };
 }
+function ingressProposal() {
+  const result = proposal();
+  result.steps = [
+    { id: 'create', type: 'request', dependsOn: [], requirementIds: ['R1'], request: {
+      id: 'create_task', method: 'POST', path: '/api/tasks', body: { title: 'fixture' },
+      captures: [{ name: 'taskId', path: '$.id' }], assertions: [{ id: 'created', op: 'status', value: 201 }],
+    } },
+    { id: 'update', type: 'request', dependsOn: ['create'], requirementIds: ['R1'], request: {
+      id: 'update_task', method: 'PUT', path: '/api/tasks/${taskId}?query=private-query-sentinel', body: { title: 'private-body-sentinel' },
+      assertions: [{ id: 'update_invalid', op: 'status', value: 400 }],
+    } },
+    { id: 'delete', type: 'request', dependsOn: [], requirementIds: ['R1'], request: {
+      id: 'delete_task', method: 'DELETE', path: '/api/tasks/146994823', assertions: [{ id: 'delete_missing', op: 'statusIn', value: [200, 204] }],
+    } },
+    { id: 'missing', type: 'request', dependsOn: [], requirementIds: ['R1'], request: {
+      id: 'missing_task', method: 'GET', path: '/api/expected-missing', assertions: [{ id: 'expected_missing', op: 'status', value: 404 }],
+    } },
+  ];
+  return result;
+}
 function loginProposal() {
   const definition = proposal();
   definition.sessions = ['member'];
@@ -51,6 +71,13 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
   mock.module(new URL('../lib/http-scenarios.mjs', import.meta.url).href, { namedExports: { runHttpScenarios: async input => {
     active.http++; const report = { status: 'passed', binding: structuredClone(input.binding), sourceHash: sourceHash(input.files), manifestHash: input.manifest.manifestHash, policyHash: input.manifest.policyHash,
       terminationConfirmed: true, processes: [{ ...stopped, pid: 101 }], checks: input.manifest.checks.map(rule => ({ id: rule.id, name: rule.name, expected: rule.name, actual: rule.name, passed: true })) };
+    if (active.mode.startsWith('ingress-') && active.http === (active.mode === 'ingress-self' ? 1 : 2)) {
+      report.status = 'failed';
+      for (const check of report.checks.filter(check => ['update_invalid', 'delete_missing', 'expected_missing'].includes(check.id))) {
+        check.actual = 'HTTP 404';
+        check.passed = check.id === 'expected_missing';
+      }
+    }
     if (active.mode === 'missing-http-checks') report.checks = [];
     if (active.mode === 'unknown-http') { report.status = 'reconciliation_required'; report.terminationConfirmed = false; report.processes[0].terminationConfirmed = false; }
     if (active.mode === 'format-late-http' && active.http === 2) { active.httpEntered = true; await new Promise(resolve => { active.releaseHttp = resolve; }); }
@@ -114,7 +141,7 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     const moduleLinkError = mode === 'browser-module-link-error';
     const assetLoadError = mode === 'browser-asset-load-error';
     const serverModuleLinkError = mode.startsWith('startup-server-module-');
-    const approved = manifest(loginIssue ? loginProposal() : proposal()), seen = active = { mode, preflights: 0, code: 0, review: 0, http: 0, browser: 0, previous: [], feedbacks: [], responseFeedbacks: [] };
+    const approved = manifest(loginIssue ? loginProposal() : mode.startsWith('ingress-') ? ingressProposal() : proposal()), seen = active = { mode, preflights: 0, code: 0, review: 0, http: 0, browser: 0, previous: [], feedbacks: [], responseFeedbacks: [] };
     const executionTask = loginIssue ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/resources.js', 'public/api.js'] }] }
       : moduleLinkError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/main.js', 'public/api.js', 'public/reexports.js'] }] }
         : assetLoadError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/index.html', 'public/actions.js', 'public/other.html'] }] }
@@ -278,6 +305,19 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       assert.match(item.repairAssetHint, /虚拟资源/u);
     }
     assert.doesNotMatch(f.seen.feedbacks[1], /private-not-for-model|ignored-|secret=query/u);
+    assert.equal(f.seen.review, 1);
+    assert.equal(f.record.status, 'accepted');
+  });
+  for (const phase of ['self', 'independent']) test(`unexpected HTTP 404 during ${phase} checks reports only the approved ingress templates`, async t => {
+    const f = await execute(t, `ingress-${phase}`, { maxCalls: 2, maxReviewCalls: 1 });
+    const feedback = JSON.parse(f.seen.feedbacks[1]);
+    assert.deepEqual(feedback.unexpectedHttp404, [
+      { method: 'PUT', path: '/api/tasks/${taskId}' }, { method: 'DELETE', path: '/api/tasks/:id' },
+    ]);
+    assert.match(feedback.httpIngressHint, /共享应用入口/u);
+    assert.doesNotMatch(f.seen.feedbacks[1], /146994823|private-query-sentinel|private-body-sentinel|expected-missing/u);
+    assert.equal(f.record.versions[0].selfCheck.status, phase === 'self' ? 'failed' : 'passed');
+    assert.equal(f.record.versions[0].acceptance?.test.status, phase === 'self' ? undefined : 'failed');
     assert.equal(f.seen.review, 1);
     assert.equal(f.record.status, 'accepted');
   });

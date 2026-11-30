@@ -183,6 +183,52 @@ test('staged board detects sort and filter expectations that restore an already 
   assert.deepEqual(issues([...themeIndependent, filter, count]), []);
 });
 
+test('confirmed same-board creation and reload detect definite overdue undercounts only', () => {
+  const requirements = [{ id: 'R4', text: '统计面板显示逾期任务数量，即已过截止日期且尚未完成的任务数。' }];
+  const engineeringContract = { views: [{ path: '/', requirementIds: ['R4'], selectors: [
+    { testId: 'column-todo', role: 'list' }, { testId: 'column-done', role: 'list' }, { testId: 'task-card', role: 'listitem' },
+    { testId: 'task-title-input', role: 'textbox' }, { testId: 'task-description-input', role: 'textbox' },
+    { testId: 'task-due-input', role: 'textbox' }, { testId: 'task-priority-select', role: 'combobox' },
+    { testId: 'task-save-button', role: 'button' }, { testId: 'task-edit-button', role: 'button' },
+    { testId: 'stats-total', role: 'status' }, { testId: 'stats-overdue', role: 'status' },
+    { testId: 'priority-filter', role: 'combobox' },
+  ] }] };
+  const step = (id, op, fields) => ({ id, op, session: 'owner', requirementIds: ['R4'], ...fields });
+  const go = id => step(id, 'goto', { path: '/' });
+  const total = (id, value) => step(id, 'text', { testId: 'stats-total', value });
+  const member = (id, label, status = 'todo') => step(id, 'containsItem', { testId: `column-${status}`, itemTestId: 'task-card', value: label });
+  const save = (label, date, count, status) => [
+    step(`${label}_title`, 'fill', { testId: 'task-title-input', value: label }),
+    step(`${label}_description`, 'fill', { testId: 'task-description-input', value: 'description' }),
+    step(`${label}_priority`, 'select', { testId: 'task-priority-select', value: 'high' }),
+    step(`${label}_date`, 'fill', { testId: 'task-due-input', value: date }),
+    step(`${label}_save`, 'click', { testId: 'task-save-button' }),
+    member(`${label}_found`, label, status), total(`${label}_total`, count),
+  ];
+  const issue = (steps, contract = engineeringContract, clauses = requirements) => browserEngineeringIssues({ steps }, contract, clauses);
+  const prefix = [go('open'), total('empty', '0'), ...save('old_one', '2001-01-01', '1'), ...save('future', '2099-01-01', '2')];
+  const form = [...prefix, ...save('old_two', '2002-01-01', '3')];
+  const assertion = step('under_count', 'text', { testId: 'stats-overdue', value: '1' });
+  const confirmed = [...form, go('reload'), member('persisted', 'old_one'), total('persisted_total', '3')];
+  const found = issue([...confirmed, assertion]);
+  assert.deepEqual(found.map(item => item.stepId), ['under_count']);
+  assert.match(found[0].message, /old_one_found.*old_two_found.*至少有 2 项/u);
+  assert.deepEqual(issue([...confirmed, { ...assertion, value: '2' }]), []);
+  assert.deepEqual(issue([...form, go('reload'), total('unconfirmed_total', '3'), assertion]), []);
+  assert.deepEqual(issue([...prefix, ...save('completed', '2002-01-01', '3', 'done'), assertion]), []);
+  assert.deepEqual(issue([...prefix, ...save('bad_date', '2002-02-30', '3'), assertion]), []);
+  assert.deepEqual(issue([...prefix, ...save('near_today', new Date().toISOString().slice(0, 10), '3'), assertion]), []);
+  for (const interruption of [step('edit', 'click', { testId: 'task-edit-button' }), step('filter', 'select', { testId: 'priority-filter', value: 'low' }),
+    { ...go('other_session'), session: 'other' }]) {
+    assert.deepEqual(issue([...confirmed, interruption, assertion]), []);
+  }
+  const wrongRole = structuredClone(engineeringContract);
+  wrongRole.views[0].selectors.find(item => item.testId === 'stats-overdue').role = 'button';
+  assert.deepEqual(issue([...confirmed, assertion], wrongRole), []);
+  assert.deepEqual(issue([...confirmed, assertion], engineeringContract, [{ id: 'R4', text: '统计任务总数。' }]), []);
+  assert.deepEqual(issue([...confirmed, assertion], engineeringContract, [...requirements, { id: 'R5', text: '测试采用固定时钟。' }]), []);
+});
+
 test('staged scope inference can select a confirmed concurrent HTTP assertion group', () => {
   const raw = proposal();
   delete raw.taskScopes;
@@ -240,6 +286,8 @@ test('staged HTTP closure rejects a later exact route even with an overlapping r
   target.dependsOn = ['future_restart'];
   raw.steps.unshift(http('future_status', 'R1', [], { method: 'PATCH', path: '/api/tasks/12/status' }),
     { id: 'future_restart', type: 'restart', dependsOn: ['future_status'], requirementIds: ['R1'] });
+  raw.steps.push(http('own_status', 'R2', [], { method: 'PATCH', path: '/api/tasks/13/status' }));
+  raw.taskScopes[1].httpStepIds.push('own_status');
   const setup = { ...input(raw, current), steps: raw.steps, engineeringContract };
   const blocked = { taskId: 'A', checkId: 'a', stepId: 'future_status', requirementIds: ['R1'],
     method: 'PATCH', path: '/api/tasks/:parameter/status', ownerTaskIds: ['B'] };
@@ -249,8 +297,55 @@ test('staged HTTP closure rejects a later exact route even with an overlapping r
   raw.steps.push(http('independent', 'R1', [], { path: '/api/tasks' }));
   assert.deepEqual(missingHttpTaskChecks(setup), []);
   const inferred = planVerificationTaskScopes(setup);
-  assert.deepEqual(inferred.taskScopes.map(scope => scope.httpStepIds), [['independent'], ['b'], ['c']]);
+  assert.deepEqual(inferred.taskScopes.map(scope => scope.httpStepIds), [['independent'], ['b', 'own_status'], ['c']]);
   assert.ok(target.dependsOn.includes('future_restart'));
+});
+
+test('owned member routes require direct successful checks without later settings in their dependency chain', () => {
+  const raw = proposal(), current = tasks();
+  current[1].writePaths.push('src/a.mjs');
+  current[1].outputs = ['src/a.mjs adds PUT /api/tasks/:recordId and DELETE /api/tasks/:recordId'];
+  current[2].outputs = ['src/c.mjs provides GET /api/settings/theme'];
+  const member = '/api/tasks/:parameter';
+  const engineeringContract = { ...stagedEngineering, routes: [...stagedEngineering.routes,
+    { method: 'PUT', path: member, requirementIds: ['R2'], response: 'Returns the updated task.' },
+    { method: 'DELETE', path: member, requirementIds: ['R2'], response: 'Returns confirmation of removal.' },
+    { method: 'GET', path: '/api/settings/theme', requirementIds: ['R3'], response: 'Returns the current theme.' },
+  ] };
+  raw.steps.find(step => step.id === 'c').request.path = '/api/settings/theme';
+  const request = (id, method, status, dependsOn = []) => http(id, 'R2', dependsOn, { method, path: '/api/tasks/12',
+    assertions: [{ id: `${id}_status`, op: Array.isArray(status) ? 'statusIn' : 'status', value: status }] });
+  raw.steps.push(request('put_missing', 'PUT', 404), request('put_updated', 'PUT', 200),
+    request('delete_ambiguous', 'DELETE', [204, 404]), request('delete_later', 'DELETE', 204, ['c']));
+  raw.taskScopes[1].httpStepIds.push('put_missing', 'delete_ambiguous');
+  const setup = { ...input(raw, current), steps: raw.steps, engineeringContract };
+  const put = { kind: 'owned_route_status_missing', taskId: 'B', requirementId: 'R2', method: 'PUT', path: member, expectedStatus: '2xx' };
+  const remove = { ...put, method: 'DELETE', dependency: { checkId: 'delete_later', stepId: 'c', requirementIds: ['R3'],
+    method: 'GET', path: '/api/settings/theme', ownerTaskIds: ['C'] } };
+  assert.deepEqual(httpTaskScopeClosureIssues({ ...setup, taskScopes: raw.taskScopes }), [put, remove]);
+  assert.deepEqual(missingHttpTaskChecks(setup), [remove]);
+  assert.deepEqual(planVerificationTaskScopes(setup).blockedHttpClosures, [remove]);
+  raw.steps.push(request('delete_removed', 'DELETE', [200, 204]));
+  assert.deepEqual(missingHttpTaskChecks(setup), []);
+  const inferred = planVerificationTaskScopes(setup);
+  assert.deepEqual(inferred.taskScopes[1].httpStepIds, ['b', 'put_updated', 'delete_removed']);
+  assert.deepEqual(httpTaskScopeClosureIssues({ ...setup, taskScopes: inferred.taskScopes }), []);
+  assert.deepEqual(raw.steps.find(step => step.id === 'delete_later').dependsOn, ['c']);
+});
+
+test('an owned route whose approved response is exclusively a failure requires that actual failure status', () => {
+  const raw = proposal(), current = tasks();
+  current[1].outputs = ['src/b.mjs provides GET /items/:id'];
+  const route = { method: 'GET', path: '/items/:parameter', requirementIds: ['R2'], response: '仅返回 HTTP 403。' };
+  const engineeringContract = { ...stagedEngineering, routes: [stagedEngineering.routes[0], route, stagedEngineering.routes[2]] };
+  const setup = { ...input(raw, current), steps: raw.steps, engineeringContract };
+  const status = raw.steps.find(step => step.id === 'b').request.assertions[0];
+  assert.equal(missingHttpTaskChecks(setup)[0].expectedStatus, 403);
+  status.value = 403;
+  assert.deepEqual(missingHttpTaskChecks(setup), []);
+  assert.deepEqual(planVerificationTaskScopes(setup).taskScopes[1].httpStepIds, ['b']);
+  route.response = '仅返回 HTTP 403 给无权用户，有权用户可查看记录。';
+  assert.equal(missingHttpTaskChecks(setup)[0].expectedStatus, '2xx');
 });
 
 const stagedEngineering = {
