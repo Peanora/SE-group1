@@ -538,6 +538,7 @@ export async function load() {
       ]);
       assert.deepEqual(item.localAssetsToCheck, [{ htmlPath: 'public/index.html', assetPath: 'public/actions.js' }]);
       assert.deepEqual(item.possibleInlineStyleSources, ['public/actions.js']);
+      assert.match(item.repairMissingAssetMountHint, /单独修改已存在的脚本无法消除这些请求/u);
       assert.match(item.repairAssetHint, /虚拟资源/u);
     }
     assert.doesNotMatch(f.seen.feedbacks[1], /private-not-for-model|private-style|ignored-|secret=query/u);

@@ -63,6 +63,20 @@ test('a verified parent option supplies both the native value and unfiltered sem
   await model({ task: JSON.stringify({ ...task, browserSelectOptions: [{ testId: 'priority-filter', values: ['high', 'all'] }] }), files });
 });
 
+test('only files missing from the fixed source and unbuildable in this stage are excluded from page mounts', async () => {
+  const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
+    const { messages } = JSON.parse(options.body);
+    const leading = messages[0].content.split('\n', 1)[0];
+    assert.match(leading, /^当前尚不存在且本任务无权创建的资源是 \/scripts\/drag\.js、\/scripts\/query\.js/u);
+    assert.match(leading, /可保留映射供后继挂载/u);
+    assert.doesNotMatch(leading, /theme\.js|board\.js/u);
+    return responseFor();
+  } });
+  await model({ task: JSON.stringify({ ...task, writablePaths: ['public/index.html', 'public/scripts/theme.js'],
+    sharedIngressAssets: ['drag', 'query', 'theme', 'board'].map(name => ({ file: `public/scripts/${name}.js`, url: `/scripts/${name}.js` })) }),
+  files: [...files, { path: 'public/scripts/board.js', content: 'export const board = true;' }] });
+});
+
 test('task-action coding receives exact edit and deletion recovery behavior', async () => {
   const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
     const { messages } = JSON.parse(options.body);
