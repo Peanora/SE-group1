@@ -18,6 +18,16 @@ function proposal() {
   return { version: 1, id: 'resource-check', name: '资源读取', sessions: [], steps: [{ id: 'read', type: 'request', dependsOn: [], requirementIds: ['R1'], request: { id: 'resource', method: 'GET', path: '/resources', assertions: [{ id: 'ok', op: 'status', value: 200 }] } }],
     browser: { version: 1, sessions: ['visitor'], steps: [{ id: 'home', session: 'visitor', requirementIds: ['R1'], op: 'goto', path: '/' }, { id: 'resources', session: 'visitor', requirementIds: ['R1'], op: 'visible', testId: 'resources', value: true }] } };
 }
+function queryProposal(order) {
+  const result = proposal();
+  const step = (id, op, fields) => ({ id, op, session: 'visitor', requirementIds: ['R1'], ...fields });
+  result.browser.steps.splice(1, 1,
+    order ? step('query_input', 'select', { testId: 'sort-direction', value: 'asc' })
+      : step('query_input', 'fill', { testId: 'search-input', value: 'private-search-sentinel' }),
+    order ? step('query_result', 'itemOrder', { testId: 'column-todo', itemTestId: 'task-card', values: ['first', 'second'] })
+      : step('query_result', 'count', { testId: 'task-card', value: 1 }));
+  return result;
+}
 function ingressProposal() {
   const result = proposal();
   result.steps = [
@@ -137,6 +147,16 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
         check.actual = JSON.stringify({ operation: 'text', observed: { count: 1, visible: true, text: '0' } });
       }
     }
+    if (active.mode.startsWith('browser-query-') && active.browser === 1) {
+      report.status = 'failed';
+      const order = active.mode.endsWith('-order');
+      for (const view of ['DESKTOP', 'MOBILE']) {
+        const check = report.checks.find(item => item.id === `BROWSER-${view}-query_result`);
+        check.passed = false;
+        check.actual = JSON.stringify({ operation: order ? 'itemOrder' : 'count', currentGuardSatisfied: true,
+          observed: order ? { targetCount: 1, values: ['second', 'first'] } : { count: 3 }, guardFailures: {} });
+      }
+    }
     return report;
   } } });
   const { startPlannedWebExecution, isPlannedWebTaskAccepted } = await import('../lib/planned-web-executor.mjs');
@@ -149,14 +169,16 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     const moduleLinkError = mode === 'browser-module-link-error';
     const assetLoadError = mode === 'browser-asset-load-error';
     const domBindingError = mode === 'browser-dom-binding-error';
+    const queryError = mode.startsWith('browser-query-');
     const serverModuleLinkError = mode.startsWith('startup-server-module-');
-    const definition = loginIssue ? loginProposal() : mode.startsWith('ingress-') ? ingressProposal() : proposal();
+    const definition = loginIssue ? loginProposal() : mode.startsWith('ingress-') ? ingressProposal() : queryError ? queryProposal(mode.endsWith('-order')) : proposal();
     if (domBindingError) Object.assign(definition.browser.steps[1], { op: 'text', value: '1' });
     const approved = manifest(definition), seen = active = { mode, preflights: 0, code: 0, review: 0, http: 0, browser: 0, previous: [], feedbacks: [], responseFeedbacks: [] };
     const executionTask = loginIssue ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/resources.js', 'public/api.js'] }] }
       : moduleLinkError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/main.js', 'public/api.js', 'public/reexports.js'] }] }
         : assetLoadError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/index.html', 'public/actions.js', 'public/other.html'] }] }
         : domBindingError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/index.html', 'public/actions.js'] }] }
+        : queryError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/scripts/board.js', 'public/scripts/api.js'] }] }
         : serverModuleLinkError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'src/routes/tasks.mjs', 'src/db.mjs'] }] } : task;
     const provider = async input => {
       assert.deepEqual(JSON.parse(input.task).acceptedVerification.browser.steps, approved.compiled.browser.steps, 'coding receives approved exact acceptance before changing source');
@@ -187,6 +209,21 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
         { path: 'public/other.html', content: '<script src="/ignored-other-page.js"></script>' });
       if (domBindingError) files.push({ path: 'public/index.html', content: '<span data-testid="resources">0</span>' },
         { path: 'public/actions.js', content: call === 1 ? "const resources = document.getElementById('resources');" : 'const resources = document.querySelector(\'[data-testid="resources"]\');' });
+      if (queryError) {
+        const forward = call > 1 || mode === 'browser-query-forwarded';
+        files.push({ path: 'public/scripts/board.js', content: `import { getTasks as readTasks, getStats } from './api.js';
+function querySuffix() {
+  const query = new URLSearchParams();
+  query.set('q', 'private-candidate-data');
+  return '?' + query.toString();
+}
+export async function load() {
+  const suffix = querySuffix();
+  return [await readTasks(suffix), await getStats(querySuffix())];
+}` }, { path: 'public/scripts/api.js', content: forward
+          ? "export function getTasks(suffix) { return requestJson('/api/tasks' + suffix); }\nexport function getStats(suffix) { return requestJson('/api/stats' + suffix); }"
+          : "export function getTasks() { return requestJson('/api/tasks'); }\nexport async function getStats() { return await requestJson('/api/stats'); }" });
+      }
       if (serverModuleLinkError) {
         const name = call === 1 || mode === 'startup-server-module-repeated' ? 'updateTask' : 'deleteTask';
         files.push({ path: 'src/routes/tasks.mjs', content: call <= 2
@@ -332,6 +369,27 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       assert.match(item.possibleDomBindingMismatch.hint, /data-testid/u);
     }
     assert.equal(f.record.versions[0].acceptance.browser.status, 'failed');
+    assert.equal(f.seen.review, 1);
+    assert.equal(f.record.status, 'accepted');
+  });
+  for (const shape of ['count', 'order', 'forwarded']) test(`confirmed browser ${shape} checks only diagnose query arguments that are dropped by fixed helpers`, async t => {
+    const f = await execute(t, `browser-query-${shape}`, { maxCalls: 2, maxReviewCalls: 1 });
+    const feedback = JSON.parse(f.seen.feedbacks[1]);
+    assert.equal(feedback.browser.length, 2);
+    for (const item of feedback.browser) {
+      if (shape === 'forwarded') assert.equal(item.possibleDroppedQueryArguments, undefined);
+      else {
+        assert.equal(item.queryControl, shape === 'order' ? 'sort-direction' : 'search-input');
+        assert.deepEqual(item.possibleDroppedQueryArguments, [
+          { caller: 'public/scripts/board.js', helper: 'public/scripts/api.js', name: 'getTasks', endpoint: '/api/tasks' },
+          { caller: 'public/scripts/board.js', helper: 'public/scripts/api.js', name: 'getStats', endpoint: '/api/stats' },
+        ]);
+        assert.match(item.repairQueryHint, /requestJson\(path \+ suffix\)/u);
+      }
+    }
+    assert.doesNotMatch(f.seen.feedbacks[1], /private-search-sentinel|private-candidate-data/u);
+    assert.equal(f.record.versions[0].acceptance.browser.status, 'failed');
+    assert.equal(f.record.versions[0].acceptance.review, null);
     assert.equal(f.seen.review, 1);
     assert.equal(f.record.status, 'accepted');
   });
