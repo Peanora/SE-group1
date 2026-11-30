@@ -18,6 +18,14 @@ function proposal() {
   return { version: 1, id: 'resource-check', name: '资源读取', sessions: [], steps: [{ id: 'read', type: 'request', dependsOn: [], requirementIds: ['R1'], request: { id: 'resource', method: 'GET', path: '/resources', assertions: [{ id: 'ok', op: 'status', value: 200 }] } }],
     browser: { version: 1, sessions: ['visitor'], steps: [{ id: 'home', session: 'visitor', requirementIds: ['R1'], op: 'goto', path: '/' }, { id: 'resources', session: 'visitor', requirementIds: ['R1'], op: 'visible', testId: 'resources', value: true }] } };
 }
+function artifactProposal() {
+  const result = proposal();
+  result.steps.push(
+    { id: 'layout', type: 'artifact', requirementIds: ['R1'], dependsOn: [], artifact: { kind: 'layout', paths: ['src/app.mjs', 'public/scripts/board.js'], readme: 'README.md' } },
+    { id: 'node-suite', type: 'artifact', requirementIds: ['R1'], dependsOn: [], artifact: { kind: 'node-tests', paths: ['tests/board.test.mjs'] } },
+  );
+  return result;
+}
 function queryProposal(order) {
   const result = proposal();
   const step = (id, op, fields) => ({ id, op, session: 'visitor', requirementIds: ['R1'], ...fields });
@@ -100,6 +108,16 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     if (active.mode.startsWith('query-ingress-') && active.http === (active.mode === 'query-ingress-independent' ? 2 : 1)) {
       report.status = 'failed';
       Object.assign(report.checks.find(check => check.id === 'query_length'), { passed: false, actual: '响应未满足固定断言' });
+    }
+    if (active.mode.startsWith('artifact-feedback-')) {
+      report.artifactProcesses = [{ ...stopped, stepId: 'node-suite' }];
+      if (active.http === (active.mode.endsWith('-independent') ? 2 : 1)) {
+        report.status = 'failed';
+        const executed = !active.mode.endsWith('-unexecuted');
+        Object.assign(report.checks.find(check => check.id === 'ARTIFACT_layout'), { passed: false, executed, actual: '{"invalidReferenceCount":1}' });
+        Object.assign(report.checks.find(check => check.id === 'ARTIFACT_node-suite'), { passed: false, executed, actual: '{"files":1,"tests":2,"passed":1,"failed":1}' });
+        Object.assign(report.artifactProcesses[0], { exitCode: 1, stopAcknowledged: false });
+      }
     }
     if (active.mode === 'missing-http-checks') report.checks = [];
     if (active.mode === 'unknown-http') { report.status = 'reconciliation_required'; report.terminationConfirmed = false; report.processes[0].terminationConfirmed = false; }
@@ -185,10 +203,11 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     const domBindingError = mode === 'browser-dom-binding-error';
     const queryError = mode.startsWith('browser-query-');
     const queryIngressError = mode.startsWith('query-ingress-');
+    const artifactError = mode.startsWith('artifact-feedback-');
     const serverModuleLinkError = mode.startsWith('startup-server-module-');
     const missingServerModule = mode === 'startup-server-module-missing-file';
     const definition = loginIssue ? loginProposal() : mode.startsWith('ingress-') ? ingressProposal()
-      : queryIngressError ? queryIngressProposal() : queryError ? queryProposal(mode.endsWith('-order')) : proposal();
+      : queryIngressError ? queryIngressProposal() : queryError ? queryProposal(mode.endsWith('-order')) : artifactError ? artifactProposal() : proposal();
     if (domBindingError) Object.assign(definition.browser.steps[1], { op: 'text', value: '1' });
     const approved = manifest(definition), seen = active = { mode, preflights: 0, code: 0, review: 0, http: 0, browser: 0, previous: [], feedbacks: [], responseFeedbacks: [] };
     const executionTask = loginIssue ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/resources.js', 'public/api.js'] }] }
@@ -196,6 +215,7 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
         : assetLoadError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/index.html', 'public/actions.js', 'public/other.html'] }] }
         : domBindingError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/index.html', 'public/actions.js'] }] }
         : queryError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/scripts/board.js', 'public/scripts/api.js'] }] }
+        : artifactError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'README.md', 'public/scripts/board.js', 'tests/board.test.mjs'] }] }
         : serverModuleLinkError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'src/routes/tasks.mjs', 'src/db.mjs',
           ...(missingServerModule ? ['src/first/format.mjs', 'src/second/format.mjs'] : [])] }] } : task;
     const provider = async input => {
@@ -203,6 +223,14 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       const call = ++seen.code;
       seen.feedbacks.push(input.feedback);
       const files = [{ path: mode === 'outside-write-path' ? 'src/unconfirmed.mjs' : 'src/app.mjs', content: `export async function createApp(){return {handle:async()=>({status:200,headers:{},body:'resources'})}}\n// candidate ${call} ${mode}\n` }];
+      if (artifactError) files.push(
+        { path: 'README.md', content: ['# App', '<!-- docs/ private-comment -->', '```', 'src/', 'public/scripts/', ...(call === 1 ? ['migrations/ （预留）'] : []), '```'].join('\n') },
+        { path: 'public/scripts/board.js', content: "export async function refresh() {}\n// private-source-text\n" },
+        { path: 'tests/board.test.mjs', content: ["import { readFile } from 'node:fs/promises';", 'async function readText(relativePath) {',
+          "  return readFile(new URL(`../${relativePath}`, import.meta.url), 'utf8');", "}", "const module = await readText('public/scripts/board.js');",
+          call === 1 ? "assert.ok(module.includes('export function refresh'));" : "assert.ok(module.includes('export async function refresh'));",
+          "// assert.ok(module.includes('export function falseComment'));", "assert.ok(module.includes('export function nonexistent'));"].join('\n') },
+      );
       if (queryIngressError) {
         assert.deepEqual(JSON.parse(input.task).sharedIngressQueryPaths, ['/api/stats', '/api/tasks']);
         const forwardsQuery = call > 1 || mode === 'query-ingress-preserved';
@@ -469,6 +497,19 @@ export async function load() {
     assert.equal(f.record.versions[0].selfCheck.status, phase === 'self' ? 'failed' : 'passed');
     assert.equal(f.record.versions[0].acceptance?.test.status, phase === 'self' ? undefined : 'failed');
     assert.equal(f.seen.review, 1);
+    assert.equal(f.record.status, 'accepted');
+  });
+  for (const phase of ['self', 'independent', 'unexecuted']) test(`artifact repair only diagnoses proven fixed-source issues from executed ${phase} reports`, async t => {
+    const f = await execute(t, `artifact-feedback-${phase}`, { maxCalls: 2, maxReviewCalls: 1 });
+    const feedback = JSON.parse(f.seen.feedbacks[1]);
+    if (phase === 'unexecuted') assert.equal(feedback.artifactRepair, undefined);
+    else {
+      assert.deepEqual(feedback.artifactRepair.absentReadmeDirectories, [{ file: 'README.md', line: 6, directory: 'migrations/' }]);
+      assert.deepEqual(feedback.artifactRepair.candidateTestLiteralExports, [{ file: 'tests/board.test.mjs', line: 6,
+        module: 'public/scripts/board.js', name: 'refresh', actualExport: 'async function' }]);
+      assert.match(feedback.artifactRepair.hint, /平台批准清单/u);
+    }
+    assert.doesNotMatch(f.seen.feedbacks[1], /private-comment|private-source-text|falseComment|nonexistent/u);
     assert.equal(f.record.status, 'accepted');
   });
   for (const phase of ['self', 'independent', 'preserved']) test(`confirmed ${phase} query-backed HTTP failures only diagnose proven ingress loss`, async t => {
