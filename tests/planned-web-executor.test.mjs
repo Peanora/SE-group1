@@ -214,7 +214,7 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       : moduleLinkError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/main.js', 'public/api.js', 'public/reexports.js'] }] }
         : assetLoadError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/index.html', 'public/actions.js', 'public/other.html'] }] }
         : domBindingError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/index.html', 'public/actions.js'] }] }
-        : queryError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/scripts/board.js', 'public/scripts/api.js'] }] }
+        : queryError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/scripts/board.js', 'public/scripts/api.js', 'public/scripts/query.js'] }] }
         : artifactError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'README.md', 'public/scripts/board.js', 'tests/board.test.mjs'] }] }
         : serverModuleLinkError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'src/routes/tasks.mjs', 'src/db.mjs',
           ...(missingServerModule ? ['src/first/format.mjs', 'src/second/format.mjs'] : [])] }] } : task;
@@ -279,7 +279,9 @@ export async function createApp() {
         { path: 'public/actions.js', content: call === 1 ? "const resources = document.getElementById('resources');" : 'const resources = document.querySelector(\'[data-testid="resources"]\');' });
       if (queryError) {
         const forward = call > 1 || mode === 'browser-query-forwarded';
-        files.push({ path: 'public/scripts/board.js', content: `import { getTasks as readTasks, getStats } from './api.js';
+        const inlinePath = mode === 'browser-query-inline-path' || mode === 'browser-query-wrong-endpoint';
+        const namedBuilder = mode === 'browser-query-built-path';
+        const loadWithSuffix = `import { getTasks as readTasks, getStats } from './api.js';
 function querySuffix() {
   const query = new URLSearchParams();
   query.set('q', 'private-candidate-data');
@@ -288,6 +290,29 @@ function querySuffix() {
 export async function load() {
   const suffix = querySuffix();
   return [await readTasks(suffix), await getStats(querySuffix())];
+}`;
+        const endpoint = mode === 'browser-query-wrong-endpoint' ? '/api/stats' : '/api/tasks';
+        const loadWithPath = `import { getTasks as readTasks, getStats } from './api.js';
+import { getQueryParams as queryString } from './query.js';
+${namedBuilder ? `function buildTasksPath() {
+  const params = queryString();
+  return params ? '/api/tasks?' + params : '/api/tasks';
+}
+function buildStatsPath() {
+  const params = queryString();
+  return params ? '/api/stats?' + params : '/api/stats';
+}` : ''}
+export async function load() {
+  ${namedBuilder ? 'const tasksPath = buildTasksPath();' : `const params = queryString();
+  const tasksPath = params ? '${endpoint}?' + params : '${endpoint}';
+  const statsPath = params ? '/api/stats?' + params : '/api/stats';`}
+  return [await readTasks(tasksPath), await getStats(${namedBuilder ? 'buildStatsPath()' : 'statsPath'})];
+}`;
+        files.push({ path: 'public/scripts/board.js', content: inlinePath || namedBuilder ? loadWithPath : loadWithSuffix },
+          { path: 'public/scripts/query.js', content: `export function getQueryParams() {
+  const params = new URLSearchParams();
+  params.set('q', 'private-candidate-data');
+  return params.toString();
 }` }, { path: 'public/scripts/api.js', content: forward
           ? "export function getTasks(suffix) { return requestJson('/api/tasks' + suffix); }\nexport function getStats(suffix) { return requestJson('/api/stats' + suffix); }"
           : "export function getTasks() { return requestJson('/api/tasks'); }\nexport async function getStats() { return await requestJson('/api/stats'); }" });
@@ -465,7 +490,7 @@ export async function load() {
     assert.equal(f.seen.review, 1);
     assert.equal(f.record.status, 'accepted');
   });
-  for (const shape of ['count', 'order', 'forwarded']) test(`confirmed browser ${shape} checks only diagnose query arguments that are dropped by fixed helpers`, async t => {
+  for (const shape of ['count', 'order', 'inline-path', 'built-path', 'wrong-endpoint', 'forwarded']) test(`confirmed browser ${shape} checks only diagnose query arguments that are dropped by fixed helpers`, async t => {
     const f = await execute(t, `browser-query-${shape}`, { maxCalls: 2, maxReviewCalls: 1 });
     const feedback = JSON.parse(f.seen.feedbacks[1]);
     assert.equal(feedback.browser.length, 2);
@@ -474,10 +499,11 @@ export async function load() {
       else {
         assert.equal(item.queryControl, shape === 'order' ? 'sort-direction' : 'search-input');
         assert.deepEqual(item.possibleDroppedQueryArguments, [
-          { caller: 'public/scripts/board.js', helper: 'public/scripts/api.js', name: 'getTasks', endpoint: '/api/tasks' },
+          ...(shape === 'wrong-endpoint' ? [] : [{ caller: 'public/scripts/board.js', helper: 'public/scripts/api.js', name: 'getTasks', endpoint: '/api/tasks' }]),
           { caller: 'public/scripts/board.js', helper: 'public/scripts/api.js', name: 'getStats', endpoint: '/api/stats' },
         ]);
         assert.match(item.repairQueryHint, /requestJson\(path \+ suffix\)/u);
+        assert.match(item.repairQueryHint, /requestJson\(fullPath\)/u);
       }
     }
     assert.doesNotMatch(f.seen.feedbacks[1], /private-search-sentinel|private-candidate-data/u);

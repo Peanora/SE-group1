@@ -28,6 +28,20 @@ function responseFor(proposal = { files: replacement }, extra = {}) {
   return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(proposal) } }], ...extra }));
 }
 
+test('scoped query instructions lead the request when the fixed helpers ignore arguments', async () => {
+  const queryTask = JSON.stringify({ ...task, readonlyQueryHelpers: [
+    { file: 'public/scripts/api.js', name: 'getTasks', endpoint: '/api/tasks' },
+  ] });
+  const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
+    const { messages } = JSON.parse(options.body);
+    assert.match(messages[0].content, /^当前查询任务的固定前置 API/u);
+    assert.match(messages[0].content, /requestJson\(tasksPath\)/u);
+    assert.deepEqual(JSON.parse(messages[1].content), { task: queryTask, files, feedback: null });
+    return responseFor();
+  } });
+  await model({ task: queryTask, files });
+});
+
 async function withEnv(values, run) {
   const previous = Object.fromEntries(Object.keys(values).map(key => [key, process.env[key]]));
   try {
