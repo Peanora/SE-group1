@@ -67,10 +67,21 @@ test('task-action coding receives exact edit and deletion recovery behavior', as
   const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
     const { messages } = JSON.parse(options.body);
     assert.match(messages[0].content, /^本轮负责编辑及删除。按 ID 从实际任务读取全部四个预填字段/u);
+    assert.match(messages[0].content, /编辑只能更新原记录，不能回退为新增 POST/u);
     assert.match(messages[0].content, /DELETE 失败恢复操作；DELETE 成功立即从本地状态和视图移除这条记录/u);
     return responseFor();
   } });
   await model({ task: JSON.stringify({ ...task, writablePaths: ['public/scripts/task-actions.js'] }), files });
+});
+
+test('an exact fixed prior edit-id mismatch precedes other implementation guidance', async () => {
+  const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
+    const { messages } = JSON.parse(options.body);
+    assert.match(messages[0].content, /^固定前置源码的隐藏编辑字段/u);
+    assert.match(messages[0].content, /data-testid="task-edit-id"/u);
+    return responseFor();
+  } });
+  await model({ task: JSON.stringify({ ...task, editIdentityBinding: { id: 'task-edit-id' } }), files });
 });
 
 test('the approved same-control delete is the first instruction for its coding task', async () => {

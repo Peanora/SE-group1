@@ -206,6 +206,14 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
             ...(view === 'MOBILE' ? { movedIntoTarget: false } : {}) }, guardFailures: {} }) });
       }
     }
+    if (active.mode.startsWith('browser-edit-identity-') && active.browser === 1) {
+      report.status = 'failed';
+      for (const view of ['DESKTOP', 'MOBILE']) {
+        const check = report.checks.find(item => item.id === `BROWSER-${view}-card_count`);
+        Object.assign(check, { passed: false, actual: JSON.stringify({ operation: 'count', currentGuardSatisfied: true,
+          observed: { count: 4 }, guardFailures: {} }) });
+      }
+    }
     return report;
   } } });
   const { startPlannedWebExecution, isPlannedWebTaskAccepted } = await import('../lib/planned-web-executor.mjs');
@@ -218,6 +226,7 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     const moduleLinkError = mode === 'browser-module-link-error';
     const assetLoadError = mode === 'browser-asset-load-error';
     const domBindingError = mode === 'browser-dom-binding-error';
+    const editBinding = mode.startsWith('browser-edit-identity-');
     const queryError = mode.startsWith('browser-query-');
     const selectOptionError = mode === 'browser-select-option-failure';
     const queryIngressError = mode.startsWith('query-ingress-');
@@ -230,6 +239,10 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       : queryError ? queryProposal(mode.endsWith('-order')) : artifactError ? artifactProposal() : proposal();
     if (selectOptionError) Object.assign(definition.browser.steps[1], { testId: 'priority-filter', value: 'all' });
     if (domBindingError) Object.assign(definition.browser.steps[1], { op: 'text', value: '1' });
+    if (editBinding) definition.browser.steps.push(
+      { id: 'edit_task', op: 'click', session: 'visitor', requirementIds: ['R1'], testId: 'task-edit-button', itemTestId: 'task-card', sourceText: '旧任务' },
+      { id: 'card_count', op: 'count', session: 'visitor', requirementIds: ['R1'], testId: 'task-card', value: 3 },
+    );
     if (mode === 'browser-drag-hit-area') {
       delete definition.browser.steps[1].value;
       Object.assign(definition.browser.steps[1], { op: 'drag', testId: 'task-card', targetTestId: 'column-doing', sourceText: '任务一' });
@@ -240,7 +253,7 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     const executionTask = loginIssue ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/resources.js', 'public/api.js'] }] }
       : moduleLinkError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/main.js', 'public/api.js', 'public/reexports.js'] }] }
         : assetLoadError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/index.html', 'public/actions.js', 'public/other.html'] }] }
-        : domBindingError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/index.html', 'public/actions.js'] }] }
+        : domBindingError || editBinding ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/index.html', 'public/actions.js'] }] }
         : queryError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/scripts/board.js', 'public/scripts/api.js', 'public/scripts/query.js'] }] }
         : artifactError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'README.md', 'public/scripts/board.js', 'tests/board.test.mjs'] }] }
         : serverModuleLinkError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'src/routes/tasks.mjs', 'src/db.mjs',
@@ -304,10 +317,14 @@ export async function createApp() {
           '<script>const value = \'<link rel="stylesheet" href="/ignored-dynamic.css">\';</script>',
           '<script data-src="/ignored-lazy.js"></script>',
         ].join('\n') : '<script src="/actions.js"></script>' },
-        { path: 'public/actions.js', content: 'export function draw() {}\n' },
+        { path: 'public/actions.js', content: call === 1 ? "const style = document.createElement('style');\nstyle.textContent='private-style';\ndocument.head.appendChild(style);" : "document.querySelector('main').style.minBlockSize='4rem';" },
         { path: 'public/other.html', content: '<script src="/ignored-other-page.js"></script>' });
       if (domBindingError) files.push({ path: 'public/index.html', content: '<span data-testid="resources">0</span>' },
         { path: 'public/actions.js', content: call === 1 ? "const resources = document.getElementById('resources');" : 'const resources = document.querySelector(\'[data-testid="resources"]\');' });
+      if (editBinding) files.push({ path: 'public/index.html', content: `<input type="hidden" id="task-edit-id" ${call > 1 ? 'data-testid="task-edit-id"' : ''}>` },
+        { path: 'public/actions.js', content: mode.endsWith('-id-lookup')
+          ? "function qs(id) { return document.getElementById(id); }\nconst edit = qs('task-edit-id');"
+          : 'function byTestId(id) { return document.querySelector(`[data-testid="${id}"]`); }\nconst edit = byTestId(\'task-edit-id\');' });
       if (queryError) {
         const forward = call > 1 || mode === 'browser-query-forwarded';
         const inlinePath = mode === 'browser-query-inline-path' || mode === 'browser-query-wrong-endpoint';
@@ -502,9 +519,10 @@ export async function load() {
         { htmlPath: 'public/index.html', assetPath: 'public/missing.css' },
       ]);
       assert.deepEqual(item.localAssetsToCheck, [{ htmlPath: 'public/index.html', assetPath: 'public/actions.js' }]);
+      assert.deepEqual(item.possibleInlineStyleSources, ['public/actions.js']);
       assert.match(item.repairAssetHint, /虚拟资源/u);
     }
-    assert.doesNotMatch(f.seen.feedbacks[1], /private-not-for-model|ignored-|secret=query/u);
+    assert.doesNotMatch(f.seen.feedbacks[1], /private-not-for-model|private-style|ignored-|secret=query/u);
     assert.equal(f.seen.review, 1);
     assert.equal(f.record.status, 'accepted');
   });
@@ -563,6 +581,15 @@ export async function load() {
     assert.equal(f.record.versions[0].acceptance.browser.status, 'failed');
     assert.equal(f.record.versions[0].acceptance.review, null);
     assert.equal(f.record.status, 'accepted');
+  });
+  test('excess cards after a real edit action identify the exact mismatched hidden field only with a test-id lookup', async t => {
+    const f = await execute(t, 'browser-edit-identity-mismatch', { maxCalls: 2, maxReviewCalls: 1 });
+    const evidence = JSON.parse(f.seen.feedbacks[1]).browser;
+    assert.deepEqual(evidence.map(item => item.editIdentity), Array(2).fill({ page: 'public/index.html', scripts: ['public/actions.js'], id: 'task-edit-id', missingAttribute: 'data-testid' }));
+    assert.match(evidence[0].repairEditHint, /新增 POST/u);
+    assert.equal(f.record.status, 'accepted');
+    const matched = await execute(t, 'browser-edit-identity-id-lookup', { maxCalls: 2, maxReviewCalls: 1 });
+    assert.ok(JSON.parse(matched.seen.feedbacks[1]).browser.every(item => !Object.hasOwn(item, 'editIdentity')));
   });
   for (const phase of ['self', 'independent']) test(`unexpected HTTP 404 during ${phase} checks reports only the approved ingress templates`, async t => {
     const f = await execute(t, `ingress-${phase}`, { maxCalls: 2, maxReviewCalls: 1 });
