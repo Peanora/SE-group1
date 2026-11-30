@@ -1236,6 +1236,81 @@ test('failed HTTP supplement retries the earliest phase that can repair its froz
   });
 });
 
+test('two consecutive task-scope failures restart the HTTP repair using authenticated diagnostic history', async t => {
+  for (const history of ['current', 'previous-policy', 'tampered-prefix']) await t.test(history, async t => {
+    const prepared = planning(ids.projectId, ids.runId, 16), { run } = prepared;
+    const requirements = run.spec.requirements.map(item => item.id);
+    const draft = structuredClone(run.engineeringPlan.proposal);
+    draft.tasks[0].outputs = ['src/app.mjs provides GET /resources and DELETE /resources/:id'];
+    draft.routes.push({ id: 'REMOVE', method: 'DELETE', path: '/resources/:id', roles: [], request: '指定资源编号', response: '删除成功',
+      errors: [], requirementIds: ['R1', 'R16'] });
+    run.engineeringPlan = validateEngineeringPlan({ spec: run.spec, binding: { ...ids, specRevision: run.specRevision }, proposal: draft });
+    run.tasks = engineeringTasks(run.engineeringPlan);
+    run.dependencyExecution = true;
+    run.planRevision = planningRevision(run);
+    run.approvals.plan.revision = run.planRevision;
+    const initial = proposal();
+    initial.steps[0].requirementIds = requirements.slice(0, -1);
+    const missing = { ...structuredClone(initial.steps[0]), id: 'prior-invalid-merge', requirementIds: ['R16'], request: {
+      id: 'get-extra', method: 'GET', path: '/resources', assertions: [{ id: 'extra-status', op: 'status', value: 200 }],
+    } };
+    const supplement = { sessions: [], steps: [missing] };
+    const fixed = { ...initial, steps: [...initial.steps, { id: 'remove', type: 'request', dependsOn: [], requirementIds: ['R16'],
+      request: { id: 'remove-resource', method: 'DELETE', path: '/resources/1', assertions: [{ id: 'removed-status', op: 'status', value: 204 }] },
+    }] };
+    const sent = [];
+    const f = await fixture(t, { getPlanning: () => prepared, getPlanningSync: () => prepared, dependencies: {
+      createModel: fakeModel(async input => {
+        sent.push({ stage: input.generationStage, previous: input.previousHttp, feedback: input.retryFeedback, repair: input.repair });
+        const body = [initial, supplement, supplement, fixed][sent.length - 1];
+        await input.onReceipt(receipt(body));
+        return result(body);
+      }),
+    } });
+    let service = f.service;
+    const prefix = await wait(service, (await propose(service)).id, 'draft');
+    const first = await wait(service, (await propose(service)).id, 'failed');
+    const latest = await wait(service, (await propose(service)).id, 'failed');
+    assert.deepEqual(sent.map(item => item.stage), ['http', 'http-supplement', 'http-supplement']);
+    assert.deepEqual(sent[2].previous, prefix.proposal);
+    const readReceipt = id => readFile(path.join(f.rootDir, 'receipts', id + '.json'), 'utf8');
+    const failedReceipts = await Promise.all([readReceipt(first.id), readReceipt(latest.id)]);
+    if (history !== 'current') {
+      await service.shutdown();
+      const database = new DatabaseSync(path.join(f.rootDir, 'verification.sqlite'));
+      try {
+        for (const item of [prefix, first, latest]) {
+          const row = database.prepare('SELECT snapshot FROM proposals WHERE id=?').get(item.id), saved = JSON.parse(row.snapshot);
+          saved.binding.policyHash = '8'.repeat(64);
+          saved.key = contentRevision(saved.binding);
+          const revision = item.proposal ? contentRevision({ proposal: item.proposal, binding: saved.binding, policyHash: saved.binding.policyHash }) : null;
+          database.prepare('UPDATE proposals SET snapshot=?,context_key=?,revision=? WHERE id=?').run(JSON.stringify(saved), saved.key, revision, item.id);
+        }
+      } finally { database.close(); }
+      if (history === 'tampered-prefix') await writeFile(path.join(f.rootDir, 'receipts', prefix.id + '.json'), `${await readReceipt(prefix.id)} `);
+      service = await f.open();
+    }
+    const advertised = (await service.list(ids)).proposals;
+    assert.equal(advertised.find(item => item.id === latest.id).nextGenerationStage, history === 'tampered-prefix' ? 'http-supplement' : 'http');
+    assert.equal(advertised.find(item => item.id === first.id).nextGenerationStage, 'http-supplement');
+    const next = await wait(service, (await propose(service)).id, 'draft');
+    assert.equal(next.generationStage, 'http');
+    assert.equal(next.nextGenerationStage, 'browser');
+    assert.equal(sent[3].previous, undefined);
+    if (history === 'tampered-prefix') {
+      assert.equal(sent[3].repair, undefined);
+      assert.doesNotMatch(sent[3].feedback ?? '', /同一接口草案的两次补充/u);
+    } else {
+      assert.equal(next.agentRole, 'verification_repair');
+      assert.deepEqual(sent[3].repair, { fromProposalId: latest.id, proposal: null });
+      assert.match(sent[3].feedback, /DELETE \/resources\/:parameter/u);
+      assert.match(sent[3].feedback, /同一接口草案的两次补充/u);
+    }
+    assert.deepEqual(await Promise.all([readReceipt(first.id), readReceipt(latest.id)]), failedReceipts);
+    assert.equal(sent.length, 4);
+  });
+});
+
 test('a current browser phase can reuse a complete authentic historical HTTP draft without approving it', async t => {
   for (const tamperParent of [false, true]) await t.test(tamperParent ? 'tampered ancestor is unusable' : 'exact historical draft and browser repair', async t => {
     const prepared = planning(ids.projectId, ids.runId, 16), requirements = prepared.run.spec.requirements.map(req => req.id);

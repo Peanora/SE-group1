@@ -86,6 +86,31 @@ test('a distinct repair request receives the failed draft and diagnostic and reu
   assert.equal(receipts.length, 3);
 });
 
+test('staged HTTP receives exact owned routes and the foundation requirements before selecting dependencies', async () => {
+  const confirmed = { ...input(), requirements: [...input().requirements, { id: 'REQ3', text: 'List optional details' },
+    { id: 'REQ4', text: 'Display a summary' }, { id: 'REQ5', text: 'Read saved resources after a restart' }],
+  generationStage: 'http', task: { dependencyExecution: true, tasks: [
+    { id: 'foundation', dependsOn: [], requirementIds: ['REQ1', 'REQ5'], writePaths: ['src/read.mjs'], outputs: ['src/read.mjs provides GET /objects'] },
+    { id: 'write', dependsOn: ['foundation'], requirementIds: ['REQ2'], writePaths: ['src/write.mjs'], outputs: ['src/write.mjs provides POST /objects/:id'] },
+  ] }, engineeringContract: { routes: [
+    { method: 'GET', path: '/objects', requirementIds: ['REQ1', 'REQ5'] },
+    { method: 'POST', path: '/objects/:parameter', requirementIds: ['REQ2'] },
+  ] } };
+  const submit = createVerificationModel({ config, fetchImpl: async (_url, { body }) => {
+    const { messages: [instructions, request] } = JSON.parse(body);
+    const context = JSON.parse(request.content);
+    assert.deepEqual(context.initialHttpTask, { taskId: 'foundation', requirementIds: ['REQ1', 'REQ5'], routes: [{ method: 'GET', path: '/objects' }] });
+    assert.deepEqual(context.requirements.map(item => item.id), ['REQ1', 'REQ2', 'REQ5']);
+    assert.deepEqual(context.ownedHttpRoutes, [
+      { taskId: 'foundation', method: 'GET', path: '/objects', expectedStatus: '2xx', requirementIds: ['REQ1', 'REQ5'] },
+      { taskId: 'write', method: 'POST', path: '/objects/:parameter', expectedStatus: '2xx', requirementIds: ['REQ2'] },
+    ]);
+    assert.match(instructions.content, /restart 仅依赖该基础 POST/u);
+    return reply();
+  } });
+  assert.equal((await submit(confirmed)).coverage, 'structural_only');
+});
+
 test('checklist repair refuses unsafe or oversized draft input before sending any request', async () => {
   const confirmed = { ...input(), retryFeedback: '请修订失败稿的字段。' };
   const repair = { fromProposalId: 'failed-first', proposal: proposal() };

@@ -25,6 +25,8 @@ const dragDefinition = () => ({ version: 1, sessions: ['writer'], steps: [
   { id: 'move', session: 'writer', requirementIds: ['R1'], op: 'drag', testId: 'task-card', targetTestId: 'drop-zone' },
   { id: 'after', session: 'writer', requirementIds: ['R1'], op: 'text', testId: 'message', value: 'dropped' },
 ] });
+const cardClick = () => ({ id: 'edit-card', session: 'writer', requirementIds: ['R1'], op: 'click',
+  testId: 'edit', itemTestId: 'task-card', sourceText: 'Task [A]' });
 const digest = value => createHash('sha256').update(value).digest('hex');
 
 if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
@@ -154,6 +156,46 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
       assert.equal(check('after').actual, 'dropped');
     }
   });
+  test('native card-scoped click selects one exact visible card and rejects both forms of ambiguity', nativeReadinessOptions, async () => {
+    const { validateProjectFiles } = await import('../lib/project-files.mjs');
+    const app = `import { readFile } from 'node:fs/promises';
+      export async function createApp() { return { async handle({ path }) {
+        const file = { '/': ['index.html', 'text/html'], '/edit.js': ['edit.js', 'text/javascript'] }[path];
+        return file ? { status: 200, headers: { 'content-type': file[1] }, body: await readFile(new URL('../public/' + file[0], import.meta.url), 'utf8') }
+          : { status: 204, headers: {}, body: '' };
+      } }; }`;
+    const script = `for (const button of document.querySelectorAll('[data-testid=edit]')) {
+      button.addEventListener('click', event => { if (event.isTrusted) document.querySelector('[data-testid=result]').textContent = button.dataset.label; });
+    }`;
+    const button = label => `<button data-testid="edit" data-label="${label}">Edit</button>`;
+    const card = (label, contents, hidden = '') => `<article ${hidden} data-testid="task-card"><strong>${label}</strong><p>Task metadata</p>${contents}</article>`;
+    for (const mode of ['exact', 'duplicate_card', 'duplicate_control']) {
+      const markup = `<!doctype html><meta name="viewport" content="width=device-width">
+        ${card('Task [A]', button('first') + (mode === 'duplicate_control' ? button('ambiguous') : '<button hidden data-testid="edit">Hidden</button>'))}
+        ${card(mode === 'duplicate_card' ? 'Task [A]' : 'Task [AB]', button('second'))}
+        ${card('Task [A]', button('hidden'), 'hidden')}${button('outside')}
+        <p data-testid="result">waiting</p><script src="/edit.js"></script>`;
+      const files = validateProjectFiles([{ path: 'src/app.mjs', content: app }, { path: 'public/index.html', content: markup }, { path: 'public/edit.js', content: script }]);
+      const browser = { ...dragDefinition(), steps: [dragDefinition().steps[0], cardClick(),
+        { id: 'result', session: 'writer', requirementIds: ['R1'], op: 'text', testId: 'result', value: 'first' }] };
+      const report = await nativeBrowserScenario(`scoped-click-${mode}`, files, browser);
+      assert.equal(report.status, mode === 'exact' ? 'passed' : 'failed', JSON.stringify(report));
+      assert.equal(report.terminationConfirmed, true);
+      for (const view of ['DESKTOP', 'MOBILE']) {
+        const check = id => report.checks.find(item => item.id === `BROWSER-${view}-${id}`);
+        const evidence = { control: 'edit', item: 'task-card', label: 'Task [A]' };
+        assert.deepEqual(check('edit-card').expected, evidence);
+        if (mode === 'exact') {
+          assert.deepEqual(JSON.parse(check('edit-card').actual), evidence);
+          assert.equal(check('result').actual, 'first');
+        } else {
+          const failure = JSON.parse(check('edit-card').actual);
+          assert.equal(failure.observed[mode === 'duplicate_card' ? 'itemCount' : 'controlCount'], 2);
+          assert.equal(check('result').passed, false);
+        }
+      }
+    }
+  });
   test('browser definition is normalized, detached, deeply frozen and creates a complete unique check list', () => {
     const raw = definition(), checked = normalizeBrowserScenario(raw, ['R1']); raw.steps[0].path = '/changed';
     assert.equal(checked.steps[0].path, '/'); assert.ok(Object.isFrozen(checked) && Object.isFrozen(checked.steps[0]) && Object.isFrozen(checked.limits));
@@ -204,6 +246,19 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
     }
     const noAssertion = dragDefinition(); noAssertion.steps = noAssertion.steps.filter(step => ['goto', 'drag'].includes(step.op));
     assert.throws(() => normalizeBrowserScenario(noAssertion, ['R1']), { code: 'invalid_browser_scenario' });
+  });
+  test('scoped click validates paired selectors and exact title without becoming a result assertion', () => {
+    const raw = dragDefinition(); raw.steps[2] = cardClick();
+    const expected = browserScenarioChecks(normalizeBrowserScenario(raw, ['R1'])).find(check => check.id === 'BROWSER-DESKTOP-edit-card').expected;
+    assert.deepEqual(expected, { control: 'edit', item: 'task-card', label: 'Task [A]' });
+    for (const edit of [step => { delete step.itemTestId; }, step => { delete step.sourceText; }, step => { step.itemTestId = step.testId; },
+      step => { step.itemTestId = '.card > button'; }, step => { step.sourceText = ' '; }, step => { step.sourceText = '\u200b'; },
+      step => { step.sourceText = 'x'.repeat(513); }, step => { step.index = 0; }]) {
+      const invalid = structuredClone(raw); edit(invalid.steps[2]);
+      assert.throws(() => normalizeBrowserScenario(invalid, ['R1']), { code: 'invalid_browser_scenario' });
+    }
+    raw.steps = [raw.steps[0], raw.steps[2]];
+    assert.throws(() => normalizeBrowserScenario(raw, ['R1']), { code: 'invalid_browser_scenario' });
   });
   test('select and repeated drag are bounded actions and fitsViewport is a value-free result', () => {
     const raw = dragDefinition(); raw.steps[2].sourceText = 'Task [A]';

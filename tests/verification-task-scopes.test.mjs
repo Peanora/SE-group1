@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { canonicalJSON, createVerificationControl, inspectVerificationProposal, compileManifest, compileTaskManifest, assertCompiledManifest, assertTaskCompiledManifest, isTaskCompiledManifest, compiledManifestDefinition } from '../lib/verification-contract.mjs';
 import { browserScenarioChecks } from '../lib/browser-scenario-contract.mjs';
-import { browserEngineeringIssues, browserTaskScopePrefixIssues, httpTaskScopeClosureIssues, missingHttpTaskChecks, planVerificationTaskScopes } from '../lib/verification-task-scope-inference.mjs';
+import { browserEngineeringIssues, browserTaskScopePrefixIssues, browserTaskTargets, httpTaskScopeClosureIssues, missingHttpTaskChecks, planVerificationTaskScopes } from '../lib/verification-task-scope-inference.mjs';
 import { createVerificationModel, verificationModelPolicy } from '../lib/verification-model.mjs';
 import { createVerificationPlanningService } from '../lib/verification-planning-service.mjs';
 import { contentRevision, planningRevision } from '../lib/planning-review.mjs';
@@ -114,6 +114,47 @@ test('staged browser scopes exclude same-page prefixes that use a later task', (
   assert.deepEqual(planVerificationTaskScopes(input(raw)).taskScopes[0].browserStepIds, ['foundation_result']);
 });
 
+test('same-page scoped edit and delete require the uniquely declared member route owner despite shared requirements', () => {
+  const raw = proposal(), current = tasks();
+  current[1].requirementIds.unshift('R1');
+  current[1].outputs = ['src/b.mjs implements PUT /api/tasks/:recordId and DELETE /api/tasks/:recordId'];
+  const member = '/api/tasks/:parameter';
+  const engineeringContract = structuredClone(stagedEngineering);
+  engineeringContract.routes.push(...['PUT', 'DELETE'].map(method => ({ method, path: member, requirementIds: ['R1'] })));
+  engineeringContract.views[0].selectors.push({ testId: 'task-card', role: 'listitem' },
+    { testId: 'task-edit-button', role: 'button' }, { testId: 'task-delete-button', role: 'button' });
+  raw.steps.push(...['PUT', 'DELETE'].map(method => http(`member_${method.toLowerCase()}`, 'R1', [], { method, path: '/api/tasks/12' })));
+  const command = verb => ({ id: `u_${verb}`, session: 'u', requirementIds: ['R1'], op: 'click',
+    testId: `task-${verb}-button`, itemTestId: 'task-card', sourceText: 'Alpha' });
+  const edit = command('edit'), remove = command('delete'), at = raw.browser.steps.findIndex(step => step.id === 'u_a');
+  raw.browser.steps.splice(at, 0, edit, remove);
+  raw.taskScopes[1].browserStepIds.unshift('u_a');
+  const setup = { ...input(raw, current), engineeringContract };
+  const diagnose = () => browserTaskScopePrefixIssues({ ...setup, browser: raw.browser, taskScopes: raw.taskScopes });
+  const blocked = { taskId: 'A', checkId: 'u_a', stepId: 'u_edit', method: 'PUT', path: member, ownerTaskId: 'B', requirementIds: ['R1'] };
+  assert.deepEqual(diagnose(), [blocked]);
+  assert.deepEqual(planVerificationTaskScopes(setup).blockedPrefixes, [{ ...blocked, requirementId: 'R1' }]);
+  const targets = browserTaskTargets({ dependencyExecution: true, tasks: current }, engineeringContract);
+  assert.deepEqual(targets[0].unavailableScopedActions.map(action => [action.testId, action.ownerTaskId]), [['task-edit-button', 'B'], ['task-delete-button', 'B']]);
+  assert.equal(targets[1].unavailableScopedActions, undefined);
+
+  current[0].outputs = ['src/a.mjs implements PUT /api/tasks/:recordId'];
+  assert.deepEqual(diagnose(), [{ ...blocked, stepId: 'u_delete', method: 'DELETE' }]);
+  current[0].outputs = ['Observable behavior'];
+  edit.itemTestId = 'custom-item';
+  assert.deepEqual(diagnose(), [{ ...blocked, stepId: 'u_delete', method: 'DELETE' }]);
+  edit.itemTestId = 'task-card';
+
+  raw.browser.steps.splice(at, 0, { ...raw.browser.steps[0], id: 'u_reload' },
+    { id: 'u_persisted', session: 'u', requirementIds: ['R1'], op: 'visible', testId: 'a', value: true });
+  raw.taskScopes[0].browserStepIds = ['u_persisted'];
+  assert.deepEqual(diagnose(), []);
+  const inferred = planVerificationTaskScopes(setup);
+  assert.deepEqual(inferred.missing, []);
+  assert.deepEqual(inferred.taskScopes[0].browserStepIds, ['u_persisted']);
+  assert.ok(raw.browser.steps.some(step => step.id === 'u_edit') && raw.browser.steps.some(step => step.id === 'u_delete'));
+});
+
 test('staged single-user browser checks preserve shared data across fresh browser contexts', () => {
   const roles = [{ id: 'OWNER', text: '个人用户（单一使用者），无多用户或登录体系。' }];
   const engineeringContract = { roleDefinitions: roles, views: [{
@@ -153,6 +194,19 @@ test('staged column results can prove membership of precise card labels without 
   assert.deepEqual(browserEngineeringIssues(browser, engineeringContract), []);
   browser.steps[3].itemTestId = 'undeclared-card';
   assert.match(browserEngineeringIssues(browser, engineeringContract)[0].message, /undeclared-card/u);
+});
+
+test('staged scoped click requires one approved nested control and same-page item roles', () => {
+  const engineeringContract = { views: [{ path: '/', requirementIds: ['R1'], selectors: [
+    { testId: 'task-card', role: 'listitem' }, { testId: 'edit', role: 'button' }, { testId: 'bad-scope', role: 'list' },
+    { testId: 'bad-control', role: 'region' },
+  ] }] };
+  const step = { id: 'edit-item', session: 'u', requirementIds: ['R1'], op: 'click', testId: 'edit', itemTestId: 'task-card', sourceText: 'Alpha' };
+  const issues = fields => browserEngineeringIssues({ steps: [{ ...step, id: 'open', op: 'goto', path: '/' }, { ...step, ...fields }] }, engineeringContract);
+  assert.deepEqual(issues({}), []);
+  assert.match(issues({ itemTestId: 'absent' })[0].message, /当前页面.*absent/u);
+  assert.match(issues({ itemTestId: 'bad-scope' })[0].message, /listitem\/row\/article/u);
+  assert.match(issues({ testId: 'bad-control' })[0].message, /button\/link/u);
 });
 
 test('staged board detects sort and filter expectations that restore an already confirmed drag without action', () => {
