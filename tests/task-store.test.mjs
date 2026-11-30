@@ -63,6 +63,35 @@ test('任务DAG、范围、验收、可信清单和预留先原子校验', async
   assert.equal(store.worker.recordValidation, undefined); assert.equal(store.worker.settle, undefined);
 });
 
+test('支持完整的 200 项 HTTP 和 125 项浏览器清单并逐项核对收据', async t => {
+  const { store, now } = await fixture(t);
+  const definition = task();
+  definition.manifests.test.checkIds = Array.from({ length: 200 }, (_, index) => `TEST-${index + 1}`);
+  definition.manifests.browser.checkIds = Array.from({ length: 125 }, (_, index) => `BROWSER-${index + 1}`);
+
+  for (const role of ['test', 'browser']) {
+    const oversized = structuredClone(definition);
+    oversized.manifests[role].checkIds.push('extra-check');
+    assert.throws(() => store.control.createRun(run(now(), [oversized])), { code: 'invalid_input' });
+  }
+  const excessInputs = Array.from({ length: 101 }, (_, index) => `input-${index + 1}`);
+  assert.throws(() => store.control.createRun(run(now(), [{ ...definition, inputs: excessInputs }])), { code: 'invalid_input' });
+  assert.equal(store.query.events().events.length, 0);
+
+  store.control.createRun(run(now(), [definition]));
+  const lease = publish(store, store.worker.claim({ runId: 'run', workerId: 'one' }).lease);
+  const complete = receipts(lease, definition);
+  const missingHttp = structuredClone(complete);
+  missingHttp.test.checks.pop();
+  assert.throws(() => validate(store, lease, 'missing-http', missingHttp), { code: 'invalid_receipt' });
+  const duplicateBrowser = structuredClone(complete);
+  duplicateBrowser.browser.checks.splice(-1, 1, duplicateBrowser.browser.checks[0]);
+  assert.throws(() => validate(store, lease, 'duplicate-browser', duplicateBrowser), { code: 'invalid_receipt' });
+
+  assert.equal(validate(store, lease, 'complete', complete).eligible, true);
+  assert.equal(store.worker.finish({ lease, validationId: 'complete' }).completed, true);
+});
+
 test('两个真实child连接同时抢同任务，只有一个原子认领和预留', async t => {
   const f = await fixture(t, false); f.store.control.createRun(run(f.now(), [task()]));
   const results = await childrenClaim(f.filename);

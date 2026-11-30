@@ -13,7 +13,7 @@ import { canonicalJSON, compileManifest, inspectVerificationProposal, verificati
 import { contentRevision, planningRevision } from '../lib/planning-review.mjs';
 import { validateEngineeringPlan } from '../lib/engineering-plan.mjs';
 import { engineeringTasks } from '../lib/engineering-planner.mjs';
-import { suggestVerificationDraft } from '../lib/verification-recovery.mjs';
+import { createVerificationRecovery, suggestVerificationDraft } from '../lib/verification-recovery.mjs';
 import { createApprovedWorkerJob, workerHash, workerModelConfigRevision } from '../lib/planned-worker-contract.mjs';
 import { openPlannedWorkerStore } from '../lib/planned-worker-store.mjs';
 
@@ -963,6 +963,80 @@ test('large planning admission freezes its longer model deadline and reports exa
   assert.equal(Object.hasOwn(inputs[2], 'retryFeedback'), false);
   assert.equal((await f.service.approve(edit(joint))).proposal.approved, true);
   assert.equal((await f.service.list(ids)).capabilities.canPropose, true);
+});
+
+test('staged browser format repair preserves the receipt and keeps validation in force', async t => {
+  const cases = [
+    { name: 'repairable format', status: 'draft' },
+    { name: 'time budget exceeds platform limit', status: 'failed', change: browser => { browser.limits.totalMs = 120001; } },
+    { name: 'conflicting time fields', status: 'failed', change: browser => { browser.limits.timeoutMs = 45000; } },
+    { name: 'missing page assertion coverage', status: 'failed', change: browser => { browser.steps[1].requirementIds.pop(); } },
+  ];
+  for (const { name, status, change } of cases) await t.test(name, async child => {
+    const large = planning(ids.projectId, ids.runId, 16);
+    const requirementIds = large.run.spec.requirements.map(item => item.id);
+    const http = proposal();
+    http.steps[0].requirementIds = requirementIds;
+    const browser = { version: 1, sessions: ['visitor'], limits: { totalMs: 45001, actionMs: 3200 }, steps: [
+      { session: 'visitor', requirementIds: [...requirementIds], op: 'goto', path: '/' },
+      { id: 'step-2', session: 'visitor', requirementIds: [...requirementIds], op: 'visible', testId: 'resources', value: true },
+      { session: 'visitor', requirementIds: ['R1'], op: 'text', testId: 'resources', value: 'Published resources' },
+    ] };
+    change?.(browser);
+    const providerContent = JSON.stringify(browser, null, 2);
+    let calls = 0;
+    const f = await fixture(child, { getPlanning: () => large, getPlanningSync: () => large,
+      dependencies: { createModel: options => createVerificationModel({ ...options, fetchImpl: async () => {
+        calls++;
+        assert.ok(calls <= 2);
+        return Response.json({ choices: [{ finish_reason: 'stop', message: { content: calls === 1 ? JSON.stringify(http) : providerContent } }],
+          usage: { prompt_tokens: 13, completion_tokens: 21 } });
+      } }) },
+    });
+    const savedHttp = await wait(f.service, (await propose(f.service)).id, 'draft');
+    assert.equal(savedHttp.nextGenerationStage, 'browser');
+    const row = await wait(f.service, (await propose(f.service)).id, value => ['draft', 'failed'].includes(value?.status));
+    assert.equal(row.status, status);
+    assert.equal(row.generationStage, 'browser');
+    assert.equal(row.approved, false);
+    assert.equal(row.executed, false);
+    assert.equal(row.receiptState, 'saved');
+    assert.deepEqual(row.usage, { inputTokens: 13, outputTokens: 21 });
+    const bytes = await readFile(path.join(f.rootDir, 'receipts', row.id + '.json'));
+    assert.equal(row.receipt.sha256, createHash('sha256').update(bytes).digest('hex'));
+    assert.equal(row.receipt.bytes, bytes.length);
+    assert.equal(JSON.parse(bytes).content, providerContent);
+    assert.equal(calls, 2);
+
+    if (status === 'failed') {
+      assert.equal(row.errorCode, 'invalid_model_response');
+      assert.equal(row.proposal, null);
+      const recovery = createVerificationRecovery({ root: f.rootDir, getPlanning: () => large });
+      const recovered = await recovery.read({ ...ids, proposalId: row.id });
+      assert.equal(recovered.diagnostic.canLoad, false);
+      assert.equal(Object.hasOwn(recovered, 'draft'), false);
+      if (name === 'conflicting time fields') {
+        assert.match(recovered.diagnostic.message, /同时提供了 totalMs 和 timeoutMs/u);
+      }
+      if (name === 'missing page assertion coverage') {
+        assert.equal(recovered.diagnostic.field, 'steps');
+        assert.match(recovered.diagnostic.message, /缺少能验证页面操作结果的断言/u);
+        assert.deepEqual(recovered.diagnostic.missing.map(item => item.id), ['R16']);
+      }
+      return;
+    }
+
+    assert.deepEqual(row.proposal.steps, savedHttp.proposal.steps);
+    assert.deepEqual(row.proposal.browser.limits, { timeoutMs: 45001, actionTimeoutMs: 3200 });
+    assert.deepEqual(row.proposal.browser.sessions, browser.sessions);
+    const repaired = row.proposal.browser.steps;
+    assert.equal(repaired[1].id, browser.steps[1].id);
+    assert.equal(new Set(repaired.map(step => step.id)).size, browser.steps.length);
+    assert.ok(repaired.every(step => /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u.test(step.id)));
+    const withoutIds = steps => steps.map(({ id: _id, ...step }) => step);
+    assert.deepEqual(withoutIds(repaired), withoutIds(browser.steps));
+    await assert.rejects(importManual(f.service, { ...http, browser }), code('invalid_proposal'));
+  });
 });
 
 test('predecessor definition keeps its original identity and only authorizes execution under a compatible validation policy', async t => {

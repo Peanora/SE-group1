@@ -40,7 +40,7 @@ window.panel=createPlannedExecutionPanel({api,getContext:()=>window.ctx,onError:
 await window.panel.mount(document.querySelector('#panel'));window.ready=true;
 </script></body></html>`;
 let browser, server, origin;
-before(async () => { const module = await readFile(new URL('../public/planned-execution.js', import.meta.url)); server = http.createServer((request, response) => { const js = request.url === '/planned-execution.js'; response.writeHead(200, { 'content-type': js ? 'text/javascript' : 'text/html; charset=utf-8' }); response.end(js ? module : harness); }); await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); origin = `http://127.0.0.1:${server.address().port}`; browser = await chromium.launch({ channel: 'msedge', headless: true }); });
+before(async () => { const modules = new Map(await Promise.all(['planned-execution.js', 'planned-task-limits.js'].map(async name => ['/' + name, await readFile(new URL('../public/' + name, import.meta.url))]))); server = http.createServer((request, response) => { const js = modules.get(request.url); response.writeHead(200, { 'content-type': js ? 'text/javascript' : 'text/html; charset=utf-8' }); response.end(js ?? harness); }); await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); origin = `http://127.0.0.1:${server.address().port}`; browser = await chromium.launch({ channel: 'msedge', headless: true }); });
 after(async () => { await browser?.close(); if (server) await new Promise(resolve => server.close(resolve)); });
 async function pageFor(t, width = 1440) { const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 1000 } }), errors = []; page.on('pageerror', value => errors.push(value.message)); page.on('console', value => { if (value.type() === 'error') errors.push(value.text()); }); t.after(async () => { await page.close(); assert.deepEqual(errors, []); }); await page.goto(origin); await page.waitForFunction(() => window.ready); return page; }
 const start = page => page.getByRole('button', { name: '按当前规划开始开发', exact: true });
@@ -195,9 +195,32 @@ test('task execution recipe requires renewed consent and shows the frozen recipe
   assert.equal(await frozen.isVisible(), true);
 });
 
+test('a valid twenty-task budget enables consent and renders its dependency graph', async t => {
+  const page = await pageFor(t);
+  const budget = { ...taskBudget(), maxCalls: 1, maxReviewCalls: 1, taskLimit: 20, attemptModelCalls: 40, totalModelCalls: 120, remainingModelCalls: 120 };
+  const tasks = Array.from({ length: 20 }, (_, index) => ({
+    id: 'TASK_' + index, title: '模块 ' + (index + 1), dependsOn: index ? ['TASK_' + (index - 1)] : [], status: 'waiting',
+  }));
+  await setupTasks(page, [taskRow({ tasks, budget })]);
+  await page.evaluate(budget => { window.states.a.dev.capabilities.budget = budget; }, budget);
+  await refresh(page);
+  assert.equal(await consent(page).isEnabled(), true);
+  await consent(page).check();
+  assert.equal(await start(page).isEnabled(), true);
+  assert.match(await page.getByText(/最多20项真实任务/u).innerText(), /本次最多40次模型调用/u);
+  assert.equal(await taskCards(page).count(), 20);
+  assert.equal(await page.getByText('任务依赖记录尚不完整', { exact: false }).count(), 0);
+  await page.evaluate(budget => {
+    window.states.a.dev.capabilities.budget = { ...budget, maxCalls: 2, attemptModelCalls: 60, totalModelCalls: 180, remainingModelCalls: 180 };
+  }, budget);
+  await refresh(page);
+  assert.equal(await consent(page).isDisabled(), true);
+  assert.equal(await start(page).isDisabled(), true);
+});
+
 test('unsupported definitions and invalid task costs cannot enable start or historical delivery', async t => {
   const page = await pageFor(t);
-  for (const [name, value] of [['taskLimit', 0], ['taskLimit', 9], ['taskLimit', 1.5], ['attemptModelCalls', 23], ['maxConcurrency', 0], ['maxConcurrency', 3], ['timeoutMs', 3600001], ['remainingModelCalls', 23]]) {
+  for (const [name, value] of [['taskLimit', 0], ['taskLimit', 21], ['taskLimit', 1.5], ['attemptModelCalls', 23], ['maxConcurrency', 0], ['maxConcurrency', 3], ['timeoutMs', 3600001], ['remainingModelCalls', 23]]) {
     await setupTasks(page); await page.evaluate(({ name, value }) => { window.states.a.dev.capabilities.budget[name] = value; }, { name, value }); await refresh(page);
     assert.equal(await consent(page).isDisabled(), true, `${name}=${value}`); assert.equal(await start(page).isDisabled(), true, `${name}=${value}`);
   }

@@ -163,7 +163,7 @@ async function executionFixture(t, width) {
       if(holdPost)await new Promise(resolve=>releasePost=resolve);if(postFailure)throw Error('受控请求结果未知');return {execution:${JSON.stringify(execution({ id: 'new-execution', status: 'preparing' }))}};};
     window.panel=createPlannedExecutionPanel({api,getContext:()=>ctx,openVerification:()=>{},onError:error=>observedErrors.push(error.message)});await panel.mount(document.querySelector('#panel'));window.ready=true;
   </script></body></html>`;
-  const allowed = new Set(['planned-execution.js', 'workbench-theme.css', 'execution-process.css']);
+  const allowed = new Set(['planned-execution.js', 'planned-task-limits.js', 'workbench-theme.css', 'execution-process.css']);
   server = http.createServer(async (request, response) => {
     const name = request.url.slice(1);
     if (!name) { response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); response.end(html); return; }

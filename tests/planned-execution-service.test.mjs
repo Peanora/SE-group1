@@ -19,12 +19,16 @@ const config = { baseUrl: 'https://planned-service.synthetic.invalid/v1', model:
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 async function until(read, label = '服务状态') { const end = Date.now() + 5000; for (;;) { const value = await read(); if (value) return value; assert.ok(Date.now() < end, `${label}超时`); await new Promise(done => setTimeout(done, 5)); } }
 function definition() { return { version: 1, id: 'resources', name: '资源定义', sessions: [], steps: [{ id: 'read', type: 'request', requirementIds: ['R1'], dependsOn: [], request: { id: 'get', method: 'GET', path: '/resources', assertions: [{ id: 'ok', op: 'status', value: 200 }] } }], browser: { version: 1, sessions: ['visitor'], steps: [{ id: 'home', session: 'visitor', requirementIds: ['R1'], op: 'goto', path: '/' }, { id: 'list', session: 'visitor', requirementIds: ['R1'], op: 'visible', testId: 'resources', value: true }] } }; }
-function planning(dependencyExecution = false) {
+function planning(dependencyExecution = false, taskCount = 2) {
   const source = { filename: 'requirements.md', content: '用户读取资源列表。' };
   const spec = { title: '资源系统', summary: source.content, goals: ['读取资源'], roles: [], constraints: [], assumptions: [], questions: [], acceptanceScenarios: ['返回资源'], stack: { frontend: 'HTML/CSS/JavaScript', backend: 'Node.js', storage: 'SQLite' }, requirements: [{ id: 'R1', title: '读取', description: source.content, sourceQuote: source.content, acceptance: ['返回列表'] }] };
   const base = { id: 'implement', title: '实现资源', description: '实现读取', requirementIds: ['R1'], dependsOn: [], writePaths: ['src/app.mjs'], inputs: ['规格'], outputs: ['读取接口'], acceptance: ['可读'] };
   const tasks = [base];
-  if (dependencyExecution) tasks.push({ ...base, id: 'integrate', title: '集成资源', dependsOn: [base.id], writePaths: ['docs/README.md'] });
+  if (dependencyExecution) {
+    for (let index = 1; index < taskCount - 1; index++) tasks.push({ ...base, id: `module-${index}`, title: `实现模块 ${index}`,
+      dependsOn: [tasks.at(-1).id], writePaths: [`src/module-${index}.mjs`] });
+    tasks.push({ ...base, id: 'integrate', title: '集成资源', dependsOn: [tasks.at(-1).id], writePaths: ['docs/README.md'] });
+  }
   const specRevision = contentRevision(spec), engineeringPlan = validateEngineeringPlan({ spec, binding: { ...ids, specRevision }, proposal: { version: 1, title: '资源工程', summary: '读取接口', entities: [], routes: [{ id: 'resources', method: 'GET', path: '/resources', roles: [], request: '无正文', response: '资源列表', errors: [], requirementIds: ['R1'] }], views: [{ id: 'home', path: '/', title: '资源', requirementIds: ['R1'], selectors: [{ testId: 'resources', role: 'list' }] }], tasks } });
   const run = { id: ids.runId, projectId: ids.projectId, workflowVersion: 2, sourceSnapshot: source, sourceRevision: contentRevision(source), sourceGeneration: 0, status: 'succeeded', stages: [], spec, specRevision, specQuestions: [], engineeringPlan, tasks: engineeringTasks(engineeringPlan), artifacts: [{ name: 'architecture.md', content: '读取资源' }], review: { passed: true, issues: [] }, approvals: { spec: { revision: specRevision } } };
   if (dependencyExecution) run.dependencyExecution = true;
@@ -32,8 +36,8 @@ function planning(dependencyExecution = false) {
   return { project: { id: ids.projectId, source, currentSourceRevision: run.sourceRevision, sourceGeneration: 0 }, run };
 }
 async function fixture(t, options = {}) {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'planned-service-test-')), data = planning(options.dependencyExecution);
-  const ledger = [], contexts = [], providerSettings = [], services = [], releases = [], checkpoint = deferred(); let service, verification, row, mode = options.mode ?? 'known', coreCalls = 0, modeCancelled = false;
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'planned-service-test-')), data = planning(options.dependencyExecution, options.taskCount);
+  const ledger = [], contexts = [], coreBudgets = [], providerSettings = [], services = [], releases = [], checkpoint = deferred(); let service, verification, row, mode = options.mode ?? 'known', coreCalls = 0, modeCancelled = false;
   const query = sql => { const db = new DatabaseSync(path.join(directory, 'planned', 'planned.sqlite'), { readOnly: true }); try { return db.prepare(sql).all(); } finally { db.close(); } };
   const seedLegacyBudget = () => {
     const db = new DatabaseSync(path.join(directory, 'planned', 'planned.sqlite'));
@@ -44,7 +48,7 @@ async function fixture(t, options = {}) {
       return legacy;
     } finally { db.close(); }
   };
-  const verifyReservation = () => { const [budget] = query('SELECT * FROM budgets'); assert.equal(budget.reserved_calls, data.run.dependencyExecution ? 12 : 6); assert.equal(budget.attempts, coreCalls + 1); ledger.push('reserved-before-core'); };
+  const verifyReservation = () => { const [budget] = query('SELECT * FROM budgets'); assert.equal(budget.reserved_calls, data.run.dependencyExecution ? options.expectedGraphReservation ?? 12 : 6); assert.equal(budget.attempts, coreCalls + 1); ledger.push('reserved-before-core'); };
   async function openVerification() {
     verification = await createVerificationPlanningService({ rootDir: path.join(directory, 'verification'), getPlanning: () => data, getPlanningSync: () => data, config, timeoutMs: 2000, cleanupMs: 30,
       dependencies: { createModel: () => async input => { const proposal = definition(), usage = { inputTokens: 1, outputTokens: 1 }; await input.onReceipt({ model: config.model, finishReason: 'stop', usage, content: JSON.stringify(proposal) }); return { proposal, usage, model: config.model, policyHash: verificationModelPolicy.hash, coverage: 'structural_only' }; } } });
@@ -56,6 +60,7 @@ async function fixture(t, options = {}) {
       dependencies: { ...(options.loadBrowserDriver ? { loadBrowserDriver: options.loadBrowserDriver } : {}), createProvider: value => { providerSettings.push(structuredClone(value.config)); verifyReservation(); return async () => assert.fail('inert core must not call a real provider'); }, createReviewer: () => async () => assert.fail('inert core must not call a real reviewer'),
         startExecution: input => {
           contexts.push(structuredClone(input.task));
+          coreBudgets.push({ maxCalls: input.maxCalls, maxReviewCalls: input.maxReviewCalls, maxConcurrency: input.maxConcurrency });
           verifyReservation(); coreCalls++;
           const callEntries = [{ role: 'coding', kind: 'model', dispatched: true }, { role: 'review', kind: 'model', dispatched: true,
             candidateCommit: options.versions?.at(0)?.commit, reviewRejection: options.reviewRejection }];
@@ -84,7 +89,7 @@ async function fixture(t, options = {}) {
   row = await until(async () => (await verification.list(ids)).proposals.find(item => item.id === candidate.id && item.status === 'draft'));
   if (options.approved !== false) row = (await verification.approve({ ...ids, proposalId: row.id, revision: row.revision, feedback: '认可结构定义，不代表执行验收' })).proposal;
   await open(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs });
-  return { directory, data, ledger, contexts, providerSettings, query, seedLegacyBudget, checkpoint, get service() { return service; }, get verification() { return verification; }, get row() { return row; }, coreCalls: () => coreCalls,
+  return { directory, data, ledger, contexts, coreBudgets, providerSettings, query, seedLegacyBudget, checkpoint, get service() { return service; }, get verification() { return verification; }, get row() { return row; }, coreCalls: () => coreCalls,
     release: () => { for (const release of releases) release(); }, mode: value => { mode = value; }, open,
     async reopen(extra = {}, both = false) { await service.shutdown(); if (both) { await verification.shutdown(); await openVerification(); } return open(extra); },
     async input(extra = {}) { return { ...ids, proposalId: row.id, revision: row.revision, contractRevision: (await service.list(ids)).capabilities.contractRevision, ...extra }; },
@@ -167,8 +172,47 @@ test('explicit graph execution receives the trusted plan only after approval of 
   assert.equal(f.coreCalls(), 1);
 });
 
+test('task graph quotes preserve the 48-call ceiling and dispatch a twenty-task plan', async t => {
+  for (const [taskCount, perRole, total] of [[8, 3, 48], [9, 2, 36], [12, 2, 48], [13, 1, 26], [20, 1, 40], [21, 0, 0]]) {
+    await t.test(taskCount + ' tasks', async child => {
+      const f = await fixture(child, { dependencyExecution: true, taskCount, approved: false, expectedGraphReservation: total });
+      const approval = { ...ids, proposalId: f.row.id, revision: f.row.revision, feedback: '核对每项任务的接口与页面检查' };
+      const grouped = { ...f.row.proposal, taskScopes: f.data.run.tasks.map(task => ({ taskId: task.id, httpStepIds: ['read'], browserStepIds: ['list'] })) };
+      const revised = (await f.verification.revise({ ...approval, proposal: grouped })).proposal;
+      await f.verification.approve({ ...approval, revision: revised.revision });
+      const capabilities = (await f.service.list(ids)).capabilities, input = await f.input({ revision: revised.revision });
+      if (!perRole) {
+        assert.equal(capabilities.canStart, false);
+        assert.match(capabilities.reason, /2 至 20 项任务/u);
+        await assert.rejects(f.service.start(input), { code: 'unsupported_task_graph' });
+        assert.equal(f.coreCalls(), 0);
+        assert.deepEqual(f.query('SELECT * FROM budgets'), []);
+        assert.deepEqual(f.query('SELECT * FROM executions'), []);
+        return;
+      }
+      assert.equal(capabilities.canStart, true);
+      assert.equal(capabilities.budget.taskLimit, taskCount);
+      assert.equal(capabilities.budget.attemptModelCalls, total);
+      assert.equal(capabilities.budget.maxCalls, perRole);
+      assert.equal(capabilities.budget.maxReviewCalls, perRole);
+      assert.equal(capabilities.budget.maxConcurrency, 2);
+      assert.deepEqual(f.query('SELECT * FROM budgets'), []);
+      if (taskCount === 20) {
+        await f.service.start(input); await f.finished();
+        assert.equal(f.contexts[0].tasks.length, 20);
+        assert.deepEqual(f.coreBudgets, [{ maxCalls: 1, maxReviewCalls: 1, maxConcurrency: 2 }]);
+        const [ledger] = f.query('SELECT * FROM budgets');
+        assert.equal(ledger.attempts, 1);
+        assert.equal(ledger.reserved_calls, 0);
+        assert.equal(ledger.used_calls, 2);
+        assert.equal(JSON.parse(ledger.budget).attemptModelCalls, 40);
+      }
+    });
+  }
+});
+
 test('a newly approved explicit graph can replace an older run budget scope without rewriting history or dropping costs', async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, { expectedGraphReservation: 40 });
   const previousInput = await f.input();
   await f.service.start(previousInput);
   await f.finished();
@@ -178,7 +222,7 @@ test('a newly approved explicit graph can replace an older run budget scope with
   assert.equal(before.used_calls, 2);
   assert.equal(before.reserved_calls, 0);
   assert.equal(JSON.parse(before.budget).taskLimit, undefined);
-  Object.assign(f.data, planning(true));
+  Object.assign(f.data, planning(true, 20));
   const fresh = await f.verification.list(ids);
   assert.equal(fresh.proposals[0].current, false);
   const proposal = { ...definition(), taskScopes: f.data.run.tasks.map(task => ({ taskId: task.id, httpStepIds: ['read'], browserStepIds: ['list'] })) };
@@ -198,7 +242,11 @@ test('a newly approved explicit graph can replace an older run budget scope with
   assert.equal(after.attempts, 2);
   assert.equal(after.used_calls, 4);
   assert.equal(after.reserved_calls, 0);
-  assert.equal(JSON.parse(after.budget).taskLimit, 2);
+  const graphBudget = JSON.parse(after.budget);
+  assert.equal(graphBudget.taskLimit, 20);
+  assert.equal(graphBudget.maxCalls, 1);
+  assert.equal(graphBudget.maxReviewCalls, 1);
+  assert.equal(graphBudget.attemptModelCalls, 40);
   assert.equal(JSON.parse(after.budget).dependencyPlanRevision, f.data.run.planRevision);
   assert.deepEqual(f.query(`SELECT id,budget FROM executions WHERE id='${priorExecution.id}'`), [priorExecution]);
 });

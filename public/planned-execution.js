@@ -1,3 +1,5 @@
+import { PLANNED_TASK_LIMIT, PLANNED_TASK_MODEL_CALL_LIMIT } from './planned-task-limits.js';
+
 const HASH = /^[a-f0-9]{64}$/u, ID = /^[A-Za-z0-9_-]{1,128}$/u;
 const MAX_DEVELOPMENT_TIMEOUT_MS = 3600000;
 const EXECUTION_RECIPES = {
@@ -278,7 +280,7 @@ export function createPlannedExecutionPanel({ api, getContext, onError = () => {
         && Number.isSafeInteger(budget.remainingAttempts) && budget.remainingAttempts >= 1 && budget.remainingAttempts <= budget.maxAttempts
         && Number.isSafeInteger(budget.totalModelCalls) && budget.totalModelCalls >= 0 && Number.isSafeInteger(budget.remainingModelCalls) && budget.remainingModelCalls >= attemptCalls && budget.remainingModelCalls <= budget.maxAttempts * attemptCalls;
     return !!budget && cap?.canStart === true && HASH.test(cap.contractRevision || '') && typeof cap.model?.name === 'string' && !!cap.model.name.trim() && cap.model.name.length <= 200
-      && Number.isSafeInteger(taskLimit) && taskLimit >= 1 && taskLimit <= 8 && Number.isSafeInteger(attemptCalls) && attemptCalls === taskLimit * (budget.maxCalls + budget.maxReviewCalls)
+      && Number.isSafeInteger(taskLimit) && taskLimit >= 1 && taskLimit <= PLANNED_TASK_LIMIT && Number.isSafeInteger(attemptCalls) && attemptCalls === taskLimit * (budget.maxCalls + budget.maxReviewCalls) && attemptCalls <= PLANNED_TASK_MODEL_CALL_LIMIT
       && (budget.taskLimit === undefined || Number.isSafeInteger(budget.maxConcurrency) && budget.maxConcurrency >= 1 && budget.maxConcurrency <= 2)
       && ['maxCalls', 'maxReviewCalls'].every(name => Number.isSafeInteger(budget?.[name]) && budget[name] >= 1 && budget[name] <= 5)
       && Number.isSafeInteger(budget.timeoutMs) && budget.timeoutMs >= 1 && budget.timeoutMs <= MAX_DEVELOPMENT_TIMEOUT_MS && validAggregate;
@@ -543,7 +545,7 @@ export function createPlannedExecutionPanel({ api, getContext, onError = () => {
   function renderGraph(item) {
     const byTask = item.executionMode === 'task_dag';
     const tasks = Array.isArray(item.tasks) ? item.tasks : [], byId = new Map(tasks.map(task => [task.id, task])), levels = new Map();
-    let valid = byTask && tasks.length >= 1 && tasks.length <= 8 && byId.size === tasks.length && tasks.every(task => ID.test(task.id || '') && Array.isArray(task.dependsOn) && new Set(task.dependsOn).size === task.dependsOn.length && task.dependsOn.every(id => byId.has(id) && id !== task.id));
+    let valid = byTask && tasks.length >= 1 && tasks.length <= PLANNED_TASK_LIMIT && byId.size === tasks.length && tasks.every(task => ID.test(task.id || '') && Array.isArray(task.dependsOn) && new Set(task.dependsOn).size === task.dependsOn.length && task.dependsOn.every(id => byId.has(id) && id !== task.id));
     if (valid) for (let pass = 0; pass < tasks.length; pass++) for (const task of tasks) if (!levels.has(task.id) && task.dependsOn.every(id => levels.has(id))) levels.set(task.id, task.dependsOn.length ? Math.max(...task.dependsOn.map(id => levels.get(id))) + 1 : 0);
     valid &&= levels.size === tasks.length;
     setText(refs.graphNote, valid ? '选择任务查看当前候选、依赖和阻塞原因。方向键切换，Home / End 到首尾任务。' : '任务依赖记录尚不完整，暂不绘制关系；请核对下方实际任务证据。'); refs.graphScroll.hidden = !valid;

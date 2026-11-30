@@ -41,10 +41,11 @@ async function fixture(t) {
       const review = { summary: '合成Review，仅用于来源核对', issues: blocking ? [nativeIssue] : [], resolutions: [] }; await receipt('review', review);
       version.acceptance = { binding: { ...identity, candidateCommit: commit, sourceHash: currentHash }, status: blocking ? 'changes_requested' : 'error', issues: blocking ? [issue] : [], review: { ...review, status: 'completed', openBlockingIssues: blocking ? 1 : 0 } };
     }
-    const parentSource = initial ? assertPlannedSource(await initial.inspect(), binding, ['src/app.mjs']) : null;
+    const parentSource = initial ? { sourceReportPath: initial.reportPath, sourceReportHash: hash(await readFile(initial.reportPath)),
+      sourceCommit: initial.record.candidateCommit, sourceHash: sourceHash(initial.files) } : null;
     const reportPath = path.join(directory, 'execution.json');
     const record = { ...identity, profileId: 'planned-web-v1', providerKind: 'model', reviewerKind: 'model', status: 'failed', terminationConfirmed: true, reportPath, workspace, baseCommit, candidateCommit: commit, shellHash: shell.hash, versions: [version], modelCalls, totalModelCalls: modelCalls.length,
-      ...(parentSource ? { initialSource: parentSource.provenance } : {}) };
+      ...(parentSource ? { initialSource: parentSource } : {}) };
     const save = () => writeFile(reportPath, JSON.stringify(record)); await save();
     const result = { directory, workspace, files, record, reportPath, issue, git, save, inspect: extra => inspectPlannedSource({ rootDir: root, reportPath, binding, writablePaths, ...extra }) }; records.push(result); return result;
   }
@@ -64,6 +65,19 @@ test('all ancestor blocking survives a later coding-only failure without a new R
   const f = await fixture(t), parent = await f.create({ blocking: true }), child = await f.create({ initial: parent, acceptance: false, suffix: 'child' });
   const data = assertPlannedSource(await child.inspect(), binding, writablePaths);
   assert.deepEqual(data.previousIssues.map(issue => issue.id), [parent.issue.id]); assert.ok(data.provenance.sourceModelReceiptHashes.includes(parent.record.modelCalls[0].receiptHash));
+});
+
+test('source inspection preserves receipts and obligations past the old sixteen-report depth', async t => {
+  const f = await fixture(t), first = await f.create({ blocking: true });
+  let latest = first;
+  for (let depth = 2; depth <= 17; depth++) {
+    latest = await f.create({ initial: latest, suffix: 'linked-' + depth, acceptance: false });
+  }
+  const verified = assertPlannedSource(await latest.inspect(), binding, writablePaths);
+  assert.deepEqual(verified.files, latest.files);
+  assert.equal(verified.provenance.sourceCommit, latest.record.candidateCommit);
+  assert.equal(verified.provenance.sourceModelReceiptHashes.length, 18);
+  assert.deepEqual(verified.previousIssues.map(issue => issue.id), [first.issue.id]);
 });
 
 test('a legacy duplicated blocking finding remains one open obligation when its source is reused', async t => {

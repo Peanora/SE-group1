@@ -215,9 +215,9 @@ Cookie为8小时HttpOnly/SameSite=Strict的随机会话，数据库仅保存令�
 
 联合提案可附`taskScopes:[{taskId,httpStepIds,browserStepIds}]`。必须精确匹配全部当前确认任务，各任务有明确非空writePaths，直接选择的HTTP请求与浏览器断言分别覆盖自己的REQ；HTTP依赖及浏览器同会话前序保留。完整任务集合及分组均参与父审批哈希，编码后不可变；可信派生绑定父清单、taskId和taskDefinitionHash。部分清单不能交付或封存整项目。确认定义仍不等于执行测试。
 
-当前支持2至8项、单一基础任务及依赖全部前项的唯一末项，最多2个独立任务并行，各自Git克隆/认领/租约/原始回执。全部同批门禁和来源核对后，可信控制器实际Git合并，才事务完成并释放下游；末项重新运行完整父清单及Review。一个私有任务库只有一个控制器写入；批量完成是无await的连续事务，不声明跨外部Worker的批量原子提交。在途Worker重启续跑及完整代码/数据需求变更另行验收。
+当前支持 2 至 20 项、单一基础任务及依赖全部前项的唯一末项，最多2个独立任务并行，各自Git克隆/认领/租约/原始回执。全部同批门禁和来源核对后，可信控制器实际Git合并，才事务完成并释放下游；末项重新运行完整父清单及Review。一个私有任务库只有一个控制器写入；批量完成是无await的连续事务，不声明跨外部Worker的批量原子提交。在途Worker重启续跑及完整代码/数据需求变更另行验收。
 
-存在分组的批准定义时，GET预算新增`taskLimit/maxConcurrency/attemptModelCalls`，每任务最多3编码+3Review、整个图最多20分钟；初次冻结按当前可用定义的最大任务数预留（最多48调用），3次图尝试共享总调用上限。已有预算不自动扩大，选择超范围定义拒绝；`supportedProposalIds`指出可启动项。全图所有已发送模型调用计入用量，包括同批其它任务失败后的已用/未知，不能只结算最终任务。未派发确认0，已派发无完整回执保持未知。
+存在分组的批准定义时，GET预算新增`taskLimit/maxConcurrency/attemptModelCalls`，新预算按任务数为每项分别分配相同的编码与 Review 调用上限。2 至 8 项各 3 次，9 至 12 项各 2 次，13 至 20 项各 1 次。初次冻结按当前可用定义的最大任务数预留，每次全图不超过 48 次调用。每次启动按当时确认的计划和报价冻结，历史执行的预算与用量保留。超范围定义无法启动。`supportedProposalIds`指出可启动项。全图所有已发送模型调用计入用量，包括同批其它任务失败后的已用/未知，不能只结算最终任务。交付时每份必须核对的候选保留 60 秒来源核对时限，全图核对预算按证据数量计算并受现有总时限约束。未派发确认0，已派发无完整回执保持未知。
 
 执行DTO保持`kind:planned_web`，新增`executionMode:task_dag`及真实`tasks`、`maxConcurrentTasks`、`actions.canPause/canResume`。任务详情提供依赖、尝试/基础/候选提交、阶段、差异、独立检查及用量，不含私有目录/租约令牌/回执正文。客户端只依据GET核对状态。最终已验收包额外包含经封存绑定的`delivery/task-execution.json`和全任务用量；归档重检始终不认可历史完成。任务图封签覆盖整个执行记录及最终原始结论，恢复仅发行最终历史交付许可，不将解析JSON重新授予任务品牌。
 
@@ -355,7 +355,7 @@ sourceSnapshot为本次运行不可变原文，导出requirements.md也使用该
 - `revise_spec {revision,spec?,answers?:{问题id:答复},feedback?}`：可在两个等待停点修改；校验规格结构及原文引用，回答按服务端问题重建，不信任客户端clarifications。必须有实际内容变化；新版本清除两审批与当前下游结果并回awaiting_spec，历史保留。
 - `reject_spec {revision,feedback}`：记录理由，本版不可再批准；须保存新修订。
 - `approve_plan {revision,specRevision,feedback?}`：仅awaiting_review，规格确认有效、当前计划及结构检查一致后导出。
-- `revise_plan {revision,tasks,feedback?,dependencyExecution?,executionMode?,confirmWritePaths?}` 保存并重新检查当前开发计划。多任务工程计划可传 `executionMode:"overall"` 选择整项目联合执行，或传 `executionMode:"dependency"` 选择逐任务执行。工程任务的精确可写范围变更须显式传 `confirmWritePaths:true`，仍受相对路径、保留空间及并行写入冲突检查约束。执行方式或可写范围变更计入新 `planRevision`，须重新确认计划和同版清单。旧客户端的 `dependencyExecution:true` 仍有效，与 `executionMode` 分开使用。逐任务版本要求 2 至 8 项任务、一项含 `src/app.mjs` 的基础入口、一个承接所有路径的最终集成任务、每项明确 `writePaths` 和已知需求。并行任务的写入路径须独立。
+- `revise_plan {revision,tasks,feedback?,dependencyExecution?,executionMode?,confirmWritePaths?}` 保存并重新检查当前开发计划。多任务工程计划可传 `executionMode:"overall"` 选择整项目联合执行，或传 `executionMode:"dependency"` 选择逐任务执行。工程任务的精确可写范围变更须显式传 `confirmWritePaths:true`，仍受相对路径、保留空间及并行写入冲突检查约束。执行方式或可写范围变更计入新 `planRevision`，须重新确认计划和同版清单。旧客户端的 `dependencyExecution:true` 仍有效，与 `executionMode` 分开使用。逐任务版本要求 2 至 20 项任务、一项含 `src/app.mjs` 的基础入口、一个承接所有路径的最终集成任务、每项明确 `writePaths` 和已知需求。并行任务的写入路径须独立。
 - `reject_plan {revision,feedback}`：记录理由并阻止批准同版，须实际修订后再确认。
 
 approvals为`{spec:null|{revision,at,feedback},plan:null|{revision,specRevision,at,feedback}}`。specQuestions为`[{id,question,answer,blocking:true}]`；decisions记录`{action,revision,specRevision,at,feedback,newRevision?}`。revisionHistory.spec/plan为已替换版本`{version,revision,specRevision,at,spec,specQuestions,tasks,artifacts,stages,review,approvals}`。确认和修订不会把文档完成升级为代码完成。
@@ -538,7 +538,7 @@ repair用于当前失败候选具有有效、完整、同代码版本的阻塞Re
 
 `capabilities` 含 `canPropose/contractRevision/model/reason/budget`。`budget` 只包含单次请求的 `timeoutMs`。普通计划为 60 秒，至少 16 项需求的计划为 120 秒。模型配置、当前双确认、有效工程草案和项目活动状态共同决定新提案准入。未知用量为 null。HTTP 请求体提交当前配置和时限对应的 `contractRevision`。
 
-至少 16 项需求且有已确认页面的计划按接口、缺项补齐和浏览器三个阶段推进。首次接口请求聚焦批准需求的一个子集，后续补齐针对真实缺项。工程契约、依赖和最终全量覆盖仍以完整确认版本为准。接口检查覆盖完整后，使用同一 `/propose` 接口生成浏览器检查，每次只派发一个请求。分阶段记录带 `generationStage`，可接续时带 `nextGenerationStage`，接口草案还会报告缺少覆盖的 `missingHttpRequirementIds`。补齐阶段从核对过的接口记录追加检查，复用已有请求、依赖与断言，重复断言编号可由服务器统一编号。每阶段各自保存私有回执及用量。重启后可用已结束的阶段接续，正在派发且远端停止未知的阶段继续占据活动槽。
+至少 16 项需求且有已确认页面的计划按接口、缺项补齐和浏览器三个阶段推进。首次接口请求聚焦批准需求的一个子集，后续补齐针对真实缺项。工程契约、依赖和最终全量覆盖仍以完整确认版本为准。接口检查覆盖完整后，使用同一 `/propose` 接口生成浏览器检查，每次只派发一个请求。分阶段记录带 `generationStage`，可接续时带 `nextGenerationStage`，接口草案还会报告缺少覆盖的 `missingHttpRequirementIds`。补齐阶段从核对过的接口记录追加检查，复用已有请求、依赖与断言，重复断言编号可由服务器统一编号。浏览器阶段可本地补齐缺少的唯一编号，并把可唯一转换的 `limits.totalMs` 和 `limits.actionMs` 改为 `timeoutMs` 和 `actionTimeoutMs`，保存前仍执行原结构和覆盖检查。每阶段各自保存私有回执及用量。重启后可用已结束的阶段接续，正在派发且远端停止未知的阶段继续占据活动槽。
 
 手动和自动生成统一从当前版本最近一条有效记录推导下一阶段。可修复的失败记录继续交给清单修复 Agent。当前清单、计划或模型配置变化时，服务端重新核对绑定和准入。
 
@@ -577,4 +577,4 @@ repair用于当前失败候选具有有效、完整、同代码版本的阻塞Re
 
 新版计划的任务可携带 `workflowModule: { group, name }`。`group` 为功能板块，最多 40 个字符，`name` 为板块内唯一的模块名，最多 60 个字符。已有任务字段继续保存操作说明、输入输出和验收条件。任务 `dependsOn` 引用直接前置模块的任务编号，可以跨板块。模块元数据进入版本哈希、`plan.json`、验收定义的任务快照及逐任务交付记录。
 
-本地新版规格的需求可含 `workflowGroup` 与显式 `dependsOn` 需求编号。工程方案若声明了这个需求的前置，负责该功能的模块须在自身或上游覆盖相应需求。新生成的多模块工程图在首次计划确认前即设置 `dependencyExecution: true`。计划确认与正式开发分开校验，正式执行目前要求 2 至 8 个模块、一个程序入口、一个最终集成模块，以及各自的已批准 HTTP 和浏览器验收分组。历史计划可继续读取，修订模块沿用现有 `revise_plan` 入口。
+本地新版规格的需求可含 `workflowGroup` 与显式 `dependsOn` 需求编号。工程方案若声明了这个需求的前置，负责该功能的模块须在自身或上游覆盖相应需求。新生成的多模块工程图在首次计划确认前即设置 `dependencyExecution: true`。计划确认与正式开发分开校验，正式执行目前要求 2 至 20 个模块、一个程序入口、一个最终集成模块，以及各自的已批准 HTTP 和浏览器验收分组。历史计划可继续读取，修订模块沿用现有 `revise_plan` 入口。

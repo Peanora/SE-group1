@@ -164,6 +164,24 @@ if (process.env.TASKFLOW_MERGE_SOURCE_CHILD !== '1') {
     try { const late = await import(`../lib/planned-source.mjs?merge-late-record=${randomUUID()}`); await assert.rejects(late.inspectPlannedSource({ rootDir: f.root, reportPath: f.reportPath, binding, writablePaths })); assert.equal(rootReads, 2); }
     finally { fsMock.restore(); await writeFile(f.reportPath, original); }
   });
+  test('a reused common ancestor is checked again if its worktree changes late in the same inspection', async () => {
+    const filename = path.join(f.foundation.workspace, 'src/app.mjs'), original = await readFile(filename);
+    let foundationStatusChecks = 0, checksBeforeMutation;
+    const managedMock = mock.module(new URL('../lib/managed-process.mjs', import.meta.url).href, { namedExports: { minimalEnv, runProcess: async (...args) => {
+      const [, gitArgs, { cwd }] = args;
+      if (cwd === f.foundation.workspace && gitArgs.includes('status')) foundationStatusChecks++;
+      if (checksBeforeMutation === undefined && cwd === f.workspace && gitArgs.includes('--show-toplevel')) {
+        checksBeforeMutation = foundationStatusChecks;
+        await writeFile(filename, 'export const lateChange = true;\n');
+      }
+      return runProcess(...args);
+    } } });
+    try {
+      const late = await import(`../lib/planned-source.mjs?merge-late-worktree=${randomUUID()}`);
+      await assert.rejects(late.inspectPlannedSource({ rootDir: f.root, reportPath: f.reportPath, binding, writablePaths }));
+      assert.equal(checksBeforeMutation, 1, 'the shared ancestor needed only one full verification before the final barrier');
+    } finally { managedMock.restore(); await writeFile(filename, original); }
+  });
   test('unconfirmed managed Git carries its original process evidence and workspace instead of claiming stop', async () => {
     const result = { pid: 7654321, terminationConfirmed: false, exitCode: null, stopReason: 'stop_unconfirmed', stdout: '', stderr: '' };
     const managedMock = mock.module(new URL('../lib/managed-process.mjs', import.meta.url).href, { namedExports: { minimalEnv, runProcess: async (...args) => args[2].cwd === f.workspace ? result : runProcess(...args) } });

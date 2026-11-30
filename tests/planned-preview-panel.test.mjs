@@ -47,7 +47,8 @@ window.panel=createPlannedExecutionPanel({api,getContext:()=>window.ctx,onError:
 let browser, server, origin, evidence;
 before(async () => {
   assert.equal(digest(await readFile(panelURL)), panelHash); const base = path.resolve('output/planned-preview-panel-author'); await mkdir(base, { recursive: true }); evidence = await mkdtemp(path.join(base, 'run-'));
-  server = http.createServer((request, response) => { const js = request.url === '/planned-execution.js', css = request.url === '/execution-process.css'; response.writeHead(200, { 'content-type': js ? 'text/javascript' : css ? 'text/css' : 'text/html; charset=utf-8' }); response.end(js ? panelBytes : css ? processCSS : html); });
+  const limits = await readFile(new URL('../public/planned-task-limits.js', import.meta.url));
+  server = http.createServer((request, response) => { const js = request.url === '/planned-execution.js' ? panelBytes : request.url === '/planned-task-limits.js' ? limits : null, css = request.url === '/execution-process.css'; response.writeHead(200, { 'content-type': js ? 'text/javascript' : css ? 'text/css' : 'text/html; charset=utf-8' }); response.end(js ?? (css ? processCSS : html)); });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); origin = `http://127.0.0.1:${server.address().port}`; browser = await chromium.launch({ channel: 'msedge', headless: true });
 });
 after(async () => {

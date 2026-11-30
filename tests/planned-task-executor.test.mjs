@@ -17,14 +17,17 @@ const tasks = [
   { id: 'feature', title: '新增功能', description: '实现独立功能', dependsOn: ['base'], requirementIds: ['R2'], inputs: ['已验收基础'], outputs: ['功能模块'], acceptance: ['功能正常'], writePaths: ['src/feature.mjs'] },
   { id: 'integration', title: '集成与说明', description: '完整集成与交付说明', dependsOn: ['feature'], requirementIds: ['R1', 'R2'], inputs: ['全部已验收模块'], outputs: ['集成说明与完整验证'], acceptance: ['整体验收通过'], writePaths: ['docs/README.md'] },
 ];
-function approved() {
+function approved(executionTasks = tasks) {
   const proposal = { version: 1, id: 'leased-joint', name: '逐任务批准定义', sessions: [],
     steps: ['base', 'feature'].map((id, index) => ({ id, type: 'request', dependsOn: [], requirementIds: [`R${index + 1}`], request: { id: `${id}_request`, method: 'GET', path: `/${id}`, assertions: [{ id: `${id}_status`, op: 'status', value: 200 }] } })),
     browser: { version: 1, sessions: ['base_session', 'feature_session'], steps: ['base', 'feature'].flatMap((id, index) => [
       { id: `${id}_goto`, session: `${id}_session`, requirementIds: [`R${index + 1}`], op: 'goto', path: '/' },
       { id: `${id}_visible`, session: `${id}_session`, requirementIds: [`R${index + 1}`], op: 'visible', testId: id, value: true },
-    ]) }, taskScopes: tasks.map(item => ({ taskId: item.id, httpStepIds: item.id === 'integration' ? ['base', 'feature'] : [item.id], browserStepIds: item.id === 'integration' ? ['base_visible', 'feature_visible'] : [`${item.id}_visible`] })) };
-  const control = createVerificationControl(), input = { proposal, requirements: ['R1', 'R2'], binding: plainBinding, tasks };
+    ]) }, taskScopes: executionTasks.map(item => {
+      const scoped = item.id === 'integration' ? ['base', 'feature'] : item.id === 'base' ? ['base'] : ['feature'];
+      return { taskId: item.id, httpStepIds: scoped, browserStepIds: scoped.map(id => `${id}_visible`) };
+    }) };
+  const control = createVerificationControl(), input = { proposal, requirements: ['R1', 'R2'], binding: plainBinding, tasks: executionTasks };
   const approval = control.approve(input), manifest = compileManifest({ ...input, approval }); control.beginCoding(approval); return { control, approval, manifest };
 }
 
@@ -51,17 +54,18 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
   const { isPlannedWebDeliveryAccepted, isPlannedWebTaskAccepted } = await import('../lib/planned-web-executor.mjs');
   const { runModelRequestWithEvidence } = await import('../lib/model-request-evidence.mjs');
 
-  async function execute(t, mode = 'normal') {
+  async function execute(t, mode = 'normal', { executionTasks = tasks, dependencyExecution = false } = {}) {
     const outputDir = await mkdtemp(path.join(os.tmpdir(), 'planned-leased-'));
     t.after(async () => { assert.equal(path.dirname(outputDir), path.resolve(os.tmpdir())); assert.ok(path.basename(outputDir).startsWith('planned-leased-')); await rm(outputDir, { recursive: true, force: true }); });
-    const accepted = approved(); seen = { code: [], review: [], http: [], readonly: [] };
+    const accepted = approved(executionTasks); seen = { code: [], review: [], http: [], readonly: [] };
     const provider = async input => {
       const context = JSON.parse(input.task), id = context.activeTask.id; seen.code.push(id); seen.readonly.push({ id, paths: context.readonlyPaths });
       if (mode === 'not-dispatched') return runModelRequestWithEvidence(async () => { throw new Error('confirmed native pre-dispatch failure'); });
       if (mode === 'pause' && id === 'base') { execution.pause(); setTimeout(() => execution.resume(), 50); }
       const files = id === 'base' ? [{ path: 'src/app.mjs', content: 'export async function createApp(){return {handle:async()=>({status:200,headers:{},body:"base"})}}\n' }, { path: 'public/index.html', content: '<div data-testid="base">基础</div>\n' }]
         : id === 'feature' ? [{ path: mode === 'readonly' ? 'src/app.mjs' : 'src/feature.mjs', content: 'export const feature = true;\n' }]
-          : [{ path: 'docs/README.md', content: '# 集成完成的候选说明\n' }];
+          : id === 'integration' ? [{ path: 'docs/README.md', content: '# 集成完成的候选说明\n' }]
+            : [{ path: `src/${id}.mjs`, content: 'export const ready = true;\n' }];
       await input.onReceipt({ model: 'synthetic-code', finishReason: 'stop', usage: { inputTokens: 3, outputTokens: 4 }, content: JSON.stringify({ files }) }); return { files };
     };
     const reviewer = async input => {
@@ -69,7 +73,7 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
       const value = { summary: 'synthetic review transport', issues: mode === 'blocking' && id === 'base' ? [{ severity: 'blocking', file: 'src/app.mjs', line: 1, message: '基础业务尚有问题', evidence: input.files.find(file => file.path === 'src/app.mjs').content.split('\n')[0] }] : [], resolutions: [] };
       await input.onReceipt({ model: 'synthetic-review', finishReason: 'stop', usage: { inputTokens: 5, outputTokens: 6 }, content: JSON.stringify(value) }); return value;
     };
-    const execution = startPlannedTaskExecution({ outputDir, binding, task: { title: '三任务工程', tasks }, manifest: accepted.manifest, provider, reviewer, maxCalls: 1, maxReviewCalls: 1, timeoutMs: 60000, assertCurrent: () => true });
+    const execution = startPlannedTaskExecution({ outputDir, binding, task: { title: '任务图工程', tasks: executionTasks, ...(dependencyExecution ? { dependencyExecution: true } : {}) }, manifest: accepted.manifest, provider, reviewer, maxCalls: 1, maxReviewCalls: 1, timeoutMs: 60000, assertCurrent: () => true });
     const record = await execution.done; return { ...accepted, execution, record, outputDir, seen };
   }
   test('three actual tasks claim immutable attempts, preserve real Git bases, release dependencies after gates and rerun full integration', async t => {
@@ -84,6 +88,25 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
     assert.equal(record.transaction.status, 'succeeded'); assert.equal(record.transaction.budget.unknown, 0); assert.ok(record.attempts.every(attempt => attempt.terminationState === 'confirmed'));
     const final = plannedTaskIntegration(record, manifest); assert.equal(isPlannedWebTaskAccepted(final, manifest), true); assert.equal(isPlannedWebDeliveryAccepted({ record: final, manifest }), true);
     assert.equal(JSON.parse(await readFile(record.reportPath, 'utf8')).status, 'accepted');
+  });
+  test('twenty dependency tasks reserve a bounded budget and respect a blocking first Review', async t => {
+    const extra = Array.from({ length: 17 }, (_, index) => ({ ...tasks[1], id: `module-${index + 1}`,
+      dependsOn: [index === 0 ? 'feature' : `module-${index}`], writePaths: [`src/module-${index + 1}.mjs`] }));
+    const graph = [...tasks.slice(0, 2), ...extra, { ...tasks[2], dependsOn: [extra.at(-1).id] }];
+    const { record, manifest, seen } = await execute(t, 'blocking', { executionTasks: graph, dependencyExecution: true });
+    assert.equal(record.status, 'failed');
+    assert.equal(record.terminationConfirmed, true);
+    assert.equal(record.dispatchMode, 'direct_dependencies');
+    assert.deepEqual(seen.code, ['base']);
+    assert.deepEqual(seen.review, ['base']);
+    assert.equal(record.tasks.length, 20);
+    assert.ok(record.tasks.slice(1).every(task => task.status === 'pending'));
+    assert.equal(record.budget.maxModelCalls, 40);
+    assert.equal(record.totalModelCalls, 2);
+    assert.equal(record.transaction.budget.committed.calls, 2);
+    assert.equal(record.transaction.budget.unknown, 0);
+    assert.equal(record.integrationTaskId, 'integration');
+    assert.equal(isPlannedTaskRunAccepted(record, manifest), false);
   });
   test('a blocking base Review cannot complete the task or start a downstream coding attempt', async t => {
     const result = await execute(t, 'blocking'); assert.equal(result.record.status, 'failed'); assert.equal(result.record.terminationConfirmed, true);

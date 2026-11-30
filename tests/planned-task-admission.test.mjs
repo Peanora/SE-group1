@@ -5,6 +5,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { inspectPlannedTaskGraph, startPlannedTaskExecution } from '../lib/planned-task-executor.mjs';
+import { createApprovedWorkerJob, describeApprovedWorkerJob } from '../lib/planned-worker-contract.mjs';
 import { canonicalJSON, createVerificationControl, compileManifest } from '../lib/verification-contract.mjs';
 
 const message = '当前确认任务图不支持逐任务执行，请核对任务数量、依赖、文件范围与最终集成任务。';
@@ -29,8 +30,10 @@ test('ordered shared writers and legacy suggestedFiles preserve their exact inpu
   for (const item of input.tasks) { item.suggestedFiles = item.writePaths; delete item.writePaths; }
   const checked = inspectPlannedTaskGraph(input); assert.deepEqual(checked.task, input); assert.deepEqual(checked.allPaths, ['src/app.mjs']); assert.equal(Object.hasOwn(checked.tasks[0], 'writePaths'), false);
 });
-test('two-task minimum and eight-task maximum valid chains are admitted', () => {
-  for (const count of [2, 8]) { const input = { tasks: Array.from({ length: count }, (_, i) => task(`T${i}`, i ? [`T${i - 1}`] : [], [i ? `src/module${i}.mjs` : 'src/app.mjs'])) }; assert.equal(inspectPlannedTaskGraph(input).integrationTaskId, `T${count - 1}`); }
+const chain = count => ({ tasks: Array.from({ length: count }, (_, i) => task(`T${i}`, i ? [`T${i - 1}`] : [], [i ? `src/module${i}.mjs` : 'src/app.mjs'])) });
+test('two-task minimum and twenty-task maximum valid chains are admitted', () => {
+  for (const count of [2, 9, 20]) assert.equal(inspectPlannedTaskGraph(chain(count)).integrationTaskId, `T${count - 1}`);
+  assert.throws(() => inspectPlannedTaskGraph(chain(21)), error => safe(error) && /2 至 20 项任务/u.test(error.hint));
 });
 test('exact existing 96000-byte context ceiling is retained without dropping fields', () => {
   const input = graph(); input.padding = ''; input.padding = 'x'.repeat(96000 - Buffer.byteLength(JSON.stringify(input)));
@@ -41,7 +44,7 @@ const failures = [
   ['non-object', () => null],
   ['empty task list', value => { value.tasks = []; return value; }],
   ['only one task', value => { value.tasks = [value.tasks[0]]; return value; }],
-  ['more than eight', () => ({ tasks: Array.from({ length: 9 }, (_, i) => task(`T${i}`, i ? [`T${i - 1}`] : [], [i ? `src/t${i}.mjs` : 'src/app.mjs'])) })],
+  ['more than twenty', () => chain(21)],
   ['duplicate identity', value => { value.tasks[2].id = 'alpha'; return value; }],
   ['invalid identity', value => { value.tasks[1].id = 'PRIVATE_INPUT_../SECRET'; return value; }],
   ['cycle', value => { value.tasks[0].dependsOn = ['final']; return value; }],
@@ -65,10 +68,31 @@ function approved(tasks) {
   const proposal = { version: 1, id: 'admission-contract', name: 'Approved fixture observations', sessions: [], steps: [{ id: 'read', type: 'request', dependsOn: [], requirementIds: ['R'], request: { id: 'get', method: 'GET', path: '/', assertions: [{ id: 'status', op: 'status', value: 200 }] } }], browser: { version: 1, sessions: ['u'], steps: [{ id: 'go', session: 'u', requirementIds: ['R'], op: 'goto', path: '/' }, { id: 'shown', session: 'u', requirementIds: ['R'], op: 'visible', testId: 'x', value: true }] }, taskScopes: tasks.map(item => ({ taskId: item.id, httpStepIds: ['read'], browserStepIds: ['shown'] })) };
   const control = createVerificationControl(), input = { proposal, tasks, requirements: ['R'], binding }, approval = control.approve(input), manifest = compileManifest({ ...input, approval }); control.beginCoding(approval); return manifest;
 }
-for (const name of ['only one task', 'more than eight', 'multiple roots', 'no full integration task', 'entry belongs only to later task']) test('start uses the same admission and does no model call or output creation: ' + name, async () => {
+for (const name of ['only one task', 'more than twenty', 'multiple roots', 'no full integration task', 'entry belongs only to later task']) test('start uses the same admission and does no model call or output creation: ' + name, async () => {
   const unsupported = failures.find(([label]) => label === name)[1](graph()), manifest = approved(unsupported.tasks), outputDir = path.join(os.tmpdir(), 'unsupported-task-graph-' + randomUUID());
   let calls = 0; const provider = async () => { calls++; throw new Error('must never invoke a model'); };
   await assert.rejects(access(outputDir), { code: 'ENOENT' });
   assert.throws(() => startPlannedTaskExecution({ task: unsupported, manifest, binding, outputDir, provider, reviewer: provider, assertCurrent: () => true }), safe);
   assert.equal(calls, 0); await assert.rejects(access(outputDir), { code: 'ENOENT' });
+});
+
+test('twenty confirmed tasks cannot exceed the existing 48-call limit', async () => {
+  const context = chain(20), manifest = approved(context.tasks), outputDir = path.join(os.tmpdir(), 'over-budget-task-graph-' + randomUUID());
+  let calls = 0; const provider = async () => { calls++; throw new Error('must never invoke a model'); };
+  assert.throws(() => startPlannedTaskExecution({ task: context, manifest, binding, outputDir, provider, reviewer: provider,
+    assertCurrent: () => true, maxCalls: 2, maxReviewCalls: 1 }), /逐任务执行/u);
+  assert.equal(calls, 0); await assert.rejects(access(outputDir), { code: 'ENOENT' });
+});
+
+test('twenty tasks mint Worker authorization for 40 calls and reject 60 before minting', () => {
+  const task = { ...chain(20), dependencyExecution: true }, manifest = approved(task.tasks), exampleHash = 'c'.repeat(64);
+  const input = { task, manifest, binding, executionId: 'execution', proposalId: 'proposal',
+    revision: exampleHash, contextHash: exampleHash, engineeringHash: exampleHash, sourceRevision: exampleHash,
+    rootIdentity: exampleHash, configRevision: exampleHash, sourceGeneration: 0, deadlineAt: Date.now() + 60000, assertCurrent: () => true };
+  const valid = { maxCalls: 1, maxReviewCalls: 1, maxConcurrency: 2 };
+  const authorization = describeApprovedWorkerJob(createApprovedWorkerJob({ ...input, budget: valid }));
+  assert.equal(authorization.mode, 'graph');
+  assert.equal(authorization.task.tasks.length, 20);
+  assert.deepEqual(authorization.budget, { ...valid, maxModelCalls: 40 });
+  assert.throws(() => createApprovedWorkerJob({ ...input, budget: { ...valid, maxCalls: 2 } }), { code: 'worker_model_budget_exceeded' });
 });

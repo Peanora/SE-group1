@@ -1,5 +1,6 @@
 import { projectWorkflow, reorderWorkflow } from './task-workflow-layout.js';
 import { executionVersionEvidence } from './planned-execution.js';
+import { PLANNED_TASK_LIMIT } from './planned-task-limits.js';
 import { projectTaskReview, renderTaskReview } from './task-review-flow.js';
 import { renderExpandedFlow, bindExpandedFlow } from './task-expanded-flow.js';
 
@@ -243,7 +244,7 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
 
   function graphEditor(tasks, selected, parents, preview, dependencyExecution) {
     const options = (items, current) => items.map(task => `<option value="${escape(task.id)}" ${task.id === current ? 'selected' : ''}>${escape(task.id)} · ${escape(task.title)}</option>`).join('');
-    const canEnableExecution = tasks.length >= 2 && tasks.length <= 8;
+    const canEnableExecution = tasks.length >= 2 && tasks.length <= PLANNED_TASK_LIMIT;
     return `<section class="task-link-editor" aria-label="编辑任务流程">
       <p>从模块右侧的出口拖到后继模块左侧的入口，或在下方选择两个模块。保存后重新确认计划和验收清单。</p>
       <form data-task-link-form class="task-link-fields">
@@ -256,7 +257,7 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
       <div class="task-link-actions">
         <button type="button" class="button ${dependencyExecution ? 'button-primary' : 'button-outline'}" data-task-canvas="save-design" data-focus-key="task-canvas-save-design" ${!preview?.graphEdited ? 'disabled' : ''}>保存连线</button>
         ${canEnableExecution && !dependencyExecution ? '<button type="button" class="button button-primary" data-task-canvas="save-links" data-focus-key="task-canvas-save-links">保存为按图运行</button>' : ''}
-        ${!canEnableExecution ? '<span>逐任务开发支持 2 至 8 个模块。当前图可以继续保存连线。</span>' : ''}
+        ${!canEnableExecution ? `<span>逐任务开发支持 2 至 ${PLANNED_TASK_LIMIT} 个模块。当前图可以继续保存连线。</span>` : ''}
       </div>
       ${preview?.error ? `<p class="inline-error" role="alert">${escape(preview.error)}</p>` : ''}
     </section>`;
