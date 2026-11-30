@@ -1,0 +1,175 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { ProjectStore } from '../lib/store.mjs';
+import { Orchestrator } from '../lib/orchestrator.mjs';
+import { createEngineeringModel } from '../lib/engineering-model.mjs';
+import * as planner from '../lib/planner.mjs';
+import { inspectPlannedTaskGraph } from '../lib/planned-task-executor.mjs';
+import { engineeringBrowserIssue } from '../lib/engineering-browser-readiness.mjs';
+import { source, spec, proposal, until } from './helpers/engineering-role-case.mjs';
+
+const config = { baseUrl: 'https://model.invalid/v1', model: 'automatic-plan-fixture' };
+const reply = value => new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(value) } }],
+  usage: { prompt_tokens: 20, completion_tokens: 10 } }));
+
+function plan() {
+  const value = structuredClone(proposal), prototype = value.tasks[0];
+  const task = (id, name, dependsOn, writePaths, inputs, outputs, acceptance) => ({
+    ...prototype, id, title: name, description: name, requirementIds: [...prototype.requirementIds],
+    workflowModule: { group: '资源访问', name }, dependsOn, writePaths, inputs, outputs, acceptance,
+  });
+  value.tasks = [
+    task('FOUNDATION', '资源入口', [], ['public/app.js', 'src/app.mjs'], ['确认规格'], ['可启动资源入口'], ['资源页能启动']),
+    task('QUERY', '资源列表', ['FOUNDATION'], ['src/resources.mjs'], ['可启动资源入口'], ['可读资源列表'], ['资源列表显示确认数据']),
+    task('STATUS', '资源可用状态', ['FOUNDATION'], ['src/status.mjs'], ['可启动资源入口'], ['可用状态'], ['可读资源状态']),
+    task('FINAL', '资源整体验收', ['QUERY', 'STATUS'], ['docs/handoff.md'], ['可读资源列表', '可用状态'], ['完整资源交付验收'], ['按原规格验证完整用户流程']),
+  ];
+  return value;
+}
+
+async function setup(t, drafts, { automatic = true, specification = spec, sourceText = source } = {}) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'automatic-executable-plan-'));
+  const store = await new ProjectStore(root).init(), requests = [];
+  const orchestrator = new Orchestrator(store, { ...planner, getModelConfig: () => ({ configured: true }),
+    analyzeWithModel: (text, name, options) => planner.analyzeWithModel(text, name, { ...options, config, fetchImpl: async () => reply(specification) }),
+    createEngineeringModel: () => createEngineeringModel({ config, fetchImpl: async (_url, request) => {
+      requests.push(JSON.parse(request.body));
+      assert.ok(drafts[requests.length - 1], 'unexpected engineering request');
+      return reply(drafts[requests.length - 1]);
+    } }),
+  }, { stepDelayMs: 0 });
+  t.after(async () => {
+    await orchestrator.shutdown();
+    assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
+    assert.ok(path.basename(root).startsWith('automatic-executable-plan-'));
+    await rm(root, { recursive: true, force: true });
+  });
+  const project = await store.create({ name: '资源项目', source: { filename: '需求.md', content: sourceText } });
+  const run = await orchestrator.createRun(project.id, { mode: 'model' }, automatic ? {
+    automaticDelivery: { status: 'queued', stage: 'spec' }, budget: { specificationMaxCalls: 1, engineeringMaxCalls: 3 },
+  } : {});
+  await until(() => run.status === 'awaiting_spec');
+  const approvedSpec = structuredClone(run.spec), specRevision = run.specRevision, sourceRevision = run.sourceRevision;
+  const action = (input, options) => orchestrator.action(project.id, run.id, input, options);
+  const approvePlan = options => action({ action: 'approve_plan', revision: run.planRevision, specRevision: run.specRevision }, options);
+  await action({ action: 'approve_spec', revision: run.specRevision });
+  return { root, run, requests, approvePlan, approvedSpec, specRevision, sourceRevision };
+}
+
+test('automatic engineering retries real entry and integration errors before publishing a plan', async t => {
+  const ready = plan(), extraRoot = structuredClone(ready), missingFinal = structuredClone(ready);
+  extraRoot.tasks[1].dependsOn = [];
+  missingFinal.tasks[3].dependsOn = ['QUERY'];
+  const { run, root, requests, approvePlan, approvedSpec, specRevision, sourceRevision } = await setup(t, [extraRoot, missingFinal, ready]);
+  await until(() => run.status === 'awaiting_review');
+  assert.equal(run.dependencyExecution, true);
+  assert.equal(run.approvals.plan, null);
+  assert.equal(inspectPlannedTaskGraph({ tasks: run.tasks }).integrationTaskId, 'FINAL');
+  assert.deepEqual(run.engineeringPlan.proposal, ready);
+  assert.deepEqual(run.spec, approvedSpec);
+  assert.equal(run.specRevision, specRevision);
+  assert.equal(run.sourceRevision, sourceRevision);
+  assert.equal(run.engineeringCalls, 3);
+  assert.deepEqual(run.engineeringHistory.map(attempt => [attempt.status, attempt.receiptState, attempt.requestState]), [
+    ['failed', 'saved', 'settled'], ['failed', 'saved', 'settled'], ['succeeded', 'saved', 'settled'],
+  ]);
+  assert.match(requests[0].messages[0].content, /唯一无前置任务须负责 src\/app\.mjs/u);
+  assert.match(requests[1].messages.at(-1).content, /基础入口/u);
+  assert.match(requests[2].messages.at(-1).content, /最终集成节点/u);
+  for (const [index, attempt] of run.engineeringHistory.entries()) {
+    const receipt = JSON.parse(await readFile(path.join(root, '.private', 'engineering-receipts', run.projectId, run.id, `${attempt.receipt.id}.json`), 'utf8'));
+    assert.deepEqual(JSON.parse(receipt.content), [extraRoot, missingFinal, ready][index]);
+  }
+  await approvePlan({ automatic: true });
+  await until(() => run.status === 'succeeded');
+  assert.equal(run.approvals.plan.revision, run.planRevision);
+});
+
+test('automatic engineering stops repeated graph failures and publishes no plan', async t => {
+  const extraRoot = plan();
+  extraRoot.tasks[1].dependsOn = [];
+  const { run, requests } = await setup(t, [extraRoot, extraRoot]);
+  await until(() => run.status === 'failed');
+  assert.equal(requests.length, 2);
+  assert.equal(run.engineeringPlan, undefined);
+  assert.equal(run.approvals.plan, null);
+  assert.equal(run.planRevision, null);
+  assert.ok(run.engineeringHistory.every(attempt => attempt.status === 'failed' && attempt.receiptState === 'saved'));
+});
+
+function artifactCase() {
+  const constraints = [
+    ['R-002', '目录结构与模块划分', '界面与业务逻辑按职责分离，README 说明真实目录。'],
+    ['R-003', '测试与运行验证', '执行资源读取自动化测试并通过。'],
+    ['R-004', 'README 文档', '在 README 说明结构、技术和启动方式。'],
+  ].map(([id, title, description]) => ({ id, title, description, kind: 'constraint', sourceQuote: description, acceptance: [description] }));
+  const specification = { ...structuredClone(spec), requirements: [...spec.requirements, ...constraints] };
+  const sourceText = [source, ...constraints.map(requirement => requirement.sourceQuote)].join('\n');
+  const ready = plan();
+  ready.tasks.at(-1).writePaths = ['README.md', 'tests/resources.test.mjs'];
+  ready.tasks.at(-1).requirementIds.push(...constraints.map(requirement => requirement.id));
+  return { ready, specification, sourceText };
+}
+
+test('automatic engineering retries source artifact mapping and path ownership before approval', async t => {
+  const { ready, specification, sourceText } = artifactCase();
+  const earlierRequirement = structuredClone(ready), earlierFile = structuredClone(ready);
+  earlierRequirement.tasks[1].requirementIds.push('R-002');
+  earlierFile.tasks[1].writePaths.push('tests/resources.test.mjs');
+  earlierFile.tasks.at(-1).writePaths.pop();
+  const { run, requests, approvePlan, approvedSpec } = await setup(t, [earlierRequirement, earlierFile, ready], { specification, sourceText });
+  await until(() => run.status === 'awaiting_review');
+  assert.equal(run.engineeringCalls, 3);
+  assert.match(requests[1].messages.at(-1).content, /R-002.*仅分配给最终集成任务/u);
+  assert.match(requests[2].messages.at(-1).content, /R-003.*文件归属无效/u);
+  assert.deepEqual(run.engineeringPlan.proposal, ready);
+  assert.deepEqual(run.spec, approvedSpec);
+  assert.deepEqual(run.engineeringPlan.roleDefinitions.map(role => role.text), specification.roles);
+  await approvePlan({ automatic: true });
+  await until(() => run.status === 'succeeded');
+});
+
+test('source artifact descriptor rejects non-executable test filenames during automatic approval', async t => {
+  const { ready, specification, sourceText } = artifactCase();
+  ready.tasks.at(-1).writePaths = ['README.md', 'tests/resources.mjs'];
+  const { run, approvePlan } = await setup(t, [ready], { automatic: false, specification, sourceText });
+  await until(() => run.status === 'awaiting_review');
+  await assert.rejects(approvePlan({ automatic: true }), { code: 'unsupported_task_graph', message: /R-003.*tests\/\*\.test\.mjs/u });
+  assert.equal(run.approvals.plan, null);
+  await approvePlan();
+  await until(() => run.status === 'succeeded');
+});
+
+test('non-executable module plans can still be exported manually after automatic approval refuses them', async t => {
+  const extraRoot = plan();
+  extraRoot.tasks[1].dependsOn = [];
+  const { run, requests, approvePlan } = await setup(t, [extraRoot], { automatic: false });
+  await until(() => run.status === 'awaiting_review');
+  assert.equal(run.dependencyExecution, true);
+  assert.doesNotMatch(requests[0].messages[0].content, /本次工程草案用于自动交付/u);
+  await assert.rejects(approvePlan({ automatic: true }), { code: 'unsupported_task_graph' });
+  assert.equal(run.approvals.plan, null);
+  await approvePlan();
+  await until(() => run.status === 'succeeded');
+  assert.equal(run.approvals.plan.revision, run.planRevision);
+  assert.deepEqual(run.engineeringPlan.proposal, extraRoot);
+});
+
+test('engineering preflight rejects an empty-only filter and a page delivered after the task that needs it', () => {
+  const value = plan();
+  const requirements = [{ id: 'R-FILTER', title: '优先级筛选' }, { id: 'R-RESPONSIVE', title: '响应式页面' }];
+  value.views.push({ path: '/filters', requirementIds: ['R-FILTER', 'R-RESPONSIVE'], selectors: [
+    { testId: 'priority', role: 'combobox' }, { testId: 'empty', role: 'status' },
+  ] });
+  value.tasks[0].requirementIds.push('R-FILTER');
+  value.tasks[1].requirementIds.push('R-RESPONSIVE');
+  value.tasks[1].writePaths.push('public/filters.html');
+  assert.match(engineeringBrowserIssue({ requirements }, value), /R-FILTER.*结果列表.*FOUNDATION.*尚未可用.*R-RESPONSIVE.*布局区域/u);
+  value.tasks[0].requirementIds.pop();
+  value.tasks[1].requirementIds.push('R-FILTER');
+  value.views.at(-1).selectors.push({ testId: 'result-list', role: 'list' }, { testId: 'filters-region', role: 'region' });
+  assert.equal(engineeringBrowserIssue({ requirements }, value), '');
+});

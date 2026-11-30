@@ -482,9 +482,18 @@ export async function createApp(options = {}) {
           const subject = teamAccess ? teamAccess.executionSubject(request.headers.cookie) : createLocalExecutionSubject();
           return respond(response, 202, await automaticDelivery.requestStop(projectId, runId, subject));
         }
+        if (segments.length === 7 && segments[5] === 'automatic-delivery' && segments[6] === 'retry-stage-checklist' && method === 'POST') {
+          requireLocalExecutionRequest(request, server);
+          const input = dataFields(await readJson(request), ['modelUsageConfirmed', 'specRevision', 'roundId', 'updatedAt']);
+          const subject = teamAccess ? teamAccess.executionSubject(request.headers.cookie) : createLocalExecutionSubject();
+          return respond(response, 202, await automaticDelivery.retryStageChecklist(projectId, runId, input, subject));
+        }
         if (segments.length === 7 && segments[5] === 'automatic-delivery' && segments[6] === 'retry-verification' && method === 'POST') {
           requireLocalExecutionRequest(request, server);
-          const input = dataFields(await readJson(request), ['modelUsageConfirmed', 'planRevision', 'updatedAt']);
+          const body = await readJson(request);
+          const allowed = ['modelUsageConfirmed', 'planRevision', 'updatedAt'];
+          if (body && Object.hasOwn(body, 'mode')) allowed.push('mode');
+          const input = dataFields(body, allowed);
           const subject = teamAccess ? teamAccess.executionSubject(request.headers.cookie) : createLocalExecutionSubject();
           return respond(response, 202, await automaticDelivery.retryVerification(projectId, runId, input, subject));
         }

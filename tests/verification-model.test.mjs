@@ -139,6 +139,26 @@ test('large confirmed plans have a bounded response allowance without dropping r
   assert.equal(calls, 1);
   assert.deepEqual(result.proposal.steps.flatMap(step => step.requirementIds), original.requirements.map(requirement => requirement.id));
 });
+test('a staged browser request below the large-plan threshold lists view requirements', async () => {
+  const original = input();
+  original.requirements[1].text = '响应式页面\n页面主体适配小屏。';
+  original.engineeringContract.views = [{ requirementIds: ['REQ2'] }, { requirementIds: ['REQ2', 'REQ1'] }];
+  const raw = { version: 1, sessions: ['main'], steps: [
+    { id: 'open', session: 'main', requirementIds: ['REQ1'], op: 'goto', path: '/objects.html' },
+    { id: 'result', session: 'main', requirementIds: ['REQ1', 'REQ2'], op: 'text', testId: 'objects', value: 'Objects' },
+  ] };
+  const model = createVerificationModel({ config, fetchImpl: async (_url, options) => {
+    const body = JSON.parse(options.body);
+    assert.equal(body.max_tokens, verificationModelPolicy.maxTokens);
+    assert.deepEqual(JSON.parse(body.messages[1].content).browserObligations, ['REQ2', 'REQ1']);
+    return reply(raw);
+  } });
+  const request = { ...original, generationStage: 'browser', confirmedRequirementCount: 15 };
+  await assert.rejects(model(request), { code: 'invalid_model_response' });
+  raw.steps.push({ id: 'width', session: 'main', requirementIds: ['REQ2'], op: 'fitsViewport', testId: 'objects' });
+  const result = await model(request);
+  assert.deepEqual(result.proposal, raw);
+});
 test('native proposal adapter can return a frozen-before-coding delayed-load regression as data, never an execution verdict', async () => {
   const raw = proposal(); raw.browser = { version: 1, sessions: ['race'], steps: [{ id: 'retained-create', session: 'race', requirementIds: ['REQ1', 'REQ2'], op: 'createWithDelayedLoad', path: '/objects.html', loadPath: '/objects', inputTestId: 'object-name', submitTestId: 'object-create', listTestId: 'object-list', countTestId: 'object-count', value: 'Created object', expectedCount: 1 }] };
   let calls = 0; const result = await createVerificationModel({ config, fetchImpl: async (_url, options) => { calls++; const prompt = JSON.parse(options.body).messages[0].content;

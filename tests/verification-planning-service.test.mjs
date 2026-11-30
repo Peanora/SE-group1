@@ -1255,3 +1255,68 @@ test('strict provider dispatch with incomplete response cannot be approved or au
   await assert.rejects(propose(f.service), code('project_busy'));
   assert.equal(requests, 1);
 });
+
+test('staged executable plans freeze real repository checks and post-drag task evidence without model-supplied grouping', async t => {
+  const data = planning(ids.projectId, ids.runId, 16), { run } = data;
+  Object.assign(run.spec.requirements[0], { title: '拖拽状态', description: '拖拽卡片切换状态', acceptance: ['目标列出现已拖拽的卡片'] });
+  const constraints = [
+    ['目录结构与模块划分', ['源代码按职责分离', 'README 与实际目录结构一致']],
+    ['测试与运行验证', ['自动化测试可以执行并全部通过']],
+    ['README 文档', ['说明目录结构和技术选型', '按 README 启动']],
+  ];
+  constraints.forEach(([title, acceptance], index) => Object.assign(run.spec.requirements[13 + index], { kind: 'constraint', title, acceptance }));
+  const runtime = run.spec.requirements.slice(0, 13).map(item => item.id), artifactIds = ['R14', 'R15', 'R16'];
+  run.specRevision = contentRevision(run.spec);
+  run.approvals.spec.revision = run.specRevision;
+  const draft = structuredClone(run.engineeringPlan.proposal);
+  draft.routes[0].requirementIds = runtime;
+  draft.views[0].requirementIds = runtime;
+  draft.views[0].selectors.push({ testId: 'task-card', role: 'listitem' });
+  draft.tasks = [
+    { ...draft.tasks[0], id: 'BASE', requirementIds: runtime, writePaths: ['src/app.mjs', 'src/domain.mjs', 'src/db.mjs', 'public/index.html'] },
+    { ...draft.tasks[0], id: 'FINAL', requirementIds: artifactIds, dependsOn: ['BASE'], writePaths: ['README.md', 'tests/core.test.mjs'] },
+  ];
+  run.engineeringPlan = validateEngineeringPlan({ proposal: draft, spec: run.spec, binding: { ...ids, specRevision: run.specRevision } });
+  run.tasks = engineeringTasks(run.engineeringPlan);
+  run.dependencyExecution = true;
+  run.planRevision = planningRevision(run);
+  run.approvals.plan = { revision: run.planRevision, specRevision: run.specRevision };
+  const http = proposal();
+  http.steps[0].requirementIds = runtime;
+  const browser = { version: 1, sessions: ['visitor'], steps: [
+    { id: 'open', op: 'goto', path: '/', requirementIds: runtime, session: 'visitor' },
+    { id: 'before', op: 'text', testId: 'resources', value: '等待', requirementIds: runtime, session: 'visitor' },
+    { id: 'move', op: 'drag', testId: 'task-card', targetTestId: 'resources', requirementIds: ['R1'], session: 'visitor' },
+    { id: 'after', op: 'text', testId: 'resources', value: '正在处理', requirementIds: ['R1'], session: 'visitor' },
+  ] };
+  const sent = [];
+  const f = await fixture(t, { getPlanning: () => data, getPlanningSync: () => data, dependencies: { createModel: options => createVerificationModel({
+    ...options, fetchImpl: async (_url, request) => {
+      const payload = JSON.parse(request.body);
+      sent.push({ payload, data: JSON.parse(payload.messages[1].content) });
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(sent.length === 1 ? http : browser) } }] });
+    },
+  }) } });
+  const prior = await wait(f.service, (await propose(f.service)).id, 'draft');
+  assert.equal(prior.nextGenerationStage, 'browser');
+  const row = await wait(f.service, (await propose(f.service)).id, item => ['draft', 'failed'].includes(item?.status));
+  assert.equal(row.status, 'draft', row.errorCode);
+  assert.equal(row.actions.canApprove, true);
+  assert.deepEqual(row.proposal.steps.slice(0, 1), prior.proposal.steps);
+  assert.deepEqual(row.proposal.browser.steps, browser.steps);
+  assert.deepEqual(row.proposal.steps.slice(1).map(step => [step.type, step.requirementIds[0], step.artifact.kind]),
+    [['artifact', 'R14', 'layout'], ['artifact', 'R15', 'node-tests'], ['artifact', 'R16', 'readme']]);
+  assert.ok(row.proposal.taskScopes.find(scope => scope.taskId === 'BASE').browserStepIds.includes('after'));
+  assert.equal(row.proposal.taskScopes.find(scope => scope.taskId === 'FINAL').httpStepIds.length, 4);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].payload.max_tokens, verificationModelPolicy.largePlanMaxTokens);
+  assert.equal(sent[0].data.remainingHttpSteps, 37);
+  assert.ok(sent[0].data.requirements.every(item => !artifactIds.includes(item.id)));
+  assert.deepEqual(sent[1].data.dragRequirements, ['R1']);
+  const receipt = JSON.parse(await readFile(path.join(f.rootDir, 'receipts', row.id + '.json')));
+  assert.deepEqual(JSON.parse(receipt.content), browser);
+  const forged = structuredClone(row.proposal);
+  forged.steps.at(-1).requirementIds = ['R13'];
+  await assert.rejects(importManual(f.service, forged), code('invalid_proposal'));
+  assert.equal((await f.service.approve(edit(row))).proposal.approved, true);
+});

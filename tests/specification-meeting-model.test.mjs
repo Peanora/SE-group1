@@ -402,7 +402,8 @@ test('review receipts resolve each scoped historical blocker and identify exact 
 test('checklist review checks definition fields and requires exact historical resolutions', async () => {
   const architecture = { id: 'architecture', definitionOnly: true, requiredEvidence: '同版本架构和模块映射',
     rules: [{ requirementId: 'R-01', executed: false }] };
-  const obligation = { id: 'prior-checklist-finding', condition: '检查本版是否定义所需证据。' };
+  const obligation = { id: 'prior-checklist-finding', stageId: architecture.id, definitionField: 'requiredEvidence',
+    condition: '检查本版是否定义所需证据。' };
   const request = { nodeId: 'checklist', role: 'architect', artifactRevision: 'frozen-checklist',
     binding: { specRevision: 'known-spec' }, artifact: { checklist: [architecture] }, obligations: [obligation] };
   const definitionIssue = { stageId: architecture.id, definitionField: 'requiredEvidence',
@@ -425,8 +426,11 @@ test('checklist review checks definition fields and requires exact historical re
   assert.match(observed.prompt, /executed[=:]\s*false/u);
   assert.match(observed.prompt, /stageId/u);
   assert.match(observed.prompt, /definitionField/u);
+  assert.match(observed.prompt, /resolved:true.*resolved:false/u);
   assert.deepEqual(observed.input.artifact.checklist, [architecture]);
   assert.deepEqual(observed.input.requiredResolutionIds, [obligation.id]);
+  assert.deepEqual(observed.input.currentDefinitions, [{ stageId: architecture.id, definitionField: 'requiredEvidence',
+    currentValue: architecture.requiredEvidence }]);
   assert.equal(blocked.passed, false);
   assert.deepEqual(blocked.findings, [definitionIssue]);
   assert.deepEqual(blocked.resolutions, resolutions);

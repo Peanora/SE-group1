@@ -48,7 +48,8 @@ async function waitFor(read, matches, label) {
 }
 
 async function fixture(t, { clarify = false, verificationDefinition = definition, allowDevelopment = true, teamEnabled = false, slowPlanningIntent,
-  specFixture = spec, engineeringFixture = engineeringDraft, pauseAfterFirstVerificationStage = false, specificationGate, verificationGate, verificationFetch, meeting } = {}) {
+  specFixture = spec, engineeringFixture = engineeringDraft, pauseAfterFirstVerificationStage = false, specificationGate, verificationGate, verificationFetch,
+  meeting, engineeringRepairDiagnostic, engineeringMaxCalls } = {}) {
   const temporaryRoot = await realpath(os.tmpdir());
   const directory = await mkdtemp(path.join(temporaryRoot, 'automatic-delivery-http-'));
   let store;
@@ -147,7 +148,7 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
     };
     verification = await openVerification();
     app = await createApp({ store, executionService: null, sourceChangeService: null, verificationPlanningService: verification, teamEnabled,
-    ...(slowPlanningIntent ? { [`${slowPlanningIntent}TimeoutMs`]: 40 } : {}),
+    ...(slowPlanningIntent ? { [`${slowPlanningIntent}TimeoutMs`]: 40 } : {}), ...(engineeringMaxCalls === undefined ? {} : { engineeringMaxCalls }),
     plannedExecutionService, stepDelayMs: 0, specificationMeetingModelFetch: async (_url, init) => {
       assert.ok(meeting, 'an unexpected specification meeting may not use a live provider');
       const input = JSON.parse(JSON.parse(init.body).messages[1].content);
@@ -164,12 +165,13 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
           return modelResponse(draft);
         } });
       },
-      createEngineeringModel: () => createEngineeringModel({ config, fetchImpl: async () => {
+      createEngineeringModel: () => createEngineeringModel({ config, fetchImpl: async (_url, request) => {
         calls.engineering++;
-        return modelResponse(engineeringFixture);
+        return modelResponse(typeof engineeringFixture === 'function' ? engineeringFixture(calls.engineering, JSON.parse(request.body)) : engineeringFixture);
       } }),
     },
     });
+    if (engineeringRepairDiagnostic) app.orchestrator.automaticEngineeringRepairIssue = engineeringRepairDiagnostic;
     await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
     origin = `http://127.0.0.1:${app.server.address().port}`;
   }
@@ -760,6 +762,7 @@ test('the owner can resume verification more than once without changing the conf
   const payload = { modelUsageConfirmed: true, planRevision: old.planRevision, updatedAt: failed.updatedAt };
   assert.equal((await f.request(route, { ...payload, modelUsageConfirmed: false })).status, 400);
   assert.equal((await f.request(route, { ...payload, planRevision: '0'.repeat(64) })).status, 409);
+  assert.equal((await f.request(route, { ...payload, mode: 'plan' })).status, 409);
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 2, start: 0 });
   const retried = await f.request(route, payload);
   assert.equal(retried.status, 202, JSON.stringify(retried.body));
@@ -780,6 +783,79 @@ test('the owner can resume verification more than once without changing the conf
   assert.ok(proposals.slice(0, -1).every(item => !item.approved));
   assert.equal(proposals.at(-1).approved, true);
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 5, start: 1 });
+});
+
+test('the owner can repair an older engineering plan using remaining calls and preserve its evidence', async t => {
+  const priorPlan = structuredClone(engineeringDraft);
+  priorPlan.tasks[0].id = 'foundation';
+  priorPlan.tasks.push({ ...structuredClone(priorPlan.tasks[0]), id: 'integration', title: '资源集成', dependsOn: ['foundation'], writePaths: ['docs/integration.md'] });
+  const newPlan = structuredClone(priorPlan);
+  newPlan.title = '补齐可观察结果后的资源工程';
+  newPlan.views[0].selectors[0].testId = 'resource-results';
+  const badDefinition = structuredClone(definition);
+  badDefinition.browser.steps[0].path = 'https://outside.invalid';
+  const fixedDefinition = structuredClone(definition);
+  fixedDefinition.browser.steps[1].testId = 'resource-results';
+  fixedDefinition.taskScopes = ['foundation', 'integration'].map(taskId => ({ taskId, httpStepIds: ['read'], browserStepIds: ['see'] }));
+  const diagnostic = 'R-001 的资源列表需要真实结果选择器。';
+  const f = await fixture(t, {
+    engineeringMaxCalls: 2,
+    // The original plan was approved before the additional selector readiness check.
+    engineeringRepairDiagnostic: run => run.engineeringPlan?.proposal.title === priorPlan.title ? diagnostic : '',
+    engineeringFixture(attempt, request) {
+      if (attempt === 1) return priorPlan;
+      assert.equal(attempt, 2);
+      assert.match(request.messages.at(-1).content, /资源列表需要真实结果选择器/u);
+      return newPlan;
+    },
+    verificationDefinition: (_attempt, input) => input.engineeringContract.views[0].selectors[0].testId === 'resource-results' ? fixedDefinition : badDefinition,
+  });
+  const delivery = await f.start(), route = `${delivery.route}/automatic-delivery/retry-verification`;
+  const failed = await waitFor(delivery.status, state => state.status === 'failed' && state.retryVerification?.mode === 'plan', '旧计划待修复');
+  const { body: { run: old } } = await f.request(delivery.route);
+  const oldCalls = { ...f.calls };
+  const { body: { proposals: oldRows } } = await f.request(`${delivery.route}/verification-plans`);
+  const payload = { mode: 'plan', modelUsageConfirmed: true, planRevision: old.planRevision, updatedAt: failed.updatedAt };
+  assert.equal((await f.request(route, { ...payload, modelUsageConfirmed: false })).status, 400);
+  assert.equal((await f.request(route, { ...payload, planRevision: '0'.repeat(64) })).status, 409);
+  assert.equal((await f.request(route, { ...payload, mode: undefined })).status, 409);
+  assert.deepEqual(f.calls, oldCalls);
+  const accepted = await f.request(route, payload);
+  assert.equal(accepted.status, 202, JSON.stringify(accepted.body));
+  assert.equal(Object.hasOwn(accepted.body, 'engineeringRepairFrom'), false);
+  assert.equal((await f.request(route, payload)).status, 409);
+  await waitFor(delivery.status, state => state.executionId, '修复计划后的自动开发');
+  const { body: { run: next } } = await f.request(delivery.route);
+  const { body: { proposals: newRows } } = await f.request(`${delivery.route}/verification-plans`);
+  assert.equal(next.id, old.id);
+  assert.equal(next.sourceRevision, old.sourceRevision);
+  assert.deepEqual(next.approvals.spec, old.approvals.spec);
+  assert.notEqual(next.planRevision, old.planRevision);
+  assert.equal(next.planVersion, old.planVersion + 1);
+  assert.equal(next.revisionHistory.plan.at(-1).approvals.plan.revision, old.planRevision);
+  assert.equal(next.engineeringStartedAt, old.engineeringStartedAt);
+  assert.deepEqual(next.engineeringBudget, old.engineeringBudget);
+  assert.deepEqual(next.engineeringHistory.slice(0, old.engineeringHistory.length), old.engineeringHistory);
+  for (const row of oldRows) assert.ok(newRows.some(item => item.id === row.id && !item.current && item.receipt.sha256 === row.receipt.sha256));
+  assert.deepEqual(f.calls, { spec: 1, engineering: 2, verification: oldCalls.verification + 1, start: 1 });
+});
+
+test('engineering repair is refused after the original model budget is exhausted', async t => {
+  const invalid = structuredClone(definition);
+  invalid.browser.steps[0].path = 'https://outside.invalid';
+  const f = await fixture(t, { engineeringMaxCalls: 1, verificationDefinition: invalid,
+    engineeringRepairDiagnostic: () => 'R-001 的资源列表需要真实结果选择器。' });
+  const delivery = await f.start();
+  const failed = await waitFor(delivery.status, state => state.status === 'failed', '工程预算耗尽');
+  const { body: { run } } = await f.request(delivery.route);
+  const calls = { ...f.calls };
+  assert.notEqual(failed.retryVerification?.mode, 'plan');
+  const refused = await f.request(`${delivery.route}/automatic-delivery/retry-verification`, {
+    mode: 'plan', modelUsageConfirmed: true, planRevision: run.planRevision, updatedAt: failed.updatedAt,
+  });
+  assert.equal(refused.status, 409, JSON.stringify(refused.body));
+  assert.match(refused.body.error, /原预算/u);
+  assert.deepEqual(f.calls, calls);
 });
 
 test('a saved joint definition can continue after repeated failures without a new test model call', async t => {

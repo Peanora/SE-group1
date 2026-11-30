@@ -373,7 +373,7 @@ test('显式逐任务计划具有独立哈希、人工重审及可验证的持�
   const action = (revision, tasks, options = {}) => x.orchestrator.action(project.id, run.id, { action: 'revise_plan', revision, tasks, ...options });
   await assert.rejects(action(previousRevision, run.tasks, { dependencyExecution: false }), { status: 400 });
   await assert.rejects(action(previousRevision, run.tasks, { dependencyExecution: true }), error => error.status === 409
-    && error.code === 'unsupported_task_graph' && /2.*8/u.test(error.message));
+    && error.code === 'unsupported_task_graph' && /2.*20/u.test(error.message));
   assert.deepEqual(run, before);
   const tasks = structuredClone(run.tasks);
   const base = tasks[0];

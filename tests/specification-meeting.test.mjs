@@ -7,7 +7,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createApp } from '../server.mjs';
 import { ProjectStore } from '../lib/store.mjs';
 import { assertSpecApproval, contentRevision } from '../lib/planning-review.mjs';
-import { OfflineSpecificationRoles, advanceSpecificationMeeting, currentMeeting, assertSpecificationMeeting, startSpecificationMeeting } from '../lib/specification-meeting.mjs';
+import { OfflineSpecificationRoles, advanceSpecificationMeeting, currentMeeting, assertSpecificationMeeting, startSpecificationMeeting,
+  canRecheckStageChecklist, meetingModelAdvanceLimit } from '../lib/specification-meeting.mjs';
 import { reservationMeetingPlanner, reservationMeetingSource } from '../examples/specification-meeting.mjs';
 
 async function until(predicate) { for (let i = 0; i < 1000; i++) { if (predicate()) return; await delay(5); } assert.fail('等待规格停点超时'); }
@@ -82,6 +83,7 @@ test('已停止自动运行的旧阶段清单可在同一规格和轮次复核�
   assert.equal(savedChecklist.status, 'passed');
   assert.deepEqual(savedChecklist.attempts[0], originalAttempt);
   assert.equal(savedChecklist.attempts[1].definitionRecheck, true);
+  assert.equal(savedChecklist.attempts[1].legacyDefinitionRecheck, true);
   assert.deepEqual(current.obligations.map(item => item.condition), [formerFinding.condition]);
   assert.deepEqual(calls.slice(originalCalls).map(([stage, role, ids]) => [stage, role, ids.length]),
     ['architect', 'pm', 'tester', 'developer', 'integrator', 'delivery', 'independent'].map((role, index) => ['checklist', role, index === 0 ? 1 : 0]));
@@ -93,6 +95,112 @@ test('已停止自动运行的旧阶段清单可在同一规格和轮次复核�
   assert.equal(f.run.stages.find(stage => stage.id === 'architecture').status, 'pending');
   await f.action({ action: 'approve_spec', revision: originalSpec, meetingRevision: currentMeeting(f.run).bundleRevision });
   assert.equal(currentMeeting(f.run).confirmation.kind, 'human_confirmation_of_model_review');
+});
+
+test('同轮次清单允许再次复核未审阅的新定义，拒绝相同或退回的字段版本', async t => {
+  let calls = 0, closingRequest;
+  const f = await meetingFixture(t, { agentEnvironment: { LLM_BASE_URL: 'http://127.0.0.1:4321', LLM_MODEL: 'fixture' },
+    async specificationMeetingModelFetch(_url, { body }) {
+      calls++;
+      const request = JSON.parse(JSON.parse(body).messages[1].content);
+      if (request.stage === 'checklist' && request.requiredResolutionIds.length) closingRequest = request;
+      const output = request.requirements ? { issues: [], rules: request.requirements.map(item => ({ requirementId: item.id,
+        rule: item.description, exception: '拒绝违规操作。', observable: item.acceptance })) }
+        : { evidence: '核对同版阶段清单。', findings: [], resolutions: request.requiredResolutionIds.map(id => ({ id,
+          resolved: true, evidence: '任务计划交付已明确每项任务输入、产物、依赖和验收条件。' })) };
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(output) } }],
+        usage: { prompt_tokens: 10, completion_tokens: 5 } });
+    },
+  });
+  await f.start('model_review');
+  for (let step = 0; step < 4; step++) await f.advance();
+  const initial = currentMeeting(f.run), originalSpec = f.run.specRevision, firstNodes = structuredClone(initial.nodes.slice(0, 4));
+  const finding = { stageId: 'tasks', definitionField: 'deliverables', location: 'checklist[id=tasks].deliverables',
+    impact: '每项任务的输入缺少定义。', condition: '列出规格条款、前置产物、上下文及其他任务交付要素。', blocking: true };
+  const fixtureRoles = new OfflineSpecificationRoles();
+  await advanceSpecificationMeeting(f.run, { revision: originalSpec, roundId: initial.id }, { executor: {
+    async review(request) {
+      const receipt = await fixtureRoles.review(request);
+      return request.role === 'developer' ? { ...receipt, passed: false, findings: [finding] } : receipt;
+    },
+  } });
+  f.run.automaticDelivery = { status: 'failed', stage: 'spec' };
+  const before = calls;
+  assert.equal(canRecheckStageChecklist(f.run), false);
+  await assert.rejects(f.advance(), /无法执行/u);
+  assert.equal(calls, before);
+
+  // Represent a saved review of the preceding platform template and its bound receipts.
+  const round = currentMeeting(f.run), checklist = round.nodes.find(node => node.id === 'checklist');
+  const taskDefinitions = artifact => artifact.checklist.find(stage => stage.id === 'tasks');
+  const actualArtifactRevision = checklist.selfTest.artifactRevision;
+  const actualDeliverablesRevision = contentRevision(taskDefinitions(checklist.artifact).deliverables);
+  const oldestDeliverables = ['带依赖、交接产物与验收条件的任务计划'];
+  const formerDeliverables = ['逐项列出任务输入（承接的规格条款、所需前置产物和上下文）、交接产物、依赖和验收条件的任务计划'];
+  const oldestArtifact = structuredClone(checklist.artifact);
+  taskDefinitions(oldestArtifact).deliverables = oldestDeliverables;
+  const oldestArtifactRevision = contentRevision(oldestArtifact);
+  checklist.artifact.checklist.find(stage => stage.id === 'tasks').deliverables = formerDeliverables;
+  round.checklist = structuredClone(checklist.artifact.checklist);
+  const formerArtifactRevision = contentRevision(checklist.artifact);
+  for (const item of [checklist.selfTest, ...checklist.reviews, checklist.attempts[0].selfTest, ...checklist.attempts[0].reviewReceipts]) {
+    item.artifactRevision = formerArtifactRevision;
+  }
+  const secondAttempt = checklist.attempts[0];
+  delete secondAttempt.checklistFieldRevisions;
+  const firstAttempt = structuredClone(secondAttempt);
+  for (const item of [firstAttempt.selfTest, ...firstAttempt.reviewReceipts]) item.artifactRevision = oldestArtifactRevision;
+  Object.assign(secondAttempt, { attempt: 2, definitionRecheck: true, definitionChanges: [{ stageId: 'tasks', definitionField: 'deliverables',
+    fromRevision: contentRevision(oldestDeliverables), revision: contentRevision(formerDeliverables) }], previousArtifactRevision: oldestArtifactRevision });
+  checklist.attempts.unshift(firstAttempt);
+  const formerAttempts = structuredClone(checklist.attempts);
+  const otherBlocker = { ...finding, definitionField: 'condition' };
+  checklist.blocking.push(otherBlocker);
+  assert.equal(canRecheckStageChecklist(f.run), false);
+  checklist.blocking.pop();
+
+  const reverted = structuredClone(f.run);
+  const earlier = currentMeeting(reverted).nodes.find(node => node.id === 'checklist').attempts[0];
+  earlier.selfTest.artifactRevision = actualArtifactRevision;
+  assert.equal(canRecheckStageChecklist(reverted), false);
+  earlier.selfTest.artifactRevision = oldestArtifactRevision;
+  earlier.checklistFieldRevisions = { tasks: { deliverables: actualDeliverablesRevision } };
+  assert.equal(canRecheckStageChecklist(reverted), false);
+  delete earlier.checklistFieldRevisions;
+  earlier.definitionChanges = [{ stageId: 'tasks', definitionField: 'deliverables', fromRevision: actualDeliverablesRevision }];
+  assert.equal(canRecheckStageChecklist(reverted), false);
+
+  assert.equal(canRecheckStageChecklist(f.run), true);
+  assert.equal(meetingModelAdvanceLimit(f.run), 7);
+  assert.equal(meetingModelAdvanceLimit(f.run, { includeConfirmation: true }), 10);
+
+  await f.advance();
+  assert.equal(calls, before + 7);
+  assert.equal(checklist.status, 'passed');
+  assert.deepEqual(checklist.attempts.slice(0, 2), formerAttempts);
+  assert.deepEqual(round.nodes.slice(0, 4), firstNodes);
+  const acceptedAttempt = checklist.attempts[2];
+  assert.equal(acceptedAttempt.definitionRecheck, true);
+  assert.equal(acceptedAttempt.legacyDefinitionRecheck, false);
+  assert.equal(acceptedAttempt.previousArtifactRevision, formerArtifactRevision);
+  const currentDeliverables = round.checklist.find(stage => stage.id === 'tasks').deliverables;
+  assert.equal(currentDeliverables.length, 4);
+  assert.match(currentDeliverables[0], /inputs.*需求编号.*前置产物.*上下文/u);
+  assert.ok(currentDeliverables[0].endsWith(round.coverage.map(row => row.requirementId).join('、')));
+  assert.match(currentDeliverables[1], /outputs.*交接产物/u);
+  assert.match(currentDeliverables[2], /直接依赖.*dependsOn/u);
+  assert.match(currentDeliverables[3], /验收条件.*acceptance/u);
+  assert.deepEqual(acceptedAttempt.definitionChanges, [{ stageId: 'tasks', definitionField: 'deliverables',
+    fromRevision: contentRevision(formerDeliverables), revision: contentRevision(currentDeliverables) }]);
+  assert.equal(acceptedAttempt.checklistFieldRevisions.tasks.deliverables, actualDeliverablesRevision);
+  assert.equal(closingRequest.role, 'developer');
+  assert.equal(closingRequest.requiredResolutionIds.length, 1);
+  assert.equal(round.obligations.find(item => item.id === closingRequest.requiredResolutionIds[0]).condition, finding.condition);
+  assert.equal(canRecheckStageChecklist(f.run), false);
+  assert.equal(f.run.specRevision, originalSpec);
+  assert.equal(f.run.specReview.rounds.length, 1);
+  await f.advance();
+  assertSpecificationMeeting(f.run);
 });
 
 test('同一异议保留各席选项和影响，后出现的阻塞不能被首个非阻塞意见掩盖', async t => {

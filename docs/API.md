@@ -55,13 +55,17 @@
 
 自动状态还返回 `usageByStage`，依次记录 `specification`、`engineering`、`verification`、`development` 的确认调用、未知调用、总 token 和已知小计。配置报价时，可核对的回执按当次快照估算。币种分别显示，缺失回执或报价的总金额为未知。金额估算与供应商账单独立。
 
-仍在当前版本且止于验收清单的自动运行，可返回 `retryVerification:{mode:"generate"}`，需要修复时附 `agentRole:"verification_repair"`。如可直接使用已保存清单则返回 `{mode:"saved"}`。`POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-verification` 接收 `{modelUsageConfirmed:true,planRevision,updatedAt}`，绑定当前已确认计划与失败快照。可在原运行继续，历史和累计用量保留。从已保存清单继续时还固定该清单的 ID 和修订。当前计划已有开发尝试时拒绝从清单重复派发。
+仍在当前版本且止于验收清单的自动运行，可返回 `retryVerification:{mode:"generate"}`，需要修复时附 `agentRole:"verification_repair"`。如可直接使用已保存清单则返回 `{mode:"saved"}`。`POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-verification` 接收 `{modelUsageConfirmed:true,planRevision,updatedAt}`，绑定当前已确认计划与失败快照。可在原运行继续，历史和累计用量保留。从已保存清单继续时还固定该清单的 ID 和修订。当前计划已有开发尝试时拒绝从清单重复派发。存在结构化工程页面诊断、确认回执已结算、尚无开发并有剩余工程预算时，可返回 `{mode:"plan"}`。此时 POST 须明确提交 `mode:"plan"`，按原规格重开工程阶段并重新确认新版计划，已有用量和时限继续计算。
+
+规格评审因结构化阶段清单意见暂停后，可在原规格和轮次复核实际发生且尚未评审的平台定义字段修订。GET 返回 `retryStageChecklist`。负责人可向 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-stage-checklist` 提交 `{modelUsageConfirmed:true,specRevision,roundId,updatedAt}`。系统检查剩余预算和已结算回执，保留已通过节点和旧意见，要求原评审席位复核，复验通过后继续同一自动运行。
 
 **停止自动推进。** 本机负责人可以在规格、规划或验收清单阶段请求 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/stop`，正文为 `{}`，返回 202 和自动交付状态。GET 的 `canRequestStop` 指示当前账户与阶段是否可用。已有研发派发意图或执行记录时，此接口返回 409，研发记录的取消接口负责实际开发进程。
 
 请求持久化 `stopRequestedAt`，状态为 `stop_requested`。在原阶段安全收尾前保持停止待处理，禁止派发新的自动步骤。`stopped` 表示自动推进结束，原规格、清单、历史和用量保留。`usageUncertain:true` 表示先前的请求、回执或用量仍待核对。重复请求返回当前快照。重启恢复已保存的停止请求时不会重新派发收费操作。
 
 浏览器 DSL 的 `goto` 可提供同源相对路径 `expectedPath`。目标与请求路径不同时，验收同时确认真实同源 HTTP 3xx 跳转链、最终响应与地址栏目标。没有声明目标时，按原规则要求最终 URL 等于请求 URL。
+
+`select` 接收 `testId` 和选项字符串 `value`，实际操作原生下拉框。`drag` 接收源 `testId` 和 `targetTestId`。重复卡片可附 `sourceText` 精确匹配唯一卡片，并证明同一卡片从目标容器外移动到容器内。受拖拽需求约束的清单还核对同会话目标列前后的状态。`fitsViewport` 接收布局区域的 `testId`，分别验证桌面和 390px 视口内的页面及该区域横向尺寸。
 
 规划预览保持最长三分钟的本机运行时限。工作台启动时会核对已记录输出超限、进程终止且源码完整的预览停止结果，恢复活动槽并保留原停止证据。停止未知的记录仍待协调。Web 运行器将经过完整协议校验的业务响应计入独立 4 MiB 上限，单响应仍限 256 KiB；日志和控制输出沿用其各入口的预算。验收结果继续绑定实际执行策略和提交。
 
@@ -538,7 +542,7 @@ repair用于当前失败候选具有有效、完整、同代码版本的阻塞Re
 
 `capabilities` 含 `canPropose/contractRevision/model/reason/budget`。`budget` 只包含单次请求的 `timeoutMs`。普通计划为 60 秒，至少 16 项需求的计划为 120 秒。模型配置、当前双确认、有效工程草案和项目活动状态共同决定新提案准入。未知用量为 null。HTTP 请求体提交当前配置和时限对应的 `contractRevision`。
 
-至少 16 项需求且有已确认页面的计划按接口、缺项补齐和浏览器三个阶段推进。首次接口请求聚焦批准需求的一个子集，后续补齐针对真实缺项。工程契约、依赖和最终全量覆盖仍以完整确认版本为准。接口检查覆盖完整后，使用同一 `/propose` 接口生成浏览器检查，每次只派发一个请求。分阶段记录带 `generationStage`，可接续时带 `nextGenerationStage`，接口草案还会报告缺少覆盖的 `missingHttpRequirementIds`。补齐阶段从核对过的接口记录追加检查，复用已有请求、依赖与断言，重复断言编号可由服务器统一编号。浏览器阶段可本地补齐缺少的唯一编号，并把可唯一转换的 `limits.totalMs` 和 `limits.actionMs` 改为 `timeoutMs` 和 `actionTimeoutMs`，保存前仍执行原结构和覆盖检查。每阶段各自保存私有回执及用量。重启后可用已结束的阶段接续，正在派发且远端停止未知的阶段继续占据活动槽。
+有已确认页面且至少 16 项需求或有独立项目证据的计划按接口、缺项补齐和浏览器三个阶段推进。首次接口请求聚焦批准需求的一个子集，后续补齐针对真实缺项。工程契约、依赖和最终全量覆盖仍以完整确认版本为准。接口检查覆盖完整后，使用同一 `/propose` 接口生成浏览器检查，每次只派发一个请求。分阶段记录带 `generationStage`，可接续时带 `nextGenerationStage`，接口草案还会报告缺少覆盖的 `missingHttpRequirementIds`。补齐阶段从核对过的接口记录追加检查，复用已有请求、依赖与断言，重复断言编号可由服务器统一编号。浏览器阶段可本地补齐缺少的唯一编号，并把可唯一转换的 `limits.totalMs` 和 `limits.actionMs` 改为 `timeoutMs` 和 `actionTimeoutMs`，保存前仍执行原结构和覆盖检查。每阶段各自保存私有回执及用量。完整浏览器回执和同版 HTTP 草案均校验后，服务结合任务依赖、页面和选择器推导 `taskScopes`。符合已确认规格的仓库约束指派给最终集成，由服务在原步骤上限内预留并追加相应的受控 `artifact` 步骤。各任务仍须有实际 HTTP 和浏览器断言。目录和 README 校验读取固定源码，Node 测试只运行已确认的 `tests/*.test.mjs` 且须确认停止。缺少证据的定义不能通过批准。重启后可用已结束的阶段接续，正在派发且远端停止未知的阶段继续占据活动槽。
 
 手动和自动生成统一从当前版本最近一条有效记录推导下一阶段。可修复的失败记录继续交给清单修复 Agent。当前清单、计划或模型配置变化时，服务端重新核对绑定和准入。
 

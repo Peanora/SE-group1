@@ -115,7 +115,6 @@ async function connectedFixture(t, mode = 'held') {
   project.runs.push(run); await store.save(project); await store.flush();
   const identity = { projectId: project.id, runId: run.id }, entered = deferred(), release = deferred(); let planned, coreCalls = 0;
   const verification = await createVerificationPlanningService({ rootDir: path.join(directory, 'verification-planning'), getPlanning: (...args) => store.getPersistedRun(...args), getPlanningSync: (...args) => store.getPersistedRun(...args), config, timeoutMs: 2000, cleanupMs: 30,
-    ...(mode === 'login-failed' ? { maxAttempts: 1 } : {}),
     dependencies: { createModel: () => async input => { const proposal = mode === 'login-failed' ? missingLoginDefinition() : jointDefinition(), usage = { inputTokens: 1, outputTokens: 1 }; await input.onReceipt({ model: config.model, finishReason: 'stop', usage, content: JSON.stringify(proposal) }); return { proposal, usage, model: config.model, policyHash: verificationModelPolicy.hash, coverage: 'structural_only' }; } } });
   const forwarding = Object.fromEntries(['list', 'start', 'cancel', 'download', 'preparationIssue', 'withProjectCheckpoint', 'shutdown'].map(name => [name, (...args) => planned?.[name](...args)]));
   const staleIsolation = mode === 'stale-isolation';
@@ -199,7 +198,7 @@ test('a missing-login result offers a versioned checklist repair without spendin
   const approved = await fetch(action, post({ action: 'approve_plan', revision: planRevision, specRevision: f.run.specRevision }));
   assert.equal(approved.status, 200, await approved.text());
   const ready = await until(async () => { const state = await list(); return state.capabilities.canRecoverLogin && state; });
-  assert.equal(ready.capabilities.budget.remainingAttempts, 0);
+  assert.deepEqual(ready.capabilities.budget, { timeoutMs: 2000 });
   const body = { contractRevision: ready.capabilities.contractRevision, planRevision };
   assert.equal((await fetch(`${plans}/recover-login`, post({ ...body, planRevision: original }))).status, 409);
   const prior = ready.proposals.find(item => item.id === failed.proposalId);

@@ -6,8 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { canonicalJSON, createVerificationControl, compileManifest, readJsonPath, resolveScenarioPath, resolveScenarioValue, HTTP_LIMITS } from '../lib/verification-contract.mjs';
+import { canonicalJSON, createVerificationControl, compileManifest, compileTaskManifest, inspectVerificationProposal, readJsonPath, resolveScenarioPath, resolveScenarioValue, HTTP_LIMITS } from '../lib/verification-contract.mjs';
 import { runHttpScenarios } from '../lib/http-scenarios.mjs';
+import { inspectStagedHttp } from '../lib/staged-http-verification.mjs';
 
 const baseBinding = { projectId: 'project', runId: '1234-run', specRevision: 'a'.repeat(64), planRevision: 'b'.repeat(64) };
 const execution = { ...baseBinding, taskId: 'task', attemptId: 'attempt', candidateCommit: 'c'.repeat(40) };
@@ -101,6 +102,88 @@ test('控制器批准→编译→锁定编码阶段；哈希稳定且不含候�
   assert.throws(() => a.control.approve(a.input), /编码开始/u);
   assert.throws(() => compileManifest({ ...a.input, approval: JSON.parse(JSON.stringify(a.approval)) }), /可信/u);
   assert.throws(() => compileManifest({ ...a.input, binding: { ...baseBinding, planRevision: 'd'.repeat(64) }, approval: a.approval }), /变化/u);
+});
+
+function artifactProposal() {
+  const value = proposal();
+  value.steps = [value.steps[0],
+    { id: 'README', type: 'artifact', dependsOn: [], requirementIds: ['REQ2'], artifact: { kind: 'readme', path: 'README.md' } },
+    { id: 'suite', type: 'artifact', dependsOn: [], requirementIds: ['REQ2'], artifact: { kind: 'node-tests', paths: ['tests/core.test.mjs'] } },
+  ];
+  value.browser = { version: 1, sessions: ['alice'], steps: [
+    { id: 'GOTO', session: 'alice', op: 'goto', path: '/', requirementIds: ['REQ1'] },
+    { id: 'BOARD', session: 'alice', op: 'visible', testId: 'board', value: true, requirementIds: ['REQ1'] },
+  ] };
+  value.taskScopes = [
+    { taskId: 'base', httpStepIds: ['alice_login'], browserStepIds: ['BOARD'] },
+    { taskId: 'deliver', httpStepIds: ['alice_login', 'README', 'suite'], browserStepIds: ['BOARD'] },
+  ];
+  const tasks = [
+    { id: 'base', requirementIds: ['REQ1'], dependsOn: [], writePaths: ['src/app.mjs'] },
+    { id: 'deliver', requirementIds: ['REQ2'], dependsOn: ['base'], writePaths: ['README.md', 'tests/core.test.mjs'] },
+  ];
+  return { proposal: value, tasks, requirements: ['REQ1', 'REQ2'], binding: baseBinding };
+}
+
+test('独立项目证据进入已批准清单并与真实 HTTP 和浏览器检查一起派生', () => {
+  const input = artifactProposal(), control = createVerificationControl(), approval = control.approve(input);
+  const parent = compileManifest({ ...input, approval });
+  control.beginCoding(approval);
+  assert.deepEqual(parent.checks.filter(check => check.id.startsWith('ARTIFACT_')), [
+    { id: 'ARTIFACT_README', name: '独立项目证据 readme', stepId: 'README' },
+    { id: 'ARTIFACT_suite', name: '独立项目证据 node-tests', stepId: 'suite' },
+  ]);
+  const base = compileTaskManifest({ manifest: parent, taskId: 'base', tasks: input.tasks });
+  assert.deepEqual(base.steps.map(item => item.type), ['request']);
+  const final = compileTaskManifest({ manifest: parent, taskId: 'deliver', tasks: input.tasks });
+  assert.deepEqual(final.steps.map(item => item.type), ['request', 'artifact', 'artifact']);
+  assert.deepEqual(final.browser.steps.map(item => item.id), ['GOTO', 'BOARD']);
+  assert.deepEqual(final.checks.map(item => item.id), parent.checks.map(item => item.id));
+  const inherited = artifactProposal();
+  inherited.tasks[0].writePaths.push(inherited.tasks[1].writePaths.shift());
+  assert.doesNotThrow(() => inspectVerificationProposal(inherited));
+});
+
+test('逐任务拖拽覆盖必须选择拖拽后的真实状态断言', () => {
+  const input = artifactProposal();
+  input.proposal.browser.steps.push(
+    { id: 'before-drag', session: 'alice', op: 'text', testId: 'done-column', value: '暂无任务', requirementIds: ['REQ1'] },
+    { id: 'drag-task', session: 'alice', op: 'drag', testId: 'task-card', targetTestId: 'done-column', requirementIds: ['REQ1'] },
+    { id: 'after-drag', session: 'alice', op: 'text', testId: 'done-column', value: '计划任务', requirementIds: ['REQ1'] },
+  );
+  input.proposal.taskScopes[0].browserStepIds = ['before-drag'];
+  assert.throws(() => inspectVerificationProposal(input), /拖拽后状态/u);
+  input.proposal.taskScopes[0].browserStepIds = ['after-drag'];
+  const control = createVerificationControl(), approval = control.approve(input);
+  const manifest = compileManifest({ ...input, approval });
+  control.beginCoding(approval);
+  const scoped = compileTaskManifest({ manifest, taskId: 'base', tasks: input.tasks });
+  assert.deepEqual(scoped.browser.steps.slice(-3).map(item => item.id), ['before-drag', 'drag-task', 'after-drag']);
+});
+
+test('独立项目证据拒绝不完整分组、无真实运行断言、越界文件及模型接口阶段提交', () => {
+  const variants = [
+    input => { input.proposal.taskScopes[1].httpStepIds.pop(); },
+    input => { input.proposal.taskScopes[0].httpStepIds.push('README'); },
+    input => { input.proposal.taskScopes[1].httpStepIds.shift(); },
+    input => { input.proposal.taskScopes[1].browserStepIds = ['GOTO']; },
+    input => { input.proposal.steps[1].dependsOn = ['alice_login']; },
+    input => { [input.proposal.steps[0], input.proposal.steps[1]] = [input.proposal.steps[1], input.proposal.steps[0]]; input.proposal.steps[1].dependsOn = ['README']; },
+    input => { input.proposal.steps[2].artifact.path = 'tests/original.test.mjs'; },
+    input => { input.proposal.steps[2].artifact.paths = ['tests/secret.test.mjs']; },
+    input => { input.proposal.steps[2].artifact = { kind: 'readme', path: 'README.md' }; },
+    input => { input.proposal.steps[0].request.assertions[0].id = 'ARTIFACT_README'; },
+    input => { delete input.proposal.taskScopes; delete input.proposal.browser; },
+  ];
+  for (const change of variants) {
+    const input = artifactProposal();
+    change(input);
+    assert.throws(() => inspectVerificationProposal(input), { code: 'invalid_contract' });
+  }
+  const input = artifactProposal();
+  delete input.proposal.taskScopes;
+  delete input.proposal.browser;
+  assert.throws(() => inspectStagedHttp(input.proposal, input), { code: 'invalid_staged_http', field: 'steps[1].type' });
 });
 
 test('编前更换清单使旧审批失效，不接受candidate给的approved布尔', () => {
@@ -244,6 +327,38 @@ test('非法signal或提前取消返回完整结果，不泄露取消原因', as
 });
 
 const real = { skip: process.env.TASKFLOW_TEST_REAL_SANDBOX !== '1', timeout: 45000 };
+test('真实MXC同版本检查 README 并执行已批准的项目测试，拒绝失败测试', real, async t => {
+  const input = artifactProposal(), control = createVerificationControl(), approval = control.approve(input);
+  const manifest = compileManifest({ ...input, approval });
+  control.beginCoding(approval);
+  const candidate = [
+    { path: 'src/app.mjs', content: 'export async function createApp(){return {handle(){return {status:200,headers:{"content-type":"application/json"},body:"{}"}},close(){}}}' },
+    { path: 'README.md', content: '# Fixture\n\n`src/app.mjs` is the HTTP entry.\nNode.js, SQLite, HTML, CSS and JavaScript.\nSet EXECUTION_SANDBOX_EXE, then run `npm start`. Open the printed localhost URL.\n' },
+    { path: 'tests/core.test.mjs', content: [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'import { createApp } from "../src/app.mjs";',
+      'test("runtime contract", async () => { assert.equal((await createApp()).handle().status, 200); });',
+    ].join('\n') },
+  ];
+  const verify = async files => await runHttpScenarios({ manifest, files, rootDir: await directory(t), binding: execution, timeoutMs: 30000 });
+  const passed = await verify(candidate);
+  complete(passed, manifest);
+  assert.equal(passed.status, 'passed', JSON.stringify(passed.checks.filter(item => !item.passed)));
+  assert.equal(passed.checks.find(item => item.id === 'ARTIFACT_README').passed, true);
+  assert.equal(passed.checks.find(item => item.id === 'ARTIFACT_suite').passed, true);
+  assert.equal(passed.artifactProcesses[0].terminationConfirmed, true);
+  assert.equal(passed.artifactProcesses[0].exitCode, 0);
+
+  const broken = structuredClone(candidate);
+  broken[2].content = broken[2].content.replace('status, 200', 'status, 404');
+  const rejected = await verify(broken);
+  complete(rejected, manifest);
+  assert.equal(rejected.status, 'failed');
+  assert.equal(rejected.terminationConfirmed, true);
+  assert.equal(rejected.checks.find(item => item.id === 'ARTIFACT_suite').passed, false);
+});
+
 test('真实MXC错误候选不能以源码tests/pass marker代替批准HTTP断言', real, async t => {
   const { manifest } = approved(); const result = await runHttpScenarios({ manifest, files, rootDir: await directory(t), binding: execution, timeoutMs: 30000 }); complete(result, manifest);
   assert.equal(result.status, 'failed'); assert.ok(result.checks.some(check => check.id === 'login_a_status' && !check.passed)); assert.equal(result.terminationConfirmed, true);

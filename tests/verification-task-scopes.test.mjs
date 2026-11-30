@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { canonicalJSON, createVerificationControl, inspectVerificationProposal, compileManifest, compileTaskManifest, assertCompiledManifest, assertTaskCompiledManifest, isTaskCompiledManifest, compiledManifestDefinition } from '../lib/verification-contract.mjs';
 import { browserScenarioChecks } from '../lib/browser-scenario-contract.mjs';
+import { planVerificationTaskScopes } from '../lib/verification-task-scope-inference.mjs';
 import { createVerificationModel, verificationModelPolicy } from '../lib/verification-model.mjs';
 import { createVerificationPlanningService } from '../lib/verification-planning-service.mjs';
 import { contentRevision, planningRevision } from '../lib/planning-review.mjs';
@@ -52,6 +53,113 @@ test('legacy definitions stay whole-project definitions and require no task cont
   assert.deepEqual(before, supplied); assert.equal(Object.hasOwn(before, 'taskSetHash'), false);
   const f = approved({ raw }); assert.equal(isTaskCompiledManifest(f.manifest), false); assert.equal(Object.hasOwn(f.manifest, 'executionScope'), false);
   assert.throws(() => compile(f), invalid);
+});
+
+test('staged scope inference selects direct assertions and preserves parent steps and dependency closure', () => {
+  const raw = proposal(), expected = raw.taskScopes;
+  delete raw.taskScopes;
+  raw.steps.push(http('a_again', 'R1', ['a']));
+  raw.browser.steps.push({ ...raw.browser.steps.find(step => step.id === 'u_a'), id: 'u_a_again', value: false });
+  const original = structuredClone(raw);
+  const inferred = planVerificationTaskScopes(input(raw));
+  assert.deepEqual(inferred, { taskScopes: expected, missing: [] });
+  assert.deepEqual(raw, original);
+
+  const f = approved({ raw: { ...raw, taskScopes: inferred.taskScopes } }), child = compile(f);
+  assert.deepEqual(child.steps.map(step => step.id), ['a', 'restart', 'b']);
+  assert.deepEqual(child.browser.steps.map(step => step.id), ['u_goto', 'u_fill', 'u_a', 'u_click', 'u_b']);
+  assert.ok(f.manifest.steps.some(step => step.id === 'a_again'));
+  assert.ok(f.manifest.browser.steps.some(step => step.id === 'u_a_again' && step.value === false));
+});
+
+test('staged scope inference reports missing modalities per task without synthesizing fallback steps', () => {
+  const raw = proposal();
+  delete raw.taskScopes;
+  raw.steps.find(step => step.id === 'a').request.assertions = [];
+  raw.browser.steps = raw.browser.steps.filter(step => !['u_a', 'u_b'].includes(step.id));
+  const original = structuredClone(raw);
+  assert.deepEqual(planVerificationTaskScopes(input(raw)), {
+    taskScopes: null,
+    missing: [
+      { taskId: 'A', requirementId: 'R1', modality: 'http' },
+      { taskId: 'A', requirementId: 'R1', modality: 'browser' },
+      { taskId: 'B', requirementId: 'R2', modality: 'browser' },
+    ],
+  });
+  assert.deepEqual(raw, original);
+});
+
+test('staged scope inference can select a confirmed concurrent HTTP assertion group', () => {
+  const raw = proposal();
+  delete raw.taskScopes;
+  raw.sessions = ['owner', 'operator'];
+  const index = raw.steps.findIndex(step => step.id === 'c'), request = raw.steps[index].request;
+  raw.steps[index] = { id: 'parallel-c', type: 'concurrent', dependsOn: [], requirementIds: ['R3'], expectedStatuses: [200, 200],
+    requests: [{ ...request, session: 'owner' }, { ...request, id: 'other_request', session: 'operator', assertions: [{ id: 'other_status', op: 'status', value: 200 }] }] };
+  const staged = inspectVerificationProposal(input(raw));
+  const inferred = planVerificationTaskScopes(input(staged));
+  assert.deepEqual(inferred.missing, []);
+  assert.deepEqual(inferred.taskScopes[2], { taskId: 'C', httpStepIds: ['parallel-c'], browserStepIds: ['v_c'] });
+});
+
+const stagedEngineering = {
+  routes: ['/a', '/items/:parameter', '/c'].map((path, index) => ({ method: 'GET', path, requirementIds: [`R${index + 1}`] })),
+  views: [
+    { path: '/', requirementIds: ['R1', 'R2'], selectors: ['a', 'b', 'name', 'create', 'items', 'total'].map(testId => ({
+      testId, role: testId === 'a' ? 'region' : 'status',
+    })) },
+    { path: '/:parameter', requirementIds: ['R1'], selectors: [{ testId: 'a' }] },
+    { path: '/other', requirementIds: ['R3'], selectors: [{ testId: 'a' }, { testId: 'c' }] },
+  ],
+};
+
+test('staged browser inference binds assertion selectors to the current approved page of their own session', () => {
+  const raw = proposal();
+  delete raw.taskScopes;
+  const home = raw.browser.steps[0];
+  home.path = '/landing';
+  home.expectedPath = '/?main=1';
+  raw.browser.steps.splice(2, 0, { id: 'wrong_page', session: 'v', requirementIds: ['R1'], op: 'visible', testId: 'a', value: true });
+  const infer = () => planVerificationTaskScopes({ ...input(raw), engineeringContract: stagedEngineering });
+  assert.equal(infer().taskScopes[0].browserStepIds[0], 'u_a');
+  raw.browser.steps = raw.browser.steps.filter(step => step.id !== 'u_a');
+  assert.deepEqual(infer(), { taskScopes: null, missing: [{ taskId: 'A', requirementId: 'R1', modality: 'browser' }] });
+});
+
+test('staged browser inference skips a prefix visiting HTML owned by a later or unrelated task', () => {
+  const raw = proposal(), current = tasks();
+  delete raw.taskScopes;
+  current[0].writePaths.push('public/index.html');
+  current[1].writePaths.push('public/editor/index.html');
+  current[2].writePaths.push('public/other.html');
+  const earlier = { session: 'u', requirementIds: ['R1'], op: 'goto' };
+  raw.browser.steps.splice(3, 0, { ...earlier, id: 'future', path: '/editor?mode=new' }, { ...earlier, id: 'return', path: '/' });
+  const infer = () => planVerificationTaskScopes({ ...input(raw, current), engineeringContract: stagedEngineering });
+  assert.deepEqual(infer(), { taskScopes: null, missing: [{ taskId: 'A', requirementId: 'R1', modality: 'browser' }] });
+  raw.browser.sessions.push('clean');
+  raw.browser.steps.push({ ...earlier, id: 'clean_home', session: 'clean', path: '/' },
+    { id: 'clean_a', session: 'clean', requirementIds: ['R1'], op: 'fitsViewport', testId: 'a' });
+  assert.deepEqual(infer().taskScopes.map(scope => scope.browserStepIds), [['clean_a'], ['u_b'], ['v_c']]);
+  raw.browser.steps.find(step => step.id === 'future').path = '/other';
+  assert.deepEqual(infer(), { taskScopes: null, missing: [{ taskId: 'B', requirementId: 'R2', modality: 'browser' }] });
+});
+
+test('staged browser inference treats a delayed-load assertion as an isolated page visit', () => {
+  const raw = proposal(), current = tasks();
+  delete raw.taskScopes;
+  current[0].writePaths.push('public/index.html');
+  current[1].writePaths.push('public/editor.html');
+  const race = { id: 'u_race', session: 'u', requirementIds: ['R1'], op: 'createWithDelayedLoad', path: '/', loadPath: '/api/items',
+    inputTestId: 'name', submitTestId: 'create', listTestId: 'items', countTestId: 'total', value: 'item', expectedCount: 1 };
+  raw.browser.steps.splice(3, 0, { id: 'future', session: 'u', requirementIds: ['R1'], op: 'goto', path: '/editor' }, race,
+    { id: 'return', session: 'u', requirementIds: ['R1'], op: 'goto', path: '/' });
+  const infer = () => planVerificationTaskScopes({ ...input(raw, current), engineeringContract: stagedEngineering });
+  assert.deepEqual(infer().taskScopes.map(scope => scope.browserStepIds), [['u_race'], ['u_b'], ['v_c']]);
+  race.countTestId = 'c';
+  assert.deepEqual(infer(), { taskScopes: null, missing: [{ taskId: 'A', requirementId: 'R1', modality: 'browser' }] });
+  race.countTestId = 'total';
+  race.path = '/editor';
+  assert.deepEqual(infer(), { taskScopes: null, missing: [{ taskId: 'A', requirementId: 'R1', modality: 'browser' }] });
 });
 
 test('scopes bind every complete task object and selected checks into the parent approval', () => {
