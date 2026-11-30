@@ -95,6 +95,15 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
   let active;
   const stopped = { status: 'stopped', exitCode: 0, terminationConfirmed: true, sourceUnchanged: true, stopAcknowledged: true };
   mock.module(new URL('../lib/windows-sandbox.mjs', import.meta.url).href, { namedExports: { createWindowsSandbox: () => ({ preflight: async () => { active.preflights++; return { kind: 'trusted-test-only-mock' }; } }) } });
+  mock.module(new URL('../lib/planned-node-test-diagnostic.mjs', import.meta.url).href, { namedExports: { diagnosePlannedNodeTests: async input => {
+    if (!active.mode.startsWith('artifact-feedback-node-')) return null;
+    assert.deepEqual(input.artifact.paths, ['tests/board.test.mjs']);
+    if (active.mode.endsWith('-availability') && active.code === 1) return null;
+    if (active.mode.endsWith('-unknown')) throw Object.assign(new Error('trusted diagnostic termination unknown'), {
+      reconciliationRequired: true, result: { terminationConfirmed: false, pid: 521 },
+    });
+    return { missingReports: [], diagnostics: [{ file: 'tests/board.test.mjs', reason: 'test_failed', line: 7 + active.code }] };
+  } } });
   mock.module(new URL('../lib/http-scenarios.mjs', import.meta.url).href, { namedExports: { runHttpScenarios: async input => {
     active.http++; const report = { status: 'passed', binding: structuredClone(input.binding), sourceHash: sourceHash(input.files), manifestHash: input.manifest.manifestHash, policyHash: input.manifest.policyHash,
       terminationConfirmed: true, processes: [{ ...stopped, pid: 101 }], checks: input.manifest.checks.map(rule => ({ id: rule.id, name: rule.name, expected: rule.name, actual: rule.name, passed: true })) };
@@ -111,12 +120,13 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     }
     if (active.mode.startsWith('artifact-feedback-')) {
       report.artifactProcesses = [{ ...stopped, stepId: 'node-suite' }];
-      if (active.http === (active.mode.endsWith('-independent') ? 2 : 1)) {
+      if (active.http === (active.mode.endsWith('-independent') ? 2 : 1)
+        || ['artifact-feedback-node-distinct', 'artifact-feedback-node-availability'].includes(active.mode) && active.http === 2) {
         report.status = 'failed';
         const executed = !active.mode.endsWith('-unexecuted');
         Object.assign(report.checks.find(check => check.id === 'ARTIFACT_layout'), { passed: false, executed, actual: '{"invalidReferenceCount":1}' });
         Object.assign(report.checks.find(check => check.id === 'ARTIFACT_node-suite'), { passed: false, executed, actual: '{"files":1,"tests":2,"passed":1,"failed":1}' });
-        Object.assign(report.artifactProcesses[0], { exitCode: 1, stopAcknowledged: false });
+        Object.assign(report.artifactProcesses[0], { exitCode: 1, stopAcknowledged: false, stopReason: null });
       }
     }
     if (active.mode === 'missing-http-checks') report.checks = [];
@@ -590,6 +600,34 @@ export async function load() {
     assert.equal(f.record.status, 'accepted');
     const matched = await execute(t, 'browser-edit-identity-id-lookup', { maxCalls: 2, maxReviewCalls: 1 });
     assert.ok(JSON.parse(matched.seen.feedbacks[1]).browser.every(item => !Object.hasOwn(item, 'editIdentity')));
+  });
+  test('different independently diagnosed Node failures with the same totals allow the next authorized repair', async t => {
+    const f = await execute(t, 'artifact-feedback-node-distinct', { maxCalls: 3, maxReviewCalls: 1 });
+    for (const index of [0, 1]) {
+      const diagnostic = [{ checkId: 'ARTIFACT_node-suite', missingReports: [], diagnostics: [{ file: 'tests/board.test.mjs', reason: 'test_failed', line: 8 + index }] }];
+      assert.deepEqual(f.record.versions[index].nodeTestDiagnostics, diagnostic);
+      assert.deepEqual(JSON.parse(f.seen.feedbacks[index + 1]).nodeTestDiagnostics, diagnostic);
+      assert.equal(f.record.versions[index].selfCheck.status, 'failed');
+    }
+    assert.equal(f.record.status, 'accepted');
+    assert.equal(f.seen.code, 3);
+    assert.equal(f.seen.review, 1);
+  });
+  test('an unconfirmed project diagnostic process must be reconciled before another request', async t => {
+    const f = await execute(t, 'artifact-feedback-node-unknown', { maxCalls: 3, maxReviewCalls: 1 });
+    assert.equal(f.record.status, 'reconciliation_required');
+    assert.equal(f.record.terminationConfirmed, false);
+    assert.deepEqual(f.record.versions[0].nodeTestDiagnosticProcess, { terminationConfirmed: false, pid: 521 });
+    assert.equal(f.seen.code, 1);
+    assert.equal(f.seen.review, 0);
+  });
+  test('changing only the availability of supplemental diagnostics cannot count as repair progress', async t => {
+    const f = await execute(t, 'artifact-feedback-node-availability', { maxCalls: 3, maxReviewCalls: 1 });
+    assert.equal(f.record.status, 'failed');
+    assert.equal(f.record.errorCode, 'rework_no_progress');
+    assert.equal(f.record.versions[0].nodeTestDiagnostics, undefined);
+    assert.equal(f.record.versions[1].nodeTestDiagnostics[0].diagnostics[0].line, 9);
+    assert.equal(f.seen.code, 2);
   });
   for (const phase of ['self', 'independent']) test(`unexpected HTTP 404 during ${phase} checks reports only the approved ingress templates`, async t => {
     const f = await execute(t, `ingress-${phase}`, { maxCalls: 2, maxReviewCalls: 1 });
