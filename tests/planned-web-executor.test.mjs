@@ -48,6 +48,15 @@ function ingressProposal() {
   ];
   return result;
 }
+function queryIngressProposal() {
+  const result = proposal();
+  result.steps = [{ id: 'query', type: 'request', dependsOn: [], requirementIds: ['R1'], request: {
+    id: 'search_tasks', method: 'GET', path: '/api/tasks?q=private-query-phrase&priority=high', assertions: [
+      { id: 'query_ok', op: 'status', value: 200 }, { id: 'query_length', op: 'jsonLength', path: '$', value: 1 },
+    ],
+  } }];
+  return result;
+}
 function loginProposal() {
   const definition = proposal();
   definition.sessions = ['member'];
@@ -87,6 +96,10 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
         check.actual = 'HTTP 404';
         check.passed = check.id === 'expected_missing';
       }
+    }
+    if (active.mode.startsWith('query-ingress-') && active.http === (active.mode === 'query-ingress-independent' ? 2 : 1)) {
+      report.status = 'failed';
+      Object.assign(report.checks.find(check => check.id === 'query_length'), { passed: false, actual: '响应未满足固定断言' });
     }
     if (active.mode === 'missing-http-checks') report.checks = [];
     if (active.mode === 'unknown-http') { report.status = 'reconciliation_required'; report.terminationConfirmed = false; report.processes[0].terminationConfirmed = false; }
@@ -171,9 +184,11 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     const assetLoadError = mode === 'browser-asset-load-error';
     const domBindingError = mode === 'browser-dom-binding-error';
     const queryError = mode.startsWith('browser-query-');
+    const queryIngressError = mode.startsWith('query-ingress-');
     const serverModuleLinkError = mode.startsWith('startup-server-module-');
     const missingServerModule = mode === 'startup-server-module-missing-file';
-    const definition = loginIssue ? loginProposal() : mode.startsWith('ingress-') ? ingressProposal() : queryError ? queryProposal(mode.endsWith('-order')) : proposal();
+    const definition = loginIssue ? loginProposal() : mode.startsWith('ingress-') ? ingressProposal()
+      : queryIngressError ? queryIngressProposal() : queryError ? queryProposal(mode.endsWith('-order')) : proposal();
     if (domBindingError) Object.assign(definition.browser.steps[1], { op: 'text', value: '1' });
     const approved = manifest(definition), seen = active = { mode, preflights: 0, code: 0, review: 0, http: 0, browser: 0, previous: [], feedbacks: [], responseFeedbacks: [] };
     const executionTask = loginIssue ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/resources.js', 'public/api.js'] }] }
@@ -188,6 +203,28 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       const call = ++seen.code;
       seen.feedbacks.push(input.feedback);
       const files = [{ path: mode === 'outside-write-path' ? 'src/unconfirmed.mjs' : 'src/app.mjs', content: `export async function createApp(){return {handle:async()=>({status:200,headers:{},body:'resources'})}}\n// candidate ${call} ${mode}\n` }];
+      if (queryIngressError) {
+        assert.deepEqual(JSON.parse(input.task).sharedIngressQueryPaths, ['/api/stats', '/api/tasks']);
+        const forwardsQuery = call > 1 || mode === 'query-ingress-preserved';
+        files[0].content = `function splitPath(rawPath) {
+  const qIndex = rawPath.indexOf('?');
+  if (qIndex === -1) return rawPath;
+  return rawPath.slice(0, qIndex);
+}
+function handleTasks(db, request) { return { status: 200, headers: {}, body: '[]' }; }
+export async function createApp() {
+  const db = null;
+  return { handle(request) {
+    const rawPath = typeof request.path === 'string' ? request.path : '/';
+    const pathname = splitPath(rawPath);
+    const method = String(request.method || 'GET').toUpperCase();
+    const normalized = { ...request, method, path: rawPath, pathname };
+    const routeRequest = { ...normalized, path: pathname${forwardsQuery ? ", query: new URLSearchParams(rawPath.split('?')[1])" : ''} };
+    return handleTasks(db, routeRequest);
+  } };
+}
+// candidate ${call}`;
+      }
       if (mode === 'missing-browser-login') files.push({ path: 'public/api.js', content: "window.api = { me: () => fetch('/api/auth/me') };\n" },
         { path: 'public/resources.js', content: "async function boot() { const reader = await window.api.me(); if (!reader.ok) location.href = '/login.html'; }\n" });
       if (moduleLinkError) files.push(
@@ -296,7 +333,15 @@ export async function load() {
       return value;
     };
     const historyRetry = ['truncated-review-history', 'unknown-review-history'].includes(mode);
-    const execution = startPlannedWebExecution({ outputDir, binding, task: executionTask, manifest: approved.compiled, provider, reviewer, assertCurrent: () => true, maxCalls: mode === 'blocking-history' ? 3 : historyRetry ? 2 : 1, maxReviewCalls: mode === 'blocking-history' ? 3 : historyRetry ? 2 : 1, timeoutMs: 10000, ...options });
+    const queryRoutes = [
+      { method: 'GET', path: '/api/tasks', request: '可选查询参数用于搜索' },
+      { method: 'GET', path: '/api/stats', request: 'Optional query parameters.' },
+      { method: 'GET', path: '/api/tasks', request: '可选查询参数用于排序' },
+      { method: 'GET', path: '/api/theme', request: '读取设置' },
+      { method: 'POST', path: '/api/ignored', request: 'Query parameters.' },
+    ];
+    const execution = startPlannedWebExecution({ outputDir, binding, task: queryIngressError ? { ...executionTask, engineeringContract: { routes: queryRoutes } } : executionTask,
+      manifest: approved.compiled, provider, reviewer, assertCurrent: () => true, maxCalls: mode === 'blocking-history' ? 3 : historyRetry ? 2 : 1, maxReviewCalls: mode === 'blocking-history' ? 3 : historyRetry ? 2 : 1, timeoutMs: 10000, ...options });
     if (options.beforeDone) await options.beforeDone(seen, execution);
     const record = await execution.done;
     return { ...approved, seen, record, execution, outputDir };
@@ -423,6 +468,27 @@ export async function load() {
     assert.doesNotMatch(f.seen.feedbacks[1], /146994823|private-query-sentinel|private-body-sentinel|expected-missing/u);
     assert.equal(f.record.versions[0].selfCheck.status, phase === 'self' ? 'failed' : 'passed');
     assert.equal(f.record.versions[0].acceptance?.test.status, phase === 'self' ? undefined : 'failed');
+    assert.equal(f.seen.review, 1);
+    assert.equal(f.record.status, 'accepted');
+  });
+  for (const phase of ['self', 'independent', 'preserved']) test(`confirmed ${phase} query-backed HTTP failures only diagnose proven ingress loss`, async t => {
+    const f = await execute(t, `query-ingress-${phase}`, { maxCalls: 2, maxReviewCalls: 1 });
+    const warnings = f.record.events.filter(event => event.code === 'query_ingress_loss');
+    const feedback = JSON.parse(f.seen.feedbacks[1]);
+    if (phase === 'preserved') {
+      assert.equal(feedback.queryIngressLoss, undefined);
+      assert.deepEqual(warnings, []);
+    } else {
+      assert.equal(warnings.length, 1);
+      assert.equal(warnings[0].stage, 'before_apply');
+      assert.deepEqual(warnings[0].paths, ['/api/tasks']);
+      assert.equal(feedback.queryIngressLoss.file, 'src/app.mjs');
+      assert.deepEqual(feedback.queryIngressLoss.paths, ['/api/tasks']);
+    }
+    assert.doesNotMatch(f.seen.feedbacks[1], /private-query-phrase/u);
+    assert.equal(f.record.versions.length, 2, 'the advisory does not reject the proposal or skip its checks');
+    assert.equal(f.record.versions[0].selfCheck.status, phase === 'independent' ? 'passed' : 'failed');
+    assert.equal(f.record.versions[0].acceptance?.test.status, phase === 'independent' ? 'failed' : undefined);
     assert.equal(f.seen.review, 1);
     assert.equal(f.record.status, 'accepted');
   });
