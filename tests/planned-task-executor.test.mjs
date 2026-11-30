@@ -57,9 +57,10 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
   async function execute(t, mode = 'normal', { executionTasks = tasks, dependencyExecution = false, retryDiagnostics } = {}) {
     const outputDir = await mkdtemp(path.join(os.tmpdir(), 'planned-leased-'));
     t.after(async () => { assert.equal(path.dirname(outputDir), path.resolve(os.tmpdir())); assert.ok(path.basename(outputDir).startsWith('planned-leased-')); await rm(outputDir, { recursive: true, force: true }); });
-    const accepted = approved(executionTasks); seen = { code: [], review: [], http: [], readonly: [], priorDiagnostics: [], reviewPriorDiagnostics: [] };
+    const accepted = approved(executionTasks); seen = { code: [], review: [], http: [], readonly: [], sharedIngress: [], priorDiagnostics: [], reviewPriorDiagnostics: [] };
     const provider = async input => {
       const context = JSON.parse(input.task), id = context.activeTask.id; seen.code.push(id); seen.readonly.push({ id, paths: context.readonlyPaths });
+      seen.sharedIngress.push({ assets: context.sharedIngressAssets, writable: context.writablePaths });
       seen.priorDiagnostics.push(input.feedback ? JSON.parse(input.feedback).priorDiagnosis : undefined);
       if (mode === 'not-dispatched') return runModelRequestWithEvidence(async () => { throw new Error('confirmed native pre-dispatch failure'); });
       if (mode === 'pause' && id === 'base') { execution.pause(); setTimeout(() => execution.resume(), 50); }
@@ -110,6 +111,17 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
     assert.equal(record.transaction.budget.unknown, 0);
     assert.equal(record.integrationTaskId, 'integration');
     assert.equal(isPlannedTaskRunAccepted(record, manifest), false);
+  });
+  test('the foundation receives the exact planned public assets without granting write access to later files', async t => {
+    const executionTasks = structuredClone(tasks);
+    const futureScript = 'public/scripts/feature.js';
+    executionTasks[1].writePaths.push(futureScript, 'src/internal.css');
+    const { record, seen } = await execute(t, 'blocking', { executionTasks, dependencyExecution: true });
+    assert.equal(record.status, 'failed');
+    assert.equal(seen.sharedIngress.length, 1);
+    assert.deepEqual(seen.sharedIngress[0].assets, [{ file: futureScript, url: '/scripts/feature.js' }]);
+    assert.deepEqual(new Set(seen.sharedIngress[0].writable), new Set(tasks[0].writePaths));
+    assert.ok(seen.readonly[0].paths.includes(futureScript));
   });
   test('a blocking base Review cannot complete the task or start a downstream coding attempt', async t => {
     const result = await execute(t, 'blocking'); assert.equal(result.record.status, 'failed'); assert.equal(result.record.terminationConfirmed, true);
