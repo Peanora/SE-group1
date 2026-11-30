@@ -324,22 +324,27 @@ test('rejection history cannot be washed by a second rejection, a new attempt or
   assert.ok(approved.history.every(history => !Object.hasOwn(history, 'proposal')));
 });
 
-test('matching contract, atomic active slot and persistent per-run attempts prevent duplicate or free retries', async t => {
+test('matching contract and the atomic active slot prevent duplicate dispatch while settled attempts can continue after restart', async t => {
   const entered = deferred(), release = deferred(); let calls = 0;
   const f = await fixture(t, { dependencies: { createModel: fakeModel(async input => { calls++; entered.resolve(); await release.promise; await input.onReceipt(receipt()); return result(); }) } });
   await assert.rejects(f.service.propose({ ...ids, contractRevision: 'old' }), code('contract_changed'));
-  assert.equal((await f.service.list(ids)).capabilities.budget.remainingAttempts, 3);
+  assert.deepEqual((await f.service.list(ids)).capabilities.budget, { timeoutMs: 2000 });
   const list = await f.service.list(ids), requests = await Promise.allSettled([f.service.propose({ ...ids, contractRevision: list.capabilities.contractRevision }), f.service.propose({ ...ids, contractRevision: list.capabilities.contractRevision })]);
   assert.equal(requests.filter(r => r.status === 'fulfilled').length, 1); assert.equal(requests.find(r => r.status === 'rejected').reason.code, 'project_busy');
   await entered.promise; assert.equal(calls, 1); await assert.rejects(f.service.withProjectCheckpoint(ids.projectId, () => assert.fail()), code('project_busy'));
   release.resolve(); const row = requests.find(r => r.status === 'fulfilled').value.proposal; await wait(f.service, row.id, 'draft');
-  for (let n = 0; n < 2; n++) await wait(f.service, (await propose(f.service)).id, 'draft');
-  assert.equal(calls, 3); assert.equal((await f.service.list(ids)).capabilities.budget.remainingAttempts, 0);
-  await assert.rejects(propose(f.service), code('budget_exhausted')); await f.service.shutdown();
-  const reopened = await f.open(); await assert.rejects(propose(reopened), code('budget_exhausted'));
+  for (let n = 0; n < 5; n++) await wait(f.service, (await propose(f.service)).id, 'draft');
+  assert.equal(calls, 6); assert.equal((await f.service.list(ids)).capabilities.canPropose, true);
+  await f.service.shutdown();
+  const reopened = await f.open(), resumed = await wait(reopened, (await propose(reopened)).id, 'draft');
+  assert.equal(resumed.attempt, 7);
+  assert.equal(calls, 7);
+  const recorded = (await reopened.list(ids)).proposals;
+  assert.deepEqual(recorded.map(row => row.attempt), [1, 2, 3, 4, 5, 6, 7]);
+  assert.ok(recorded.every(row => row.dispatched && row.receiptState === 'saved' && row.usage.inputTokens === 7 && row.usage.outputTokens === 11));
 });
 
-test('activity and unknown receipts block every run of the project while other projects retain independent slots and budgets', async t => {
+test('activity and unknown receipts block every run of the project while other projects retain independent slots', async t => {
   const release = deferred(); let calls = 0;
   const f = await fixture(t, { getPlanning: (pid, rid) => planning(pid, rid), dependencies: { createModel: fakeModel(async input => { calls++; await release.promise; await input.onReceipt(receipt()); return result(); }) } });
   const first = await propose(f.service); await tick();
@@ -348,7 +353,7 @@ test('activity and unknown receipts block every run of the project while other p
   assert.equal((await f.service.list(anotherRun)).capabilities.canPropose, false); await assert.rejects(propose(f.service, anotherRun), code('project_busy'));
   const second = await propose(f.service, secondProject); await tick(); assert.equal(calls, 2);
   release.resolve(); await wait(f.service, first.id, 'draft'); await wait(f.service, second.id, 'draft', secondProject);
-  const freshRun = await wait(f.service, (await propose(f.service, anotherRun)).id, 'draft', anotherRun); assert.equal(freshRun.attempt, 1); assert.equal((await f.service.list(anotherRun)).capabilities.budget.remainingAttempts, 2);
+  const freshRun = await wait(f.service, (await propose(f.service, anotherRun)).id, 'draft', anotherRun); assert.equal(freshRun.attempt, 1); assert.equal((await f.service.list(anotherRun)).capabilities.canPropose, true);
 });
 
 test('current source, both approvals, review and exact engineering projection are mandatory before reservation', async t => {
@@ -588,7 +593,7 @@ test('cooperative local cancellation keeps remote status unknown and consumed at
   const requested = (await f.service.cancel({ ...ids, proposalId: row.id })).proposal; assert.equal(requested.status, 'cancel_requested');
   const stopped = await wait(f.service, row.id, 'reconciliation_required'); assert.equal(stopped.proposal, null); assert.equal(stopped.dispatched, true); assert.deepEqual(stopped.usage, { inputTokens: null, outputTokens: null });
   assert.equal((await f.service.list(ids)).capabilities.canPropose, false);
-  assert.equal((await f.service.list(ids)).capabilities.budget.remainingAttempts, 2); await assert.rejects(f.service.cancel({ ...ids, proposalId: row.id }), code('not_running'));
+  await assert.rejects(propose(f.service), code('project_busy')); await assert.rejects(f.service.cancel({ ...ids, proposalId: row.id }), code('not_running'));
 });
 
 test('total deadline includes private receipt writes; uncooperative model/writer retains unknown slot and cannot publish late', async t => {
@@ -690,17 +695,21 @@ test('stored policy binds current implementation and metadata-only SQLite does n
   } finally { db.close(); }
 });
 
-test('paid admission revision changes with endpoint, model and budgets and excludes private endpoint text from DTO', async t => {
+test('paid admission revision changes with endpoint, model and request timeout and excludes private endpoint text from DTO', async t => {
   const f = await fixture(t), original = (await f.service.list(ids)).capabilities.contractRevision; await f.service.shutdown();
-  for (const extra of [{ config: { ...config, baseUrl: 'https://different.synthetic.invalid/v1' } }, { config: { ...config, model: 'different-model' } }, { maxAttempts: 2 }, { timeoutMs: 1500 }]) {
+  for (const extra of [{ config: { ...config, baseUrl: 'https://different.synthetic.invalid/v1' } }, { config: { ...config, model: 'different-model' } }, { timeoutMs: 1500 }]) {
     const current = await f.open(extra), listing = await current.list(ids); assert.notEqual(listing.capabilities.contractRevision, original);
     assert.equal(JSON.stringify(listing).includes('synthetic.invalid'), false); await assert.rejects(current.propose({ ...ids, contractRevision: original }), code('contract_changed')); await current.shutdown();
   }
 });
 
-test('manual import after a completed failed model preserves its charges and cannot replenish the model budget', async t => {
+test('manual import after a completed failed model preserves its charges and remains independent of future model requests', async t => {
   let calls = 0;
-  const f = await fixture(t, { maxAttempts: 1, dependencies: { createModel: fakeModel(async input => { calls++; await input.onReceipt(receipt(proposal(), { finishReason: 'length' })); throw new Error('complete truncated synthetic response'); }) } });
+  const f = await fixture(t, { dependencies: { createModel: fakeModel(async input => {
+    calls++;
+    await input.onReceipt(receipt(proposal(), { finishReason: 'length' }));
+    throw Object.assign(new Error('complete truncated synthetic response'), { code: 'abnormal_finish' });
+  }) } });
   const failed = await wait(f.service, (await propose(f.service)).id, 'failed');
   const bytes = await readFile(path.join(f.rootDir, 'receipts', failed.id + '.json'));
   const row = await importManual(f.service);
@@ -709,10 +718,11 @@ test('manual import after a completed failed model preserves its charges and can
   assert.equal(row.dispatched, false); assert.equal(row.receiptState, 'not_applicable'); assert.equal(row.receipt, null); assert.equal(row.history[0].status, 'imported');
   const listed = await f.service.list(ids); assert.deepEqual(listed.proposals[0], failed); assert.equal(listed.proposals[0].origin, 'model');
   assert.deepEqual(await readFile(path.join(f.rootDir, 'receipts', failed.id + '.json')), bytes); assert.equal(calls, 1);
-  assert.equal(listed.capabilities.budget.remainingAttempts, 0); assert.equal(listed.capabilities.manualBudget.remainingDefinitions, 19);
-  await assert.rejects(propose(f.service), code('budget_exhausted'));
+  assert.equal(listed.capabilities.canPropose, true); assert.equal(listed.capabilities.manualBudget.remainingDefinitions, 19);
   await f.service.shutdown(); const reopened = await f.open(); assert.equal((await reopened.list(ids)).proposals[1].origin, 'manual');
-  assert.equal((await reopened.list(ids)).capabilities.budget.remainingAttempts, 0); assert.equal(calls, 1);
+  assert.equal((await reopened.list(ids)).capabilities.canPropose, true); assert.equal(calls, 1);
+  const retried = await wait(reopened, (await propose(reopened)).id, 'failed');
+  assert.equal(retried.attempt, 3); assert.equal(retried.repairOf, failed.id); assert.equal(calls, 2);
 });
 
 test('unconfigured model still permits a guarded manual draft and never mints approval or private model receipts', async t => {
@@ -731,10 +741,10 @@ test('manual count is bounded separately and concurrent mixed admissions use MAX
   const rows = settled.filter(x => x.status === 'fulfilled').map(x => x.value); assert.equal(rows.length, 20);
   assert.equal(settled.filter(x => x.status === 'rejected').length, 1); assert.equal(settled.find(x => x.status === 'rejected').reason.code, 'manual_budget_exhausted');
   assert.deepEqual(rows.map(x => x.attempt).sort((a, b) => a - b), Array.from({ length: 20 }, (_, n) => n + 1));
-  let state = await f.service.list(ids); assert.equal(state.capabilities.budget.remainingAttempts, 3); assert.equal(state.capabilities.canImportDefinition, false); assert.equal(state.capabilities.manualBudget.remainingDefinitions, 0);
-  for (let index = 0; index < 3; index++) { const row = await wait(f.service, (await propose(f.service)).id, 'draft'); assert.equal(row.attempt, 21 + index); assert.equal(row.origin, 'model'); }
-  state = await f.service.list(ids); assert.equal(state.capabilities.budget.remainingAttempts, 0); assert.equal(state.proposals.length, 23);
-  await assert.rejects(propose(f.service), code('budget_exhausted')); await assert.rejects(importManual(f.service), code('manual_budget_exhausted'));
+  let state = await f.service.list(ids); assert.equal(state.capabilities.canPropose, true); assert.equal(state.capabilities.canImportDefinition, false); assert.equal(state.capabilities.manualBudget.remainingDefinitions, 0);
+  for (let index = 0; index < 4; index++) { const row = await wait(f.service, (await propose(f.service)).id, 'draft'); assert.equal(row.attempt, 21 + index); assert.equal(row.origin, 'model'); }
+  state = await f.service.list(ids); assert.equal(state.capabilities.canPropose, true); assert.equal(state.proposals.length, 24);
+  await assert.rejects(importManual(f.service), code('manual_budget_exhausted'));
 });
 
 test('old proposals migrate to model origin with unchanged receipts and attempt attribution', async t => {
@@ -744,7 +754,7 @@ test('old proposals migrate to model origin with unchanged receipts and attempt 
   let before; try { old.exec('ALTER TABLE proposals DROP COLUMN origin'); before = old.prepare('SELECT * FROM proposals').all().map(row => ({ ...row })); } finally { old.close(); }
   const reopened = await f.open(), migrated = new DatabaseSync(filename, { readOnly: true });
   try { const column = migrated.prepare('PRAGMA table_info(proposals)').all().find(c => c.name === 'origin'); assert.equal(column.notnull, 1); assert.equal(column.dflt_value, "'model'"); const after = migrated.prepare('SELECT * FROM proposals').all(); assert.equal(after[0].origin, 'model'); assert.deepEqual(after.map(({ origin, ...rest }) => rest), before); } finally { migrated.close(); }
-  const state = await reopened.list(ids); assert.equal(state.proposals[0].id, row.id); assert.equal(state.proposals[0].origin, 'model'); assert.equal(state.capabilities.budget.remainingAttempts, 2);
+  const state = await reopened.list(ids); assert.equal(state.proposals[0].id, row.id); assert.equal(state.proposals[0].origin, 'model'); assert.equal(state.capabilities.canPropose, true);
   assert.deepEqual(await readFile(receiptFile), receiptBytes);
   const manual = await importManual(reopened); assert.equal(manual.attempt, 2); assert.equal(manual.origin, 'manual');
 });
@@ -793,7 +803,7 @@ test('manual source cannot wash rejected manifests and normal revision approval 
   const grant = f.service.workerExecution(workerInput); assert.equal(grant.assertCurrent(), true); assert.deepEqual(grant.task.requirements, [{ id: 'R1', text: '读取\n读取资源\n返回资源集合' }]);
   assert.equal((await f.service.list(ids)).capabilities.canImportDefinition, false); await assert.rejects(importManual(f.service), error => ['project_busy', 'definition_frozen'].includes(error.code));
   await assert.rejects(f.service.revise(edit(revised, { proposal: proposal('编码后不能改变') })), code('definition_frozen'));
-  assert.equal((await f.service.list(ids)).capabilities.budget.remainingAttempts, 3); assert.deepEqual(await readdir(path.join(f.rootDir, 'receipts')), []);
+  assert.equal((await f.service.list(ids)).capabilities.canPropose, false); assert.deepEqual(await readdir(path.join(f.rootDir, 'receipts')), []);
 });
 
 async function openPredecessor(f) {
@@ -807,7 +817,7 @@ async function openPredecessor(f) {
   return previous;
 }
 
-test('trusted retries derive exact private diagnostics across service versions and do not change the default budget', async t => {
+test('trusted retries derive exact private diagnostics across service versions with unchanged admission checks', async t => {
   const valid = proposal();
   valid.browser = { version: 1, sessions: ['visitor'], steps: [
     { id: 'home', session: 'visitor', requirementIds: ['R1'], op: 'goto', path: '/' },
@@ -820,7 +830,7 @@ test('trusted retries derive exact private diagnostics across service versions a
   invalid.steps[0].dependsOn = [{ step: 'future' }, 'missing'];
   const responses = [JSON.stringify(invalid), '{"version": 1,', JSON.stringify(valid)];
   const inputs = [];
-  const f = await fixture(t, { maxAttempts: 1, dependencies: { createModel: options => createVerificationModel({ ...options, fetchImpl: async (_url, request) => {
+  const f = await fixture(t, { dependencies: { createModel: options => createVerificationModel({ ...options, fetchImpl: async (_url, request) => {
     const { messages } = JSON.parse(request.body);
     inputs.push(JSON.parse(messages[1].content));
     assert.ok(inputs.length <= responses.length);
@@ -833,18 +843,15 @@ test('trusted retries derive exact private diagnostics across service versions a
   assert.equal(Object.hasOwn(inputs[0], 'retryFeedback'), false);
   await predecessor.shutdown();
 
-  const current = await f.open(), extended = { additionalAttempts: 2 };
+  const current = await f.open();
   const standard = (await current.list(ids)).capabilities;
-  const rework = (await current.list(ids, extended)).capabilities;
-  assert.equal(standard.canPropose, false);
-  assert.equal(standard.budget.maxAttempts, 1);
-  assert.equal(rework.budget.maxAttempts, 3);
-  assert.notEqual(rework.contractRevision, standard.contractRevision);
-  const reworkInput = { ...ids, contractRevision: rework.contractRevision };
-  const retry = previousProposalId => current.propose(reworkInput, { ...extended, previousProposalId });
+  assert.equal(standard.canPropose, true);
+  assert.deepEqual(standard.budget, { timeoutMs: 2000 });
+  const reworkInput = { ...ids, contractRevision: standard.contractRevision };
+  const retry = previousProposalId => current.propose(reworkInput, { previousProposalId });
   await assert.rejects(current.propose({ ...reworkInput, additionalAttempts: 2 }), code('invalid_input'));
-  await assert.rejects(current.propose(reworkInput, extended), code('retry_source_required'));
-  await assert.rejects(current.propose({ ...reworkInput, contractRevision: standard.contractRevision }, { ...extended, previousProposalId: previous.id }), code('contract_changed'));
+  await assert.rejects(current.propose(reworkInput, { additionalAttempts: 2 }), code('invalid_input'));
+  await assert.rejects(current.propose({ ...reworkInput, contractRevision: 'obsolete' }, { previousProposalId: previous.id }), code('contract_changed'));
 
   const filename = path.join(f.rootDir, 'receipts', `${previous.id}.json`), original = await readFile(filename);
   await writeFile(filename, Buffer.concat([original, Buffer.from('tampered')]));
@@ -869,7 +876,7 @@ test('trusted retries derive exact private diagnostics across service versions a
   assert.match(inputs[2].retryFeedback, /无法解析为有效的清单 JSON/u);
   assert.deepEqual(inputs[2].repair, { fromProposalId: next.id, proposal: null });
   assert.equal((await current.approve(edit(final))).proposal.approved, true);
-  assert.equal((await current.list(ids, extended)).capabilities.budget.remainingAttempts, 0);
+  assert.equal((await current.list(ids)).capabilities.canPropose, true);
   assert.equal(inputs.length, 3);
 });
 
@@ -955,7 +962,7 @@ test('large planning admission freezes its longer model deadline and reports exa
   assert.deepEqual(inputs[2].browserObligations, requirementIds);
   assert.equal(Object.hasOwn(inputs[2], 'retryFeedback'), false);
   assert.equal((await f.service.approve(edit(joint))).proposal.approved, true);
-  assert.equal((await f.service.list(ids)).capabilities.budget.remainingAttempts, 0);
+  assert.equal((await f.service.list(ids)).capabilities.canPropose, true);
 });
 
 test('predecessor definition keeps its original identity and only authorizes execution under a compatible validation policy', async t => {

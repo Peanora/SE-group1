@@ -136,7 +136,9 @@ async function ready(locator) { await locator.waitFor({ state: 'visible' }); awa
 async function generate(f) {
   const state = await f.state(), button = f.panel.getByRole('button', { name: '生成独立测试提案', exact: true });
   await ready(f.panel.locator('input[type=checkbox]')); assert.equal(await f.panel.locator('input[type=checkbox]').isChecked(), false);
-  assert.ok((await f.panel.innerText()).includes(`模型：${state.capabilities.model}`)); assert.ok((await f.panel.innerText()).includes(`剩余 ${state.capabilities.budget.remainingAttempts} 次`));
+  assert.ok((await f.panel.innerText()).includes(`模型：${state.capabilities.model}`));
+  assert.match(await f.panel.locator('.vp-budget').innerText(), /模型用量按实际记录/u);
+  assert.doesNotMatch(await f.panel.locator('.vp-budget').innerText(), /剩余|最多/u);
   await f.panel.locator('input[type=checkbox]').check(); await ready(button);
   const received = f.page.waitForResponse(response => response.url().endsWith(f.base() + '/propose') && response.request().method() === 'POST');
   await button.click(); const response = await received; assert.equal(response.status(), 202); const row = (await response.json()).proposal;
@@ -232,7 +234,7 @@ test('failed model definition shows missing requirements and saves a separate co
   assert.equal(proposal.status, 'draft'); assert.equal(proposal.approved, false); assert.equal(proposal.origin, 'manual');
   const saved = await f.state();
   assert.equal(saved.proposals.length, 2); assert.deepEqual(saved.proposals[0], failed);
-  assert.equal(saved.capabilities.budget.remainingAttempts, 2); assert.equal(f.calls.verification, 1);
+  assert.equal(Object.hasOwn(saved.capabilities.budget, 'remainingAttempts'), false); assert.equal(f.calls.verification, 1);
   assert.equal((await f.request(`/api/projects/${f.project.id}/runs/${f.run.id}/development-executions`)).capabilities.canStart, false);
 
   const receipt = path.join(f.directory, 'verification-planning', 'receipts', `${failed.id}.json`);
@@ -279,7 +281,7 @@ test('one-click repair adds a missing capture dependency and saves an unapproved
   const state = await f.state();
   assert.equal(state.proposals.length, 2);
   assert.deepEqual(state.proposals[0], failed);
-  assert.equal(state.capabilities.budget.remainingAttempts, 2);
+  assert.equal(Object.hasOwn(state.capabilities.budget, 'remainingAttempts'), false);
   assert.equal(f.calls.verification, 1);
   await f.panel.getByText(/修复后的清单已保存/u).waitFor();
   assert.equal((await f.request(`/api/projects/${f.project.id}/runs/${f.run.id}/development-executions`)).capabilities.canStart, false);
@@ -309,7 +311,7 @@ test('real three-service checkpoints preserve a pending source during proposal g
   assert.equal(f.calls.spec, counts.spec + 1); assert.equal(f.calls.engineering, counts.engineering); assert.equal(f.calls.verification, 2);
   await approveSpecificationThroughOfflineReview(f.page); await f.page.getByRole('button', { name: '确认计划并导出', exact: true }).waitFor();
   await f.page.getByRole('button', { name: '确认计划并导出', exact: true }).click(); await f.page.locator('#download-bundle').waitFor({ state: 'visible' });
-  const newState = await f.request(`/api/projects/${f.project.id}/runs/${next.id}/verification-plans`); assert.equal(newState.capabilities.canPropose, true); assert.deepEqual(newState.proposals, []); assert.equal(newState.capabilities.budget.remainingAttempts, 3);
+  const newState = await f.request(`/api/projects/${f.project.id}/runs/${next.id}/verification-plans`); assert.equal(newState.capabilities.canPropose, true); assert.deepEqual(newState.proposals, []); assert.equal(Object.hasOwn(newState.capabilities.budget, 'maxAttempts'), false);
   await f.page.locator('#run-select').selectOption(f.run.id); await f.page.getByRole('heading', { name: '历史需求输入：确认记录只读', exact: true }).waitFor();
   await openChecklist(f.page); await refresh(f);
   assert.equal(await f.panel.getByRole('button', { name: '生成独立测试提案', exact: true }).isDisabled(), true); assert.equal(await f.page.locator('[data-review-action]').count(), 0); assert.deepEqual(f.errors, []);
@@ -326,7 +328,7 @@ test('actual adapter with an uncooperative private receipt keeps source applicat
   assert.equal((await deleteProject()).status, 409, '未知回执也阻止项目删除');
   await refresh(f); await until(() => f.panel.innerText(), text => text.includes('停止或回执状态待核对')); assert.equal(await f.panel.getByRole('button', { name: '请求停止提案生成', exact: true }).isDisabled(), true);
   await f.page.screenshot({ path: path.join(output, 'unknown-private-receipt.png'), fullPage: true });
-  await f.reopen(); const reopened = await f.state(); assert.equal(reopened.proposals[0].status, 'reconciliation_required'); assert.equal(reopened.capabilities.canPropose, false); assert.equal(reopened.capabilities.budget.remainingAttempts, 2);
+  await f.reopen(); const reopened = await f.state(); assert.equal(reopened.proposals[0].status, 'reconciliation_required'); assert.equal(reopened.capabilities.canPropose, false);
   assert.equal((await deleteProject()).status, 409, '重启不能把未知请求当成已停止后删除');
   f.releaseWriter.resolve(); await f.writerExited.promise; await f.request(apply, { baseRevision: change.baseRevision, generation: change.generation }, 409);
   assert.equal((await f.state()).proposals[0].status, 'reconciliation_required'); assert.equal(f.app.store.get(f.project.id).source.content, content);

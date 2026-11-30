@@ -45,9 +45,9 @@
 
 ## 自动交付入口
 
-`GET /api/health` 的 `automaticDelivery` 提供能力可用性、启动条件是否就绪和各阶段预算。 `POST /api/projects/:projectId/runs` 可在 `mode:"model"` 下携带 `automaticDelivery:{modelUsageConfirmed:true}`。仅接受本机请求，启用团队权限时须由负责人发起。省略该字段会使用人工确认。自动入口的规格、工程与验收清单预算分别为 4、5、3 次模型请求，系统更低的上限优先。开发仅启动一次，其整体或逐任务预算沿用研发服务。
+`GET /api/health` 的 `automaticDelivery` 提供启动就绪状态与各阶段配置。`POST /api/projects/:projectId/runs` 可在 `mode:"model"` 下携带 `automaticDelivery:{modelUsageConfirmed:true}`。仅接受本机请求，启用团队权限时须由负责人发起。省略该字段会使用人工确认。验收清单的生成和修复按实际请求保存用量。开发仍由同版清单和研发服务准入控制。
 
-新版工作台在启动授权中同时发送 `verificationRepairConfirmed:true`，按健康检查公布的 `verificationRepairMaxAttempts` 固定最多 2 次专用修复。3 次普通验收生成与修复分别计数，旧授权仍共享原 3 次总额度。阶段校验失败且回执已结算时，平台用原回执诊断发起修复，提案 DTO 记录 `agentRole:"verification_repair"` 和 `repairOf`。修正版继续原阶段验收门禁。原运行终止后，`retryVerification` 如能用修复 Agent 继续会返回同一角色字段，追加调用仍须授权。
+阶段校验失败且回执已结算时，平台用原回执诊断发起修复，提案 DTO 记录 `agentRole:"verification_repair"` 和 `repairOf`。修复或后续阶段取得进展时可继续派发。原问题未解决、服务故障或回执待核对时暂停，保留历史证据。旧授权的运行在派发新的清单请求前须按当前规则确认用量。
 
 `GET /api/projects/:projectId/runs/:runId/automatic-delivery` 返回 `enabled`，启用时还返回 `status`、`stage`、`message`、`updatedAt` 和 `downloadAvailable`。阶段使用首页节点 ID，状态为 `queued`、`running`、`needs_clarification`、`failed`、`interrupted` 或 `completed`。已启动的清单和开发分别返回 `proposalId`、`executionId`。业务澄清使用原有规划动作，提交后继续当前运行。下载仍走原研发下载接口，并核对当前执行的交付授权。
 
@@ -55,7 +55,7 @@
 
 自动状态还返回 `usageByStage`，依次记录 `specification`、`engineering`、`verification`、`development` 的确认调用、未知调用、总 token 和已知小计。配置报价时，可核对的回执按当次快照估算。币种分别显示，缺失回执或报价的总金额为未知。金额估算与供应商账单独立。
 
-仍在当前版本且止于验收清单的自动运行，可返回 `retryVerification:{maxAttempts:3}`。保存适用清单后返回 `retryVerification:{maxAttempts:0}`，表示直接核对该清单并继续开发。`POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-verification` 接收 `{modelUsageConfirmed:true,planRevision,updatedAt}`，绑定当前已确认计划与失败快照。每个运行最多一次清单模型追加授权，最多再生成 3 份清单，历史与累计用量继续保留。从已保存清单继续时还固定该清单的 ID 和修订。上次开发已失败、当前计划确已修订并确认后，可在新版计划和清单上继续一次，旧执行记录保留。当前计划已有尝试时拒绝从清单重复派发。
+仍在当前版本且止于验收清单的自动运行，可返回 `retryVerification:{mode:"generate"}`，需要修复时附 `agentRole:"verification_repair"`。如可直接使用已保存清单则返回 `{mode:"saved"}`。`POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-verification` 接收 `{modelUsageConfirmed:true,planRevision,updatedAt}`，绑定当前已确认计划与失败快照。可在原运行继续，历史和累计用量保留。从已保存清单继续时还固定该清单的 ID 和修订。当前计划已有开发尝试时拒绝从清单重复派发。
 
 **停止自动推进。** 本机负责人可以在规格、规划或验收清单阶段请求 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/stop`，正文为 `{}`，返回 202 和自动交付状态。GET 的 `canRequestStop` 指示当前账户与阶段是否可用。已有研发派发意图或执行记录时，此接口返回 409，研发记录的取消接口负责实际开发进程。
 
@@ -528,7 +528,7 @@ repair用于当前失败候选具有有效、完整、同代码版本的阻塞Re
 | 方法与后缀 | 精确JSON正文 | 返回 |
 | --- | --- | --- |
 | GET基础路径 | 无 | 200，`{coverage, capabilities, proposals}` |
-| POST `/propose` | `{contractRevision}` | 202，`{proposal}`；预算内生成一次新提案 |
+| POST `/propose` | `{contractRevision}` | 202，`{proposal}`；按当前阶段生成或修复提案 |
 | POST `/import` | `{contractRevision,proposal,feedback}` | 201，人工定义草稿；0模型请求，仍须单独认可 |
 | POST `/:id/renew-policy` | `{revision,contractRevision,executionId,feedback}` | 201，同内容的新规则待批准草案。重复请求一致时 200。 |
 | POST `/:id/revise` | `{revision, proposal, feedback}` | 200，实际内容修订后的定义 |
@@ -536,15 +536,15 @@ repair用于当前失败候选具有有效、完整、同代码版本的阻塞Re
 | POST `/:id/reject` | `{revision, feedback}` | 200，保留被驳回版本及依据 |
 | POST `/:id/cancel` | `{}` | 200，请求停止，不代表远端已确认停止 |
 
-`capabilities` 含 `canPropose/contractRevision/model/reason/budget`，预算含 `maxAttempts/remainingAttempts/timeoutMs`。默认每个运行最多 3 次。普通计划每次最多 60 秒，至少 16 项需求的计划每次最多 120 秒。未配置模型、未完成当前双确认、工程草案不一致、预算耗尽或项目在途均禁止新提案。未知用量为 null。HTTP 请求体只传当前模型配置和预算绑定的 `contractRevision`。
+`capabilities` 含 `canPropose/contractRevision/model/reason/budget`。`budget` 只包含单次请求的 `timeoutMs`。普通计划为 60 秒，至少 16 项需求的计划为 120 秒。模型配置、当前双确认、有效工程草案和项目活动状态共同决定新提案准入。未知用量为 null。HTTP 请求体提交当前配置和时限对应的 `contractRevision`。
 
 至少 16 项需求且有已确认页面的计划按接口、缺项补齐和浏览器三个阶段推进。首次接口请求聚焦批准需求的一个子集，后续补齐针对真实缺项。工程契约、依赖和最终全量覆盖仍以完整确认版本为准。接口检查覆盖完整后，使用同一 `/propose` 接口生成浏览器检查，每次只派发一个请求。分阶段记录带 `generationStage`，可接续时带 `nextGenerationStage`，接口草案还会报告缺少覆盖的 `missingHttpRequirementIds`。补齐阶段从核对过的接口记录追加检查，复用已有请求、依赖与断言，重复断言编号可由服务器统一编号。每阶段各自保存私有回执及用量。重启后可用已结束的阶段接续，正在派发且远端停止未知的阶段继续占据活动槽。
 
-手动计划的默认额度用尽后，最近的当前模型记录若是有完整回执的接口草案，可另行确认至多一次接口补齐和一次浏览器生成。`capabilities.continuation` 单独返回 `stage/canPropose/contractRevision/budget/model`。仍向 `/propose` 提交本次许可的 `contractRevision`，该值与当前草案及下一阶段绑定。基础字段继续供导入使用。补齐失败或状态待核对时停止，浏览器派发后不再提供额外重试。自动交付沿用已确认的自动返工预算。
+手动和自动生成统一从当前版本最近一条有效记录推导下一阶段。可修复的失败记录继续交给清单修复 Agent。当前清单、计划或模型配置变化时，服务端重新核对绑定和准入。
 
 显式设置 `TASKFLOW_VERIFICATION_HTTP_WIRE=deepseek-beta-slots-v1` 时，大型计划可用 `deepseek-v4-pro` 的 DeepSeek Beta 模式接收固定数量的 HTTP 步骤槽。每个槽为一个受控步骤或空项。服务器只解码指定回包并继续执行原 DSL、依赖和全量覆盖校验。私有回执保留原结束原因与参数，公开记录提供哈希、字节数和用量。生成方式、角色配置及额度绑定在本次报价；外部停止未知时保留原活动槽。[供应商协议](https://api-docs.deepseek.com/guides/tool_calls/)
 
-接口中间草案供查看。浏览器阶段补齐可观察的页面断言后，服务用原接口步骤和新浏览器步骤校验联合定义，生成可以修订和批准的同版本草案。自动交付也按阶段耗用原额度，完整联合定义进入原审批与编码门禁。
+接口中间草案供查看。浏览器阶段补齐可观察的页面断言后，服务用原接口步骤和新浏览器步骤校验联合定义，生成可以修订和批准的同版本草案。完整联合定义进入原审批与编码门禁。
 
 新增`canImportDefinition/manualBudget/manualReason`；人工定义每run最多20份，保存不调用模型，不占用或退还模型预算。`origin:'manual'|'model'`区分来源，旧存档迁移默认为model；`attempt`是统一记录序号，模型预算仅计origin=model。人工定义model/finishReason/receipt为null，usage为明确的0/0、dispatched=false、receiptState=not_applicable；原失败模型记录与费用不改。导入须当前双确认和有效工程，通过同一DSL/覆盖校验、凭据检查、项目检查点及冻结门禁；未知请求仍阻断。人工导入不是已运行或已通过，不能绕过已驳回内容的认可限制；编码后定义不可替换。未配置测试模型仍可导入已有定义，但不授予编码配置或执行许可。
 

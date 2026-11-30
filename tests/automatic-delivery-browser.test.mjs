@@ -120,7 +120,9 @@ test('Edge can stop automatic advancement while a specification request is still
   page.on('console', message => { if (message.type() === 'error') pageErrors.push(`${message.location().url}: ${message.text()}`); });
   await page.goto(origin);
   await page.locator('#start-automatic').click();
-  assert.match(await page.locator('#automatic-budget').textContent(), /清单修复 Agent 可另用最多 2 次模型调用/u);
+  const quote = await page.locator('#automatic-budget').textContent();
+  assert.match(quote, /验收清单生成和修复的模型用量按实际记录/u);
+  assert.doesNotMatch(quote, /验收清单[^。]*最多|清单修复 Agent[^。]*最多/u);
   assert.equal(await page.locator('#confirm-automatic').isDisabled(), true);
   await page.locator('#automatic-consent').check();
   await page.locator('#confirm-automatic').click();
@@ -148,7 +150,7 @@ test('Edge can stop automatic advancement while a specification request is still
   const [run] = loadedProject.runs;
   const saved = await (await fetch(`${projectUrl}/runs/${run.id}/automatic-delivery`)).json();
   assert.equal(saved.status, 'stopped');
-  assert.equal(saved.verificationRepairAllowance, 2);
+  assert.equal(Object.hasOwn(saved, 'verificationRepairAllowance'), false);
   assert.equal(saved.stopRequestedAt, requested.stopRequestedAt);
   assert.equal(saved.usageByStage.specification.totalModelCalls, 1);
   assert.equal(saved.usageByStage.specification.usage.outputTokens, 2);
@@ -209,9 +211,10 @@ test('Edge opens the failed checklist retry consent from the affected record wit
     const result = await (await fetch(statusUrl)).json();
     return result.stage === 'verification' && result.status === 'failed' ? result : null;
   }, '自动交付没有到达清单失败停点');
-  assert.equal(failure.retryVerification.maxAttempts, 3);
+  assert.equal(failure.retryVerification.mode, 'generate');
+  assert.equal(Object.hasOwn(failure.retryVerification, 'maxAttempts'), false);
   assert.equal(failure.retryVerification.agentRole, 'verification_repair');
-  assert.equal(verificationCalls, 3);
+  assert.equal(verificationCalls, 2);
 
   browser = await chromium.launch({ channel: 'msedge', headless: true });
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -228,12 +231,13 @@ test('Edge opens the failed checklist retry consent from the affected record wit
   await retry.click();
   const dialog = page.locator('#automatic-delivery-dialog');
   await dialog.getByText('从验收清单继续', { exact: true }).waitFor();
-  await dialog.getByText(/最多新增 3 次验收清单模型调用/u).waitFor();
+  await dialog.getByText(/验收清单会沿用当前计划继续生成或修复，产生的模型用量记入本次运行/u).waitFor();
+  assert.doesNotMatch(await dialog.locator('#automatic-budget').textContent(), /最多新增|剩余/u);
   await dialog.getByText(/清单修复 Agent 会按上一轮的校验问题继续处理/u).waitFor();
   assert.equal(await dialog.getByRole('button', { name: '重试验收清单', exact: true }).isDisabled(), true);
   await page.keyboard.press('Escape');
   assert.equal(await dialog.isVisible(), false);
-  assert.equal(verificationCalls, 3);
+  assert.equal(verificationCalls, 2);
   assert.deepEqual(errors, []);
 });
 

@@ -15,7 +15,7 @@ function row(overrides = {}) { return { id: 'proposal-1', projectId: 'project-a'
   revision: a, proposal: definition, manifestHash: b, policyHash: d, approval: null, history: [], model: 'fixture-model', usage: { inputTokens: null, outputTokens: null },
   finishReason: null, dispatched: true, receiptState: 'saved', receipt: { sha256: c, bytes: 123 }, error: null, errorCode: null, startedAt: '2026-11-14T00:00:00Z', finishedAt: '2026-11-14T00:00:01Z',
   actions: { canCancel: false, canRevise: true, canApprove: true, canReject: true }, ...overrides }; }
-function fixture() { return { coverage: 'structural_only', capabilities: { canPropose: true, contractRevision: d, budget: { maxAttempts: 3, remainingAttempts: 2, timeoutMs: 60000 }, model: 'fixture-model', reason: null }, proposals: [row()] }; }
+function fixture() { return { coverage: 'structural_only', capabilities: { canPropose: true, contractRevision: d, budget: { timeoutMs: 60000 }, model: 'fixture-model', reason: null }, proposals: [row()] }; }
 const harness = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"></head><body><main style="max-width:1100px;margin:auto"><div id="panel"></div></main><script type="module">
 import {createVerificationPlans} from '/verification-plans.js';
 window.ctx=${JSON.stringify(context)};window.initial=${JSON.stringify(fixture())};window.states={a:structuredClone(window.initial),b:structuredClone(window.initial)};
@@ -35,7 +35,7 @@ const api=(url,options={})=>{
   const state=window.states[key],action=url.split('/').at(-1),id=decodeURIComponent(url.split('/').at(-2));let target;
   if(action==='propose'){
    target=structuredClone(state.proposals[0]??window.initial.proposals[0]);target.id='proposal-'+(++window.counter);Object.assign(target,{status:'generating',proposal:null,revision:null,approved:false,attempt:window.counter,history:[],actions:{canCancel:true,canRevise:false,canApprove:false,canReject:false}});
-   state.proposals.push(target);state.capabilities.budget.remainingAttempts--;state.capabilities.canPropose=false;
+   state.proposals.push(target);state.capabilities.canPropose=false;
   }else if(action==='import'||action==='recover-login'){
    if(action==='recover-login'&&window.mode.recoveryReason)return {proposal:null,reason:window.mode.recoveryReason};
    const definition=action==='import'?body.proposal:{...window.initial.proposals[0].proposal,browser:{version:1,steps:[{id:'login',op:'goto'}]}};
@@ -91,13 +91,33 @@ const consent = page => page.getByRole('checkbox');
 const refresh = page => page.evaluate(() => window.panel.refresh());
 async function settle(page) { await page.waitForFunction(() => document.querySelector('.verification-plans select')?.disabled === false); }
 
-test('model proposal requires exact current consent and budget, sends only contractRevision, and never means software passed', async t => {
+test('model proposal requires exact current consent without attempt counters and never means software passed', async t => {
   const page = await pageFor(t); assert.equal(await propose(page).isDisabled(), true); await consent(page).check(); assert.equal(await propose(page).isEnabled(), true);
   await propose(page).click(); await page.waitForFunction(() => document.querySelector('select').value === 'proposal-2');
   const request = await page.evaluate(() => window.requests.find(x => x.method === 'POST'));
   assert.equal(request.url, '/api/projects/project-a/runs/run-a/verification-plans/propose'); assert.deepEqual(request.body, { contractRevision: d });
   assert.match(await page.locator('.verification-plans').innerText(), /尚未运行/); assert.match(await page.locator('.verification-plans').innerText(), /输入 未知 \/ 输出 未知/);
+  assert.match(await page.locator('.vp-budget').innerText(), /模型用量按实际记录。单次请求时限 60 秒/u);
+  assert.doesNotMatch(await page.locator('.vp-budget').innerText(), /剩余|最多/u);
   assert.equal(await page.locator('a').count(), 0); assert.equal(await consent(page).isChecked(), false); assert.equal(await approve(page).isDisabled(), true);
+});
+
+test('settled proposal history does not reduce permission to generate another checklist', async t => {
+  const page = await pageFor(t);
+  await page.evaluate(() => {
+    const state = window.states.a;
+    state.proposals = Array.from({ length: 7 }, (_, index) => ({ ...state.proposals[0],
+      id: `proposal-${index + 1}`, attempt: index + 1, origin: 'model', status: 'failed',
+      proposal: null, revision: null, errorCode: 'model_timeout', receiptState: 'not_received' }));
+    window.counter = 7;
+  });
+  await refresh(page);
+  assert.match(await select(page).locator('option[value="proposal-7"]').textContent(), /第7次/u);
+  await consent(page).check();
+  assert.equal(await propose(page).isEnabled(), true);
+  await propose(page).click();
+  await page.waitForFunction(() => document.querySelector('select').value === 'proposal-8');
+  assert.equal(await page.evaluate(() => window.requests.filter(x => x.method === 'POST').length), 1);
 });
 
 test('staged generation shows the next request and exposes incomplete HTTP steps read-only', async t => {
@@ -119,12 +139,7 @@ test('staged generation shows the next request and exposes incomplete HTTP steps
   await page.evaluate(() => {
     const { proposals, capabilities } = window.states.a;
     Object.assign(proposals[0], { generationStage: 'http-supplement', nextGenerationStage: 'browser', missingHttpRequirementIds: [] });
-    capabilities.canPropose = false;
-    capabilities.budget.remainingAttempts = 0;
-    capabilities.continuation = {
-      stage: 'browser', canPropose: true, contractRevision: 'e'.repeat(64), model: capabilities.model,
-      budget: { maxAttempts: 5, remainingAttempts: 1, timeoutMs: 120000 },
-    };
+    capabilities.contractRevision = 'e'.repeat(64);
   });
   await refresh(page);
   assert.equal(await consent(page).isChecked(), false);
@@ -136,15 +151,15 @@ test('staged generation shows the next request and exposes incomplete HTTP steps
   assert.deepEqual(request.body, { contractRevision: 'e'.repeat(64) });
 });
 
-test('invalid cost fields, approval status, contract/model/budget changes and backend refusal withdraw paid permission', async t => {
+test('invalid quote fields, approval status, contract/model/deadline changes and backend refusal withdraw paid permission', async t => {
   const page = await pageFor(t);
-  for (const change of [cap => cap.canPropose = false, cap => cap.contractRevision = 'bad', cap => cap.model = null, cap => cap.budget.remainingAttempts = null, cap => cap.budget.timeoutMs = 120001, cap => cap.budget.maxAttempts = 0]) {
+  for (const change of [cap => cap.canPropose = false, cap => cap.contractRevision = 'bad', cap => cap.model = null, cap => cap.budget = null, cap => cap.budget.timeoutMs = 120001, cap => cap.budget.timeoutMs = 0]) {
     await page.evaluate(change => { window.states.a = structuredClone(window.initial); (0,eval)('('+change+')')(window.states.a.capabilities); }, change.toString()); await refresh(page);
     assert.equal(await consent(page).isDisabled(), true); assert.equal(await propose(page).isDisabled(), true);
   }
   await page.evaluate(() => { window.states.a = structuredClone(window.initial); }); await refresh(page); await consent(page).check();
-  for (const field of ['contract', 'model', 'budget']) {
-    await page.evaluate(field => { const cap = window.states.a.capabilities; if (field === 'contract') cap.contractRevision = 'e'.repeat(64); if (field === 'model') cap.model += '-changed'; if (field === 'budget') cap.budget.remainingAttempts = 1; }, field);
+  for (const field of ['contract', 'model', 'deadline']) {
+    await page.evaluate(field => { const cap = window.states.a.capabilities; if (field === 'contract') cap.contractRevision = 'e'.repeat(64); if (field === 'model') cap.model += '-changed'; if (field === 'deadline') cap.budget.timeoutMs = 45000; }, field);
     await refresh(page); assert.equal(await consent(page).isChecked(), false); await consent(page).check();
   }
   await page.evaluate(() => { window.ctx.planningStatus = 'awaiting_review'; }); await refresh(page); assert.equal(await propose(page).isDisabled(), true); assert.equal(await consent(page).isChecked(), false);
@@ -323,7 +338,7 @@ test('runs within the same project isolate sessions and reject a late GET from t
 
 for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) test(`manual definition import at ${viewport.width}px preserves failed model history and needs separate approval`, async t => {
   const page = await pageFor(t, viewport);
-  await page.evaluate(() => { Object.assign(window.states.a.capabilities, { canPropose: false, canImportDefinition: true, model: '' }); window.states.a.capabilities.budget.remainingAttempts = 0; Object.assign(window.states.a.proposals[0], { status: 'failed', proposal: null, revision: null, errorCode: 'invalid_model_response', error: 'old failed attempt' }); });
+  await page.evaluate(() => { Object.assign(window.states.a.capabilities, { canPropose: false, canImportDefinition: true, model: '' }); Object.assign(window.states.a.proposals[0], { status: 'failed', proposal: null, revision: null, errorCode: 'invalid_model_response', error: 'old failed attempt' }); });
   await refresh(page); await page.getByText('导入已有测试定义（不调用模型）', { exact: true }).click();
   await importJSON(page).fill('{'); await importFeedback(page).fill('根据已确认需求导入公开验收定义');
   await button(page, '保存为待审阅定义').click(); assert.equal(await page.evaluate(() => window.requests.filter(x => x.method === 'POST').length), 0);
@@ -331,9 +346,9 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
   const body = JSON.stringify(definition); await importJSON(page).fill(body); await importJSON(page).focus(); await importJSON(page).evaluate(el => el.setSelectionRange(3, 9));
   await refresh(page); assert.deepEqual(await importJSON(page).evaluate(el => [el.selectionStart, el.selectionEnd]), [3, 9]);
   await button(page, '保存为待审阅定义').click(); await page.waitForFunction(() => document.querySelector('select')?.value?.startsWith('manual-'));
-  const facts = await page.evaluate(() => ({ posts: window.requests.filter(x => x.method === 'POST'), rows: window.states.a.proposals, remaining: window.states.a.capabilities.budget.remainingAttempts }));
+  const facts = await page.evaluate(() => ({ posts: window.requests.filter(x => x.method === 'POST'), rows: window.states.a.proposals }));
   assert.equal(facts.posts.length, 1); assert.ok(facts.posts[0].url.endsWith('/import')); assert.deepEqual(Object.keys(facts.posts[0].body).sort(), ['contractRevision', 'feedback', 'proposal']);
-  assert.equal(facts.rows[0].status, 'failed'); assert.equal(facts.rows[1].origin, 'manual'); assert.equal(facts.rows[1].approved, false); assert.equal(facts.remaining, 0);
+  assert.equal(facts.rows[0].status, 'failed'); assert.equal(facts.rows[1].origin, 'manual'); assert.equal(facts.rows[1].approved, false);
   assert.match(await page.locator('.verification-plans').innerText(), /来源：人工导入/); assert.match(await page.locator('.verification-plans').innerText(), /仍待单独审阅和认可/);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   const screenshotDir = path.resolve('output/manual-definition-ui'); await mkdir(screenshotDir, { recursive: true }); await page.screenshot({ path: path.join(screenshotDir, `import-${viewport.width}.png`), fullPage: true });
@@ -374,9 +389,9 @@ test('plan-bound login recovery waits for the saved draft before allowing furthe
   await feedback(page).fill('已核对浏览器会话的登录步骤');
   assert.equal(await approve(page).isEnabled(), true);
   const result = await page.evaluate(() => ({ posts: window.requests.filter(r => r.method === 'POST'), status: window.states.a.proposals[0].status,
-    approved: window.states.a.proposals[0].approved, remaining: window.states.a.capabilities.budget.remainingAttempts }));
+    approved: window.states.a.proposals[0].approved }));
   assert.deepEqual(result, { posts: [{ method: 'POST', url: '/api/projects/project-a/runs/run-a/verification-plans/recover-login',
-    body: { contractRevision: d, planRevision: b } }], status: 'draft', approved: false, remaining: 2 });
+    body: { contractRevision: d, planRevision: b } }], status: 'draft', approved: false });
 });
 
 test('unsupported login recovery shows the reason and leaves manual import available', async t => {
@@ -384,7 +399,6 @@ test('unsupported login recovery shows the reason and leaves manual import avail
   await page.evaluate(() => {
     window.states.a.proposals = [];
     Object.assign(window.states.a.capabilities, { canRecoverLogin: true, canImportDefinition: true, canPropose: false });
-    window.states.a.capabilities.budget.remainingAttempts = 0;
     window.mode.recoveryReason = '旧清单没有可复用的登录检查。';
   });
   await refresh(page);
@@ -402,8 +416,7 @@ test('the proposal panel reports HTTP step overflow only above the limit and ope
   const page = await pageFor(t, { width: 390, height: 844 });
   await page.evaluate(() => {
     const { capabilities, proposals } = window.states.a;
-    Object.assign(capabilities, { canImportDefinition: true, canPropose: false, reason: '本运行测试模型尝试预算已用尽。' });
-    capabilities.budget.remainingAttempts = 0;
+    Object.assign(capabilities, { canImportDefinition: true, canPropose: false, reason: '测试模型尚未配置。' });
     Object.assign(proposals[0], { origin: 'model', status: 'failed', finishReason: 'stop', errorCode: 'invalid_model_response', proposal: null, revision: null });
     window.mode.diagnostic = { message: '浏览器清单包含冲突的检查目标。', canLoad: true, missing: [], httpSteps: 50, maxHttpSteps: 40 };
   });
@@ -411,7 +424,7 @@ test('the proposal panel reports HTTP step overflow only above the limit and ope
   const panel = page.locator('.verification-plans');
   await panel.getByText('浏览器清单包含冲突的检查目标。', { exact: true }).waitFor();
   await panel.getByText(/50 个接口步骤，上限是 40 个/u).waitFor();
-  assert.equal(await panel.getByText('本运行测试模型尝试预算已用尽。', { exact: true }).isVisible(), true);
+  assert.equal(await panel.getByText('测试模型尚未配置。', { exact: true }).isVisible(), true);
   await button(page, '载入失败草案并修改').click();
   await json(page).waitFor({ state: 'visible' });
   assert.equal(await json(page).evaluate(el => el === document.activeElement), true);
@@ -422,18 +435,17 @@ test('the proposal panel reports HTTP step overflow only above the limit and ope
   assert.equal(await page.evaluate(() => window.requests.filter(r => r.method === 'POST').length), 0);
 });
 
-test('the current staged failure shows its diagnosis and version-bound recovery above model budget', async t => {
+test('the current staged failure shows its diagnosis and version-bound recovery above usage details', async t => {
   const page = await pageFor(t, { width: 390, height: 844 });
   await page.evaluate(() => {
     const { capabilities, proposals } = window.states.a;
-    Object.assign(capabilities, { canImportDefinition: true, canPropose: false, reason: '本运行测试模型尝试预算已用尽。' });
-    capabilities.budget.remainingAttempts = 0;
+    Object.assign(capabilities, { canImportDefinition: true, canPropose: false, reason: '当前计划有待核对的清单。' });
     const latest = structuredClone(proposals[0]);
     Object.assign(latest, { id: 'proposal-3', origin: 'model', attempt: 3, status: 'failed', generationStage: 'http', finishReason: 'tool_calls',
       errorCode: 'invalid_model_response', proposal: null, revision: null });
     proposals.push(latest);
     window.mode.diagnostic = { message: 'some-step dependsOn 引用了未生成的接口步骤。', canLoad: false, missing: [] };
-    window.mode.automaticRetry = { ...window.ctx, maxAttempts: 3, proposalId: latest.id, updatedAt: '2026-11-30T10:11:12Z',
+    window.mode.automaticRetry = { ...window.ctx, mode: 'generate', proposalId: latest.id, updatedAt: '2026-11-30T10:11:12Z',
       agentRole: 'verification_repair' };
   });
   await refresh(page);
@@ -442,6 +454,7 @@ test('the current staged failure shows its diagnosis and version-bound recovery 
   const failure = page.locator('.vp-failure');
   await failure.getByText(/some-step dependsOn/u).waitFor();
   await failure.getByText(/清单修复 Agent 会依据失败回执和校验反馈/u).waitFor();
+  assert.doesNotMatch(await failure.innerText(), /剩余|最多/u);
   assert.equal(await title.isVisible(), true);
   assert.equal(await failure.evaluate(node => (node.compareDocumentPosition(document.querySelector('.vp-budget')) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0), true);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
@@ -456,7 +469,7 @@ test('the current staged failure shows its diagnosis and version-bound recovery 
   assert.equal(await retry.isVisible(), false);
   await select(page).selectOption('proposal-3');
   await page.evaluate(() => {
-    window.mode.automaticRetry.maxAttempts = 0;
+    window.mode.automaticRetry.mode = 'saved';
     window.panel.syncStatus();
   });
   await button(page, '使用已保存清单继续').waitFor();
@@ -471,7 +484,7 @@ test('an unknown request shows reconciliation and exposes neither paid retry nor
     Object.assign(capabilities, { canImportDefinition: false, canPropose: false, reason: '该项目有提案或未知回执待协调。' });
     Object.assign(proposals[0], { status: 'reconciliation_required', generationStage: 'http', current: false,
       errorCode: 'model_timeout', receiptState: 'unknown', proposal: null, revision: null });
-    window.mode.automaticRetry = { ...window.ctx, maxAttempts: 3, proposalId: proposals[0].id };
+    window.mode.automaticRetry = { ...window.ctx, mode: 'generate', proposalId: proposals[0].id };
   });
   await refresh(page);
   const failure = page.locator('.vp-failure');
@@ -498,7 +511,7 @@ test('dedicated repair shows actual handoff, outcome, and linked failure while o
   });
   await refresh(page);
   const panel = page.locator('.verification-plans');
-  await panel.getByText('清单修复 Agent 正根据校验反馈修订清单，本次请求计入当前预算。', { exact: true }).waitFor();
+  await panel.getByText('清单修复 Agent 正根据校验反馈修订清单，模型用量按实际记录。', { exact: true }).waitFor();
   assert.equal(await select(page).inputValue(), 'proposal-1');
   assert.match(await select(page).locator('option[value="proposal-2"]').textContent(), /提案生成失败/);
   assert.doesNotMatch(await select(page).locator('option[value="proposal-2"]').textContent(), /清单修复 Agent/);
@@ -532,7 +545,7 @@ test('dedicated repair shows actual handoff, outcome, and linked failure while o
   await refresh(page);
   await panel.getByRole('heading', { name: '接口验收清单修复未完成', exact: true }).waitFor();
   assert.match(await select(page).locator('option[value="proposal-3"]').textContent(), /清单修复未完成 · 清单修复 Agent/);
-  assert.equal(await panel.getByText(/本次请求计入当前预算/u).isVisible(), false);
+  assert.equal(await panel.getByText(/清单修复 Agent 正根据校验反馈/u).isVisible(), false);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
   assert.deepEqual(await page.evaluate(() => window.requests.filter(request => request.method === 'POST')), []);
 });

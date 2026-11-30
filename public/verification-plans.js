@@ -260,22 +260,19 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
   const modelQuote = () => data?.capabilities?.continuation ?? data?.capabilities;
   function validCost() {
     const cap = modelQuote(), budget = cap?.budget;
-    const maxAttempts = ['http-supplement', 'browser'].includes(cap?.stage) ? 5 : 3;
     return !automated() && fresh && !shouldRecoverLogin() && action?.kind !== 'recover-login' && pending?.kind !== 'recover-login'
       && data?.coverage === 'structural_only' && confirmed() && cap?.canPropose === true && HASH.test(cap.contractRevision || '')
       && typeof cap.model === 'string' && !!cap.model.trim() && cap.model.length <= 200
-      && Number.isInteger(budget?.maxAttempts) && budget.maxAttempts >= 1 && budget.maxAttempts <= maxAttempts
-      && Number.isInteger(budget.remainingAttempts) && budget.remainingAttempts >= 1 && budget.remainingAttempts <= budget.maxAttempts
-      && Number.isInteger(budget.timeoutMs) && budget.timeoutMs >= 1 && budget.timeoutMs <= 120000;
+      && Number.isInteger(budget?.timeoutMs) && budget.timeoutMs >= 1 && budget.timeoutMs <= 120000;
   }
   const canImport = () => !automated() && canEdit() && fresh && confirmed() && data?.coverage === 'structural_only' && data.capabilities?.canImportDefinition === true && HASH.test(data.capabilities.contractRevision || '');
   function automaticRetryFor(row) {
     const retry = getAutomaticRetry();
-    if (!row || !retry || !fresh || !confirmed() || !canEdit() || automated() || row.status === 'reconciliation_required'
+    if (!row || !['generate', 'saved'].includes(retry?.mode) || !fresh || !confirmed() || !canEdit() || automated() || row.status === 'reconciliation_required'
       || retry.projectId !== context.projectId || retry.runId !== context.runId || retry.planRevision !== context.planRevision
       || row.binding?.specRevision !== context.specRevision || row.binding?.planRevision !== context.planRevision) return null;
     if (row.id === retry.proposalId && row.current && (failed(row) || row.status === 'draft')) return retry;
-    if (retry.maxAttempts === 0 && currentRow(row) && row.proposal?.browser?.steps?.length && (row.approved || row.actions?.canApprove)) return retry;
+    if (retry.mode === 'saved' && currentRow(row) && row.proposal?.browser?.steps?.length && (row.approved || row.actions?.canApprove)) return retry;
     return null;
   }
   function shouldRecoverLogin() {
@@ -405,7 +402,7 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     state.className = 'vp-workstate';
     state.setAttribute('role', 'status'); errorBox.setAttribute('role', 'alert'); noticeBox.setAttribute('role', 'status'); root.append(state, errorBox, noticeBox);
     const body = node('div', null, 'vp-body'), authorization = node('div', null, 'vp-authorization'), cost = node('p', '', 'vp-budget'), consent = node('input'); consent.type = 'checkbox';
-    const consentLabel = node('label', null, 'vp-consent'); consentLabel.append(consent, node('span', '我已核对当前模型和尝试预算，同意本次生成验收提案产生用量。'));
+    const consentLabel = node('label', null, 'vp-consent'); consentLabel.append(consent, node('span', '我已核对当前模型，同意本次生成或修复验收清单产生用量。'));
     const propose = button('生成独立测试提案', () => { void perform('propose', { automaticRepair: autoRepairOnPropose }); }, true);
     authorization.append(cost, consentLabel);
     body.append(authorization);
@@ -483,16 +480,16 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     if (!row.current || row.binding?.specRevision !== context.specRevision || row.binding?.planRevision !== context.planRevision) {
       return '这份记录仅供查看。可选中当前版本的提案处理。';
     }
-    if (retry?.maxAttempts > 0) {
+    if (retry?.mode === 'generate') {
       const handoff = retry.agentRole === REPAIR_ROLE ? '清单修复 Agent 会依据失败回执和校验反馈修订清单。' : '';
-      return `${handoff}可授权最多 ${retry.maxAttempts} 次清单模型调用。沿用已确认的规格和计划，清单通过后再启动开发。`;
+      return `${handoff}可在当前运行继续处理清单，用量按实际记录。沿用已确认的规格和计划，清单通过后再启动开发。`;
     }
     if (retry) return '可使用已保存的联合清单继续，需确认后续开发的模型用量。';
     if (diagnostic?.suggestedRepair && (hasRecovery(row) || counterDraft(row)) && canImport()) return '可保存平台校验过的修复草案，并继续核对清单。';
     if (diagnostic?.canLoad && hasRecovery(row) && canImport()) return '可载入并修订失败草案。保存新草案无需调用模型。';
     if (row.errorCode === 'not_configured') return isRepairAttempt(row)
       ? '可在 Agent 角色中核对清单修复使用的模型服务。' : '可在 Agent 角色中配置测试 Agent 的模型服务。';
-    if (validCost()) return '核对当前模型和剩余额度后，可继续生成清单。';
+    if (validCost()) return '确认当前模型用量授权后，可继续生成或修复清单。';
     if (canImport()) return '可导入一份已核对的接口与浏览器联合清单。导入不会调用模型。';
     return data?.capabilities?.reason || '可刷新测试提案，核对当前可用的处理方式。';
   }
@@ -502,7 +499,7 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     const recovery = hasRecovery(row);
     const quick = (recovery || counterDraft(row)) && diagnostic?.suggestedRepair;
     const uncertain = row?.status === 'reconciliation_required';
-    const incomplete = retry?.maxAttempts > 0 && row.status === 'draft';
+    const incomplete = retry?.mode === 'generate' && row.status === 'draft';
     const unsuccessful = failed(row) || Boolean(row?.error || row?.errorCode) || incomplete;
     refs.failure.hidden = !unsuccessful && !quick && !retry;
     if (refs.failure.hidden) return;
@@ -522,7 +519,7 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     refs.failureAdvice.hidden = !refs.failureAdvice.textContent;
     refs.retry.hidden = !retry;
     refs.retry.disabled = !!action || openingDraft;
-    refs.retry.textContent = retry?.maxAttempts ? '重试验收清单' : '使用已保存清单继续';
+    refs.retry.textContent = retry?.mode === 'generate' ? '重试验收清单' : '使用已保存清单继续';
     refs.importChecked.hidden = !unsuccessful || uncertain || !row.current || !canImport();
     refs.importChecked.disabled = !!action || openingDraft;
     refs.quickHint.textContent = quick ? `${quick}保存草案无需调用模型。` : '';
@@ -538,7 +535,7 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     refs.body.hidden = !context.projectId || !context.runId;
     const working = workingAttempt();
     const repairing = fresh && working?.status === 'generating' && isRepairAttempt(working);
-    refs.state.textContent = refs.body.hidden ? '请先选择项目和规划运行。' : repairing ? '清单修复 Agent 正根据校验反馈修订清单，本次请求计入当前预算。'
+    refs.state.textContent = refs.body.hidden ? '请先选择项目和规划运行。' : repairing ? '清单修复 Agent 正根据校验反馈修订清单，模型用量按实际记录。'
       : automated() ? '自动流程负责准备和校验本次清单。' : action?.kind === 'recover-login' ? '正在补上测试账号的登录步骤…'
       : loading && !data ? '正在读取测试提案…' : !fresh ? '尚未取得当前提案许可，请刷新核对。' : data?.capabilities?.continuation ? '可以继续已保存的验收清单。' : data?.capabilities?.reason || '当前仅准备验收定义，测试尚未运行。';
     refs.errorBox.hidden = !error; refs.errorBox.textContent = error; refs.noticeBox.hidden = !notice; refs.noticeBox.textContent = notice;
@@ -546,7 +543,7 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     const nextStage = currentRows().at(-1)?.nextGenerationStage;
     const signature = JSON.stringify([key, cap?.contractRevision, cap?.budget, cap?.model, nextStage]);
     if (signature !== consentKey) { consentKey = signature; refs.consent.checked = false; }
-    refs.cost.textContent = `模型：${text(cap?.model)}。每次生成最多一次新模型请求；本运行最多 ${count(budget?.maxAttempts)} 次，剩余 ${count(budget?.remainingAttempts)} 次，单次总时限 ${Number.isSafeInteger(budget?.timeoutMs) && budget.timeoutMs > 0 ? `${budget.timeoutMs / 1000} 秒` : '未知'}。本次仅生成验收定义。`;
+    refs.cost.textContent = `模型：${text(cap?.model)}。模型用量按实际记录。单次请求时限 ${Number.isSafeInteger(budget?.timeoutMs) && budget.timeoutMs > 0 ? `${budget.timeoutMs / 1000} 秒` : '未知'}。本次仅生成验收定义。`;
     const next = STAGE_LABELS[nextStage];
     refs.consent.disabled = !!action || !validCost(); refs.propose.disabled = !allowed('propose');
     refs.propose.textContent = action?.kind === 'propose' ? '正在请求生成，等待后端…' : next?.call ?? '生成独立测试提案';
