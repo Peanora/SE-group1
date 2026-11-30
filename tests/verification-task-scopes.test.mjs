@@ -174,6 +174,38 @@ test('staged single-user browser checks preserve shared data across fresh browse
   assert.deepEqual(browserEngineeringIssues(browser, engineeringContract), []);
 });
 
+test('task browser scopes carry actual shared creation witnesses into dependent session prefixes', () => {
+  const raw = proposal(), current = tasks();
+  current[2].dependsOn = ['A'];
+  const engineeringContract = structuredClone(stagedEngineering);
+  engineeringContract.roleDefinitions = [{ id: 'OWNER', text: '单一使用者；材料未定义多用户、登录与权限隔离。' }];
+  engineeringContract.views[0].requirementIds.push('R3');
+  engineeringContract.views[0].selectors.push({ testId: 'task-title-input', role: 'textbox' }, { testId: 'task-save-button', role: 'button' },
+    { testId: 'task-card', role: 'listitem' }, { testId: 'column-todo', role: 'list' });
+  raw.browser.steps.find(step => step.id === 'v_goto').path = '/';
+  const ownerAction = (id, op, fields) => ({ id, op, session: 'u', requirementIds: ['R1'], ...fields });
+  const index = raw.browser.steps.findIndex(step => step.id === 'v_c');
+  const seed = (id, label) => [ownerAction(`${id}_title`, 'fill', { testId: 'task-title-input', value: label }),
+    ownerAction(`${id}_save`, 'click', { testId: 'task-save-button' }),
+    ownerAction(`${id}_seen`, 'containsItem', { testId: 'column-todo', itemTestId: 'task-card', value: label })];
+  raw.browser.steps.splice(index, 1, ...seed('one', 'Alpha'), ...seed('two', 'Beta'),
+    { id: 'v_c', session: 'v', requirementIds: ['R3'], op: 'itemOrder', testId: 'column-todo', itemTestId: 'task-card', values: ['Alpha', 'Beta'] });
+  const setup = { ...input(raw, current), engineeringContract };
+  const diagnose = taskScopes => browserTaskScopePrefixIssues({ ...setup, browser: raw.browser, taskScopes });
+  assert.deepEqual(diagnose(raw.taskScopes).map(issue => issue.sourceStepId), ['one_seen', 'two_seen']);
+  const inferred = planVerificationTaskScopes(setup);
+  assert.deepEqual(inferred.taskScopes[2].browserStepIds, ['one_seen', 'two_seen', 'v_c']);
+  assert.deepEqual(diagnose(inferred.taskScopes), []);
+  const control = createVerificationControl(), options = input({ ...raw, taskScopes: inferred.taskScopes }, current);
+  const approval = control.approve(options), manifest = compileManifest({ ...options, approval }); control.beginCoding(approval);
+  const child = compileTaskManifest({ manifest, taskId: 'C', tasks: current });
+  assert.deepEqual(child.browser.steps.filter(step => ['one_seen', 'two_seen', 'v_c'].includes(step.id)).map(step => step.id),
+    ['one_seen', 'two_seen', 'v_c']);
+
+  const multiUser = { ...engineeringContract, roleDefinitions: [{ id: 'OWNER', text: '单用户必须登录，用户数据按会话隔离。' }] };
+  assert.deepEqual(planVerificationTaskScopes({ ...setup, engineeringContract: multiUser }).taskScopes[2].browserStepIds, ['v_c']);
+});
+
 test('staged column results can prove membership of precise card labels without freezing whole text', () => {
   const engineeringContract = { views: [{
     path: '/', requirementIds: ['R1'], selectors: [
@@ -319,6 +351,34 @@ test('due-date order uses confirmed edited dates and skips unresolved board muta
   assert.deepEqual(issues([...retained, filter, ...wrong]), []);
   assert.deepEqual(issues([...retained, step('unknown', 'click', { testId: 'reset' }), ...wrong]), []);
   assert.deepEqual(issues([...retained, { ...begin('other'), session: 'different' }, ...wrong]), []);
+});
+
+test('named board needs an observable keyword result and both steps of approved deletion', () => {
+  const requirements = [{ id: 'R1', text: '任务删除' }, { id: 'R2', text: '关键词搜索\n仅显示匹配关键词的任务。' }];
+  const current = tasks();
+  current[0].outputs = ['src/a.mjs implements DELETE /api/tasks/:id', '实现带确认删除交互'];
+  const engineeringContract = { routes: [{ path: '/api/tasks/:parameter', method: 'DELETE', requirementIds: ['R1'] }],
+    views: [{ path: '/', requirementIds: ['R1', 'R2'], selectors: [
+      { testId: 'board-root', role: 'main' }, { testId: 'task-card', role: 'listitem' },
+      ...['todo', 'doing', 'done'].map(status => ({ testId: `column-${status}`, role: 'list' })),
+      { testId: 'task-delete-button', role: 'button' }, { testId: 'search-input', role: 'textbox' }, { testId: 'priority-filter', role: 'combobox' },
+    ] }] };
+  const step = (id, op, fields, req = 'R1') => ({ id, op, session: 'owner', requirementIds: [req], ...fields });
+  const count = (id, value, req) => step(id, 'count', { testId: 'task-card', value }, req);
+  const member = (id, value, req) => step(id, 'containsItem', { testId: 'column-todo', itemTestId: 'task-card', value }, req);
+  const prefix = [step('open', 'goto', { path: '/' }), count('before-search', 3, 'R2')];
+  const query = [step('search', 'fill', { testId: 'search-input', value: 'Alpha' }, 'R2'), member('match', 'Alpha', 'R2'), count('only-match', 1, 'R2')];
+  const clear = [step('clear', 'fill', { testId: 'search-input', value: '' }, 'R2'), count('before-delete', 3)];
+  const click = id => step(id, 'click', { testId: 'task-delete-button', itemTestId: 'task-card', sourceText: 'Beta' });
+  const removal = [click('request-delete'), member('retained', 'Beta'), click('confirm-delete'), count('deleted', 2)];
+  const issues = steps => browserEngineeringIssues({ steps }, engineeringContract, requirements, current);
+  assert.deepEqual(issues([...prefix, ...query, ...clear, ...removal]), []);
+  assert.match(issues([...prefix, step('priority', 'select', { testId: 'priority-filter', value: 'high' }, 'R2'),
+    ...query.slice(1), ...clear, ...removal])[0].message, /实际关键词搜索/u);
+  assert.match(issues([...prefix, ...query.slice(0, 2), ...clear, ...removal])[0].message, /实际关键词搜索/u);
+  assert.match(issues([...prefix, ...query, ...clear, removal[0]])[0].message, /实际删除确认/u);
+  assert.match(issues([...prefix, ...query, ...clear, removal[0], ...removal.slice(2)])[0].message, /卡片仍在/u);
+  assert.match(issues([...prefix, ...query, ...clear, ...removal.slice(0, -1), count('not-deleted', 3)])[0].message, /实际删除确认/u);
 });
 
 test('staged scope inference can select a confirmed concurrent HTTP assertion group', () => {
@@ -712,4 +772,47 @@ test('service refuses incomplete grouping revision and changed current task plan
   f.data.run.tasks[0].acceptance.push('unapproved extra behavior'); let calls = 0;
   await assert.rejects(f.service.withApprovedExecution({ ...f.ids, proposalId: row.id, revision: row.revision }, () => { calls++; assert.fail('stale current tasks must not execute'); }));
   assert.equal(calls, 0);
+});
+
+test('manual definition import and approval enforce the same exact browser business witnesses', async t => {
+  const data = planning(), run = data.run, rootDir = await mkdtemp(path.join(os.tmpdir(), 'verification-task-scopes-'));
+  run.spec.requirements[0].acceptance = ['通过关键词搜索仅显示匹配任务。', '删除前确认；取消时保留任务。'];
+  run.specRevision = contentRevision(run.spec);
+  const plan = structuredClone(run.engineeringPlan.proposal);
+  plan.routes.push({ id: 'REMOVE', method: 'DELETE', path: '/api/tasks/:id', roles: [], request: '任务编号', response: '删除后的结果', errors: [], requirementIds: ['R1'] });
+  plan.tasks[0].outputs = ['src/app.mjs implements DELETE /api/tasks/:id', '页面带确认删除交互'];
+  plan.views[0].selectors = [
+    { testId: 'board-root', role: 'main' }, { testId: 'task-card', role: 'listitem' },
+    ...['todo', 'doing', 'done'].map(status => ({ testId: `column-${status}`, role: 'list' })),
+    { testId: 'task-delete-button', role: 'button' }, { testId: 'search-input', role: 'textbox' },
+  ];
+  run.engineeringPlan = validateEngineeringPlan({ spec: run.spec, binding: { projectId: run.projectId, runId: run.id, specRevision: run.specRevision }, proposal: plan });
+  run.tasks = engineeringTasks(run.engineeringPlan);
+  run.approvals.spec = { revision: run.specRevision };
+  run.planRevision = planningRevision(run);
+  run.approvals.plan = { revision: run.planRevision, specRevision: run.specRevision };
+  const service = await createVerificationPlanningService({ rootDir, config, getPlanning: () => data, getPlanningSync: () => data });
+  t.after(async () => {
+    await service.shutdown();
+    assert.equal(path.dirname(rootDir), path.resolve(os.tmpdir()));
+    assert.ok(path.basename(rootDir).startsWith('verification-task-scopes-'));
+    await rm(rootDir, { recursive: true, force: true });
+  });
+  const ids = { projectId: run.projectId, runId: run.id }, raw = serviceProposal();
+  delete raw.taskScopes;
+  const step = (id, op, fields) => ({ id, op, session: 'user', requirementIds: ['R1'], ...fields });
+  const count = (id, value) => step(id, 'count', { testId: 'task-card', value });
+  const member = (id, value) => step(id, 'containsItem', { testId: 'column-todo', itemTestId: 'task-card', value });
+  raw.browser.steps = [step('open', 'goto', { path: '/' }), count('before-search', 3)];
+  const imported = async () => service.importDefinition({ ...ids, contractRevision: (await service.list(ids)).capabilities.contractRevision,
+    proposal: raw, feedback: '核对浏览器真实行为' });
+  await assert.rejects(imported, error => error.code === 'invalid_proposal' && /关键词搜索/u.test(error.message));
+  raw.browser.steps.push(step('keyword', 'fill', { testId: 'search-input', value: 'Alpha' }), member('matches', 'Alpha'), count('one', 1),
+    step('clear', 'fill', { testId: 'search-input', value: '' }), count('before-delete', 3));
+  await assert.rejects(imported, error => error.code === 'invalid_proposal' && /实际删除确认/u.test(error.message));
+  const click = id => step(id, 'click', { testId: 'task-delete-button', itemTestId: 'task-card', sourceText: 'Beta' });
+  raw.browser.steps.push(click('delete'), member('retained', 'Beta'), click('confirm'), count('deleted', 2));
+  const row = (await imported()).proposal;
+  const approvedRow = (await service.approve({ ...ids, proposalId: row.id, revision: row.revision, feedback: '核对完整验收定义' })).proposal;
+  assert.equal(approvedRow.approved, true);
 });

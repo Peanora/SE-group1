@@ -334,6 +334,47 @@ test('staged coverage requires the associated method and path despite a claimed 
   assert.deepEqual(second.missing, ['REQ3']);
   assert.deepEqual(second.proposal.steps[0], raw.steps[0]);
 });
+
+test('HTTP generation rejects successful mutation of a deleted captured record and retains the negative case', () => {
+  const draft = proposal();
+  const [create, update] = draft.steps;
+  create.request.method = 'POST';
+  create.request.assertions[0].value = 201;
+  update.request.method = 'PATCH';
+  update.request.path += '/status';
+  update.request.assertions[0].value = 200;
+  const remove = { id: 'remove', type: 'request', dependsOn: [create.id], requirementIds: ['REQ1'], request: {
+    id: 'delete', method: 'DELETE', path: '/objects/${objectId}', session: 'writer',
+    assertions: [{ id: 'deleted', op: 'statusIn', value: [200, 204] }],
+  } };
+  draft.steps.splice(1, 0, remove);
+  update.dependsOn = [remove.id];
+  const context = { requirements: ['REQ1', 'REQ2'], binding, engineeringContract: { routes: [
+    { method: 'POST', path: '/objects', requirementIds: ['REQ1'] },
+    { method: 'DELETE', path: '/objects/:parameter', requirementIds: ['REQ1'] },
+    { method: 'PATCH', path: '/objects/:parameter/status', requirementIds: ['REQ2'], errors: [{ status: 404, reason: '记录不存在' }] },
+  ] } };
+  assert.throws(() => inspectStagedHttp(draft, context), /submit 要求更新已由 remove 删除/u);
+
+  const finalDeletion = structuredClone(draft);
+  finalDeletion.steps = [create, { ...update, dependsOn: [create.id] }, { ...remove, dependsOn: [update.id] }];
+  assert.deepEqual(inspectStagedHttp(finalDeletion, context).missing, []);
+  const negative = structuredClone(draft);
+  negative.steps.at(-1).request.assertions[0].value = 404;
+  assert.deepEqual(inspectStagedHttp(negative, context).missing, []);
+  const otherRecord = structuredClone(draft);
+  const otherCreate = structuredClone(create);
+  otherCreate.id = 'create-other';
+  otherCreate.request.id = 'post-other';
+  otherCreate.request.captures[0].name = 'otherId';
+  otherCreate.request.assertions = [{ id: 'other-created', op: 'status', value: 201 }];
+  otherRecord.steps.splice(2, 0, otherCreate);
+  otherRecord.steps.at(-1).request.path = '/objects/${otherId}/status';
+  assert.deepEqual(inspectStagedHttp(otherRecord, context).missing, []);
+  const restoration = structuredClone(context);
+  restoration.engineeringContract.routes.at(-1).errors = [{ status: 404, reason: '状态路径不存在' }];
+  assert.deepEqual(inspectStagedHttp(draft, restoration).missing, []);
+});
 test('malformed, blank and nontext proposals retain four-field receipts and known usage before rejection', async () => {
   for (const content of ['{"version":', ' \n\t ', '', '```json\n{}\n```', null, undefined, '{}', '[]']) {
     let receipt;

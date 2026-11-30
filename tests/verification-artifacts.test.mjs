@@ -66,6 +66,42 @@ test('layout checks confirmed file paths and truthful documented directories on 
   assert.equal(mismatch.actual.invalidReferenceCount, 1);
 });
 
+test('layout resolves exact files in fenced indented and branch-drawn directory trees', async () => {
+  const complete = [
+    ...files,
+    { path: 'public/scripts/board.js', content: 'export const board = [];\n' },
+    { path: 'public/styles/app.css', content: ':root { color: black; }\n' },
+  ];
+  const artifact = { ...layout, paths: complete.map(file => file.path) };
+  const indented = ['```text', '.', '  public/', '    index.html', '    scripts/', '      board.js', '    styles/', '      app.css',
+    '  src/', '    app.mjs', '    routes/', '      tasks.mjs', '```'];
+  const drawn = ['~~~text', '.', '├── public', '│   ├── index.html', '│   ├── scripts', '│   │   └── board.js', '│   └── styles',
+    '│       └── app.css', '└── src', '    ├── app.mjs', '    └── routes', '        └── tasks.mjs  # task endpoints', '~~~'];
+  for (const tree of [indented, drawn]) {
+    const snapshot = complete.map(file => file.path === 'README.md' ? { ...file, content: tree.join('\r\n') } : file);
+    assert.deepEqual(await verifyArtifact({ artifact, files: snapshot }),
+      { passed: true, actual: { missingPaths: [], undocumentedPaths: [], invalidReferenceCount: 0 } });
+  }
+});
+
+test('a nested tree cannot borrow a basename from another directory, prose, a hidden comment or traversal', async () => {
+  const snapshots = [
+    ['```', 'src/', '  app.mjs', '  archive/', '    tasks.mjs', '  routes/', '    other.mjs', 'public/', '  index.html', '```',
+      'The routes module uses tasks.mjs.', '<!--', '```text', 'src/', '  routes/', '    tasks.mjs', '```', '-->'],
+    ['```', 'src/', '  app.mjs', '  routes/', '    other.mjs', '    ../routes/', '      tasks.mjs', 'public/', '  index.html', '```'],
+    ['```', 'src/', '  app.mjs', '    routes/', '      tasks.mjs', 'public/', '  index.html', '```'],
+  ];
+  for (const lines of snapshots) {
+    const snapshot = [...files.map(file => file.path === 'README.md' ? { ...file, content: lines.join('\n') } : file),
+      { path: 'src/archive/tasks.mjs', content: 'export const oldTasks = [];\n' },
+      { path: 'src/routes/other.mjs', content: 'export const otherTasks = [];\n' }];
+    const checked = await verifyArtifact({ artifact: layout, files: snapshot });
+    assert.equal(checked.passed, false);
+    assert.deepEqual(checked.actual.undocumentedPaths, ['src/routes/tasks.mjs']);
+    if (lines.includes('    ../routes/')) assert.equal(checked.actual.invalidReferenceCount, 1);
+  }
+});
+
 test('README startup and technology evidence must be present in visible documentation and a concrete entry must exist', async () => {
   assert.equal((await verifyArtifact({ artifact: readme, files })).passed, true);
   const hidden = files.map(file => file.path === 'README.md' ? { ...file, content: '<!--\n' + file.content + '\n-->' } : file);
