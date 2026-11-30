@@ -63,6 +63,16 @@ test('a verified parent option supplies both the native value and unfiltered sem
   await model({ task: JSON.stringify({ ...task, browserSelectOptions: [{ testId: 'priority-filter', values: ['high', 'all'] }] }), files });
 });
 
+test('task-action coding receives exact edit and deletion recovery behavior', async () => {
+  const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
+    const { messages } = JSON.parse(options.body);
+    assert.match(messages[0].content, /^本轮负责编辑及删除。按 ID 从实际任务读取全部四个预填字段/u);
+    assert.match(messages[0].content, /DELETE 失败恢复操作；DELETE 成功立即从本地状态和视图移除这条记录/u);
+    return responseFor();
+  } });
+  await model({ task: JSON.stringify({ ...task, writablePaths: ['public/scripts/task-actions.js'] }), files });
+});
+
 async function withEnv(values, run) {
   const previous = Object.fromEntries(Object.keys(values).map(key => [key, process.env[key]]));
   try {
