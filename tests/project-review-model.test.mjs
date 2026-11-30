@@ -25,6 +25,32 @@ test('project Review accepts the full allowed multi-file snapshot and never acce
   assert.match(projectReviewPolicy.hash, /^[a-f0-9]{64}$/u);
 });
 
+test('scoped Review describes later-owned work and still preserves findings and earlier issues in shared sources', async () => {
+  const reviewScope = { currentTaskIds: ['task-crud', 'task-theme'], laterTaskIds: ['task-drag', 'task-query'],
+    deferredRequirementIds: ['R-002', 'R-003'], deferredRoutes: [{ taskId: 'task-drag', method: 'PATCH', path: '/api/tasks/:recordId/status' }] };
+  const task = { activeTask: { id: 'task-theme' }, executionScope: { kind: 'task' }, reviewScope,
+    acceptedVerification: { steps: [{ id: 'theme-update' }], browser: { steps: [{ id: 'theme-toggle' }] } } };
+  const files = [{ path: 'src/routes/tasks.mjs', content: 'return response(404);\nreturn getTask(recordId + 1);' },
+    { path: 'public/scripts/theme.js', content: 'return applyTheme(theme);' }];
+  const previousIssues = [{ id: 'old-read', severity: 'blocking', file: files[0].path, line: 2, message: '任务编号被错误改写。' }];
+  const issue = { severity: 'blocking', file: files[1].path, line: 1, message: '当前主题切换只渲染，没有保存主题。' };
+  const resolutions = [{ id: 'old-read', status: 'open', reason: '读取任务时仍使用了错误编号。' }];
+  const model = createProjectReviewModel({ config, fetchImpl: async (_url, options) => {
+    const { messages } = JSON.parse(options.body), context = JSON.parse(messages[1].content);
+    assert.match(messages[0].content, /deferredRequirementIds和deferredRoutes/u);
+    assert.match(messages[0].content, /当前批准约定及前置行为均不依赖它时/u);
+    assert.match(messages[0].content, /仍须核对候选中已经可达的当前与前置功能/u);
+    assert.match(messages[0].content, /integration范围审查完整规格及父清单/u);
+    assert.deepEqual(JSON.parse(context.task), task);
+    assert.deepEqual(context.files.map(file => file.path), files.map(file => file.path));
+    assert.deepEqual(context.previousIssues, previousIssues);
+    return reply({ ...clear, issues: [issue], resolutions });
+  } });
+  const result = await model({ task: JSON.stringify(task), files, previousIssues });
+  assert.deepEqual(result.issues, [{ ...issue, evidence: files[1].content }]);
+  assert.deepEqual(result.resolutions, resolutions);
+});
+
 test('project Review enforces source scope and total context limits before a request', async () => {
   let calls = 0;
   const model = createProjectReviewModel({ config, fetchImpl: async () => { calls++; return reply(clear); } });

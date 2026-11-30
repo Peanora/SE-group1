@@ -80,13 +80,14 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
   async function execute(t, mode = 'normal', { executionTasks = tasks, dependencyExecution = false, retryDiagnostics, selectReset, deletion } = {}) {
     const outputDir = await mkdtemp(path.join(os.tmpdir(), 'planned-leased-'));
     t.after(async () => { assert.equal(path.dirname(outputDir), path.resolve(os.tmpdir())); assert.ok(path.basename(outputDir).startsWith('planned-leased-')); await rm(outputDir, { recursive: true, force: true }); });
-    const accepted = approved(executionTasks, selectReset, deletion); seen = { code: [], review: [], http: [], readonly: [], sharedIngress: [], priorDiagnostics: [], reviewPriorDiagnostics: [], selectContext: [], deleteContext: [] };
+    const accepted = approved(executionTasks, selectReset, deletion); seen = { code: [], review: [], http: [], readonly: [], sharedIngress: [], priorDiagnostics: [], reviewPriorDiagnostics: [], selectContext: [], deleteContext: [], reviewScopes: [] };
     function captureDelete(role, context) {
       if (deletion) seen.deleteContext.push({ role, taskId: context.activeTask.id, contract: context.browserDeleteConfirmation,
         clicks: context.acceptedVerification.browser.steps.filter(step => step.op === 'click').map(step => step.id) });
     }
     const provider = async input => {
       const context = JSON.parse(input.task), id = context.activeTask.id; seen.code.push(id); seen.readonly.push({ id, paths: context.readonlyPaths });
+      assert.equal(context.reviewScope, undefined);
       captureDelete('coding', context);
       if (selectReset !== undefined) seen.selectContext.push({ role: 'coding', id, options: context.browserSelectOptions,
         checked: context.acceptedVerification.browser.steps.filter(step => step.op === 'select').map(step => step.value) });
@@ -103,6 +104,7 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
     };
     const reviewer = async input => {
       const context = JSON.parse(input.task), id = context.activeTask.id; seen.review.push(id);
+      seen.reviewScopes.push({ id, scope: context.reviewScope, checked: context.acceptedVerification.steps.map(step => step.id) });
       captureDelete('review', context);
       if (selectReset !== undefined) seen.selectContext.push({ role: 'review', id, options: context.browserSelectOptions,
         checked: context.acceptedVerification.browser.steps.filter(step => step.op === 'select').map(step => step.value) });
@@ -111,6 +113,7 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
       await input.onReceipt({ model: 'synthetic-review', finishReason: 'stop', usage: { inputTokens: 5, outputTokens: 6 }, content: JSON.stringify(value) }); return value;
     };
     const execution = startPlannedTaskExecution({ outputDir, binding, task: { title: '任务图工程', tasks: executionTasks,
+      reviewScope: { laterTaskIds: ['untrusted'] },
       ...(selectReset === undefined ? {} : { browserSelectOptions: [{ testId: 'untrusted', values: ['spoof'] }] }),
       ...(deletion ? { browserDeleteConfirmation: { testId: 'untrusted' } } : {}),
       ...(dependencyExecution ? { dependencyExecution: true } : {}) }, manifest: accepted.manifest, provider, reviewer, maxCalls: mode === 'retry-diagnostic' ? 2 : 1, maxReviewCalls: 1, timeoutMs: 60000, assertCurrent: () => true, retryDiagnostics });
@@ -140,6 +143,15 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
     assert.ok(seen.selectContext.filter(item => item.role === 'review').every(item => item.options === undefined));
     assert.deepEqual(seen.selectContext.find(item => item.role === 'review' && item.id === 'feature').checked, ['high']);
     assert.equal(record.totalModelCalls, 6);
+  });
+  test('independent scoped Review receives due and later tasks without changing local or full acceptance', async t => {
+    const { record, seen } = await execute(t);
+    assert.equal(record.status, 'accepted');
+    assert.deepEqual(seen.reviewScopes, [
+      { id: 'base', scope: { currentTaskIds: ['base'], laterTaskIds: ['feature', 'integration'], deferredRequirementIds: ['R2'], deferredRoutes: [] }, checked: ['base'] },
+      { id: 'feature', scope: { currentTaskIds: ['base', 'feature'], laterTaskIds: ['integration'], deferredRequirementIds: [], deferredRoutes: [] }, checked: ['feature'] },
+      { id: 'integration', scope: undefined, checked: ['base', 'feature'] },
+    ]);
   });
   test('only the current DELETE task and its Review receive the immutable parent two-click deletion contract', async t => {
     const { record, seen } = await execute(t, 'normal', { deletion: 'same-control' });
