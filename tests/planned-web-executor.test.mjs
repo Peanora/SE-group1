@@ -54,6 +54,7 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     if (active.mode === 'missing-http-checks') report.checks = [];
     if (active.mode === 'unknown-http') { report.status = 'reconciliation_required'; report.terminationConfirmed = false; report.processes[0].terminationConfirmed = false; }
     if (active.mode === 'format-late-http' && active.http === 2) { active.httpEntered = true; await new Promise(resolve => { active.releaseHttp = resolve; }); }
+    const moduleStartupFailure = active.mode.startsWith('startup-server-module-') && active.code <= 2;
     if (active.mode === 'format-plus-http-failure' && active.http === 2 || active.mode.startsWith('startup-') && active.code === 1 || active.mode === 'repeated-self-check-failure') {
       report.status = 'failed'; report.checks[0].passed = false; report.checks[0].actual = 'controlled startup failure';
       if (active.mode.startsWith('startup-')) report.startupDiagnostic = { phase: 'startup', code: active.mode === 'startup-invalid-code' ? 'untrusted-private-text' : 'sqlite_transaction_unsupported', sourceLocation: { name: active.mode === 'startup-invalid-path' ? '../private.mjs' : 'src/app.mjs', line: 1 } };
@@ -63,6 +64,12 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
         Object.assign(report.processes[0], { status: 'failed', exitCode: 1, stopAcknowledged: false });
         report.status = 'error';
       }
+    }
+    if (moduleStartupFailure) {
+      report.status = 'error';
+      report.startupDiagnostic = { phase: 'startup', code: 'application_module_failed' };
+      Object.assign(report.checks.find(check => check.id === 'SYS_START'), { passed: false, executed: true, actual: '受控应用模块加载失败' });
+      Object.assign(report.processes[0], { status: 'failed', exitCode: 1, stopAcknowledged: false });
     }
     return report;
   } } });
@@ -85,6 +92,14 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
           : { operation: 'visible', observed: { count: active.mode === 'changed-browser-failure' ? active.browser - 1 : 0, visible: false } });
       }
     }
+    if (active.mode === 'browser-module-link-error' && active.browser === 1) {
+      report.status = 'failed';
+      for (const view of ['DESKTOP', 'MOBILE']) {
+        const check = report.checks.find(item => item.id === `BROWSER-${view}-home`);
+        check.passed = false;
+        check.actual = JSON.stringify({ operation: 'goto', observed: { status: 200, sameTarget: true }, guardFailures: { page_error: 1 } });
+      }
+    }
     return report;
   } } });
   const { startPlannedWebExecution, isPlannedWebTaskAccepted } = await import('../lib/planned-web-executor.mjs');
@@ -94,8 +109,12 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     const outputDir = await mkdtemp(path.join(os.tmpdir(), 'planned-core-test-'));
     t.after(async () => { assert.equal(path.dirname(outputDir), path.resolve(os.tmpdir())); assert.ok(path.basename(outputDir).startsWith('planned-core-test-')); await rm(outputDir, { recursive: true, force: true }); });
     const loginIssue = mode.startsWith('missing-browser-login');
+    const moduleLinkError = mode === 'browser-module-link-error';
+    const serverModuleLinkError = mode.startsWith('startup-server-module-');
     const approved = manifest(loginIssue ? loginProposal() : proposal()), seen = active = { mode, preflights: 0, code: 0, review: 0, http: 0, browser: 0, previous: [], feedbacks: [], responseFeedbacks: [] };
-    const executionTask = loginIssue ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/resources.js', 'public/api.js'] }] } : task;
+    const executionTask = loginIssue ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/resources.js', 'public/api.js'] }] }
+      : moduleLinkError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/main.js', 'public/api.js', 'public/reexports.js'] }] }
+        : serverModuleLinkError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'src/routes/tasks.mjs', 'src/db.mjs'] }] } : task;
     const provider = async input => {
       assert.deepEqual(JSON.parse(input.task).acceptedVerification.browser.steps, approved.compiled.browser.steps, 'coding receives approved exact acceptance before changing source');
       const call = ++seen.code;
@@ -103,6 +122,17 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       const files = [{ path: mode === 'outside-write-path' ? 'src/unconfirmed.mjs' : 'src/app.mjs', content: `export async function createApp(){return {handle:async()=>({status:200,headers:{},body:'resources'})}}\n// candidate ${call} ${mode}\n` }];
       if (mode === 'missing-browser-login') files.push({ path: 'public/api.js', content: "window.api = { me: () => fetch('/api/auth/me') };\n" },
         { path: 'public/resources.js', content: "async function boot() { const reader = await window.api.me(); if (!reader.ok) location.href = '/login.html'; }\n" });
+      if (moduleLinkError) files.push(
+        { path: 'public/main.js', content: call === 1 ? "import { createTask,\n  updateTask as save, deleteTask } from './api.js';\nimport { reexported } from './reexports.js';\n// private module content is not part of feedback\n" : "import { createTask } from './api.js';\n" },
+        { path: 'public/api.js', content: 'export function createTask() {}\n' },
+        { path: 'public/reexports.js', content: "export * from './another.js';\n" });
+      if (serverModuleLinkError) {
+        const name = call === 1 || mode === 'startup-server-module-repeated' ? 'updateTask' : 'deleteTask';
+        files.push({ path: 'src/routes/tasks.mjs', content: call <= 2
+          ? `import { createTask,\n  ${name} as changeTask } from '../db.mjs';\nexport { createTask, changeTask };\n`
+          : "export { createTask } from '../db.mjs';\n" },
+        { path: 'src/db.mjs', content: 'export function createTask() {}\n// private module content is not part of feedback\n' });
+      }
       const value = { files, summary: '生成资源接口', model: 'synthetic-code', usage: { inputTokens: 3, outputTokens: 5 } };
       if (mode !== 'no-code-receipt') await input.onReceipt({ model: value.model, finishReason: mode === 'unknown-finish-current-code' ? 'unknown' : 'stop', usage: value.usage, content: JSON.stringify(mode === 'mismatched-code-receipt' ? { ...value, files: [{ path: 'src/app.mjs', content: '// receipt differs\n' }] } : value) });
       return value;
@@ -195,6 +225,43 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     assert.equal(f.seen.code, 3);
     assert.equal(f.seen.review, 1);
     assert.equal(f.record.events.filter(event => event.type === 'automatic_rework').length, 2);
+  });
+  test('confirmed browser module startup failures return only frozen-source named import hints for scoped repair', async t => {
+    const f = await execute(t, 'browser-module-link-error', { maxCalls: 2, maxReviewCalls: 1 });
+    assert.equal(f.record.versions[0].acceptance.browser.status, 'failed');
+    const feedback = JSON.parse(f.seen.feedbacks[1]);
+    assert.equal(feedback.browser.length, 2);
+    for (const item of feedback.browser) {
+      assert.deepEqual(item.possibleMissingNamedExports, [
+        { importer: 'public/main.js', module: 'public/api.js', name: 'updateTask' },
+        { importer: 'public/main.js', module: 'public/api.js', name: 'deleteTask' },
+      ]);
+      assert.match(item.repairModuleHint, /只读/u);
+    }
+    assert.doesNotMatch(f.seen.feedbacks[1], /private module content|reexported/u);
+    assert.equal(f.seen.code, 2);
+    assert.equal(f.seen.review, 1);
+    assert.equal(f.record.status, 'accepted');
+  });
+  for (const repeated of [false, true]) test(`server module startup named import evidence ${repeated ? 'stops identical failures' : 'allows a changed failure to repair'}`, async t => {
+    const f = await execute(t, `startup-server-module-${repeated ? 'repeated' : 'changed'}`, { maxCalls: 3, maxReviewCalls: 1 });
+    const startup = index => JSON.parse(f.seen.feedbacks[index]).startupDiagnostic;
+    const expectedImport = name => [{ importer: 'src/routes/tasks.mjs', module: 'src/db.mjs', name }];
+    assert.equal(startup(1).code, 'application_module_failed');
+    assert.deepEqual(startup(1).possibleMissingNamedExports, expectedImport('updateTask'));
+    assert.match(startup(1).repairModuleHint, /只读/u);
+    assert.doesNotMatch(f.seen.feedbacks[1], /private module content/u);
+    if (repeated) {
+      assert.equal(f.seen.code, 2);
+      assert.equal(f.seen.review, 0);
+      assert.equal(f.record.status, 'failed');
+      assert.equal(f.record.errorCode, 'rework_no_progress');
+    } else {
+      assert.deepEqual(startup(2).possibleMissingNamedExports, expectedImport('deleteTask'));
+      assert.equal(f.seen.code, 3);
+      assert.equal(f.seen.review, 1);
+      assert.equal(f.record.status, 'accepted');
+    }
   });
   for (const [mode, reviewCalls, cause] of [['repeated-self-check-failure', 0, 'self_check'], ['repeated-review-failure', 2, 'review']]) {
     test(`an unchanged ${cause} failure stops after one automatic correction`, async t => {

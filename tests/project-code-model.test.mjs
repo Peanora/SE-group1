@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createProjectCodeModel } from '../lib/project-code-model.mjs';
+import { createProjectCodeModel, decodeProjectCodeResponse } from '../lib/project-code-model.mjs';
 import { getModelRequestEvidence, runModelRequestWithEvidence } from '../lib/model-request-evidence.mjs';
 
 const config = { baseUrl: 'https://model.invalid/v1', model: 'project-model', apiKey: 'secret-project-key' };
@@ -13,6 +13,16 @@ const replacement = [
   { path: 'public/app.css', content: 'body { color: #333; }' },
 ];
 const normalized = value => [...value].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+
+test('literal file responses may repeat only the exact ordinal at a closed file boundary', () => {
+  const response = 'TASKFLOW-FILES/1\nFILE src/app.mjs\nexport const ok = true;\nEND-TASKFLOW-FILE\nTASKFLOW-FILES/2\nFILE public/app.js\ndocument.title = "Work";\nEND-TASKFLOW-FILE\nEND-TASKFLOW-FILES';
+  assert.deepEqual(decodeProjectCodeResponse(response, { literalFiles: true }), [
+    { path: 'public/app.js', content: 'document.title = "Work";\n' },
+    { path: 'src/app.mjs', content: 'export const ok = true;\n' },
+  ]);
+  assert.throws(() => decodeProjectCodeResponse(response.replace('TASKFLOW-FILES/2', 'TASKFLOW-FILES/3'), { literalFiles: true }), { code: 'invalid_model_response' });
+  assert.throws(() => decodeProjectCodeResponse(response.replace('public/app.js', '../public/app.js'), { literalFiles: true }));
+});
 
 function responseFor(proposal = { files: replacement }, extra = {}) {
   return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(proposal) } }], ...extra }));
@@ -48,7 +58,8 @@ test('项目模型发送完整任务资料及固定Web契约，只返回规范�
       assert.deepEqual(JSON.parse(body.messages[1].content), { task, files, feedback });
       const system = body.messages[0].content;
       for (const required of ['src/app.mjs', 'createApp({databasePath})', 'body:string|Buffer', 'SQLite', 'stdout', 'console.log', 'public', 'self', 'Shell', '.platform',
-        'app_', 'app_session', 'HttpOnly', 'Authorization 不会透传', '256KiB']) assert.ok(system.includes(required), required);
+        'app_', 'app_session', 'HttpOnly', 'Authorization 不会透传', '256KiB', '逐任务候选要在当前文件集内启动',
+        '不能在基础任务顶层导入、预加载或引用尚未产出的下游文件', '下游任务使用已交付的扩展接口', '保留已确认的选择器']) assert.ok(system.includes(required), required);
       assert.ok(!options.body.includes(config.apiKey));
       return responseFor({ files: replacement, commands: ['ignored'], passed: true, status: 'accepted' }, { usage: { prompt_tokens: 100, completion_tokens: 80 } });
     } });

@@ -59,6 +59,10 @@
 
 规格评审因结构化阶段清单意见暂停后，可在原规格和轮次复核实际发生且尚未评审的平台定义字段修订。GET 返回 `retryStageChecklist`。负责人可向 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-stage-checklist` 提交 `{modelUsageConfirmed:true,specRevision,roundId,updatedAt}`。系统检查剩余预算和已结算回执，保留已通过节点和旧意见，要求原评审席位复核，复验通过后继续同一自动运行。
 
+旧版开发已失败且确认停止后，可修订并确认工程计划。此时 `retry-verification` 可按当前已确认版本生成新清单，并用新清单派发研发。旧开发和验收保留原版本归属。有活动开发或失败候选仍属于当前计划时，继续请求返回 409。
+
+若已确认计划和清单仍适用，GET 自动交付状态可返回 `retryDevelopment:{executionId}`。负责人向 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-development` 提交 `{modelUsageConfirmed:true,executionId,planRevision,updatedAt}`。只有同一已批准定义的最新开发已失败、已结算且没有活动或待核对记录时才可派发新执行。原定义、预算和并发配方沿用，旧执行完整保留。
+
 **停止自动推进。** 本机负责人可以在规格、规划或验收清单阶段请求 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/stop`，正文为 `{}`，返回 202 和自动交付状态。GET 的 `canRequestStop` 指示当前账户与阶段是否可用。已有研发派发意图或执行记录时，此接口返回 409，研发记录的取消接口负责实际开发进程。
 
 请求持久化 `stopRequestedAt`，状态为 `stop_requested`。在原阶段安全收尾前保持停止待处理，禁止派发新的自动步骤。`stopped` 表示自动推进结束，原规格、清单、历史和用量保留。`usageUncertain:true` 表示先前的请求、回执或用量仍待核对。重复请求返回当前快照。重启恢复已保存的停止请求时不会重新派发收费操作。
@@ -66,6 +70,8 @@
 浏览器 DSL 的 `goto` 可提供同源相对路径 `expectedPath`。目标与请求路径不同时，验收同时确认真实同源 HTTP 3xx 跳转链、最终响应与地址栏目标。没有声明目标时，按原规则要求最终 URL 等于请求 URL。
 
 `select` 接收 `testId` 和选项字符串 `value`，实际操作原生下拉框。`drag` 接收源 `testId` 和 `targetTestId`。重复卡片可附 `sourceText` 精确匹配唯一卡片，并证明同一卡片从目标容器外移动到容器内。受拖拽需求约束的清单还核对同会话目标列前后的状态。`fitsViewport` 接收布局区域的 `testId`，分别验证桌面和 390px 视口内的页面及该区域横向尺寸。
+
+`containsItem` 使用 `testId` 定位唯一容器，`itemTestId` 定位其可见卡片，`value` 为卡片的精确可见标题。`itemOrder` 在同一容器中核对 `values` 指定的全部可见卡片标题及 DOM 顺序。排序变化由同一会话中实际操作前后的两次断言证明。同一视口的各浏览器会话共享项目数据库，各自保留浏览器身份与本地会话。
 
 规划预览保持最长三分钟的本机运行时限。工作台启动时会核对已记录输出超限、进程终止且源码完整的预览停止结果，恢复活动槽并保留原停止证据。停止未知的记录仍待协调。Web 运行器将经过完整协议校验的业务响应计入独立 4 MiB 上限，单响应仍限 256 KiB；日志和控制输出沿用其各入口的预算。验收结果继续绑定实际执行策略和提交。
 

@@ -92,7 +92,7 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
       assert.equal(report.checks.find(item => item.id === `BROWSER-${view}-login`).actual, 'Sign in');
     }
   });
-  test('native select, exact repeated-card drag, and viewport fit in both Edge viewports', nativeReadinessOptions, async () => {
+  test('native select, labeled rich-card drag, column membership, and exact item order in both Edge viewports', nativeReadinessOptions, async () => {
     const { validateProjectFiles } = await import('../lib/project-files.mjs');
     const app = `import { readFile } from 'node:fs/promises';
       export async function createApp() { return { async handle({ path }) {
@@ -102,13 +102,17 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
       } }; }`;
     const markup = `<!doctype html><meta name="viewport" content="width=device-width">
       <main data-testid="board"><label>Priority <select data-testid="priority"><option value="low">Low</option><option value="high">High</option></select></label>
-      <p data-testid="selected">low</p><button draggable="true" data-testid="task-card">Task [A]</button>
-      <button draggable="true" data-testid="task-card">Task ZA</button><hr><section data-testid="drop-zone">Completed</section></main>
+      <p data-testid="selected">low</p><button data-testid="reverse-order">Reverse order</button><section data-testid="todo-zone"><h2>To do</h2>
+      <article draggable="true" data-testid="task-card"><strong>Task [A]</strong><p>High priority · 2026-12-05</p></article>
+      <article draggable="true" data-testid="task-card"><strong>Task [AB]</strong><p>Low priority</p></article></section>
+      <hr><section data-testid="drop-zone"><h2>Completed</h2><article data-testid="task-card"><strong>Already complete</strong></article></section></main>
       <p data-testid="message">waiting</p><script src="/drag.js"></script>`;
     const script = `const cards = Array.from(document.querySelectorAll('[data-testid=task-card]'));
       document.querySelector('[data-testid=priority]').addEventListener('change', e => { document.querySelector('[data-testid=selected]').textContent = e.target.value; });
+      const todo = document.querySelector('[data-testid=todo-zone]');
+      document.querySelector('[data-testid=reverse-order]').addEventListener('click', () => todo.append(cards[0]));
       const zone = document.querySelector('[data-testid=drop-zone]');
-      for (const card of cards) card.addEventListener('dragstart', e => { if (e.isTrusted) e.dataTransfer.setData('text/plain', card.textContent); });
+      for (const card of cards) card.addEventListener('dragstart', e => { if (e.isTrusted) e.dataTransfer.setData('text/plain', card.querySelector('strong').textContent); });
       zone.addEventListener('dragover', e => e.preventDefault());
       zone.addEventListener('drop', e => {
         e.preventDefault();
@@ -119,9 +123,15 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
       });`;
     const files = validateProjectFiles([{ path: 'src/app.mjs', content: app }, { path: 'public/index.html', content: markup }, { path: 'public/drag.js', content: script }]);
     const browser = dragDefinition(); browser.steps[2].sourceText = 'Task [A]';
+    const order = (id, values) => ({ id, session: 'writer', requirementIds: ['R1'], op: 'itemOrder', testId: 'todo-zone', itemTestId: 'task-card', values });
     browser.steps.splice(1, 0,
       { id: 'select-priority', session: 'writer', requirementIds: ['R1'], op: 'select', testId: 'priority', value: 'high' },
-      { id: 'selected', session: 'writer', requirementIds: ['R1'], op: 'text', testId: 'selected', value: 'high' });
+      { id: 'selected', session: 'writer', requirementIds: ['R1'], op: 'text', testId: 'selected', value: 'high' },
+      order('initial-order', ['Task [A]', 'Task [AB]']),
+      { id: 'reverse-order', session: 'writer', requirementIds: ['R1'], op: 'click', testId: 'reverse-order' },
+      order('changed-order', ['Task [AB]', 'Task [A]']),
+      { id: 'source-membership', session: 'writer', requirementIds: ['R1'], op: 'containsItem', testId: 'todo-zone', itemTestId: 'task-card', value: 'Task [A]' });
+    browser.steps.push({ id: 'target-membership', session: 'writer', requirementIds: ['R1'], op: 'containsItem', testId: 'drop-zone', itemTestId: 'task-card', value: 'Task [A]' });
     browser.steps.push({ id: 'fits', session: 'writer', requirementIds: ['R1'], op: 'fitsViewport', testId: 'board' });
     const report = await nativeBrowserScenario('select-drag-viewport', files, browser);
     assert.equal(report.status, 'passed', JSON.stringify(report));
@@ -132,6 +142,14 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
       assert.equal(check('select-priority').actual, 'high');
       assert.equal(check('selected').actual, 'high');
       assert.deepEqual(JSON.parse(check('move').actual), { source: 'task-card', target: 'drop-zone', sourceText: 'Task [A]' });
+      for (const [id, values] of [['initial-order', ['Task [A]', 'Task [AB]']], ['changed-order', ['Task [AB]', 'Task [A]']]]) {
+        assert.deepEqual(check(id).expected, { container: 'todo-zone', item: 'task-card', values });
+        assert.deepEqual(JSON.parse(check(id).actual), { container: 'todo-zone', item: 'task-card', values });
+      }
+      for (const [id, container] of [['source-membership', 'todo-zone'], ['target-membership', 'drop-zone']]) {
+        assert.deepEqual(JSON.parse(check(id).actual), { container, item: 'task-card', label: 'Task [A]' });
+        assert.deepEqual(check(id).expected, { container, item: 'task-card', label: 'Task [A]' });
+      }
       assert.equal(check('fits').actual, true);
       assert.equal(check('after').actual, 'dropped');
     }
@@ -202,6 +220,30 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
       assert.throws(() => normalizeBrowserScenario(invalid, ['R1']), { code: 'invalid_browser_scenario' });
     }
   });
+  test('containsItem is a result assertion with distinct bounded selectors and a nonempty label', () => {
+    const raw = dragDefinition(), membership = { id: 'in-column', session: 'writer', requirementIds: ['R1'], op: 'containsItem',
+      testId: 'drop-zone', itemTestId: 'task-card', value: 'Task [A]' };
+    raw.steps = [raw.steps[0], membership];
+    const definition = normalizeBrowserScenario(raw, ['R1']);
+    for (const view of ['DESKTOP', 'MOBILE']) assert.deepEqual(browserScenarioChecks(definition).find(check => check.id === `BROWSER-${view}-in-column`).expected,
+      { container: 'drop-zone', item: 'task-card', label: 'Task [A]' });
+    for (const invalid of [{ itemTestId: 'drop-zone' }, { itemTestId: '.task-card' }, { itemTestId: undefined },
+      { value: '   ' }, { value: 'x'.repeat(513) }, { present: false }, { value: 'in\0valid' }]) {
+      assert.throws(() => normalizeBrowserScenario({ ...raw, steps: [raw.steps[0], { ...membership, ...invalid }] }, ['R1']), { code: 'invalid_browser_scenario' });
+    }
+  });
+  test('itemOrder only accepts two to twenty distinct bounded labels', () => {
+    const raw = dragDefinition(), step = { id: 'order', session: 'writer', requirementIds: ['R1'], op: 'itemOrder',
+      testId: 'drop-zone', itemTestId: 'task-card', values: ['Task [A]', 'Task [AB]'] };
+    raw.steps = [raw.steps[0], step];
+    assert.deepEqual(browserScenarioChecks(normalizeBrowserScenario(raw, ['R1'])).find(check => check.id === 'BROWSER-MOBILE-order').expected,
+      { container: 'drop-zone', item: 'task-card', values: step.values });
+    for (const invalid of [{ values: ['One'] }, { values: Array.from({ length: 21 }, (_, i) => String(i)) }, { values: ['A B', 'A  B'] },
+      { values: ['One', 'x'.repeat(513)] }, { values: ['One', ''] }, { values: ['One', '\u200b'] }, { values: 'One' },
+      { itemTestId: 'drop-zone' }, { value: 'unsupported' }]) {
+      assert.throws(() => normalizeBrowserScenario({ ...raw, steps: [raw.steps[0], { ...step, ...invalid }] }, ['R1']), { code: 'invalid_browser_scenario' });
+    }
+  });
   test('browser input rejects unsupported operations, JavaScript, arbitrary selectors and malformed references', () => {
     for (const mutate of [raw => { raw.steps[0].op = 'evaluate'; }, raw => { raw.steps[2].selector = 'input'; }, raw => { raw.steps[2].testId = 'input[name=x]'; }, raw => { raw.steps[0].session = 'unknown'; }, raw => { raw.steps[0].requirementIds = ['UNKNOWN']; }, raw => { raw.steps[0].id = 'GUARD'; }, raw => { raw.steps[1].id = raw.steps[0].id; }, raw => { raw.sessions = []; }, raw => { raw.steps = raw.steps.slice(0, 1); }, raw => { raw.steps[6].value = ''; }, raw => { raw.steps[7].value = 1; }, raw => { raw.steps[8].value = 1001; }, raw => { raw.steps[3].value = {}; }, raw => { raw.limits = { timeoutMs: null }; }, raw => { raw.limits = { timeoutMs: 120001 }; }, raw => { raw.limits = { actionTimeoutMs: 10001 }; }]) {
       const raw = definition(); mutate(raw); assert.throws(() => normalizeBrowserScenario(raw, ['R1']));
@@ -255,18 +297,24 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
             const page = { current: 'about:blank', on: (name, handler) => pageHandlers.set(name, handler), url: () => page.current, isClosed: () => context.closed === true, close: async () => { context.closed = true; },
               goto: async target => { page.current = target; await context.routeHandler({ request: () => ({ url: () => target }), continue: async () => {}, abort: async () => {} });
                 return await behavior.onGoto?.({ context, page, pageHandlers, manifest, target }) ?? { status: () => 200 }; },
+              getByText: (label, { exact }) => ({ filter: ({ visible }) => ({ label, exact, visible }) }),
               getByTestId: testId => ({ testId, fill: async (value, options) => { seen.actions.push({ op: 'fill', testId, timeout: options.timeout }); context.value = value; await behavior.onFill?.({ context, manifest, timeout: options.timeout }); }, click: async options => { seen.actions.push({ op: 'click', testId, timeout: options.timeout }); assert.equal(testId, 'submit'); await behavior.onClick?.({ context, manifest, timeout: options.timeout }); if (behavior.delayedSubmit) setTimeout(() => { context.message = 'submitted'; }, 35); else context.message = 'submitted'; },
                 selectOption: async ({ value }, options) => { seen.actions.push({ op: 'select', testId, value, timeout: options.timeout }); context.value = value; return [value]; },
-                filter: ({ hasText }) => ({ dragTo: async (target, options) => { seen.actions.push({ op: 'drag', testId, targetTestId: target.testId, hasText, timeout: options.timeout }); context.message = 'dropped'; } }),
+                and: label => ({ ...label, self: true }),
+                filter: ({ has }) => ({ or: self => ({ filter: ({ visible }) => ({ dragTo: async (target, options) => {
+                  seen.actions.push({ op: 'drag', testId, targetTestId: target.testId, label: has.label, exact: has.exact && self.exact,
+                    visible: visible && has.visible && self.visible, self: self.self, timeout: options.timeout }); context.message = 'dropped';
+                } }) }) }),
                 dragTo: async (target, options) => { seen.actions.push({ op: 'drag', testId, targetTestId: target.testId, timeout: options.timeout }); context.message = 'dropped'; } }),
             }; context.page = page; handlers.get('page')?.(page); return page;
           },
           newCDPSession: async () => ({ detach: async () => {}, send: async (method, options) => {
             if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } };
             if (method === 'Page.createIsolatedWorld') { seen.worlds++; return { executionContextId: seen.worlds }; }
-            const testId = options.arguments[0].value, sourceText = options.arguments[1]?.value;
+            const testId = options.arguments[0].value, sourceText = options.arguments[1]?.value, targetTestId = options.arguments[2]?.value;
+            const expectedOrder = options.arguments[3]?.value;
             const value = { count: testId === null ? 0 : behavior.duplicate ? 2 : 1, visible: testId !== null, text: behavior.wrongText ? 'different' : context.message, value: context.value, width: context.options.viewport.width, scroll: context.options.viewport.width + (behavior.overflow ? 100 : 0), left: 0, right: context.options.viewport.width, boxWidth: context.options.viewport.width };
-            seen.inspections.push({ testId }); const override = await behavior.onInspect?.({ context, testId, sourceText, value, manifest, pageHandlers });
+            seen.inspections.push({ testId }); const override = await behavior.onInspect?.({ context, testId, sourceText, targetTestId, expectedOrder, value, manifest, pageHandlers });
             return { result: { value: { ...value, ...override } } };
           } }),
         }; seen.contexts.push(context); return context;
@@ -414,9 +462,7 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
     const report = await run(f);
     assert.equal(report.status, 'passed', JSON.stringify(report));
     for (const action of f.seen.actions.filter(x => x.op === 'drag')) {
-      assert.ok(action.hasText.test('  Task [A] '));
-      assert.equal(action.hasText.test('Task A'), false);
-      assert.equal(action.hasText.test('Task [A] duplicate'), false);
+      assert.equal(action.label, 'Task [A]'); assert.equal(action.exact, true); assert.equal(action.visible, true); assert.equal(action.self, true);
     }
     assert.equal(f.seen.actions.filter(x => x.op === 'select' && x.value === 'high' && x.timeout <= 100).length, 2);
   });
@@ -425,6 +471,48 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
       onInspect: ({ testId, sourceText }) => testId === 'task-card' && sourceText === 'Task [A]' ? { count: 2, visible: false } : {} });
     assert.equal((await run(f)).status, 'failed');
     assert.deepEqual(f.seen.actions, []);
+  });
+  test('containsItem rejects matches outside the container, hidden targets, and ambiguous cards', async t => {
+    for (const problem of [{ withinTarget: false }, { targetVisible: false }, { count: 2 }]) {
+      const f = await fixture(t, { actionTimeoutMs: 120, modifyScenario: scenario => {
+        scenario.sessions = ['reader'];
+        scenario.steps = [scenario.steps[0], { id: 'in-column', session: 'reader', requirementIds: ['R1'], op: 'containsItem',
+          testId: 'drop-zone', itemTestId: 'task-card', value: 'Task [A]' }];
+      }, onInspect: ({ context, testId, sourceText, targetTestId }) => {
+        if (testId !== 'task-card') return {};
+        assert.equal(targetTestId, 'drop-zone'); assert.equal(sourceText, 'Task [A]');
+        return { count: 1, visible: true, targetCount: 1, targetVisible: true, withinTarget: true,
+          ...(context.options.viewport.width === 390 ? problem : {}) };
+      } });
+      const report = await run(f);
+      assert.equal(report.status, 'failed');
+      assert.equal(report.checks.find(check => check.id === 'BROWSER-DESKTOP-in-column').passed, true);
+      const mobile = report.checks.find(check => check.id === 'BROWSER-MOBILE-in-column');
+      assert.equal(mobile.passed, false);
+      assert.notEqual(mobile.actual, '未执行，未获得通过结论');
+      assert.deepEqual(f.seen.actions, []);
+    }
+  });
+  test('itemOrder rejects reversed or missing cards, unexpected extra cards, and ambiguous targets', async t => {
+    for (const problem of [{ values: ['Task B', 'Task A'] }, { count: 1 }, { count: 3 }, { targetCount: 2 }]) {
+      const f = await fixture(t, { actionTimeoutMs: 110, modifyScenario: scenario => {
+        scenario.sessions = ['reader'];
+        scenario.steps = [scenario.steps[0], { id: 'order', session: 'reader', requirementIds: ['R1'], op: 'itemOrder',
+          testId: 'drop-zone', itemTestId: 'task-card', values: ['Task A', 'Task B'] }];
+      }, onInspect: ({ context, testId, targetTestId, expectedOrder }) => {
+        if (testId !== 'task-card') return {};
+        assert.equal(targetTestId, 'drop-zone'); assert.deepEqual(expectedOrder, ['Task A', 'Task B']);
+        return { count: 2, targetCount: 1, targetVisible: true, values: ['Task A', 'Task B'],
+          ...(context.options.viewport.width === 390 ? problem : {}) };
+      } });
+      const report = await run(f);
+      assert.equal(report.status, 'failed');
+      assert.equal(report.checks.find(check => check.id === 'BROWSER-DESKTOP-order').passed, true);
+      const mobile = report.checks.find(check => check.id === 'BROWSER-MOBILE-order');
+      assert.equal(mobile.passed, false);
+      assert.notEqual(mobile.actual, '未执行，未获得通过结论');
+      assert.deepEqual(f.seen.actions, []);
+    }
   });
   test('viewport fit rejects an overflowing or hidden element even if page width is valid', async t => {
     for (const problem of [{ right: 450 }, { visible: false }]) {

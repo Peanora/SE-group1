@@ -159,6 +159,27 @@ test('a staged browser request below the large-plan threshold lists view require
   const result = await model(request);
   assert.deepEqual(result.proposal, raw);
 });
+test('staged browser guards selectors on the actual page and uses the declared combobox operation', async () => {
+  const original = input();
+  original.engineeringContract.views = [
+    { path: '/board', requirementIds: ['REQ1'], selectors: [{ testId: 'cards', role: 'list' }] },
+    { path: '/filters', requirementIds: ['REQ2'], selectors: [{ testId: 'priority', role: 'combobox' }, { testId: 'results', role: 'list' }] },
+  ];
+  const raw = { version: 1, sessions: ['main'], steps: [
+    { id: 'board', session: 'main', requirementIds: ['REQ1'], op: 'goto', path: '/board' },
+    { id: 'board-result', session: 'main', requirementIds: ['REQ1'], op: 'count', testId: 'cards', value: 1 },
+    { id: 'filters', session: 'main', requirementIds: ['REQ2'], op: 'goto', path: '/filters' },
+    { id: 'select-priority', session: 'main', requirementIds: ['REQ2'], op: 'fill', testId: 'priority', value: 'high' },
+    { id: 'filter-result', session: 'main', requirementIds: ['REQ2'], op: 'count', testId: 'cards', value: 1 },
+  ] };
+  const model = createVerificationModel({ config, fetchImpl: async () => reply(raw) });
+  const request = { ...original, generationStage: 'browser' };
+  await assert.rejects(model(request), { code: 'invalid_model_response' });
+  raw.steps[3].op = 'select';
+  await assert.rejects(model(request), { code: 'invalid_model_response' });
+  raw.steps[4].testId = 'results';
+  assert.deepEqual((await model(request)).proposal, raw);
+});
 test('native proposal adapter can return a frozen-before-coding delayed-load regression as data, never an execution verdict', async () => {
   const raw = proposal(); raw.browser = { version: 1, sessions: ['race'], steps: [{ id: 'retained-create', session: 'race', requirementIds: ['REQ1', 'REQ2'], op: 'createWithDelayedLoad', path: '/objects.html', loadPath: '/objects', inputTestId: 'object-name', submitTestId: 'object-create', listTestId: 'object-list', countTestId: 'object-count', value: 'Created object', expectedCount: 1 }] };
   let calls = 0; const result = await createVerificationModel({ config, fetchImpl: async (_url, options) => { calls++; const prompt = JSON.parse(options.body).messages[0].content;
@@ -247,6 +268,26 @@ test('staged HTTP preparation completes preceding capture edges only', async () 
     await assert.rejects(model(unsafe)(staged), { code: 'invalid_model_response' });
   }
 });
+test('staged HTTP preserves raw receipts and decodes only canonical non-ASCII UTF-8 query value text', async () => {
+  const raw = proposal(), requirements = ['REQ1', 'REQ2'];
+  raw.steps[0].request.path = '/objects?q=%E6%9E%B6%E6%9E%84&kind=note';
+  const model = createVerificationModel({ config, fetchImpl: async () => reply(raw) });
+  const result = await model({ ...input(), generationStage: 'http' });
+  assert.deepEqual(result.proposal, raw);
+  const normalized = inspectStagedHttp(raw, { requirements, binding }).proposal;
+  assert.equal(normalized.steps[0].request.path, '/objects?q=架构&kind=note');
+  assert.deepEqual(normalized.steps[0].request.assertions, raw.steps[0].request.assertions);
+
+  for (const invalidPath of ['/objects/%E6%9E%B6', '/objects?%E6%9E%B6=x', '/objects?q=%26a',
+    '/objects?q=%20', '/objects?q=%E2%80%AE', '/objects?q=%FF', '/objects?q=%252f', '/objects?q=%E6%9E%B6%2F']) {
+    const invalid = structuredClone(raw);
+    invalid.steps[0].request.path = invalidPath;
+    assert.throws(() => inspectStagedHttp(invalid, { requirements, binding }), {
+      code: 'invalid_staged_http', field: 'steps[0].request.path',
+    }, invalidPath);
+  }
+});
+
 test('staged coverage requires the associated method and path despite a claimed requirement tag', () => {
   const requirements = ['REQ1', 'REQ2', 'REQ3'];
   const engineeringContract = { routes: [

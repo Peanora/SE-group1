@@ -12,7 +12,7 @@ import { engineeringBrowserIssue } from '../lib/engineering-browser-readiness.mj
 import { source, spec, proposal, until } from './helpers/engineering-role-case.mjs';
 
 const config = { baseUrl: 'https://model.invalid/v1', model: 'automatic-plan-fixture' };
-const reply = value => new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(value) } }],
+const reply = value => new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: typeof value === 'string' ? value : JSON.stringify(value) } }],
   usage: { prompt_tokens: 20, completion_tokens: 10 } }));
 
 function plan() {
@@ -56,7 +56,7 @@ async function setup(t, drafts, { automatic = true, specification = spec, source
   const action = (input, options) => orchestrator.action(project.id, run.id, input, options);
   const approvePlan = options => action({ action: 'approve_plan', revision: run.planRevision, specRevision: run.specRevision }, options);
   await action({ action: 'approve_spec', revision: run.specRevision });
-  return { root, run, requests, approvePlan, approvedSpec, specRevision, sourceRevision };
+  return { root, run, requests, approvePlan, approvedSpec, specRevision, sourceRevision, orchestrator, project };
 }
 
 test('automatic engineering retries real entry and integration errors before publishing a plan', async t => {
@@ -79,6 +79,8 @@ test('automatic engineering retries real entry and integration errors before pub
   assert.match(requests[0].messages[0].content, /唯一无前置任务须负责 src\/app\.mjs/u);
   assert.match(requests[1].messages.at(-1).content, /基础入口/u);
   assert.match(requests[2].messages.at(-1).content, /最终集成节点/u);
+  assert.deepEqual(JSON.parse(requests[1].messages.at(-2).content.split('\n').at(-1)), extraRoot);
+  assert.deepEqual(JSON.parse(requests[2].messages.at(-2).content.split('\n').at(-1)), missingFinal);
   for (const [index, attempt] of run.engineeringHistory.entries()) {
     const receipt = JSON.parse(await readFile(path.join(root, '.private', 'engineering-receipts', run.projectId, run.id, `${attempt.receipt.id}.json`), 'utf8'));
     assert.deepEqual(JSON.parse(receipt.content), [extraRoot, missingFinal, ready][index]);
@@ -118,18 +120,48 @@ test('automatic engineering retries source artifact mapping and path ownership b
   const { ready, specification, sourceText } = artifactCase();
   const earlierRequirement = structuredClone(ready), earlierFile = structuredClone(ready);
   earlierRequirement.tasks[1].requirementIds.push('R-002');
+  earlierRequirement.views[0].requirementIds.push('R-002');
   earlierFile.tasks[1].writePaths.push('tests/resources.test.mjs');
   earlierFile.tasks.at(-1).writePaths.pop();
   const { run, requests, approvePlan, approvedSpec } = await setup(t, [earlierRequirement, earlierFile, ready], { specification, sourceText });
   await until(() => run.status === 'awaiting_review');
   assert.equal(run.engineeringCalls, 3);
-  assert.match(requests[1].messages.at(-1).content, /R-002.*仅分配给最终集成任务/u);
+  assert.deepEqual(JSON.parse(requests[0].messages[2].content).repositoryEvidenceRequirements, [
+    { id: 'R-002', kind: 'layout' }, { id: 'R-003', kind: 'node-tests' }, { id: 'R-004', kind: 'readme' },
+  ]);
+  assert.match(requests[1].messages.at(-1).content, /R-002.*从业务接口和浏览器页面的映射移除/u);
   assert.match(requests[2].messages.at(-1).content, /R-003.*文件归属无效/u);
   assert.deepEqual(run.engineeringPlan.proposal, ready);
   assert.deepEqual(run.spec, approvedSpec);
   assert.deepEqual(run.engineeringPlan.roleDefinitions.map(role => role.text), specification.roles);
   await approvePlan({ automatic: true });
   await until(() => run.status === 'succeeded');
+});
+
+test('automatic engineering strips only duplicate terminal file-proof ownership while retaining a revalidatable original receipt', async t => {
+  const { ready, specification, sourceText } = artifactCase();
+  const duplicate = structuredClone(ready);
+  duplicate.tasks[1].requirementIds.push('R-002');
+  const original = '```json\n' + JSON.stringify(duplicate) + '\n```';
+  const { run, root, requests, approvePlan, project, orchestrator } = await setup(t, [original], { specification, sourceText });
+  await until(() => run.status === 'awaiting_review');
+  assert.equal(requests.length, 1);
+  assert.deepEqual(run.engineeringPlan.proposal, ready);
+  const attempt = run.engineeringHistory[0];
+  const normalization = [{ taskId: 'QUERY', removedRequirementIds: ['R-002'] }];
+  assert.deepEqual(attempt.normalizedArtifactOwners, normalization);
+  const receiptPath = path.join(root, '.private', 'engineering-receipts', run.projectId, run.id, `${attempt.id}.json`);
+  assert.equal(JSON.parse(await readFile(receiptPath, 'utf8')).content, original);
+  await approvePlan({ automatic: true });
+  await until(() => run.status === 'succeeded');
+  const archivedAttempt = { ...attempt, status: 'failed', code: 'invalid_model_response' };
+  const frozen = { ...run, engineeringHistory: [archivedAttempt] };
+  const { chosen } = await orchestrator.findSavedEngineeringDraft(project, frozen, { changedArtifactOwnership: true });
+  assert.equal(chosen.attempt.id, attempt.id);
+  assert.deepEqual(chosen.normalizedArtifactOwners, normalization);
+  assert.equal(chosen.plan.hash, run.engineeringPlan.hash);
+  const stale = { ...archivedAttempt, specRevision: '0'.repeat(64) };
+  assert.equal((await orchestrator.findSavedEngineeringDraft(project, { ...run, engineeringHistory: [stale] }, { changedArtifactOwnership: true })).chosen, null);
 });
 
 test('source artifact descriptor rejects non-executable test filenames during automatic approval', async t => {

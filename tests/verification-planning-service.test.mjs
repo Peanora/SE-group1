@@ -971,6 +971,10 @@ test('staged browser format repair preserves the receipt and keeps validation in
     { name: 'time budget exceeds platform limit', status: 'failed', change: browser => { browser.limits.totalMs = 120001; } },
     { name: 'conflicting time fields', status: 'failed', change: browser => { browser.limits.timeoutMs = 45000; } },
     { name: 'missing page assertion coverage', status: 'failed', change: browser => { browser.steps[1].requirementIds.pop(); } },
+    { name: 'empty exact text', status: 'failed', change: browser => { browser.steps[2].value = ''; } },
+    { name: 'too many browser steps', status: 'failed', change: browser => {
+      browser.steps.push(...Array.from({ length: 58 }, (_, index) => ({ ...browser.steps[1], id: `extra-${index}` })));
+    } },
   ];
   for (const { name, status, change } of cases) await t.test(name, async child => {
     const large = planning(ids.projectId, ids.runId, 16);
@@ -1022,6 +1026,14 @@ test('staged browser format repair preserves the receipt and keeps validation in
         assert.equal(recovered.diagnostic.field, 'steps');
         assert.match(recovered.diagnostic.message, /缺少能验证页面操作结果的断言/u);
         assert.deepEqual(recovered.diagnostic.missing.map(item => item.id), ['R16']);
+      }
+      if (name === 'empty exact text') {
+        assert.equal(recovered.diagnostic.field, 'steps[2].value');
+        assert.match(recovered.diagnostic.message, /text 必须断言非空/u);
+      }
+      if (name === 'too many browser steps') {
+        assert.equal(recovered.diagnostic.field, 'steps');
+        assert.match(recovered.diagnostic.message, /61 步，超过 60 步/u);
       }
       return;
     }
@@ -1259,6 +1271,7 @@ test('strict provider dispatch with incomplete response cannot be approved or au
 test('staged executable plans freeze real repository checks and post-drag task evidence without model-supplied grouping', async t => {
   const data = planning(ids.projectId, ids.runId, 16), { run } = data;
   Object.assign(run.spec.requirements[0], { title: '拖拽状态', description: '拖拽卡片切换状态', acceptance: ['目标列出现已拖拽的卡片'] });
+  Object.assign(run.spec.requirements[1], { title: '截止日期排序', description: '按截止日期排序', acceptance: ['切换排序后卡片顺序变化'] });
   const constraints = [
     ['目录结构与模块划分', ['源代码按职责分离', 'README 与实际目录结构一致']],
     ['测试与运行验证', ['自动化测试可以执行并全部通过']],
@@ -1271,7 +1284,7 @@ test('staged executable plans freeze real repository checks and post-drag task e
   const draft = structuredClone(run.engineeringPlan.proposal);
   draft.routes[0].requirementIds = runtime;
   draft.views[0].requirementIds = runtime;
-  draft.views[0].selectors.push({ testId: 'task-card', role: 'listitem' });
+  draft.views[0].selectors.push({ testId: 'task-card', role: 'listitem' }, { testId: 'due-sort', role: 'combobox' });
   draft.tasks = [
     { ...draft.tasks[0], id: 'BASE', requirementIds: runtime, writePaths: ['src/app.mjs', 'src/domain.mjs', 'src/db.mjs', 'public/index.html'] },
     { ...draft.tasks[0], id: 'FINAL', requirementIds: artifactIds, dependsOn: ['BASE'], writePaths: ['README.md', 'tests/core.test.mjs'] },
@@ -1286,33 +1299,49 @@ test('staged executable plans freeze real repository checks and post-drag task e
   const browser = { version: 1, sessions: ['visitor'], steps: [
     { id: 'open', op: 'goto', path: '/', requirementIds: runtime, session: 'visitor' },
     { id: 'before', op: 'text', testId: 'resources', value: '等待', requirementIds: runtime, session: 'visitor' },
-    { id: 'move', op: 'drag', testId: 'task-card', targetTestId: 'resources', requirementIds: ['R1'], session: 'visitor' },
-    { id: 'after', op: 'text', testId: 'resources', value: '正在处理', requirementIds: ['R1'], session: 'visitor' },
+    { id: 'order-before', op: 'itemOrder', testId: 'resources', itemTestId: 'task-card', values: ['后到期', '先到期', '未定'], requirementIds: ['R2'], session: 'visitor' },
+    { id: 'sort', op: 'select', testId: 'due-sort', value: 'asc', requirementIds: ['R2'], session: 'visitor' },
+    { id: 'order-after', op: 'itemOrder', testId: 'resources', itemTestId: 'task-card', values: ['先到期', '后到期', '未定'], requirementIds: ['R2'], session: 'visitor' },
+    { id: 'move', op: 'drag', testId: 'task-card', targetTestId: 'resources', sourceText: '测试任务', requirementIds: ['R1', 'R2'], session: 'visitor' },
+    { id: 'after', op: 'containsItem', testId: 'resources', itemTestId: 'task-card', value: '测试任务', requirementIds: ['R1'], session: 'visitor' },
   ] };
+  const invalid = structuredClone(browser);
+  delete invalid.steps.find(step => step.id === 'move').sourceText;
   const sent = [];
   const f = await fixture(t, { getPlanning: () => data, getPlanningSync: () => data, dependencies: { createModel: options => createVerificationModel({
     ...options, fetchImpl: async (_url, request) => {
       const payload = JSON.parse(request.body);
       sent.push({ payload, data: JSON.parse(payload.messages[1].content) });
-      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(sent.length === 1 ? http : browser) } }] });
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify([http, invalid, browser][sent.length - 1]) } }] });
     },
   }) } });
   const prior = await wait(f.service, (await propose(f.service)).id, 'draft');
   assert.equal(prior.nextGenerationStage, 'browser');
+  const failed = await wait(f.service, (await propose(f.service)).id, 'failed');
+  assert.equal(failed.errorCode, 'invalid_model_response');
+  const recovery = createVerificationRecovery({ root: f.rootDir, getPlanning: () => data });
+  const recovered = await recovery.read({ ...ids, proposalId: failed.id });
+  assert.match(recovered.diagnostic.message, /move.*sourceText/u);
   const row = await wait(f.service, (await propose(f.service)).id, item => ['draft', 'failed'].includes(item?.status));
   assert.equal(row.status, 'draft', row.errorCode);
+  assert.equal(row.repairOf, failed.id);
   assert.equal(row.actions.canApprove, true);
   assert.deepEqual(row.proposal.steps.slice(0, 1), prior.proposal.steps);
   assert.deepEqual(row.proposal.browser.steps, browser.steps);
   assert.deepEqual(row.proposal.steps.slice(1).map(step => [step.type, step.requirementIds[0], step.artifact.kind]),
     [['artifact', 'R14', 'layout'], ['artifact', 'R15', 'node-tests'], ['artifact', 'R16', 'readme']]);
   assert.ok(row.proposal.taskScopes.find(scope => scope.taskId === 'BASE').browserStepIds.includes('after'));
+  assert.ok(row.proposal.taskScopes.find(scope => scope.taskId === 'BASE').browserStepIds.includes('order-after'));
   assert.equal(row.proposal.taskScopes.find(scope => scope.taskId === 'FINAL').httpStepIds.length, 4);
-  assert.equal(sent.length, 2);
+  assert.equal(sent.length, 3);
   assert.equal(sent[0].payload.max_tokens, verificationModelPolicy.largePlanMaxTokens);
   assert.equal(sent[0].data.remainingHttpSteps, 37);
   assert.ok(sent[0].data.requirements.every(item => !artifactIds.includes(item.id)));
   assert.deepEqual(sent[1].data.dragRequirements, ['R1']);
+  assert.deepEqual(sent[1].data.browserTaskTargets, [{
+    taskId: 'BASE', requirements: runtime.map(id => ({ id, pages: ['/'] })), readyRequirementIds: runtime,
+  }]);
+  assert.match(sent[2].data.retryFeedback, /move.*sourceText/u);
   const receipt = JSON.parse(await readFile(path.join(f.rootDir, 'receipts', row.id + '.json')));
   assert.deepEqual(JSON.parse(receipt.content), browser);
   const forged = structuredClone(row.proposal);

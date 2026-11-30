@@ -497,6 +497,12 @@ export async function createApp(options = {}) {
           const subject = teamAccess ? teamAccess.executionSubject(request.headers.cookie) : createLocalExecutionSubject();
           return respond(response, 202, await automaticDelivery.retryVerification(projectId, runId, input, subject));
         }
+        if (segments.length === 7 && segments[5] === 'automatic-delivery' && segments[6] === 'retry-development' && method === 'POST') {
+          requireLocalExecutionRequest(request, server);
+          const input = dataFields(await readJson(request), ['modelUsageConfirmed', 'executionId', 'planRevision', 'updatedAt']);
+          const subject = teamAccess ? teamAccess.executionSubject(request.headers.cookie) : createLocalExecutionSubject();
+          return respond(response, 202, await automaticDelivery.retryDevelopment(projectId, runId, input, subject));
+        }
         if (segments[5] === 'simulations') {
           requireLocalExecutionRequest(request, server);
           if (segments.length === 6 && method === 'GET') {

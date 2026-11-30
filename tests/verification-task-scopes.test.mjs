@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { canonicalJSON, createVerificationControl, inspectVerificationProposal, compileManifest, compileTaskManifest, assertCompiledManifest, assertTaskCompiledManifest, isTaskCompiledManifest, compiledManifestDefinition } from '../lib/verification-contract.mjs';
 import { browserScenarioChecks } from '../lib/browser-scenario-contract.mjs';
-import { planVerificationTaskScopes } from '../lib/verification-task-scope-inference.mjs';
+import { browserEngineeringIssues, browserTaskScopePrefixIssues, missingHttpTaskChecks, planVerificationTaskScopes } from '../lib/verification-task-scope-inference.mjs';
 import { createVerificationModel, verificationModelPolicy } from '../lib/verification-model.mjs';
 import { createVerificationPlanningService } from '../lib/verification-planning-service.mjs';
 import { contentRevision, planningRevision } from '../lib/planning-review.mjs';
@@ -89,6 +89,72 @@ test('staged scope inference reports missing modalities per task without synthes
   assert.deepEqual(raw, original);
 });
 
+test('staged browser scopes exclude same-page prefixes that use a later task', () => {
+  const raw = proposal(), taskScopes = structuredClone(raw.taskScopes);
+  delete raw.taskScopes;
+  const check = raw.browser.steps.findIndex(step => step.id === 'u_a');
+  const later = { id: 'u_later_search', session: 'u', requirementIds: ['R2'], op: 'fill', testId: 'search', value: 'sample' };
+  raw.browser.steps.splice(check, 0, later);
+  const diagnose = () => browserTaskScopePrefixIssues({ browser: raw.browser, taskScopes, tasks: tasks(), requirements: ['R1', 'R2', 'R3'] });
+  assert.deepEqual(diagnose(), [{ taskId: 'A', checkId: 'u_a', stepId: later.id, requirementIds: ['R2'] }]);
+  assert.deepEqual(planVerificationTaskScopes(input(raw)), {
+    taskScopes: null,
+    missing: [{ taskId: 'A', requirementId: 'R1', modality: 'browser' }],
+    blockedPrefixes: [{ taskId: 'A', requirementId: 'R1', checkId: 'u_a', stepId: later.id, requirementIds: ['R2'] }],
+  });
+  later.requirementIds.unshift('R1');
+  assert.deepEqual(diagnose(), []);
+  assert.deepEqual(planVerificationTaskScopes(input(raw)).taskScopes, taskScopes);
+  later.requirementIds.shift();
+  raw.browser.sessions.push('foundation');
+  raw.browser.steps.push(
+    { id: 'foundation_home', session: 'foundation', requirementIds: ['R1'], op: 'goto', path: '/' },
+    { id: 'foundation_result', session: 'foundation', requirementIds: ['R1'], op: 'visible', testId: 'a', value: true },
+  );
+  assert.deepEqual(planVerificationTaskScopes(input(raw)).taskScopes[0].browserStepIds, ['foundation_result']);
+});
+
+test('staged single-user browser checks preserve shared data across fresh browser contexts', () => {
+  const roles = [{ id: 'OWNER', text: '个人用户（单一使用者），无多用户或登录体系。' }];
+  const engineeringContract = { roleDefinitions: roles, views: [{
+    path: '/', requirementIds: ['R1'], selectors: [{ testId: 'task-item', role: 'listitem' }, { testId: 'remove', role: 'button' }],
+  }] };
+  const browser = { version: 1, sessions: ['owner', 'operator'], steps: [
+    { id: 'owner_home', session: 'owner', requirementIds: ['R1'], op: 'goto', path: '/' },
+    { id: 'after_save', session: 'owner', requirementIds: ['R1'], op: 'count', testId: 'task-item', value: 1 },
+    { id: 'operation_home', session: 'operator', requirementIds: ['R1'], op: 'goto', path: '/' },
+    { id: 'expect_empty', session: 'operator', requirementIds: ['R1'], op: 'count', testId: 'task-item', value: 0 },
+  ] };
+  const [issue] = browserEngineeringIssues(browser, engineeringContract);
+  assert.equal(issue.stepId, 'expect_empty');
+  assert.match(issue.message, /共享应用数据.*after_save.*不能直接断言为零/u);
+  assert.deepEqual(browserEngineeringIssues(browser, { ...engineeringContract, roleDefinitions: [{ id: 'OWNER', text: '单用户必须登录，用户数据根据会话隔离。' }] }), []);
+  browser.steps.splice(2, 0, { id: 'clean', session: 'owner', requirementIds: ['R1'], op: 'click', testId: 'remove' });
+  assert.deepEqual(browserEngineeringIssues(browser, engineeringContract), []);
+});
+
+test('staged column results can prove membership of precise card labels without freezing whole text', () => {
+  const engineeringContract = { views: [{
+    path: '/', requirementIds: ['R1'], selectors: [
+      { testId: 'task-title-input', role: 'textbox' }, { testId: 'task-submit', role: 'button' },
+      { testId: 'status-column-todo', role: 'region' }, { testId: 'task-item', role: 'listitem' },
+    ],
+  }] };
+  const shared = { session: 'u', requirementIds: ['R1'] };
+  const browser = { version: 1, sessions: ['u'], steps: [
+    { ...shared, id: 'open', op: 'goto', path: '/' },
+    { ...shared, id: 'title', op: 'fill', testId: 'task-title-input', value: '编写说明' },
+    { ...shared, id: 'submit', op: 'click', testId: 'task-submit' },
+    { ...shared, id: 'result', op: 'text', testId: 'status-column-todo', value: '编写说明' },
+  ] };
+  assert.match(browserEngineeringIssues(browser, engineeringContract)[0].message, /整列.*containsItem/u);
+  browser.steps[3].op = 'containsItem';
+  browser.steps[3].itemTestId = 'task-item';
+  assert.deepEqual(browserEngineeringIssues(browser, engineeringContract), []);
+  browser.steps[3].itemTestId = 'undeclared-card';
+  assert.match(browserEngineeringIssues(browser, engineeringContract)[0].message, /undeclared-card/u);
+});
+
 test('staged scope inference can select a confirmed concurrent HTTP assertion group', () => {
   const raw = proposal();
   delete raw.taskScopes;
@@ -100,6 +166,23 @@ test('staged scope inference can select a confirmed concurrent HTTP assertion gr
   const inferred = planVerificationTaskScopes(input(staged));
   assert.deepEqual(inferred.missing, []);
   assert.deepEqual(inferred.taskScopes[2], { taskId: 'C', httpStepIds: ['parallel-c'], browserStepIds: ['v_c'] });
+});
+
+test('staged HTTP task proof excludes assertions reaching a later page through dependencies', () => {
+  const raw = proposal(), current = tasks();
+  delete raw.taskScopes;
+  current[0].writePaths.push('public/index.html');
+  current[1].writePaths.push('public/editor.html');
+  raw.steps.unshift(http('editor', 'R2', [], { path: '/editor' }));
+  raw.steps.find(step => step.id === 'a').dependsOn.push('editor');
+  const setup = { steps: raw.steps, tasks: current, requirements: ['R1', 'R2', 'R3'] };
+  assert.deepEqual(missingHttpTaskChecks(setup), [{ taskId: 'A', requirementId: 'R1' }]);
+  assert.deepEqual(planVerificationTaskScopes(input(raw, current)).missing, [
+    { taskId: 'A', requirementId: 'R1', modality: 'http' },
+  ]);
+  raw.steps.push(http('early', 'R1', [], { path: '/' }));
+  assert.deepEqual(missingHttpTaskChecks(setup), []);
+  assert.deepEqual(planVerificationTaskScopes(input(raw, current)).taskScopes[0].httpStepIds, ['early']);
 });
 
 const stagedEngineering = {
@@ -119,7 +202,7 @@ test('staged browser inference binds assertion selectors to the current approved
   const home = raw.browser.steps[0];
   home.path = '/landing';
   home.expectedPath = '/?main=1';
-  raw.browser.steps.splice(2, 0, { id: 'wrong_page', session: 'v', requirementIds: ['R1'], op: 'visible', testId: 'a', value: true });
+  raw.browser.steps.splice(2, 0, { id: 'wrong_page', session: 'v', requirementIds: ['R1', 'R3'], op: 'visible', testId: 'a', value: true });
   const infer = () => planVerificationTaskScopes({ ...input(raw), engineeringContract: stagedEngineering });
   assert.equal(infer().taskScopes[0].browserStepIds[0], 'u_a');
   raw.browser.steps = raw.browser.steps.filter(step => step.id !== 'u_a');
