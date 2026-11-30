@@ -65,6 +65,8 @@
 
 若已确认计划和清单仍适用，GET 自动交付状态可返回 `retryDevelopment:{executionId}`。负责人向 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-development` 提交 `{modelUsageConfirmed:true,executionId,planRevision,updatedAt}`。只有同一已批准定义的最新开发已失败、已结算且没有活动或待核对记录时才可派发新执行。原定义、预算和并发配方沿用，旧执行完整保留。Worker 可以从同一清单已签名结算的历史记录提取仍未解决的任务诊断。诊断只提供给对应任务的首次编码请求。新候选接受独立 Review 和完整验收。
 
+自动推进曾显示中断时，若同一开发记录后来已有明确失败终态且派发的模型请求均确认回执，GET 也可提供同版重试授权入口。状态查询不派发执行。POST 会再次核对当前记录、批准、结算、预算和所有进行中的作业。
+
 **停止自动推进。** 本机负责人可以在规格、规划或验收清单阶段请求 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/stop`，正文为 `{}`，返回 202 和自动交付状态。GET 的 `canRequestStop` 指示当前账户与阶段是否可用。已有研发派发意图或执行记录时，此接口返回 409，研发记录的取消接口负责实际开发进程。
 
 请求持久化 `stopRequestedAt`，状态为 `stop_requested`。在原阶段安全收尾前保持停止待处理，禁止派发新的自动步骤。`stopped` 表示自动推进结束，原规格、清单、历史和用量保留。`usageUncertain:true` 表示先前的请求、回执或用量仍待核对。重复请求返回当前快照。重启恢复已保存的停止请求时不会重新派发收费操作。

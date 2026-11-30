@@ -942,6 +942,62 @@ test('the owner can retry a settled failed development with the existing manifes
   assert.equal(complete.retryDevelopment, undefined);
 });
 
+test('an interrupted development can be retried only after that same failure and its receipts settle', async t => {
+  const f = await fixture(t, { allowSameDevelopmentRetry: true });
+  const delivery = await f.start();
+  const started = await waitFor(delivery.status, state => state.executionId, '首次开发开始');
+  const { body: { run: planned } } = await f.request(delivery.route);
+  const execution = f.executions.get(delivery.id);
+  const unresolvedCall = { id: randomUUID(), kind: 'model', role: 'coding', dispatched: true, requestState: 'unknown',
+    receiptConfirmed: false, usage: { inputTokens: null, outputTokens: null } };
+  Object.assign(execution, { status: 'reconciliation_required', totalModelCalls: 1, modelCalls: [unresolvedCall] });
+  const interrupted = await waitFor(delivery.status, state => state.status === 'interrupted', '开发结果待核对');
+  assert.equal(interrupted.usageUncertain, true);
+  assert.equal(interrupted.retryDevelopment, undefined);
+
+  const route = `${delivery.route}/automatic-delivery/retry-development`;
+  const input = { modelUsageConfirmed: true, executionId: started.executionId, planRevision: planned.planRevision, updatedAt: interrupted.updatedAt };
+  assert.equal((await f.request(route, input)).status, 409);
+  Object.assign(execution, { status: 'failed', active: false, error: '原失败开发已经停止。' });
+  assert.equal((await delivery.status()).retryDevelopment, undefined);
+  assert.equal((await f.request(route, input)).status, 409);
+
+  const confirmedCall = { ...unresolvedCall, requestState: 'completed', receiptConfirmed: true, receiptHash: 'a'.repeat(64), usage };
+  execution.modelCalls = [{ ...confirmedCall, requestState: 'unknown' }];
+  assert.equal((await delivery.status()).retryDevelopment, undefined, 'a known token total alone does not prove a settled request');
+  assert.equal((await f.request(route, input)).status, 409);
+  execution.modelCalls = [confirmedCall];
+  const originalRevision = execution.revision;
+  execution.revision = 'e'.repeat(64);
+  assert.equal((await delivery.status()).retryDevelopment, undefined);
+  assert.equal((await f.request(route, input)).status, 409);
+  execution.revision = originalRevision;
+
+  const eligible = await waitFor(delivery.status, state => state.retryDevelopment, '已结算的同版开发重试入口');
+  assert.deepEqual(eligible.retryDevelopment, { executionId: started.executionId });
+  assert.equal(eligible.usageByStage.development.uncertainRequests, 0);
+  assert.equal(eligible.downloadAvailable, false);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 1 });
+  const authorized = { ...input, updatedAt: eligible.updatedAt };
+  assert.equal((await f.request(route, { ...authorized, modelUsageConfirmed: false })).status, 400);
+  assert.equal((await f.request(route, { ...authorized, planRevision: '0'.repeat(64) })).status, 409);
+
+  const accepted = await f.request(route, authorized);
+  assert.equal(accepted.status, 202, JSON.stringify(accepted.body));
+  assert.equal((await f.request(route, authorized)).status, 409);
+  const next = await waitFor(delivery.status, state => state.executionId && state.executionId !== started.executionId, '明确授权后重新启动开发');
+  const [old, retry] = f.executions.get(delivery.id);
+  assert.equal(old.id, started.executionId);
+  assert.equal(old.status, 'failed');
+  assert.deepEqual(old.modelCalls, [confirmedCall]);
+  assert.equal(retry.id, next.executionId);
+  assert.equal(retry.proposalId, old.proposalId);
+  assert.equal(retry.revision, originalRevision);
+  assert.deepEqual(retry.budget, old.budget);
+  assert.notEqual(next.usageUncertain, true);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 2 });
+});
+
 test('the owner can repair an older engineering plan using remaining calls and preserve its evidence', async t => {
   const priorPlan = structuredClone(engineeringDraft);
   priorPlan.tasks[0].id = 'foundation';
