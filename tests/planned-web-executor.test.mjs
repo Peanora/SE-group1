@@ -200,7 +200,8 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
         const check = report.checks.find(item => item.id === `BROWSER-${view}-query_result`);
         check.passed = false;
         check.actual = JSON.stringify({ operation: order ? 'itemOrder' : 'count', currentGuardSatisfied: true,
-          observed: order ? { targetCount: 1, values: ['second', 'first'] } : { count: 3 }, guardFailures: {} });
+          observed: active.mode === 'browser-query-delayed-clear-order' ? { targetCount: 1, count: 1, values: ['first'] }
+            : order ? { targetCount: 1, values: ['second', 'first'] } : { count: 3 }, guardFailures: {} });
       }
     }
     if (active.mode === 'browser-select-option-failure' && active.browser === 1) {
@@ -253,6 +254,8 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       : queryError ? queryProposal(mode.endsWith('-order')) : artifactError ? artifactProposal() : proposal();
     if (selectOptionError) Object.assign(definition.browser.steps[1], { testId: 'priority-filter', value: 'all' });
     if (domBindingError) Object.assign(definition.browser.steps[1], { op: 'text', value: '1' });
+    if (mode === 'browser-query-delayed-clear-order') definition.browser.steps.splice(1, 0,
+      { id: 'clear_search', session: 'visitor', requirementIds: ['R1'], op: 'fill', testId: 'search-input', value: '' });
     if (mode === 'artifact-feedback-readme-tech') definition.steps.push({ id: 'readme', type: 'artifact', requirementIds: ['R1'], dependsOn: [],
       artifact: { kind: 'readme', path: 'README.md' } });
     if (editBinding) definition.browser.steps.push(
@@ -389,6 +392,9 @@ export async function load() {
           ? "export function getTasks(suffix) { return requestJson('/api/tasks' + suffix); }\nexport function getStats(suffix) { return requestJson('/api/stats' + suffix); }"
           : "export function getTasks() { return requestJson('/api/tasks'); }\nexport async function getStats() { return await requestJson('/api/stats'); }" });
       }
+      if (mode === 'browser-query-delayed-clear-order') files.find(file => file.path === 'public/scripts/query.js').content = call === 1
+        ? "search.addEventListener('input', () => { setTimeout(() => { state.q = search.value.trim(); emit(); }, 200); });\nfunction syncControls(){ search.value = state.q; }\nsort.addEventListener('change', () => { syncControls(); emit(); });"
+        : "search.addEventListener('input', () => { state.q = search.value.trim(); setTimeout(emit, 200); });\nsort.addEventListener('change', emit);";
       if (missingServerModule) {
         files.push({ path: 'src/routes/tasks.mjs', content: call === 1 ? [
           "import { createTask } from './db.mjs'; // private diagnostic canary",
@@ -605,6 +611,14 @@ export async function load() {
     assert.match(evidence[1].hint, /持久化/u);
     assert.equal(f.record.versions[0].acceptance.browser.status, 'failed');
     assert.equal(f.record.versions[0].acceptance.review, null);
+    assert.equal(f.record.status, 'accepted');
+  });
+  test('same-session clear then sort identifies a delayed keyword overwritten by another control', async t => {
+    const f = await execute(t, 'browser-query-delayed-clear-order', { maxCalls: 2, maxReviewCalls: 1 });
+    const evidence = JSON.parse(f.seen.feedbacks[1]).browser;
+    assert.deepEqual(evidence.map(item => item.searchReset), Array(2).fill({ scripts: ['public/scripts/query.js'], clearStepId: 'clear_search', sortStepId: 'query_input' }));
+    assert.match(evidence[0].repairSearchResetHint, /只延迟请求/u);
+    assert.equal(f.record.versions[0].acceptance.browser.status, 'failed');
     assert.equal(f.record.status, 'accepted');
   });
   test('excess cards after a real edit action identify the exact mismatched hidden field only with a test-id lookup', async t => {

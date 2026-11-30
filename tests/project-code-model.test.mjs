@@ -121,6 +121,16 @@ test('drag coding makes the approved empty list itself a usable drop target', as
     acceptedVerification: { browser: { steps: [{ op: 'drag', targetTestId: 'column-doing' }] } } }), files });
 });
 
+test('query coding immediately clears local state before a subsequent sort', async () => {
+  const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
+    const { messages } = JSON.parse(options.body);
+    assert.match(messages[0].content, /^本轮负责查询控件。输入事件立即同步当前关键词/u);
+    assert.match(messages[0].content, /只延迟网络请求，不延迟本地输入状态/u);
+    return responseFor();
+  } });
+  await model({ task: JSON.stringify({ ...task, writablePaths: ['public/scripts/query.js'] }), files });
+});
+
 test('integration coding distinguishes empty HTML from controls rendered in a browser', async () => {
   const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
     const { messages } = JSON.parse(options.body);
