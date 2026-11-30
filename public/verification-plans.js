@@ -8,9 +8,14 @@ const STAGE_LABELS = {
   browser: { call: '继续生成浏览器清单', working: '正在生成浏览器清单' },
 };
 const isHttpStage = row => row?.generationStage === 'http' || row?.generationStage === 'http-supplement';
-const proposalStatus = row => (row.status === 'generating' && STAGE_LABELS[row.generationStage]?.working)
-  || (row.status === 'draft' && isHttpStage(row) && '接口清单阶段已完成')
-  || STATUSES[row.status];
+const REPAIR_ROLE = 'verification_repair';
+const isRepairAttempt = row => row?.origin === 'model' && row.agentRole === REPAIR_ROLE;
+const REPAIR_STATUSES = { generating: '正在修复清单', draft: '修复稿已保存，待审阅', approved: '修复稿已认可（尚未运行）', failed: '清单修复未完成', timed_out: '清单修复超时' };
+function proposalStatus(row) {
+  if (isRepairAttempt(row)) return (row.status === 'draft' && isHttpStage(row) ? '接口清单修复稿已保存' : REPAIR_STATUSES[row.status]) ?? STATUSES[row.status];
+  return (row.status === 'generating' && STAGE_LABELS[row.generationStage]?.working)
+    || (row.status === 'draft' && isHttpStage(row) && '接口清单阶段已完成') || STATUSES[row.status];
+}
 const STAGE_NAMES = { http: '接口验收清单', 'http-supplement': '接口验收清单补充', browser: '浏览器验收清单' };
 const PROPOSAL_ERRORS = {
   invalid_model_response: '测试模型返回的清单未通过格式或结构校验。', invalid_proposal: '测试模型返回的清单未通过结构或覆盖校验。',
@@ -217,10 +222,18 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
   const boundRows = () => rows().filter(row => scope(row) && row.binding?.specRevision === context.specRevision && row.binding?.planRevision === context.planRevision);
   const currentRows = () => boundRows().filter(row => row.current === true);
   const inProgress = row => ['generating', 'cancel_requested'].includes(row?.status);
+  const workingAttempt = () => boundRows().findLast(inProgress);
+  function repairOrigin(row) {
+    if (!isRepairAttempt(row)) return '';
+    const source = rows().find(item => item.id === row.repairOf && item.binding?.specRevision === row.binding?.specRevision
+      && item.binding?.planRevision === row.binding?.planRevision);
+    return `来源：清单修复 Agent${source ? ` · 依据第 ${source.attempt} 次失败提案 ${source.id}` : row.repairOf ? ` · 依据失败提案 ${row.repairOf}` : ''}`;
+  }
   const failed = row => ['failed', 'timed_out', 'reconciliation_required'].includes(row?.status);
   const jointDraft = () => currentRows().findLast(row => currentRow(row) && row.status === 'draft' && row.proposal?.browser?.steps?.length && row.actions?.canApprove === true && !counterReviewPending(row));
   function failureReason(row) {
     if (row?.status === 'reconciliation_required') return RECONCILIATION_NOTE;
+    if (row?.errorCode === 'not_configured' && isRepairAttempt(row)) return '清单修复使用的模型服务尚未配置。';
     return diagnosticFor(row)?.message || PROPOSAL_ERRORS[row?.errorCode] || row?.error || '本次生成尚未形成可审阅的验收清单。';
   }
   function workflowProgress() {
@@ -230,14 +243,14 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     const current = currentRows();
     const joint = current.findLast(row => currentRow(row) && row.status === 'approved' && row.approved && row.proposal?.browser?.steps?.length);
     if (joint) return { state: 'done', text: '清单已确认', detail: `HTTP ${joint.proposal.steps?.length ?? 0} 步 · 浏览器 ${joint.proposal.browser.steps.length} 步` };
-    const bound = boundRows(), working = bound.findLast(inProgress);
+    const bound = boundRows(), working = workingAttempt();
     if (working) return { state: 'working', text: proposalStatus(working) };
     const latest = current.at(-1) ?? bound.findLast(row => row.status === 'reconciliation_required');
-    if (jointDraft() || latest?.status === 'draft' && latest.proposal?.browser?.steps?.length) return { state: 'waiting', text: '待确认清单' };
-    if (failed(latest)) return { state: 'failed', text: latest.status === 'reconciliation_required' ? '清单状态待核对' : '清单准备未完成',
+    if (jointDraft() || latest?.status === 'draft' && latest.proposal?.browser?.steps?.length) return { state: 'waiting', text: isRepairAttempt(latest) ? '修复稿待确认' : '待确认清单' };
+    if (failed(latest)) return { state: 'failed', text: latest.status === 'reconciliation_required' ? '清单状态待核对' : isRepairAttempt(latest) ? proposalStatus(latest) : '清单准备未完成',
       detail: failureReason(latest), hasDiagnostic: Boolean(diagnosticFor(latest)?.message) };
     const next = STAGE_LABELS[latest?.nextGenerationStage];
-    if (latest?.status === 'draft' && isHttpStage(latest) && next) return { state: 'waiting', text: '接口清单阶段已完成', detail: next.call };
+    if (latest?.status === 'draft' && isHttpStage(latest) && next) return { state: 'waiting', text: proposalStatus(latest), detail: next.call };
     if (latest?.proposal && !latest.proposal.browser) return { state: 'waiting', text: '缺少浏览器清单' };
     if (bound.length && !current.length && !data.capabilities?.canPropose && !data.capabilities?.canImportDefinition) {
       return { state: 'waiting', blocked: true, text: '正在核对当前进度' };
@@ -470,11 +483,15 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     if (!row.current || row.binding?.specRevision !== context.specRevision || row.binding?.planRevision !== context.planRevision) {
       return '这份记录仅供查看。可选中当前版本的提案处理。';
     }
-    if (retry?.maxAttempts > 0) return `可授权最多 ${retry.maxAttempts} 次清单模型调用。沿用已确认的规格和计划，清单通过后再启动开发。`;
+    if (retry?.maxAttempts > 0) {
+      const handoff = retry.agentRole === REPAIR_ROLE ? '清单修复 Agent 会依据失败回执和校验反馈修订清单。' : '';
+      return `${handoff}可授权最多 ${retry.maxAttempts} 次清单模型调用。沿用已确认的规格和计划，清单通过后再启动开发。`;
+    }
     if (retry) return '可使用已保存的联合清单继续，需确认后续开发的模型用量。';
     if (diagnostic?.suggestedRepair && (hasRecovery(row) || counterDraft(row)) && canImport()) return '可保存平台校验过的修复草案，并继续核对清单。';
     if (diagnostic?.canLoad && hasRecovery(row) && canImport()) return '可载入并修订失败草案。保存新草案无需调用模型。';
-    if (row.errorCode === 'not_configured') return '可在 Agent 角色中配置测试 Agent 的模型服务。';
+    if (row.errorCode === 'not_configured') return isRepairAttempt(row)
+      ? '可在 Agent 角色中核对清单修复使用的模型服务。' : '可在 Agent 角色中配置测试 Agent 的模型服务。';
     if (validCost()) return '核对当前模型和剩余额度后，可继续生成清单。';
     if (canImport()) return '可导入一份已核对的接口与浏览器联合清单。导入不会调用模型。';
     return data?.capabilities?.reason || '可刷新测试提案，核对当前可用的处理方式。';
@@ -490,8 +507,9 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     refs.failure.hidden = !unsuccessful && !quick && !retry;
     if (refs.failure.hidden) return;
     refs.failure.dataset.status = row.status;
-    refs.failureTitle.textContent = uncertain ? '验收清单状态待核对' : unsuccessful ? `${STAGE_NAMES[row.generationStage] || '验收清单'}生成未完成`
-      : quick ? '验收清单需补齐' : '已保存可继续的联合清单';
+    refs.failureTitle.textContent = uncertain ? '验收清单状态待核对'
+      : unsuccessful ? `${STAGE_NAMES[row.generationStage] || '验收清单'}${isRepairAttempt(row) ? '修复' : '生成'}未完成`
+        : quick ? '验收清单需补齐' : '已保存可继续的联合清单';
     refs.failureText.textContent = incomplete ? retry.message || '已保存草案仍需补齐并重新核对。' : unsuccessful ? failureReason(row)
       : quick ? diagnostic?.message || '' : '继续后会核对已保存清单，再启动本版开发。';
     refs.failureText.hidden = !refs.failureText.textContent;
@@ -518,7 +536,10 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
   function render() {
     if (!refs || destroyed) return;
     refs.body.hidden = !context.projectId || !context.runId;
-    refs.state.textContent = refs.body.hidden ? '请先选择项目和规划运行。' : automated() ? '自动流程负责准备和校验本次清单。' : action?.kind === 'recover-login' ? '正在补上测试账号的登录步骤…'
+    const working = workingAttempt();
+    const repairing = fresh && working?.status === 'generating' && isRepairAttempt(working);
+    refs.state.textContent = refs.body.hidden ? '请先选择项目和规划运行。' : repairing ? '清单修复 Agent 正根据校验反馈修订清单，本次请求计入当前预算。'
+      : automated() ? '自动流程负责准备和校验本次清单。' : action?.kind === 'recover-login' ? '正在补上测试账号的登录步骤…'
       : loading && !data ? '正在读取测试提案…' : !fresh ? '尚未取得当前提案许可，请刷新核对。' : data?.capabilities?.continuation ? '可以继续已保存的验收清单。' : data?.capabilities?.reason || '当前仅准备验收定义，测试尚未运行。';
     refs.errorBox.hidden = !error; refs.errorBox.textContent = error; refs.noticeBox.hidden = !notice; refs.noticeBox.textContent = notice;
     const cap = modelQuote(), budget = cap?.budget;
@@ -530,8 +551,17 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     refs.consent.disabled = !!action || !validCost(); refs.propose.disabled = !allowed('propose');
     refs.propose.textContent = action?.kind === 'propose' ? '正在请求生成，等待后端…' : next?.call ?? '生成独立测试提案';
     refs.importJSON.disabled = refs.importFeedback.disabled = !!action || !canImport(); refs.importButton.disabled = !allowed('import');
-    const list = rows(), listSignature = JSON.stringify(list.map(row => [row.id, row.status, row.revision]));
-    if (refs.select.dataset.signature !== listSignature) { refs.select.replaceChildren(); for (const row of list) { const option = node('option', `${proposalStatus(row) ?? '未知状态'} · ${row.origin === 'manual' ? `人工定义记录${count(row.attempt)}` : `第${count(row.attempt)}次`} · ${row.id}`); option.value = row.id; refs.select.append(option); } refs.select.dataset.signature = listSignature; }
+    const list = rows(), listSignature = JSON.stringify(list.map(row => [row.id, row.status, row.revision, row.agentRole]));
+    if (refs.select.dataset.signature !== listSignature) {
+      refs.select.replaceChildren(...list.map(row => {
+        const origin = row.origin === 'manual' ? `人工定义记录${count(row.attempt)}`
+          : `${isRepairAttempt(row) ? '清单修复 Agent · ' : ''}第${count(row.attempt)}次`;
+        const option = node('option', `${proposalStatus(row) ?? '未知状态'} · ${origin} · ${row.id}`);
+        option.value = row.id;
+        return option;
+      }));
+      refs.select.dataset.signature = listSignature;
+    }
     if (!list.some(row => row.id === saved.selectedId)) {
       saved.selectedId = (jointDraft() ?? list.at(-1))?.id ?? ''; saved.loadedKey = ''; draft = null;
     }
@@ -552,8 +582,11 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     refs.status.dataset.status = row.status;
     refs.status.textContent = `${proposalStatus(row) ?? '未知状态，不可操作'}。${text(row.notice)} 测试尚未运行，软件通过状态未产生。`;
     renderChecks(row.proposal);
-    refs.facts.textContent = row.origin === 'manual' ? '来源：人工导入。本条定义模型请求为0，原模型失败及费用仍在各自历史记录中。' : `模型：${text(row.model)}；输入 ${count(row.usage?.inputTokens)} / 输出 ${count(row.usage?.outputTokens)} token。请求发送：${row.dispatched === true ? '已发送' : row.dispatched === false ? '尚未发送' : '未知'}；回执：${text(row.receiptState)}；结束原因：${text(row.finishReason)}。`;
-    refs.bindingText.textContent = pretty({ revision: row.revision, manifestHash: row.manifestHash, policyHash: row.policyHash, binding: row.binding, receipt: row.receipt, approval: row.approval });
+    const origin = repairOrigin(row);
+    refs.facts.textContent = row.origin === 'manual' ? '来源：人工导入。本条定义模型请求为0，原模型失败及费用仍在各自历史记录中。'
+      : `${origin ? `${origin}。` : ''}模型：${text(row.model)}；输入 ${count(row.usage?.inputTokens)} / 输出 ${count(row.usage?.outputTokens)} token。请求发送：${row.dispatched === true ? '已发送' : row.dispatched === false ? '尚未发送' : '未知'}；回执：${text(row.receiptState)}；结束原因：${text(row.finishReason)}。`;
+    refs.bindingText.textContent = pretty({ revision: row.revision, manifestHash: row.manifestHash, policyHash: row.policyHash, binding: row.binding,
+      receipt: row.receipt, approval: row.approval, ...(isRepairAttempt(row) ? { agentRole: row.agentRole, repairOf: row.repairOf } : {}) });
     refs.stale.hidden = !staleDraft(row) && currentRow(row); refs.stale.textContent = !row.revision ? '尚无可编辑的测试定义，请等待生成结果或核对失败原因。' : staleDraft(row) ? '已有新提案版本，旧编辑内容已保留；旧草稿不能保存或认可。请复制需要保留的内容，再显式载入当前提案版本。' : '该记录或规划绑定已失效，仅保留历史；当前不可修订或认可。';
     refs.load.disabled = !!action || !fresh || !currentRow(row);
     refs.json.disabled = !draft; refs.feedback.disabled = !draft;

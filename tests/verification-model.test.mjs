@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createVerificationModel, verificationModelPolicy, verificationRequestEvidence } from '../lib/verification-model.mjs';
+import { createVerificationModel, MAX_VERIFICATION_REPAIR_DRAFT_BYTES, verificationModelPolicy, verificationRequestEvidence } from '../lib/verification-model.mjs';
 import { strictHttpTool, strictHttpWire, strictSlotNames } from '../lib/strict-http-wire.mjs';
 import { inspectStagedHttp } from '../lib/staged-http-verification.mjs';
 import { assertCompiledManifest, compileManifest, createVerificationControl, inspectVerificationProposal } from '../lib/verification-contract.mjs';
@@ -45,6 +45,67 @@ test('one independent request receives only frozen spec/API data and returns una
     assert.throws(() => assertCompiledManifest(result.proposal, binding), /可信/u);
     assert.match(result.policyHash, /^[a-f0-9]{64}$/u);
   });
+});
+
+test('a distinct repair request receives the failed draft and diagnostic and reuses the stage verifier', async () => {
+  const confirmed = { ...input(), generationStage: 'http' };
+  const failedDraft = { ...proposal(), limits: { steps: 40, timeoutMs: 60000 } };
+  const retryFeedback = '接口清单的 limits 只能保留 timeoutMs 和 requestTimeoutMs。';
+  const repair = { fromProposalId: 'failed-http-attempt', proposal: failedDraft };
+  const corrected = { ...proposal(), limits: { timeoutMs: 60000 } };
+  const requests = [], receipts = [];
+  const submit = createVerificationModel({ config, fetchImpl: async (_url, { body }) => {
+    const request = JSON.parse(body);
+    requests.push({ prompt: request.messages[0].content, context: JSON.parse(request.messages[1].content), tools: request.tools });
+    return reply([failedDraft, corrected, { ...corrected, passed: true }][requests.length - 1]);
+  } });
+  const onReceipt = receipt => { receipts.push(receipt); };
+  await assert.rejects(submit({ ...confirmed, onReceipt }), { code: 'invalid_model_response' });
+  assert.equal(requests.length, 1);
+  assert.equal(Object.hasOwn(requests[0].context, 'repair'), false);
+  assert.equal(receipts[0].content, JSON.stringify(failedDraft));
+
+  const result = await submit({ ...confirmed, repair, retryFeedback, onReceipt });
+  assert.equal(requests.length, 2);
+  assert.match(requests[1].prompt, /^你是独立验收清单修订 Agent/u);
+  assert.match(requests[1].prompt, /不可删掉有效检查、放宽期望值/u);
+  assert.match(requests[1].prompt, /根字段为 version、id、name、sessions、steps/u);
+  assert.deepEqual(requests[1].context.repair, repair);
+  assert.equal(requests[1].context.retryFeedback, retryFeedback);
+  assert.deepEqual(requests[1].context.binding, confirmed.binding);
+  assert.equal(requests[1].tools, undefined);
+  assert.deepEqual(result.proposal, corrected);
+  assert.deepEqual(result.proposal.steps, failedDraft.steps);
+  assert.equal(result.coverage, 'structural_only');
+  assert.equal(Object.hasOwn(result, 'approval'), false);
+
+  await assert.rejects(submit({ ...confirmed, retryFeedback: '上一稿无可读取对象。',
+    repair: { ...repair, proposal: null }, onReceipt }), { code: 'invalid_model_response' });
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].context.repair.proposal, null);
+  assert.equal(receipts.length, 3);
+});
+
+test('checklist repair refuses unsafe or oversized draft input before sending any request', async () => {
+  const confirmed = { ...input(), retryFeedback: '请修订失败稿的字段。' };
+  const repair = { fromProposalId: 'failed-first', proposal: proposal() };
+  const encodedKey = [...config.apiKey].map(character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0')).join('');
+  let calls = 0, invoked = 0;
+  const getter = Object.defineProperty({}, 'name', { enumerable: true, get() { invoked++; return 'unsafe'; } });
+  const submit = createVerificationModel({ config, fetchImpl: async () => { calls++; return reply(); } });
+  for (const invalid of [
+    { ...repair, proposal: 'raw malformed response' },
+    { ...repair, proposal: [] },
+    { ...repair, proposal: getter },
+    { ...repair, proposal: { name: config.apiKey } },
+    { ...repair, proposal: { name: encodedKey } },
+    { ...repair, proposal: { title: 'x'.repeat(MAX_VERIFICATION_REPAIR_DRAFT_BYTES) } },
+    { ...repair, fromProposalId: '../unsafe' },
+    { ...repair, approved: true },
+  ]) await assert.rejects(submit({ ...confirmed, repair: invalid }), error => error.code === 'invalid_input' && masked(error));
+  await assert.rejects(submit({ ...input(), repair }), { code: 'invalid_input' });
+  assert.equal(calls, 0);
+  assert.equal(invoked, 0);
 });
 
 test('pure inspection exports ordinary definitions without granting approval or execution brands', () => {

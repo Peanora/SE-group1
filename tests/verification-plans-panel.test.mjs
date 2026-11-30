@@ -54,7 +54,8 @@ const api=(url,options={})=>{
 };
 window.panel=createVerificationPlans({api,getContext:()=>window.ctx,onError:e=>window.errors.push(e.message),
  failureRecovery:true,canEdit:()=>window.mode.canEdit!==false,
- getAutomaticRetry:()=>window.mode.automaticRetry,onAutomaticRetry:intent=>window.automaticRetries.push(intent)});
+ getAutomaticRetry:()=>window.mode.automaticRetry,onAutomaticRetry:intent=>window.automaticRetries.push(intent),
+ automated:()=>window.mode.automated===true});
 await window.panel.mount(document.querySelector('#panel'));window.ready=true;
 </script></body></html>`;
 let browser, server, address;
@@ -432,13 +433,15 @@ test('the current staged failure shows its diagnosis and version-bound recovery 
       errorCode: 'invalid_model_response', proposal: null, revision: null });
     proposals.push(latest);
     window.mode.diagnostic = { message: 'some-step dependsOn 引用了未生成的接口步骤。', canLoad: false, missing: [] };
-    window.mode.automaticRetry = { ...window.ctx, maxAttempts: 3, proposalId: latest.id, updatedAt: '2026-11-30T10:11:12Z' };
+    window.mode.automaticRetry = { ...window.ctx, maxAttempts: 3, proposalId: latest.id, updatedAt: '2026-11-30T10:11:12Z',
+      agentRole: 'verification_repair' };
   });
   await refresh(page);
   await select(page).selectOption('proposal-3');
   const title = page.getByRole('heading', { name: '接口验收清单生成未完成', exact: true });
   const failure = page.locator('.vp-failure');
   await failure.getByText(/some-step dependsOn/u).waitFor();
+  await failure.getByText(/清单修复 Agent 会依据失败回执和校验反馈/u).waitFor();
   assert.equal(await title.isVisible(), true);
   assert.equal(await failure.evaluate(node => (node.compareDocumentPosition(document.querySelector('.vp-budget')) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0), true);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
@@ -457,6 +460,7 @@ test('the current staged failure shows its diagnosis and version-bound recovery 
     window.panel.syncStatus();
   });
   await button(page, '使用已保存清单继续').waitFor();
+  assert.equal(await failure.getByText(/清单修复 Agent 会依据失败回执和校验反馈/u).isVisible(), false);
   assert.equal(await page.evaluate(() => window.requests.some(r => r.method === 'POST')), false);
 });
 
@@ -477,4 +481,58 @@ test('an unknown request shows reconciliation and exposes neither paid retry nor
   assert.equal(await button(page, '导入已核对的联合清单').isVisible(), false);
   assert.equal(await consent(page).isDisabled(), true);
   assert.deepEqual(await page.evaluate(() => window.requests.filter(r => r.method === 'POST' || r.url.includes('/repair-draft'))), []);
+});
+
+test('dedicated repair shows actual handoff, outcome, and linked failure while ordinary retries keep their labels', async t => {
+  const page = await pageFor(t, { width: 390, height: 844 });
+  await page.evaluate(() => {
+    const { capabilities, proposals } = window.states.a;
+    Object.assign(capabilities, { canImportDefinition: false, canPropose: false, reason: '正在准备验收清单。' });
+    const [initial] = proposals;
+    const ordinary = { ...initial, id: 'proposal-2', attempt: 2, origin: 'model', status: 'failed', generationStage: 'http',
+      errorCode: 'invalid_model_response', proposal: null, revision: null, repairOf: initial.id };
+    Object.assign(initial, { origin: 'model', status: 'failed', errorCode: 'invalid_model_response', proposal: null, revision: null });
+    proposals.push(ordinary, { ...ordinary, id: 'proposal-3', attempt: 3, status: 'generating', current: false, errorCode: null,
+      agentRole: 'verification_repair', repairOf: initial.id, actions: { canCancel: true } });
+    window.mode.automated = true;
+  });
+  await refresh(page);
+  const panel = page.locator('.verification-plans');
+  await panel.getByText('清单修复 Agent 正根据校验反馈修订清单，本次请求计入当前预算。', { exact: true }).waitFor();
+  assert.equal(await select(page).inputValue(), 'proposal-1');
+  assert.match(await select(page).locator('option[value="proposal-2"]').textContent(), /提案生成失败/);
+  assert.doesNotMatch(await select(page).locator('option[value="proposal-2"]').textContent(), /清单修复 Agent/);
+  assert.match(await select(page).locator('option[value="proposal-3"]').textContent(), /正在修复清单 · 清单修复 Agent/);
+  await select(page).selectOption('proposal-3');
+  await panel.getByText(/来源：清单修复 Agent · 依据第 1 次失败提案 proposal-1/u).waitFor();
+  assert.equal(await approve(page).isDisabled(), true);
+
+  await page.evaluate(() => {
+    const repair = window.states.a.proposals[2];
+    Object.assign(repair, { status: 'draft', current: true, revision: window.initial.proposals[0].revision,
+      proposal: structuredClone(window.initial.proposals[0].proposal), nextGenerationStage: 'browser' });
+  });
+  await refresh(page);
+  assert.match(await select(page).locator('option[value="proposal-3"]').textContent(), /接口清单修复稿已保存 · 清单修复 Agent/);
+  assert.equal(await approve(page).isDisabled(), true);
+
+  await page.evaluate(() => {
+    const repair = window.states.a.proposals[2];
+    Object.assign(repair, { status: 'approved', generationStage: 'browser', approved: true });
+  });
+  await refresh(page);
+  assert.match(await select(page).locator('option[value="proposal-3"]').textContent(), /修复稿已认可（尚未运行） · 清单修复 Agent/);
+
+  await page.evaluate(() => {
+    const repair = window.states.a.proposals[2];
+    Object.assign(repair, { status: 'failed', generationStage: 'http', current: true, approved: false,
+      errorCode: 'invalid_model_response', revision: null, proposal: null });
+    window.mode.automated = false;
+  });
+  await refresh(page);
+  await panel.getByRole('heading', { name: '接口验收清单修复未完成', exact: true }).waitFor();
+  assert.match(await select(page).locator('option[value="proposal-3"]').textContent(), /清单修复未完成 · 清单修复 Agent/);
+  assert.equal(await panel.getByText(/本次请求计入当前预算/u).isVisible(), false);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+  assert.deepEqual(await page.evaluate(() => window.requests.filter(request => request.method === 'POST')), []);
 });

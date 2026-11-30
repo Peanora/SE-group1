@@ -47,6 +47,8 @@
 
 `GET /api/health` 的 `automaticDelivery` 提供能力可用性、启动条件是否就绪和各阶段预算。 `POST /api/projects/:projectId/runs` 可在 `mode:"model"` 下携带 `automaticDelivery:{modelUsageConfirmed:true}`。仅接受本机请求，启用团队权限时须由负责人发起。省略该字段会使用人工确认。自动入口的规格、工程与验收清单预算分别为 4、5、3 次模型请求，系统更低的上限优先。开发仅启动一次，其整体或逐任务预算沿用研发服务。
 
+新版工作台在启动授权中同时发送 `verificationRepairConfirmed:true`，按健康检查公布的 `verificationRepairMaxAttempts` 固定最多 2 次专用修复。3 次普通验收生成与修复分别计数，旧授权仍共享原 3 次总额度。阶段校验失败且回执已结算时，平台用原回执诊断发起修复，提案 DTO 记录 `agentRole:"verification_repair"` 和 `repairOf`。修正版继续原阶段验收门禁。原运行终止后，`retryVerification` 如能用修复 Agent 继续会返回同一角色字段，追加调用仍须授权。
+
 `GET /api/projects/:projectId/runs/:runId/automatic-delivery` 返回 `enabled`，启用时还返回 `status`、`stage`、`message`、`updatedAt` 和 `downloadAvailable`。阶段使用首页节点 ID，状态为 `queued`、`running`、`needs_clarification`、`failed`、`interrupted` 或 `completed`。已启动的清单和开发分别返回 `proposalId`、`executionId`。业务澄清使用原有规划动作，提交后继续当前运行。下载仍走原研发下载接口，并核对当前执行的交付授权。
 
 自动流程依次调用同版本规格、计划和验收定义的现有校验门禁，并记录自动确认依据。正在自动推进时，互斥的手工审批、发布和开发启动返回 409。新启动的运行将恢复权限和实际模型配置指纹保存在私有存储。工作台重启后重新检查权限及配置，使用持久规划回执、已保存清单或唯一且版本相同的开发记录继续。派发状态无法确定、结果不唯一或授权变化时保留原历史，显示中断或用量待核对。重启不自动重发证据不足的收费请求。

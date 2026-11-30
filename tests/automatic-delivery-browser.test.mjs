@@ -120,6 +120,8 @@ test('Edge can stop automatic advancement while a specification request is still
   page.on('console', message => { if (message.type() === 'error') pageErrors.push(`${message.location().url}: ${message.text()}`); });
   await page.goto(origin);
   await page.locator('#start-automatic').click();
+  assert.match(await page.locator('#automatic-budget').textContent(), /清单修复 Agent 可另用最多 2 次模型调用/u);
+  assert.equal(await page.locator('#confirm-automatic').isDisabled(), true);
   await page.locator('#automatic-consent').check();
   await page.locator('#confirm-automatic').click();
   await until(() => requests.length === 1, '未发送规格请求');
@@ -146,6 +148,7 @@ test('Edge can stop automatic advancement while a specification request is still
   const [run] = loadedProject.runs;
   const saved = await (await fetch(`${projectUrl}/runs/${run.id}/automatic-delivery`)).json();
   assert.equal(saved.status, 'stopped');
+  assert.equal(saved.verificationRepairAllowance, 2);
   assert.equal(saved.stopRequestedAt, requested.stopRequestedAt);
   assert.equal(saved.usageByStage.specification.totalModelCalls, 1);
   assert.equal(saved.usageByStage.specification.usage.outputTokens, 2);
@@ -171,7 +174,7 @@ test('Edge opens the failed checklist retry consent from the affected record wit
     })) };
     else if (typeof input.document === 'string') output = spec;
     else if (input.spec && input.binding) output = plan;
-    else { verificationCalls++; output = httpOnly; }
+    else { verificationCalls++; output = { ...httpOnly, limits: { steps: 40 } }; }
     response.writeHead(200, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(output) } }],
       usage: { prompt_tokens: 3, completion_tokens: 2 } }));
@@ -207,6 +210,7 @@ test('Edge opens the failed checklist retry consent from the affected record wit
     return result.stage === 'verification' && result.status === 'failed' ? result : null;
   }, '自动交付没有到达清单失败停点');
   assert.equal(failure.retryVerification.maxAttempts, 3);
+  assert.equal(failure.retryVerification.agentRole, 'verification_repair');
   assert.equal(verificationCalls, 3);
 
   browser = await chromium.launch({ channel: 'msedge', headless: true });
@@ -218,13 +222,14 @@ test('Edge opens the failed checklist retry consent from the affected record wit
   await page.locator('#execution-workspace-steps [data-execution-step="verification"]').click();
   const panel = page.locator('#verification-plans-host');
   const retry = panel.getByRole('button', { name: '重试验收清单', exact: true });
-  const failureTitle = panel.getByRole('heading', { name: '验收清单生成未完成', exact: true });
+  const failureTitle = panel.getByRole('heading', { name: '验收清单修复未完成', exact: true });
   await failureTitle.waitFor();
   await page.waitForFunction(() => document.activeElement?.matches('.vp-failure h3'));
   await retry.click();
   const dialog = page.locator('#automatic-delivery-dialog');
   await dialog.getByText('从验收清单继续', { exact: true }).waitFor();
   await dialog.getByText(/最多新增 3 次验收清单模型调用/u).waitFor();
+  await dialog.getByText(/清单修复 Agent 会按上一轮的校验问题继续处理/u).waitFor();
   assert.equal(await dialog.getByRole('button', { name: '重试验收清单', exact: true }).isDisabled(), true);
   await page.keyboard.press('Escape');
   assert.equal(await dialog.isVisible(), false);

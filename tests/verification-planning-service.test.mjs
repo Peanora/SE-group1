@@ -175,6 +175,40 @@ test('ordinary retry only carries a confirmed format failure diagnosis to the ne
   assert.doesNotMatch(inputs[1].retryFeedback, /private invalid reply/u);
 });
 
+test('checklist repair omits a failed draft containing an escaped prior provider credential', async t => {
+  const encodedKey = [...config.apiKey].map(character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0')).join('');
+  const invalid = proposal(encodedKey);
+  invalid.browser = { version: 1, limits: { timeoutMs: 30000 } };
+  let selected = config;
+  const calls = [];
+  const f = await fixture(t, { getConfig: () => selected,
+    dependencies: { createModel: options => createVerificationModel({ ...options, fetchImpl: async (_url, { headers, body }) => {
+      calls.push({ authorization: headers.Authorization, context: JSON.parse(JSON.parse(body).messages[1].content) });
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(calls.length === 1 ? invalid : proposal()) } }] });
+    } }) },
+  });
+  const failed = await wait(f.service, (await propose(f.service)).id, 'failed');
+  assert.equal(failed.errorCode, 'invalid_model_response');
+  assert.equal(failed.receiptState, 'saved');
+  assert.equal(failed.proposal, null);
+  const receiptFile = path.join(f.rootDir, 'receipts', `${failed.id}.json`);
+  const original = await readFile(receiptFile, 'utf8');
+  assert.equal(JSON.parse(JSON.parse(original).content).name, encodedKey);
+
+  selected = { ...config, apiKey: 'rotated-synthetic-provider-key' };
+  const repaired = await wait(f.service, (await propose(f.service)).id, 'draft');
+  assert.equal(repaired.agentRole, 'verification_repair');
+  assert.equal(repaired.repairOf, failed.id);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].authorization, `Bearer ${config.apiKey}`);
+  assert.equal(calls[1].authorization, `Bearer ${selected.apiKey}`);
+  assert.deepEqual(calls[1].context.repair, { fromProposalId: failed.id, proposal: null });
+  assert.match(calls[1].context.retryFeedback, /不可转发的凭据信息/u);
+  const visible = JSON.stringify([calls[1].context, ...(await f.service.list(ids)).proposals]);
+  for (const value of [config.apiKey, selected.apiKey, JSON.stringify(encodedKey).slice(1, -1)]) assert.equal(visible.includes(value), false);
+  assert.equal(await readFile(receiptFile, 'utf8'), original);
+});
+
 test('durable Worker grant carries the complete approved requirement text and remains revision-bound', async t => {
   let current;
   const body = { ...proposal(), browser: { version: 1, sessions: ['visitor'], steps: [
@@ -824,12 +858,16 @@ test('trusted retries derive exact private diagnostics across service versions a
   assert.match(inputs[1].retryFeedback, /read 的 dependsOn 必须是前序步骤编号的字符串数组/u);
   assert.match(inputs[1].retryFeedback, /read 引用了不存在的依赖 missing/u);
   assert.match(inputs[1].retryFeedback, /浏览器业务断言缺少页面相关需求编号 R1/u);
-  assert.doesNotMatch(JSON.stringify(inputs[1]), /private unreplayed model text/u);
+  assert.equal(next.agentRole, 'verification_repair');
+  assert.equal(next.repairOf, previous.id);
+  assert.deepEqual(inputs[1].repair, { fromProposalId: previous.id, proposal: invalid });
+  assert.doesNotMatch(inputs[1].retryFeedback, /private unreplayed model text/u);
   assert.doesNotMatch(JSON.stringify(next), /retryFeedback|private unreplayed model text/u);
   await assert.rejects(retry(previous.id), code('stale_retry_source'));
 
   const final = await wait(current, (await retry(next.id)).proposal.id, 'draft');
   assert.match(inputs[2].retryFeedback, /无法解析为有效的清单 JSON/u);
+  assert.deepEqual(inputs[2].repair, { fromProposalId: next.id, proposal: null });
   assert.equal((await current.approve(edit(final))).proposal.approved, true);
   assert.equal((await current.list(ids, extended)).capabilities.budget.remainingAttempts, 0);
   assert.equal(inputs.length, 3);

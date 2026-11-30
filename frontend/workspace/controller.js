@@ -32,6 +32,7 @@ wireTaskSchedule($('#records-body'));
 let sourceReadyProject = '';
 let expandedAutomaticRun = '';
 let automaticRetryConsent = null;
+let automaticRepairConsent = false;
 let taskExecutionSignature = '';
 const notices = createWorkspaceNotices({ errorBanner: $('#error-banner'), errorText: $('#error-text'), dismissButton: $('#dismiss-error'), toast: $('#toast'),
   getContext: () => ({ projectId: state.project?.id || '', runId: state.run?.id || '' }), locate: locateWorkspaceProblem });
@@ -74,7 +75,8 @@ function verificationRetryContext() {
   if (status?.status !== 'failed' || !run.planRevision || typeof status.updatedAt !== 'string' || !status.updatedAt
     || !Number.isSafeInteger(maxAttempts) || maxAttempts < 0 || maxAttempts > 3
     || state.health?.teamAccess?.enabled && state.actorRole !== 'owner') return null;
-  return { projectId: state.project.id, runId: run.id, planRevision: run.planRevision, updatedAt: status.updatedAt, proposalId: status.proposalId, maxAttempts, message: status.message };
+  return { projectId: state.project.id, runId: run.id, planRevision: run.planRevision, updatedAt: status.updatedAt, proposalId: status.proposalId, maxAttempts,
+    agentRole: status.retryVerification.agentRole, message: status.message };
 }
 function executionContext() {
   if (state.selectionPending) return { projectId: '', runId: '', specRevision: '', planRevision: '', planningStatus: 'unconfirmed' };
@@ -1244,7 +1246,7 @@ async function selectRun(id) {
   catch (error) { if (epoch === state.epoch) showError(error); }
   finally { if (epoch === state.epoch) { state.selectionPending = false; renderHeader(); renderControls(); syncExecutionPanel(); renderDeliveryProgress(); schedulePoll(); } }
 }
-async function startRun(expectedSource, { automatic = false } = {}) {
+async function startRun(expectedSource, { automatic = false, verificationRepairConfirmed = false } = {}) {
   if (!state.project || state.busy || state.selectionPending || (!historicalRun() && ACTIVE.has(state.run?.status))) return;
   if ($(automatic ? '#start-automatic' : '#start-run').disabled) return;
   if (!automatic) workspaceLayout.show('plan');
@@ -1254,7 +1256,8 @@ async function startRun(expectedSource, { automatic = false } = {}) {
     const source = expectedSource || { revision: state.project.currentSourceRevision, generation: state.project.sourceGeneration };
     const options = { mode: automatic ? 'model' : $('#mode-select').value, expectedSourceRevision: source.revision,
       expectedSourceGeneration: source.generation, specificationReview: 'required' };
-    if (automatic) options.automaticDelivery = { modelUsageConfirmed: true };
+    if (automatic) options.automaticDelivery = { modelUsageConfirmed: true,
+      ...(verificationRepairConfirmed ? { verificationRepairConfirmed: true } : {}) };
     else if ($('#failure-select').value) options.failOnceStage = $('#failure-select').value;
     const { run } = await api(`/api/projects/${encodeURIComponent(state.project.id)}/runs`, { method: 'POST', body: JSON.stringify(options) });
     if (epoch !== state.epoch) return;
@@ -1365,9 +1368,10 @@ $('#clear-file').addEventListener('click', resetFile);
 $('#start-run').addEventListener('click', () => { void startRun(); });
 function showAutomaticConsent(retry = null) {
   const { specificationMaxCalls, specificationReviewMaxCalls, specificationRepairMaxAttempts,
-    engineeringMaxCalls, verificationMaxAttempts, developmentTimeoutMs } = state.health.automaticDelivery;
+    engineeringMaxCalls, verificationMaxAttempts, verificationRepairMaxAttempts, developmentTimeoutMs } = state.health.automaticDelivery;
   const budget = $('#automatic-budget');
   automaticRetryConsent = retry;
+  automaticRepairConsent = !retry && Number.isSafeInteger(verificationRepairMaxAttempts) && verificationRepairMaxAttempts > 0;
   $('#automatic-delivery-title').textContent = retry ? '从验收清单继续' : '启动自动交付';
   $('#automatic-delivery-form .dialog-body > p').textContent = retry
     ? '沿用本次已确认的规格和开发计划，保留原提案和用量记录。清单校验通过后，系统自动启动一次开发。'
@@ -1375,6 +1379,8 @@ function showAutomaticConsent(retry = null) {
   budget.textContent = retry
     ? retry.maxAttempts ? `本轮最多新增 ${retry.maxAttempts} 次验收清单模型调用。` : '将使用已保存的合格清单继续，本轮只产生开发和审查的模型用量。'
     : `规格整理最多 ${specificationMaxCalls} 次。规格评审和返工合计最多 ${specificationReviewMaxCalls} 次模型请求，其中自动修订最多 ${specificationRepairMaxAttempts} 次。工程设计最多 ${engineeringMaxCalls} 次，验收清单最多 ${verificationMaxAttempts} 次。`;
+  if (automaticRepairConsent) budget.textContent += `验收清单生成遇到明确校验错误时，清单修复 Agent 可另用最多 ${verificationRepairMaxAttempts} 次模型调用。`;
+  if (retry?.agentRole === 'verification_repair') budget.textContent += '清单修复 Agent 会按上一轮的校验问题继续处理。';
   budget.textContent += '整体验收的编码及审查合计最多 6 次，按任务开发时合计最多 48 次。';
   if (Number.isSafeInteger(developmentTimeoutMs) && developmentTimeoutMs > 0) {
     const duration = developmentTimeoutMs % 60000 === 0 ? `${developmentTimeoutMs / 60000} 分钟` : `${developmentTimeoutMs / 1000} 秒`;
@@ -1424,7 +1430,7 @@ $('#automatic-delivery-form').addEventListener('submit', event => {
     void retryAutomaticVerification(retry);
     return;
   }
-  void startRun(undefined, { automatic: true });
+  void startRun(undefined, { automatic: true, verificationRepairConfirmed: automaticRepairConsent });
 });
 $('[data-workspace-next]').addEventListener('click', handleWorkspaceNext);
 $('#studio-trace-host').addEventListener('click', event => {

@@ -18,6 +18,7 @@ import { source, spec, proposal as engineeringDraft } from './helpers/engineerin
 
 const config = { baseUrl: 'https://automatic-delivery.invalid/v1', model: 'automatic-delivery-fixture', apiKey: 'fixture-automatic-delivery-key' };
 const consent = { mode: 'model', automaticDelivery: { modelUsageConfirmed: true } };
+const repairConsent = { ...consent, automaticDelivery: { ...consent.automaticDelivery, verificationRepairConfirmed: true } };
 const question = '资源列表默认先显示哪一项？';
 const answer = '资源列表优先显示编号最小的一项。';
 const usage = { inputTokens: 7, outputTokens: 11 };
@@ -843,8 +844,87 @@ test('staged HTTP validation gives actionable retry feedback and keeps failed re
   assert.match(malformed.body.diagnostic.message, /JSON|清单对象/u);
   const edit = await f.request(`${endpoint(proposals.at(-1))}?edit=1`);
   assert.equal(edit.status, 409);
-  const visible = JSON.stringify([failed, requests, latest.body, malformed.body, edit.body]);
+  const visible = JSON.stringify([failed, proposals, latest.body, malformed.body, edit.body]);
   for (const value of [privateTitle, privateMalformed, config.apiKey]) assert.equal(visible.includes(value), false);
+  const sent = JSON.stringify(requests);
+  assert.equal(sent.includes(privateMalformed), false);
+  assert.equal(sent.includes(config.apiKey), false);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 3, start: 0 });
+});
+
+test('an explicitly authorized checklist repair Agent repairs a saved draft and finishes the three generation stages', async t => {
+  const { requirementIds, specFixture, engineeringFixture, httpStage } = stagedVerificationFixture();
+  const invalid = { ...structuredClone(httpStage), limits: { ...HTTP_LIMITS } };
+  const additions = { sessions: [], steps: [{
+    ...structuredClone(definition.steps[0]), id: 'later-read', dependsOn: ['read'],
+    requirementIds: [requirementIds.at(-1)], request: {
+      ...structuredClone(definition.steps[0].request), id: 'later-request', assertions: [{ id: 'later-status', op: 'status', value: 200 }],
+    },
+  }] };
+  const browser = { ...definition.browser, steps: definition.browser.steps.map(step => ({ ...step, requirementIds })) };
+  const requests = [];
+  const f = await fixture(t, { specFixture, engineeringFixture, verificationFetch(attempt, _url, { body }) {
+    const [system, user] = JSON.parse(body).messages;
+    requests.push({ prompt: system.content, context: JSON.parse(user.content) });
+    return modelResponse([invalid, httpStage, additions, browser][attempt - 1]);
+  } });
+  const delivery = await f.start(repairConsent);
+  const state = await waitFor(delivery.status, item => item.stage === 'coding' && item.executionId, '修复清单后继续同版编码');
+  const { body: { run } } = await f.request(delivery.route);
+  const { body: { proposals: rows } } = await f.request(`${delivery.route}/verification-plans`);
+  assert.deepEqual(rows.map(row => [row.generationStage, row.status, row.receiptState]), [
+    ['http', 'failed', 'saved'], ['http', 'draft', 'saved'], ['http-supplement', 'draft', 'saved'], ['browser', 'approved', 'saved'],
+  ]);
+  assert.deepEqual(rows.slice(0, -1).map(row => row.approved), [false, false, false]);
+  assert.equal(rows[1].agentRole, 'verification_repair');
+  assert.equal(rows[1].repairOf, rows[0].id);
+  assert.ok(rows.filter(row => row.agentRole === 'verification_repair').length === 1);
+  assert.deepEqual(requests[1].context.repair, { fromProposalId: rows[0].id, proposal: invalid });
+  assert.match(requests[1].context.retryFeedback, /limits.*timeoutMs.*requestTimeoutMs/u);
+  assert.match(requests[1].prompt, /清单(?:修订|修复)\s*Agent/u);
+  assert.ok(requests.filter(row => row.context.repair).length === 1);
+  assert.deepEqual(rows[1].proposal.steps, httpStage.steps);
+  assert.deepEqual(requests[2].context.previousHttp.steps, httpStage.steps);
+  assert.equal(state.proposalId, rows[3].id);
+  assert.ok(rows.every(row => row.binding.runId === run.id && row.binding.specRevision === run.specRevision
+    && row.binding.planRevision === run.planRevision && row.executed === false));
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 4, start: 1 });
+});
+
+test('a dispatched checklist repair with no receipt stops automatic delivery without a paid resend', async t => {
+  const { specFixture, engineeringFixture, httpStage } = stagedVerificationFixture();
+  const f = await fixture(t, { specFixture, engineeringFixture, verificationFetch(attempt) {
+    if (attempt === 1) return modelResponse({ ...httpStage, limits: { ...HTTP_LIMITS } });
+    throw new Error('synthetic provider disconnect after dispatch');
+  } });
+  const delivery = await f.start(repairConsent);
+  const state = await waitFor(delivery.status, item => item.status === 'interrupted', '修复 Agent 回执待核对');
+  const { body: { proposals: rows } } = await f.request(`${delivery.route}/verification-plans`);
+  assert.equal(state.usageUncertain, true);
+  assert.equal(state.retryVerification, undefined);
+  assert.deepEqual(rows.map(row => row.status), ['failed', 'reconciliation_required']);
+  assert.equal(rows[1].agentRole, 'verification_repair');
+  assert.equal(rows[1].repairOf, rows[0].id);
+  assert.equal(rows[1].dispatched, true);
+  assert.deepEqual(rows[1].usage, { inputTokens: null, outputTokens: null });
+  await delay(350);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 2, start: 0 });
+});
+
+test('automatic checklist repair stops at its separately authorized cap when the same error persists', async t => {
+  const { specFixture, engineeringFixture, httpStage } = stagedVerificationFixture();
+  const f = await fixture(t, { specFixture, engineeringFixture,
+    verificationFetch: () => modelResponse({ ...httpStage, limits: { ...HTTP_LIMITS } }),
+  });
+  const delivery = await f.start(repairConsent);
+  const state = await waitFor(delivery.status, item => item.status === 'failed' && item.retryVerification, '清单修复次数用完');
+  assert.match(state.message, /limits/u);
+  assert.match(state.message, /清单修复 Agent 的授权次数已用完/u);
+  assert.equal(state.retryVerification.agentRole, 'verification_repair');
+  const { body: { proposals: rows } } = await f.request(`${delivery.route}/verification-plans`);
+  assert.deepEqual(rows.map(row => [row.status, row.agentRole, row.repairOf]), [
+    ['failed', undefined, undefined], ['failed', 'verification_repair', rows[0].id], ['failed', 'verification_repair', rows[1].id],
+  ]);
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 3, start: 0 });
 });
 
