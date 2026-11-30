@@ -42,6 +42,16 @@ test('scoped query instructions lead the request when the fixed helpers ignore a
   await model({ task: queryTask, files });
 });
 
+test('the prompt names the required entrypoint when it is absent from a writable base', async () => {
+  const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
+    const { messages } = JSON.parse(options.body);
+    assert.match(messages[0].content, /^当前固定源码还没有 Web 应用入口/u);
+    assert.match(messages[0].content, /完整 src\/app\.mjs/u);
+    return responseFor();
+  } });
+  await model({ task: JSON.stringify({ ...task, writablePaths: ['src/app.mjs'] }) });
+});
+
 async function withEnv(values, run) {
   const previous = Object.fromEntries(Object.keys(values).map(key => [key, process.env[key]]));
   try {

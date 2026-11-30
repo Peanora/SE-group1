@@ -203,6 +203,7 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     const domBindingError = mode === 'browser-dom-binding-error';
     const queryError = mode.startsWith('browser-query-');
     const queryIngressError = mode.startsWith('query-ingress-');
+    const entrypointMode = mode.startsWith('entrypoint-');
     const artifactError = mode.startsWith('artifact-feedback-');
     const serverModuleLinkError = mode.startsWith('startup-server-module-');
     const missingServerModule = mode === 'startup-server-module-missing-file';
@@ -217,12 +218,16 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
         : queryError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/scripts/board.js', 'public/scripts/api.js', 'public/scripts/query.js'] }] }
         : artifactError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'README.md', 'public/scripts/board.js', 'tests/board.test.mjs'] }] }
         : serverModuleLinkError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'src/routes/tasks.mjs', 'src/db.mjs',
-          ...(missingServerModule ? ['src/first/format.mjs', 'src/second/format.mjs'] : [])] }] } : task;
+          ...(missingServerModule ? ['src/first/format.mjs', 'src/second/format.mjs'] : [])] }] }
+        : entrypointMode ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'src/db.mjs', 'src/routes/tasks.mjs'] }] } : task;
     const provider = async input => {
       assert.deepEqual(JSON.parse(input.task).acceptedVerification.browser.steps, approved.compiled.browser.steps, 'coding receives approved exact acceptance before changing source');
       const call = ++seen.code;
       seen.feedbacks.push(input.feedback);
       const files = [{ path: mode === 'outside-write-path' ? 'src/unconfirmed.mjs' : 'src/app.mjs', content: `export async function createApp(){return {handle:async()=>({status:200,headers:{},body:'resources'})}}\n// candidate ${call} ${mode}\n` }];
+      if (entrypointMode && (call === 1 || mode === 'entrypoint-exhausted')) {
+        files.splice(0, 1, { path: 'src/db.mjs', content: 'export const database = {};\n' }, { path: 'src/routes/tasks.mjs', content: './tasks.mjs' });
+      }
       if (artifactError) files.push(
         { path: 'README.md', content: ['# App', '<!-- docs/ private-comment -->', '```', 'src/', 'public/scripts/', ...(call === 1 ? ['migrations/ （预留）'] : []), '```'].join('\n') },
         { path: 'public/scripts/board.js', content: "export async function refresh() {}\n// private-source-text\n" },
@@ -593,6 +598,57 @@ export async function load() {
     assert.equal(f.record.versions[0].acceptance, null);
     assert.equal(f.seen.review, 1);
     assert.equal(f.record.status, 'accepted');
+  });
+  test('a settled scope-valid proposal missing a fresh application entrypoint is refused before any file applies and remains auditable', async t => {
+    const f = await execute(t, 'entrypoint-repair', { maxCalls: 2, maxReviewCalls: 1 });
+    assert.equal(f.record.status, 'accepted');
+    assert.deepEqual(f.record.versions.map(version => version.attempt), [2]);
+    assert.equal(f.seen.code, 2);
+    assert.equal(f.seen.http, 2);
+    assert.equal(f.seen.browser, 1);
+    assert.equal(f.seen.review, 1);
+    const call = f.record.modelCalls[0];
+    assert.equal(call.errorCode, 'entrypoint_missing');
+    assert.equal(call.requestState, 'completed');
+    assert.equal(call.receiptConfirmed, true);
+    assert.deepEqual(call.proposalRejection, { version: 1, stage: 'before_apply', reason: 'entrypoint_missing', callId: call.id,
+      baseCommit: f.record.baseCommit, inputSourceHash: call.inputSourceHash, receiptHash: call.receiptHash, applied: false, terminationConfirmed: true });
+    assert.equal(call.inputSourceHash, f.record.modelCalls[1].inputSourceHash);
+    const feedback = JSON.parse(f.seen.feedbacks[1]);
+    assert.deepEqual(feedback.requiredPaths, ['src/app.mjs']);
+    assert.match(feedback.entrypointHint, /createApp/u);
+    assert.equal(await readFile(call.receiptPath).then(bytes => createHash('sha256').update(bytes).digest('hex')), call.receiptHash);
+    const sourceOptions = { rootDir: f.outputDir, reportPath: f.record.reportPath, binding, writablePaths: f.record.writablePaths, expectedRecord: f.record };
+    await inspectPlannedSource(sourceOptions);
+
+    const forged = structuredClone(f.record), forgedCall = forged.modelCalls[0];
+    const receipt = JSON.parse(await readFile(forgedCall.receiptPath, 'utf8'));
+    const proposal = JSON.parse(receipt.content);
+    proposal.files.push({ path: 'src/app.mjs', content: 'export function createApp() {}\n' });
+    receipt.content = JSON.stringify(proposal);
+    const fakeBytes = JSON.stringify(receipt);
+    forgedCall.receiptHash = forgedCall.proposalRejection.receiptHash = createHash('sha256').update(fakeBytes).digest('hex');
+    await writeFile(forgedCall.receiptPath, fakeBytes, 'utf8');
+    await writeFile(forged.reportPath, JSON.stringify(forged), 'utf8');
+    await assert.rejects(inspectPlannedSource({ ...sourceOptions, expectedRecord: forged }));
+  });
+  test('entrypoint refusal consumes only the authorized round and allows partial updates with an existing verified entrypoint', async t => {
+    const f = await execute(t, 'entrypoint-exhausted', { maxCalls: 1, maxReviewCalls: 1 });
+    assert.equal(f.record.status, 'failed');
+    assert.equal(f.record.errorCode, 'retry_exhausted');
+    assert.match(f.record.error, /src\/app\.mjs/u);
+    assert.equal(f.record.candidateCommit, null);
+    assert.equal(f.seen.code, 1);
+    assert.equal(f.seen.http, 0);
+
+    const base = await execute(t);
+    const initialSource = await inspectPlannedSource({ rootDir: base.outputDir, reportPath: base.record.reportPath, binding,
+      writablePaths: ['src/app.mjs', 'src/db.mjs', 'src/routes/tasks.mjs'], expectedRecord: base.record });
+    const delta = await execute(t, 'entrypoint-delta', { initialSource });
+    assert.equal(delta.record.status, 'accepted');
+    assert.equal(delta.record.versions[0].attempt, 1);
+    assert.equal(delta.record.modelCalls[0].proposalRejection, undefined);
+    assert.equal(delta.seen.code, 1);
   });
   for (const [mode, reviewCalls, cause] of [['repeated-self-check-failure', 0, 'self_check'], ['repeated-review-failure', 2, 'review']]) {
     test(`an unchanged ${cause} failure stops after one automatic correction`, async t => {
