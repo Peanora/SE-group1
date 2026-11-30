@@ -73,6 +73,17 @@ test('task-action coding receives exact edit and deletion recovery behavior', as
   await model({ task: JSON.stringify({ ...task, writablePaths: ['public/scripts/task-actions.js'] }), files });
 });
 
+test('integration coding distinguishes empty HTML from controls rendered in a browser', async () => {
+  const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
+    const { messages } = JSON.parse(options.body);
+    assert.match(messages[0].content, /^最终集成。/u);
+    assert.match(messages[0].content, /task-card、task-edit-button、task-delete-button/u);
+    assert.match(messages[0].content, /不应强制出现在空页面的 HTTP 正文/u);
+    return responseFor();
+  } });
+  await model({ task: JSON.stringify({ ...task, executionScope: { kind: 'integration' } }), files });
+});
+
 async function withEnv(values, run) {
   const previous = Object.fromEntries(Object.keys(values).map(key => [key, process.env[key]]));
   try {

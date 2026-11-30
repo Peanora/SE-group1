@@ -119,7 +119,8 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
       assert.equal(run.approvals.plan.revision, run.planRevision);
       assert.equal(run.approvals.spec.revision, run.specRevision);
       const { proposals } = await verification.list({ projectId, runId });
-      assert.ok(proposals.some(item => item.id === proposalId && item.revision === revision && item.approved));
+      const approved = proposals.find(item => item.id === proposalId && item.revision === revision && item.approved);
+      assert.ok(approved);
       const prior = executions.get(runId);
       if (prior && allowDevelopmentReplacement) {
         assert.equal(prior.active, false);
@@ -135,8 +136,7 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
       } else assert.equal(executions.has(runId), false);
       calls.start++;
       const execution = { id: randomUUID(), projectId, runId, proposalId, revision, current: true, active: true, status: 'generating',
-        binding: { projectId, runId, sourceRevision: run.sourceRevision, sourceGeneration: run.sourceGeneration,
-          planRevision: run.planRevision, specRevision: run.specRevision }, workflow: { stage: 'coding' }, actions: { canDownload: false },
+        binding: approved.binding, workflow: { stage: 'coding' }, actions: { canDownload: false },
         ...(allowSameDevelopmentRetry ? { budget: { ...retryBudget, executionRecipeId: retryRecipe.id, maxConcurrency: retryRecipe.maxConcurrency },
           totalModelCalls: 0, modelCalls: [] } : {}) };
       executions.set(runId, prior ? [prior, execution] : execution);
@@ -996,6 +996,52 @@ test('an interrupted development can be retried only after that same failure and
   assert.deepEqual(retry.budget, old.budget);
   assert.notEqual(next.usageUncertain, true);
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 2 });
+});
+
+test('late accepted development recovers only the exact interrupted delivery in the read-only status', async t => {
+  const f = await fixture(t, { allowSameDevelopmentRetry: true });
+  const delivery = await f.start();
+  const started = await waitFor(delivery.status, state => state.executionId, '首次开发开始');
+  const execution = f.executions.get(delivery.id);
+  const call = { id: randomUUID(), kind: 'model', role: 'coding', dispatched: true, requestState: 'unknown',
+    receiptConfirmed: false, usage: { inputTokens: null, outputTokens: null } };
+  Object.assign(execution, { status: 'reconciliation_required', totalModelCalls: 1, modelCalls: [call] });
+  const interrupted = await waitFor(delivery.status, state => state.status === 'interrupted', '开发结果待核对');
+  const { body: { run: before } } = await f.request(delivery.route);
+  assert.equal(interrupted.usageUncertain, true);
+  assert.equal(interrupted.downloadAvailable, false);
+
+  const commit = 'a'.repeat(40);
+  Object.assign(execution, { status: 'accepted', active: false, accepted: true, candidateCommit: commit, actions: { canDownload: true },
+    modelCalls: [{ ...call, requestState: 'completed', receiptConfirmed: true, receiptHash: 'b'.repeat(64), usage }] });
+  const invalidRows = [
+    { status: 'reconciliation_required' }, { current: false }, { active: true }, { accepted: false }, { actions: { canDownload: false } },
+    { id: randomUUID() }, { proposalId: randomUUID() }, { revision: 'd'.repeat(64) }, { candidateCommit: 'candidate' },
+    { binding: { ...execution.binding, sourceGeneration: execution.binding.sourceGeneration + 1 } },
+    { binding: { ...execution.binding, planRevision: 'e'.repeat(64) } },
+    { binding: { ...execution.binding, contextHash: 'f'.repeat(64) } },
+  ];
+  for (const override of invalidRows) {
+    f.executions.set(delivery.id, { ...execution, ...override });
+    const state = await delivery.status();
+    assert.equal(state.status, 'interrupted', JSON.stringify(override));
+    assert.equal(state.downloadAvailable, false);
+    assert.notEqual(state.candidateCommit, commit);
+  }
+  f.executions.set(delivery.id, execution);
+  const complete = await delivery.status();
+  assert.equal(complete.status, 'completed');
+  assert.equal(complete.stage, 'delivery');
+  assert.equal(complete.executionId, started.executionId);
+  assert.equal(complete.candidateCommit, commit);
+  assert.equal(complete.downloadAvailable, true);
+  assert.equal(complete.usageUncertain, false);
+  assert.equal(complete.usageByStage.development.uncertainRequests, 0);
+  assert.equal(complete.retryDevelopment, undefined);
+  assert.equal(complete.retryVerification, undefined);
+  const { body: { run: after } } = await f.request(delivery.route);
+  assert.deepEqual(after.automaticDelivery, before.automaticDelivery);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 1 });
 });
 
 test('the owner can repair an older engineering plan using remaining calls and preserve its evidence', async t => {
