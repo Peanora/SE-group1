@@ -156,6 +156,45 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
       assert.equal(check('after').actual, 'dropped');
     }
   });
+  test('native drag starts on the named card before scrolling vertically stacked mobile columns', nativeReadinessOptions, async () => {
+    const { validateProjectFiles } = await import('../lib/project-files.mjs');
+    const app = `import { readFile } from 'node:fs/promises';
+      export async function createApp() { return { async handle({ path }) {
+        const file = { '/': ['index.html', 'text/html'], '/drag.js': ['drag.js', 'text/javascript'], '/board.css': ['board.css', 'text/css'] }[path];
+        return file ? { status: 200, headers: { 'content-type': file[1] }, body: await readFile(new URL('../public/' + file[0], import.meta.url), 'utf8') }
+          : { status: 204, headers: {}, body: '' };
+      } }; }`;
+    const markup = `<!doctype html><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/board.css">
+      <header>Task board</header><main><section data-testid="todo"><h2>To do</h2>${['First', 'Second', 'Third'].map((title, id) =>
+        `<article data-id="${id}" data-testid="task-card" draggable="true"><strong>${title}</strong><p>Card details</p></article>`).join('')}
+      </section><section data-testid="doing"><h2>Doing</h2></section><section><h2>Complete</h2></section></main><footer>End</footer><script src="/drag.js"></script>`;
+    const css = `header { min-height: 630px } main { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px }
+      section { min-height: 180px; padding: 12px; box-sizing: border-box } article { height: 146px; background: #e0e0e0; margin-block: 8px }
+      footer { min-height: 180px } @media (max-width: 700px) { main { grid-template-columns: 1fr; } }`;
+    const script = `const target = document.querySelector('[data-testid=doing]');
+      for (const card of document.querySelectorAll('[data-testid=task-card]')) card.addEventListener('dragstart', e => {
+        if (e.isTrusted) e.dataTransfer.setData('text/plain', card.dataset.id);
+      });
+      target.addEventListener('dragover', e => { if (e.isTrusted) e.preventDefault(); });
+      target.addEventListener('drop', e => { e.preventDefault(); if (!e.isTrusted) return;
+        const card = [...document.querySelectorAll('[data-testid=task-card]')].find(el => el.dataset.id === e.dataTransfer.getData('text/plain'));
+        if (card) target.append(card);
+      });`;
+    const files = validateProjectFiles([{ path: 'src/app.mjs', content: app }, { path: 'public/index.html', content: markup },
+      { path: 'public/board.css', content: css }, { path: 'public/drag.js', content: script }]);
+    const step = (id, op, fields) => ({ id, op, session: 'writer', requirementIds: ['R1'], ...fields });
+    const member = (id, testId, value) => step(id, 'containsItem', { testId, itemTestId: 'task-card', value });
+    const browser = { version: 1, sessions: ['writer'], steps: [step('home', 'goto', { path: '/' }), member('before', 'todo', 'First'),
+      step('move', 'drag', { testId: 'task-card', targetTestId: 'doing', sourceText: 'First' }),
+      member('moved', 'doing', 'First'), member('untouched', 'todo', 'Second'), member('also_untouched', 'todo', 'Third')] };
+    const report = await nativeBrowserScenario('stacked-column-drag', files, browser);
+    assert.equal(report.status, 'passed', JSON.stringify(report));
+    assert.equal(report.terminationConfirmed, true);
+    for (const view of ['DESKTOP', 'MOBILE']) {
+      const ids = ['move', 'moved', 'untouched', 'also_untouched'];
+      assert.ok(ids.every(id => report.checks.find(item => item.id === `BROWSER-${view}-${id}`).passed));
+    }
+  });
   test('native card-scoped click selects one exact visible card and rejects both forms of ambiguity', nativeReadinessOptions, async () => {
     const { validateProjectFiles } = await import('../lib/project-files.mjs');
     const app = `import { readFile } from 'node:fs/promises';
