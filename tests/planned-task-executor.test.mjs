@@ -17,7 +17,7 @@ const tasks = [
   { id: 'feature', title: '新增功能', description: '实现独立功能', dependsOn: ['base'], requirementIds: ['R2'], inputs: ['已验收基础'], outputs: ['功能模块'], acceptance: ['功能正常'], writePaths: ['src/feature.mjs'] },
   { id: 'integration', title: '集成与说明', description: '完整集成与交付说明', dependsOn: ['feature'], requirementIds: ['R1', 'R2'], inputs: ['全部已验收模块'], outputs: ['集成说明与完整验证'], acceptance: ['整体验收通过'], writePaths: ['docs/README.md'] },
 ];
-function approved(executionTasks = tasks, selectReset) {
+function approved(executionTasks = tasks, selectReset, deletion) {
   const proposal = { version: 1, id: 'leased-joint', name: '逐任务批准定义', sessions: [],
     steps: ['base', 'feature'].map((id, index) => ({ id, type: 'request', dependsOn: [], requirementIds: [`R${index + 1}`], request: { id: `${id}_request`, method: 'GET', path: `/${id}`, assertions: [{ id: `${id}_status`, op: 'status', value: 200 }] } })),
     browser: { version: 1, sessions: ['base_session', 'feature_session'], steps: ['base', 'feature'].flatMap((id, index) => [
@@ -36,6 +36,18 @@ function approved(executionTasks = tasks, selectReset) {
       { id: 'different_view', session: 'base_session', requirementIds: ['R1'], op: 'goto', path: '/other' },
       { id: 'unrelated_priority', session: 'base_session', requirementIds: ['R1'], op: 'select', testId: 'priority-filter', value: 'unrelated' },
       { id: 'unrelated_selector', session: 'feature_session', requirementIds: ['R2'], op: 'select', testId: 'sort-direction', value: 'asc' },
+    );
+  }
+  if (deletion) {
+    proposal.steps.find(step => step.id === 'feature').request.method = 'DELETE';
+    const step = (id, op, fields) => ({ id, op, session: 'feature_session', requirementIds: ['R2'], ...fields });
+    const target = { testId: 'task-delete-button', itemTestId: 'task-card', sourceText: 'Old card' };
+    proposal.browser.steps.push(
+      step('before_delete', 'count', { testId: 'task-card', value: 2 }),
+      step('open_delete', 'click', target),
+      step('still_present', 'containsItem', { testId: 'column-todo', itemTestId: 'task-card', value: 'Old card' }),
+      step('confirm_delete', 'click', { ...target, ...(deletion === 'different-control' ? { testId: 'delete-confirm' } : {}) }),
+      step('after_delete', 'count', { testId: 'task-card', value: 1 }),
     );
   }
   const control = createVerificationControl(), input = { proposal, requirements: ['R1', 'R2'], binding: plainBinding, tasks: executionTasks };
@@ -65,12 +77,17 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
   const { isPlannedWebDeliveryAccepted, isPlannedWebTaskAccepted } = await import('../lib/planned-web-executor.mjs');
   const { runModelRequestWithEvidence } = await import('../lib/model-request-evidence.mjs');
 
-  async function execute(t, mode = 'normal', { executionTasks = tasks, dependencyExecution = false, retryDiagnostics, selectReset } = {}) {
+  async function execute(t, mode = 'normal', { executionTasks = tasks, dependencyExecution = false, retryDiagnostics, selectReset, deletion } = {}) {
     const outputDir = await mkdtemp(path.join(os.tmpdir(), 'planned-leased-'));
     t.after(async () => { assert.equal(path.dirname(outputDir), path.resolve(os.tmpdir())); assert.ok(path.basename(outputDir).startsWith('planned-leased-')); await rm(outputDir, { recursive: true, force: true }); });
-    const accepted = approved(executionTasks, selectReset); seen = { code: [], review: [], http: [], readonly: [], sharedIngress: [], priorDiagnostics: [], reviewPriorDiagnostics: [], selectContext: [] };
+    const accepted = approved(executionTasks, selectReset, deletion); seen = { code: [], review: [], http: [], readonly: [], sharedIngress: [], priorDiagnostics: [], reviewPriorDiagnostics: [], selectContext: [], deleteContext: [] };
+    function captureDelete(role, context) {
+      if (deletion) seen.deleteContext.push({ role, taskId: context.activeTask.id, contract: context.browserDeleteConfirmation,
+        clicks: context.acceptedVerification.browser.steps.filter(step => step.op === 'click').map(step => step.id) });
+    }
     const provider = async input => {
       const context = JSON.parse(input.task), id = context.activeTask.id; seen.code.push(id); seen.readonly.push({ id, paths: context.readonlyPaths });
+      captureDelete('coding', context);
       if (selectReset !== undefined) seen.selectContext.push({ role: 'coding', id, options: context.browserSelectOptions,
         checked: context.acceptedVerification.browser.steps.filter(step => step.op === 'select').map(step => step.value) });
       seen.sharedIngress.push({ assets: context.sharedIngressAssets, writable: context.writablePaths });
@@ -86,6 +103,7 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
     };
     const reviewer = async input => {
       const context = JSON.parse(input.task), id = context.activeTask.id; seen.review.push(id);
+      captureDelete('review', context);
       if (selectReset !== undefined) seen.selectContext.push({ role: 'review', id, options: context.browserSelectOptions,
         checked: context.acceptedVerification.browser.steps.filter(step => step.op === 'select').map(step => step.value) });
       seen.reviewPriorDiagnostics.push(input.priorDiagnosis);
@@ -94,6 +112,7 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
     };
     const execution = startPlannedTaskExecution({ outputDir, binding, task: { title: '任务图工程', tasks: executionTasks,
       ...(selectReset === undefined ? {} : { browserSelectOptions: [{ testId: 'untrusted', values: ['spoof'] }] }),
+      ...(deletion ? { browserDeleteConfirmation: { testId: 'untrusted' } } : {}),
       ...(dependencyExecution ? { dependencyExecution: true } : {}) }, manifest: accepted.manifest, provider, reviewer, maxCalls: mode === 'retry-diagnostic' ? 2 : 1, maxReviewCalls: 1, timeoutMs: 60000, assertCurrent: () => true, retryDiagnostics });
     const record = await execution.done; return { ...accepted, execution, record, outputDir, seen };
   }
@@ -121,6 +140,23 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
     assert.ok(seen.selectContext.filter(item => item.role === 'review').every(item => item.options === undefined));
     assert.deepEqual(seen.selectContext.find(item => item.role === 'review' && item.id === 'feature').checked, ['high']);
     assert.equal(record.totalModelCalls, 6);
+  });
+  test('only the current DELETE task and its Review receive the immutable parent two-click deletion contract', async t => {
+    const { record, seen } = await execute(t, 'normal', { deletion: 'same-control' });
+    assert.equal(record.status, 'accepted');
+    const contract = { path: '/', testId: 'task-delete-button', itemTestId: 'task-card', openStepId: 'open_delete', confirmStepId: 'confirm_delete' };
+    for (const role of ['coding', 'review']) {
+      assert.deepEqual(seen.deleteContext.filter(item => item.role === role), [
+        { role, taskId: 'base', contract: undefined, clicks: [] },
+        { role, taskId: 'feature', contract, clicks: [] },
+        { role, taskId: 'integration', contract: undefined, clicks: ['open_delete', 'confirm_delete'] },
+      ]);
+    }
+  });
+  test('a distinct confirmation control is never rewritten as same-control deletion', async t => {
+    const { record, seen } = await execute(t, 'normal', { deletion: 'different-control' });
+    assert.equal(record.status, 'accepted');
+    assert.ok(seen.deleteContext.every(item => item.contract === undefined));
   });
   test('twenty dependency tasks reserve a bounded budget and respect a blocking first Review', async t => {
     const extra = Array.from({ length: 17 }, (_, index) => ({ ...tasks[1], id: `module-${index + 1}`,

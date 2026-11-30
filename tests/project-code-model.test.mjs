@@ -73,12 +73,24 @@ test('task-action coding receives exact edit and deletion recovery behavior', as
   await model({ task: JSON.stringify({ ...task, writablePaths: ['public/scripts/task-actions.js'] }), files });
 });
 
+test('the approved same-control delete is the first instruction for its coding task', async () => {
+  const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
+    const { messages } = JSON.parse(options.body);
+    assert.match(messages[0].content, /^本轮负责批准清单的同控件两步删除。/u);
+    assert.match(messages[0].content, /唯一可见的 data-testid="task-delete-button" 改显示“确认删除”/u);
+    assert.match(messages[0].content, /第二次点击同一标识才发送一次 DELETE/u);
+    return responseFor();
+  } });
+  await model({ task: JSON.stringify({ ...task, browserDeleteConfirmation: { testId: 'task-delete-button' } }), files });
+});
+
 test('integration coding distinguishes empty HTML from controls rendered in a browser', async () => {
   const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
     const { messages } = JSON.parse(options.body);
     assert.match(messages[0].content, /^最终集成。/u);
     assert.match(messages[0].content, /task-card、task-edit-button、task-delete-button/u);
     assert.match(messages[0].content, /不应强制出现在空页面的 HTTP 正文/u);
+    assert.match(messages[0].content, /不得直接导入到没有 DOM 的 Node 测试/u);
     return responseFor();
   } });
   await model({ task: JSON.stringify({ ...task, executionScope: { kind: 'integration' } }), files });
