@@ -11,6 +11,17 @@ const isHttpStage = row => row?.generationStage === 'http' || row?.generationSta
 const proposalStatus = row => (row.status === 'generating' && STAGE_LABELS[row.generationStage]?.working)
   || (row.status === 'draft' && isHttpStage(row) && '接口清单阶段已完成')
   || STATUSES[row.status];
+const STAGE_NAMES = { http: '接口验收清单', 'http-supplement': '接口验收清单补充', browser: '浏览器验收清单' };
+const PROPOSAL_ERRORS = {
+  invalid_model_response: '测试模型返回的清单未通过格式或结构校验。', invalid_proposal: '测试模型返回的清单未通过结构或覆盖校验。',
+  model_timeout: '生成清单超过模型请求时限。', http_error: '模型服务返回 HTTP 错误。',
+  transport_error: '测试模型请求的网络连接失败。', response_error: '模型服务返回错误响应。',
+  response_too_large: '模型返回的清单超过平台的响应大小限制。', abnormal_finish: '模型未正常结束清单生成。',
+  credential_response: '模型返回的内容含有不允许出现在测试清单中的凭据字段。', receipt_failed: '平台未能完整保存模型回执。',
+  not_configured: '测试 Agent 的模型服务尚未配置。', invalid_input: '当前输入未满足清单生成条件。',
+  stale_planning: '生成期间规划版本发生变化。',
+};
+const RECONCILIATION_NOTE = '先前请求或回执状态待核对，模型用量可能未知。确认前暂停重试。';
 
 const STYLE = `
 .verification-plans {
@@ -112,7 +123,9 @@ const STYLE = `
 .verification-plans .vp-record-status { grid-column: 1 / -1; color: var(--vp-muted); font-size: 12px; }
 .verification-plans .vp-record-status:is([data-status="failed"],[data-status="timed_out"]) { color: #932d37; }
 .verification-plans .vp-record-status[data-status="reconciliation_required"] { color: #825313; }
-.verification-plans .vp-detail > .vp-error { margin: 9px 10px 0; }
+.verification-plans .vp-failure { display: grid; gap: 5px; }
+.verification-plans .vp-failure[data-status="reconciliation_required"] { border-color: #b48742; color: #704609; background: #fff7e6; }
+.verification-plans .vp-failure-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .verification-plans .vp-detail-grid { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(218px, 1fr); align-items: start; }
 .verification-plans .vp-document { padding: 10px 11px; }
 .verification-plans .vp-document-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
@@ -164,7 +177,8 @@ const httpStepOverflow = detail => Number.isSafeInteger(detail?.httpSteps) && Nu
   ? `这份草案有 ${detail.httpSteps} 个接口步骤，上限是 ${detail.maxHttpSteps} 个。` : '';
 
 /** HTTP test definitions only. Server facts never become software acceptance in this component. */
-export function createVerificationPlans({ api, getContext, onError = () => {}, onUpdate = () => {}, onApproved = () => {}, failureRecovery = false, canEdit = () => true, autoRepairOnPropose = false, automated = () => false }) {
+export function createVerificationPlans({ api, getContext, onError = () => {}, onUpdate = () => {}, onApproved = () => {}, failureRecovery = false,
+  canEdit = () => true, autoRepairOnPropose = false, automated = () => false, getAutomaticRetry = () => null, onAutomaticRetry = () => {} }) {
   if (typeof api !== 'function' || typeof getContext !== 'function') throw new TypeError('测试提案面板需要api和运行上下文。');
   let root, refs, mounted = false, destroyed = false, timer, epoch = 0, readId = 0, action = null, pending = null;
   let context = contextValue(null), key = '', data = null, fresh = false, loading = false, error = '', errorKind = '', notice = '', consentKey = '';
@@ -180,10 +194,12 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
   const selected = () => rows().find(row => row.id === saved.selectedId);
   const base = () => `/api/projects/${encodeURIComponent(context.projectId)}/runs/${encodeURIComponent(context.runId)}/verification-plans`;
   const repairPath = row => `${base()}/${encodeURIComponent(row.id)}/repair-draft`;
+  const hasStagedDiagnosis = row => failureRecovery && row?.status === 'failed' && row.origin === 'model' && row.generationStage && row.receiptState === 'saved'
+    && ['invalid_proposal', 'invalid_model_response', 'abnormal_finish'].includes(row.errorCode);
   const hasRecovery = row => failureRecovery && row?.status === 'failed' && row.origin === 'model' && !row.generationStage && row.receiptState === 'saved'
     && row.finishReason === 'stop' && ['invalid_proposal', 'invalid_model_response'].includes(row.errorCode);
   const counterDraft = row => failureRecovery && row?.status === 'draft' && repeatedCounterSteps(row.proposal).length > 0;
-  const diagnosticIdentity = row => hasRecovery(row) ? JSON.stringify([row.id, 'receipt', row.receipt?.sha256])
+  const diagnosticIdentity = row => hasRecovery(row) || hasStagedDiagnosis(row) ? JSON.stringify([row.id, 'receipt', row.receipt?.sha256])
     : counterDraft(row) ? JSON.stringify([row.id, 'counter', row.revision]) : '';
   const diagnosticFor = row => diagnosticKey === diagnosticIdentity(row) ? diagnosis : null;
   const counterReviewPending = row => counterDraft(row) && (!diagnosticFor(row) || !!diagnosticFor(row).suggestedRepair);
@@ -201,7 +217,12 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
   const boundRows = () => rows().filter(row => scope(row) && row.binding?.specRevision === context.specRevision && row.binding?.planRevision === context.planRevision);
   const currentRows = () => boundRows().filter(row => row.current === true);
   const inProgress = row => ['generating', 'cancel_requested'].includes(row?.status);
+  const failed = row => ['failed', 'timed_out', 'reconciliation_required'].includes(row?.status);
   const jointDraft = () => currentRows().findLast(row => currentRow(row) && row.status === 'draft' && row.proposal?.browser?.steps?.length && row.actions?.canApprove === true && !counterReviewPending(row));
+  function failureReason(row) {
+    if (row?.status === 'reconciliation_required') return RECONCILIATION_NOTE;
+    return diagnosticFor(row)?.message || PROPOSAL_ERRORS[row?.errorCode] || row?.error || '本次生成尚未形成可审阅的验收清单。';
+  }
   function workflowProgress() {
     if (contextKey(contextValue(getContext())) !== key) return { state: 'waiting', text: '正在读取清单' };
     if (action?.kind === 'recover-login' || shouldRecoverLogin()) return { state: 'working', text: '正在补上测试账号的登录步骤' };
@@ -211,9 +232,10 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     if (joint) return { state: 'done', text: '清单已确认', detail: `HTTP ${joint.proposal.steps?.length ?? 0} 步 · 浏览器 ${joint.proposal.browser.steps.length} 步` };
     const bound = boundRows(), working = bound.findLast(inProgress);
     if (working) return { state: 'working', text: proposalStatus(working) };
-    const latest = current.at(-1);
+    const latest = current.at(-1) ?? bound.findLast(row => row.status === 'reconciliation_required');
     if (jointDraft() || latest?.status === 'draft' && latest.proposal?.browser?.steps?.length) return { state: 'waiting', text: '待确认清单' };
-    if (['reconciliation_required', 'failed', 'timed_out'].includes(latest?.status)) return { state: 'failed', text: '清单准备未完成', detail: STATUSES[latest.status] };
+    if (failed(latest)) return { state: 'failed', text: latest.status === 'reconciliation_required' ? '清单状态待核对' : '清单准备未完成',
+      detail: failureReason(latest), hasDiagnostic: Boolean(diagnosticFor(latest)?.message) };
     const next = STAGE_LABELS[latest?.nextGenerationStage];
     if (latest?.status === 'draft' && isHttpStage(latest) && next) return { state: 'waiting', text: '接口清单阶段已完成', detail: next.call };
     if (latest?.proposal && !latest.proposal.browser) return { state: 'waiting', text: '缺少浏览器清单' };
@@ -234,6 +256,15 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
       && Number.isInteger(budget.timeoutMs) && budget.timeoutMs >= 1 && budget.timeoutMs <= 120000;
   }
   const canImport = () => !automated() && canEdit() && fresh && confirmed() && data?.coverage === 'structural_only' && data.capabilities?.canImportDefinition === true && HASH.test(data.capabilities.contractRevision || '');
+  function automaticRetryFor(row) {
+    const retry = getAutomaticRetry();
+    if (!row || !retry || !fresh || !confirmed() || !canEdit() || automated() || row.status === 'reconciliation_required'
+      || retry.projectId !== context.projectId || retry.runId !== context.runId || retry.planRevision !== context.planRevision
+      || row.binding?.specRevision !== context.specRevision || row.binding?.planRevision !== context.planRevision) return null;
+    if (row.id === retry.proposalId && row.current && (failed(row) || row.status === 'draft')) return retry;
+    if (retry.maxAttempts === 0 && currentRow(row) && row.proposal?.browser?.steps?.length && (row.approved || row.actions?.canApprove)) return retry;
+    return null;
+  }
   function shouldRecoverLogin() {
     return !action && !pending && !openingDraft && canImport() && data.capabilities.canRecoverLogin === true
       && !loginRecoveries.has(sessionKey(context)) && !draft?.touched && !saved.importJSON.trim() && !saved.importFeedback.trim()
@@ -312,7 +343,10 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     void api(repairPath(row), { cache: 'no-store' }).then(result => {
       if (isCurrent(token) && token.read === diagnosticRead && diagnosticKey === next && result?.proposalId === row.id) { diagnosis = result.diagnostic; finishAutomaticRepair(); render(); onUpdate(); }
     }).catch(failure => {
-      if (isCurrent(token) && token.read === diagnosticRead && diagnosticKey === next) { diagnosis = { message: failure.message, missing: [], canLoad: false }; finishAutomaticRepair(); render(); onUpdate(); }
+      if (isCurrent(token) && token.read === diagnosticRead && diagnosticKey === next) {
+        diagnosis = hasStagedDiagnosis(row) ? null : { message: failure.message, missing: [], canLoad: false };
+        finishAutomaticRepair(); render(); onUpdate();
+      }
     });
   }
   async function openRecovery() {
@@ -375,15 +409,21 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     const detail = node('section', null, 'vp-detail'), recordHead = node('header', null, 'vp-record-head');
     const recordTitle = node('h3'), identity = node('p'), status = node('p', '', 'vp-record-status');
     recordHead.append(recordTitle, identity, status);
-    const facts = node('p', null, 'vp-record-facts'), failure = node('div', '', 'vp-note vp-error'), failureText = node('p'), missing = node('ul'), capacity = node('p'), openDraft = button('载入失败草案并修改', () => { void openRecovery(); }, true), binding = node('details'), bindingText = node('pre'), coverage = node('p', null, 'vp-coverage'), goToCode = button('去开始开发', onApproved, true);
+    const facts = node('p', null, 'vp-record-facts'), failure = node('section', null, 'vp-note vp-error vp-failure'), failureTitle = node('h3'), failureText = node('p'), failureAdvice = node('p'), missing = node('ul'), capacity = node('p'), openDraft = button('载入失败草案并修改', () => { void openRecovery(); }, true), binding = node('details'), bindingText = node('pre'), coverage = node('p', null, 'vp-coverage'), goToCode = button('去开始开发', onApproved, true);
     const quickHint = node('p'), quickRepair = button('修复并保存待审阅清单', () => { void perform('quickRepair'); }, true);
-    failure.append(failureText, missing, capacity, quickHint, quickRepair, openDraft);
+    const retry = button('重试验收清单', () => { const intent = automaticRetryFor(selected()); if (intent && !action && !openingDraft) onAutomaticRetry(intent); }, true);
+    const importChecked = button('导入已核对的联合清单', () => { if (canImport()) { importDetails.open = true; importJSON.focus(); } });
+    const failureActions = node('div', null, 'vp-failure-actions');
+    failureActions.append(retry, quickRepair, openDraft, importChecked);
+    failureTitle.tabIndex = -1;
+    failure.append(failureTitle, failureText, missing, capacity, failureAdvice, quickHint, failureActions);
+    root.insertBefore(failure, state);
     binding.append(node('summary', '提案版本与绑定'), bindingText);
     const detailGrid = node('div', null, 'vp-detail-grid'), documentPane = node('section', null, 'vp-document'), checkContext = node('aside', null, 'vp-check-context');
     const checkList = node('div', null, 'vp-check-list');
     checkContext.append(node('h4', '检查与版本'), coverage, checkList, facts, binding);
     detailGrid.append(documentPane, checkContext);
-    detail.append(recordHead, failure, detailGrid);
+    detail.append(recordHead, detailGrid);
     const stale = node('p', '', 'vp-note'), load = button('载入当前提案版本', () => { if (syncContext()) { render(); void refresh(); return; } if (!action && currentRow(selected())) { loadRow(selected()); notice = '已载入当前提案版本。保存修订与认可定义是两个操作。'; render(); } });
     const json = node('textarea', null, 'vp-json'), feedback = node('textarea'); json.maxLength = 262144; json.spellcheck = false; feedback.maxLength = 5000;
     for (const [name, control] of [['json', json], ['feedback', feedback]]) control.addEventListener('input', () => {
@@ -401,7 +441,7 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     documentPane.append(decisionBar);
     const history = node('details'), historyBody = node('div'); history.append(node('summary', '提案修订与审阅历史'), historyBody); checkContext.append(history);
     body.append(detail); root.append(body); element.append(root);
-    refs = { refreshButton, state, errorBox, noticeBox, body, cost, consent, propose, importDetails, importJSON, importFeedback, importButton, select, detail, recordTitle, identity, status, facts, failure, failureText, missing, capacity, quickHint, quickRepair, openDraft, bindingText, stale, load, editor, editorHelp, json, feedback, saveRepair, revise, approve, reject, cancel, historyBody, coverage, goToCode, checkList };
+    refs = { refreshButton, state, errorBox, noticeBox, body, cost, consent, propose, importDetails, importJSON, importFeedback, importButton, select, detail, recordTitle, identity, status, facts, failure, failureTitle, failureText, failureAdvice, failureActions, missing, capacity, retry, importChecked, quickHint, quickRepair, openDraft, bindingText, stale, load, editor, editorHelp, json, feedback, saveRepair, revise, approve, reject, cancel, historyBody, coverage, goToCode, checkList };
     consent.addEventListener('change', render);
   }
   function renderChecks(proposal) {
@@ -425,6 +465,56 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
       refs.checkList.append(group);
     }
   }
+  function failureNextStep(row, retry, diagnostic) {
+    if (row.status === 'reconciliation_required') return '可刷新测试提案，核对请求处理状态。';
+    if (!row.current || row.binding?.specRevision !== context.specRevision || row.binding?.planRevision !== context.planRevision) {
+      return '这份记录仅供查看。可选中当前版本的提案处理。';
+    }
+    if (retry?.maxAttempts > 0) return `可授权最多 ${retry.maxAttempts} 次清单模型调用。沿用已确认的规格和计划，清单通过后再启动开发。`;
+    if (retry) return '可使用已保存的联合清单继续，需确认后续开发的模型用量。';
+    if (diagnostic?.suggestedRepair && (hasRecovery(row) || counterDraft(row)) && canImport()) return '可保存平台校验过的修复草案，并继续核对清单。';
+    if (diagnostic?.canLoad && hasRecovery(row) && canImport()) return '可载入并修订失败草案。保存新草案无需调用模型。';
+    if (row.errorCode === 'not_configured') return '可在 Agent 角色中配置测试 Agent 的模型服务。';
+    if (validCost()) return '核对当前模型和剩余额度后，可继续生成清单。';
+    if (canImport()) return '可导入一份已核对的接口与浏览器联合清单。导入不会调用模型。';
+    return data?.capabilities?.reason || '可刷新测试提案，核对当前可用的处理方式。';
+  }
+  function renderFailure(row) {
+    const retry = automaticRetryFor(row);
+    const diagnostic = diagnosticFor(row);
+    const recovery = hasRecovery(row);
+    const quick = (recovery || counterDraft(row)) && diagnostic?.suggestedRepair;
+    const uncertain = row?.status === 'reconciliation_required';
+    const incomplete = retry?.maxAttempts > 0 && row.status === 'draft';
+    const unsuccessful = failed(row) || Boolean(row?.error || row?.errorCode) || incomplete;
+    refs.failure.hidden = !unsuccessful && !quick && !retry;
+    if (refs.failure.hidden) return;
+    refs.failure.dataset.status = row.status;
+    refs.failureTitle.textContent = uncertain ? '验收清单状态待核对' : unsuccessful ? `${STAGE_NAMES[row.generationStage] || '验收清单'}生成未完成`
+      : quick ? '验收清单需补齐' : '已保存可继续的联合清单';
+    refs.failureText.textContent = incomplete ? retry.message || '已保存草案仍需补齐并重新核对。' : unsuccessful ? failureReason(row)
+      : quick ? diagnostic?.message || '' : '继续后会核对已保存清单，再启动本版开发。';
+    refs.failureText.hidden = !refs.failureText.textContent;
+    refs.missing.hidden = !diagnostic?.missing?.length;
+    refs.missing.replaceChildren(...(diagnostic?.missing ?? []).map(item => node('li', `${item.id} · ${item.title}`)));
+    const capacityMessage = httpStepOverflow(diagnostic);
+    refs.capacity.hidden = !capacityMessage;
+    refs.capacity.textContent = capacityMessage ? `${capacityMessage}请合并重复检查并保留必需的验收条件。` : '';
+    refs.failureAdvice.textContent = [diagnostic?.nextStep, failureNextStep(row, retry, diagnostic)].filter(Boolean).join(' ');
+    refs.failureAdvice.hidden = !refs.failureAdvice.textContent;
+    refs.retry.hidden = !retry;
+    refs.retry.disabled = !!action || openingDraft;
+    refs.retry.textContent = retry?.maxAttempts ? '重试验收清单' : '使用已保存清单继续';
+    refs.importChecked.hidden = !unsuccessful || uncertain || !row.current || !canImport();
+    refs.importChecked.disabled = !!action || openingDraft;
+    refs.quickHint.textContent = quick ? `${quick}保存草案无需调用模型。` : '';
+    refs.quickHint.hidden = refs.quickRepair.hidden = !quick || !canEdit() || Boolean(draft?.repair);
+    refs.quickRepair.disabled = !allowed('quickRepair') || openingDraft;
+    refs.openDraft.hidden = !recovery || !diagnostic?.canLoad || !canEdit();
+    refs.openDraft.disabled = openingDraft || !!action || !canImport();
+    refs.openDraft.textContent = draft?.repair ? '继续编辑失败草案' : '载入失败草案并修改';
+    refs.failureActions.hidden = [...refs.failureActions.children].every(button => button.hidden);
+  }
   function render() {
     if (!refs || destroyed) return;
     refs.body.hidden = !context.projectId || !context.runId;
@@ -446,7 +536,7 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
       saved.selectedId = (jointDraft() ?? list.at(-1))?.id ?? ''; saved.loadedKey = ''; draft = null;
     }
     refs.select.value = saved.selectedId; refs.select.disabled = !!action || !list.length;
-    const row = selected(); refs.detail.hidden = !row; loadDiagnostic(row); if (!row) return; chooseRow();
+    const row = selected(); refs.detail.hidden = !row; loadDiagnostic(row); if (row) chooseRow(); renderFailure(row); if (!row) return;
     refs.recordTitle.textContent = row.proposal?.name || '测试提案记录';
     refs.identity.textContent = `提案 ${row.id} · 记录序号${count(row.attempt)} · ${text(row.startedAt)}`;
     refs.coverage.hidden = !row.proposal;
@@ -463,19 +553,6 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     refs.status.textContent = `${proposalStatus(row) ?? '未知状态，不可操作'}。${text(row.notice)} 测试尚未运行，软件通过状态未产生。`;
     renderChecks(row.proposal);
     refs.facts.textContent = row.origin === 'manual' ? '来源：人工导入。本条定义模型请求为0，原模型失败及费用仍在各自历史记录中。' : `模型：${text(row.model)}；输入 ${count(row.usage?.inputTokens)} / 输出 ${count(row.usage?.outputTokens)} token。请求发送：${row.dispatched === true ? '已发送' : row.dispatched === false ? '尚未发送' : '未知'}；回执：${text(row.receiptState)}；结束原因：${text(row.finishReason)}。`;
-    refs.failure.hidden = !row.error && !row.errorCode && !(counterDraft(row) && diagnosticFor(row)?.suggestedRepair);
-    refs.failureText.textContent = diagnosis?.message || (hasRecovery(row) ? '正在核对这次草案未通过的原因…' : text(row.error));
-    refs.missing.hidden = !diagnosis?.missing?.length;
-    refs.missing.replaceChildren(...(diagnosis?.missing ?? []).map(item => node('li', `${item.id} · ${item.title}`)));
-    const capacityMessage = httpStepOverflow(diagnosis);
-    refs.capacity.hidden = !capacityMessage;
-    refs.capacity.textContent = capacityMessage ? `${capacityMessage}请合并重复检查并保留必需的验收条件。` : '';
-    refs.quickHint.textContent = diagnosis?.suggestedRepair ? `${diagnosis.suggestedRepair}保存草案无需调用模型。` : '';
-    refs.quickHint.hidden = refs.quickRepair.hidden = !diagnosis?.suggestedRepair || !canEdit() || Boolean(draft?.repair);
-    refs.quickRepair.disabled = !allowed('quickRepair') || openingDraft;
-    refs.openDraft.hidden = !diagnosis?.canLoad || !canEdit();
-    refs.openDraft.disabled = openingDraft || !!action || !canImport();
-    refs.openDraft.textContent = draft?.repair ? '继续编辑失败草案' : '载入失败草案并修改';
     refs.bindingText.textContent = pretty({ revision: row.revision, manifestHash: row.manifestHash, policyHash: row.policyHash, binding: row.binding, receipt: row.receipt, approval: row.approval });
     refs.stale.hidden = !staleDraft(row) && currentRow(row); refs.stale.textContent = !row.revision ? '尚无可编辑的测试定义，请等待生成结果或核对失败原因。' : staleDraft(row) ? '已有新提案版本，旧编辑内容已保留；旧草稿不能保存或认可。请复制需要保留的内容，再显式载入当前提案版本。' : '该记录或规划绑定已失效，仅保留历史；当前不可修订或认可。';
     refs.load.disabled = !!action || !fresh || !currentRow(row);
@@ -565,6 +642,10 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
       else notice = '操作结果未确认，编辑内容已保留。请刷新核对后再决定下一步；不会自动重发。'; } }
     finally { if (isCurrent(token) && action === token) { action = null; persist(); render(); finishAutomaticRepair(); onUpdate(); schedule(); } else if (!destroyed && syncContext()) { render(); void refresh(); } }
   }
-  return { async mount(element) { if (destroyed) return false; if (!element?.append) throw new TypeError('测试提案面板需要挂载元素。'); if (!mounted) { mounted = true; build(element); } return refresh(); }, refresh, workflowProgress, selectProposal,
+  return { async mount(element) { if (destroyed) return false; if (!element?.append) throw new TypeError('测试提案面板需要挂载元素。'); if (!mounted) { mounted = true; build(element); } return refresh(); }, refresh, workflowProgress, selectProposal, syncStatus: render,
+    focusFailure() {
+      if (refs?.failure.hidden !== false || !refs.failureTitle.getClientRects().length) return false;
+      refs.failureTitle.scrollIntoView({ block: 'nearest' }); refs.failureTitle.focus({ preventScroll: true }); return true;
+    },
     destroy() { if (destroyed) return; persist(); destroyed = true; epoch++; readId++; clearTimeout(timer); action = null; pending = null; root?.remove(); } };
 }

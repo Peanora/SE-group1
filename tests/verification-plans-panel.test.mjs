@@ -20,7 +20,7 @@ const harness = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><
 import {createVerificationPlans} from '/verification-plans.js';
 window.ctx=${JSON.stringify(context)};window.initial=${JSON.stringify(fixture())};window.states={a:structuredClone(window.initial),b:structuredClone(window.initial)};
 for(const r of window.states.b.proposals){r.projectId='project-b';r.runId='run-b';r.binding.projectId='project-b';r.binding.runId='run-b';}
-window.requests=[];window.errors=[];window.holds={};window.pending=[];window.mode={};window.counter=1;
+window.requests=[];window.errors=[];window.holds={};window.pending=[];window.mode={};window.counter=1;window.automaticRetries=[];
 const stateKey=url=>decodeURIComponent(url.split('/')[3])==='project-b'||decodeURIComponent(url.split('/')[5])==='run-b'?'b':'a';
 window.release=async(index,opts={})=>{const p=window.pending[index];if(opts.error){p.reject(Object.assign(new Error(opts.error),{status:opts.status}));return;}try{p.resolve(opts.response??await p.execute());}catch(e){p.reject(e);}};
 const api=(url,options={})=>{
@@ -53,7 +53,8 @@ const api=(url,options={})=>{
  const hold=method+':'+key;if(window.holds[hold]){window.holds[hold]--;return new Promise((resolve,reject)=>window.pending.push({url,method,body,execute,resolve,reject}));}return execute();
 };
 window.panel=createVerificationPlans({api,getContext:()=>window.ctx,onError:e=>window.errors.push(e.message),
- failureRecovery:true,canEdit:()=>window.mode.canEdit!==false});
+ failureRecovery:true,canEdit:()=>window.mode.canEdit!==false,
+ getAutomaticRetry:()=>window.mode.automaticRetry,onAutomaticRetry:intent=>window.automaticRetries.push(intent)});
 await window.panel.mount(document.querySelector('#panel'));window.ready=true;
 </script></body></html>`;
 let browser, server, address;
@@ -418,4 +419,62 @@ test('the proposal panel reports HTTP step overflow only above the limit and ope
   await panel.getByText('浏览器清单包含冲突的检查目标。', { exact: true }).waitFor();
   assert.doesNotMatch(await panel.innerText(), /40 个接口步骤/u);
   assert.equal(await page.evaluate(() => window.requests.filter(r => r.method === 'POST').length), 0);
+});
+
+test('the current staged failure shows its diagnosis and version-bound recovery above model budget', async t => {
+  const page = await pageFor(t, { width: 390, height: 844 });
+  await page.evaluate(() => {
+    const { capabilities, proposals } = window.states.a;
+    Object.assign(capabilities, { canImportDefinition: true, canPropose: false, reason: '本运行测试模型尝试预算已用尽。' });
+    capabilities.budget.remainingAttempts = 0;
+    const latest = structuredClone(proposals[0]);
+    Object.assign(latest, { id: 'proposal-3', origin: 'model', attempt: 3, status: 'failed', generationStage: 'http', finishReason: 'tool_calls',
+      errorCode: 'invalid_model_response', proposal: null, revision: null });
+    proposals.push(latest);
+    window.mode.diagnostic = { message: 'some-step dependsOn 引用了未生成的接口步骤。', canLoad: false, missing: [] };
+    window.mode.automaticRetry = { ...window.ctx, maxAttempts: 3, proposalId: latest.id, updatedAt: '2026-11-30T10:11:12Z' };
+  });
+  await refresh(page);
+  await select(page).selectOption('proposal-3');
+  const title = page.getByRole('heading', { name: '接口验收清单生成未完成', exact: true });
+  const failure = page.locator('.vp-failure');
+  await failure.getByText(/some-step dependsOn/u).waitFor();
+  assert.equal(await title.isVisible(), true);
+  assert.equal(await failure.evaluate(node => (node.compareDocumentPosition(document.querySelector('.vp-budget')) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0), true);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+  assert.equal(await button(page, '载入失败草案并修改').isVisible(), false);
+  assert.equal(await consent(page).isDisabled(), true);
+  const retry = button(page, '重试验收清单');
+  await retry.click();
+  assert.equal(await page.evaluate(() => window.automaticRetries.length === 1 && window.automaticRetries[0].proposalId === 'proposal-3'), true);
+  await button(page, '导入已核对的联合清单').click();
+  assert.equal(await importJSON(page).evaluate(el => el === document.activeElement), true);
+  await select(page).selectOption('proposal-1');
+  assert.equal(await retry.isVisible(), false);
+  await select(page).selectOption('proposal-3');
+  await page.evaluate(() => {
+    window.mode.automaticRetry.maxAttempts = 0;
+    window.panel.syncStatus();
+  });
+  await button(page, '使用已保存清单继续').waitFor();
+  assert.equal(await page.evaluate(() => window.requests.some(r => r.method === 'POST')), false);
+});
+
+test('an unknown request shows reconciliation and exposes neither paid retry nor import as recovery', async t => {
+  const page = await pageFor(t);
+  await page.evaluate(() => {
+    const { capabilities, proposals } = window.states.a;
+    Object.assign(capabilities, { canImportDefinition: false, canPropose: false, reason: '该项目有提案或未知回执待协调。' });
+    Object.assign(proposals[0], { status: 'reconciliation_required', generationStage: 'http', current: false,
+      errorCode: 'model_timeout', receiptState: 'unknown', proposal: null, revision: null });
+    window.mode.automaticRetry = { ...window.ctx, maxAttempts: 3, proposalId: proposals[0].id };
+  });
+  await refresh(page);
+  const failure = page.locator('.vp-failure');
+  await failure.getByRole('heading', { name: '验收清单状态待核对', exact: true }).waitFor();
+  await failure.getByText(/模型用量可能未知/u).waitFor();
+  assert.equal(await button(page, '重试验收清单').isVisible(), false);
+  assert.equal(await button(page, '导入已核对的联合清单').isVisible(), false);
+  assert.equal(await consent(page).isDisabled(), true);
+  assert.deepEqual(await page.evaluate(() => window.requests.filter(r => r.method === 'POST' || r.url.includes('/repair-draft'))), []);
 });

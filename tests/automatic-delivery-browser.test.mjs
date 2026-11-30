@@ -157,6 +157,81 @@ test('Edge can stop automatic advancement while a specification request is still
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 });
 
+test('Edge opens the failed checklist retry consent from the affected record without dispatching a request', { timeout: 45000 }, async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'tf-automatic-checklist-browser-'));
+  const { browser: _checks, ...httpOnly } = definition;
+  let app, browser, verificationCalls = 0;
+  const model = createServer(async (request, response) => {
+    const payload = JSON.parse(Buffer.concat(await Array.fromAsync(request)));
+    const input = JSON.parse(payload.messages.at(-1).content);
+    let output;
+    if (input.artifact && input.selfTest) output = { evidence: '逐项核对本版定义。', findings: [], resolutions: [] };
+    else if (input.role && Array.isArray(input.requirements)) output = { issues: [], reservations: [], rules: input.requirements.map(row => ({
+      requirementId: row.id, rule: row.description, exception: '不满足规则时拒绝。', observable: row.acceptance,
+    })) };
+    else if (typeof input.document === 'string') output = spec;
+    else if (input.spec && input.binding) output = plan;
+    else { verificationCalls++; output = httpOnly; }
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(output) } }],
+      usage: { prompt_tokens: 3, completion_tokens: 2 } }));
+  });
+  await listen(model);
+  t.after(async () => {
+    await browser?.close();
+    try { await app?.close(); }
+    finally {
+      model.closeAllConnections();
+      await new Promise(resolve => model.close(resolve));
+      const target = await realpath(directory);
+      assert.equal(path.dirname(target), await realpath(os.tmpdir()));
+      assert.ok(path.basename(target).startsWith('tf-automatic-checklist-browser-'));
+      await rm(target, { recursive: true, force: true });
+    }
+  });
+  app = await createApp({ dataDir: directory, teamEnabled: false, stepDelayMs: 0,
+    agentEnvironment: { LLM_BASE_URL: endpoint(model) + '/v1', LLM_MODEL: 'automatic-checklist-fixture' },
+    plannedExecutionService: { start: () => assert.fail('清单未通过不能派发编码'), list: async () => ({ executions: [], capabilities: { canStart: false } }),
+      withProjectCheckpoint: async (_id, work) => work(), shutdown: async () => {} },
+  });
+  const project = await app.store.create({ name: '清单失败浏览器验证', source: { filename: 'notice.md', content: requirement } });
+  await listen(app.server);
+  const origin = endpoint(app.server);
+  const created = await fetch(`${origin}/api/projects/${project.id}/runs`, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ mode: 'model', automaticDelivery: { modelUsageConfirmed: true } }) });
+  assert.equal(created.status, 201);
+  const { run } = await created.json();
+  const statusUrl = `${origin}/api/projects/${project.id}/runs/${run.id}/automatic-delivery`;
+  const failure = await until(async () => {
+    const result = await (await fetch(statusUrl)).json();
+    return result.stage === 'verification' && result.status === 'failed' ? result : null;
+  }, '自动交付没有到达清单失败停点');
+  assert.equal(failure.retryVerification.maxAttempts, 3);
+  assert.equal(verificationCalls, 3);
+
+  browser = await chromium.launch({ channel: 'msedge', headless: true });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(`${origin}/?${new URLSearchParams({ project: project.id, run: run.id, view: 'execution' })}`);
+  await page.locator('#workspace-context-title').filter({ hasText: /^自动交付未通过$/u }).waitFor();
+  await page.locator('#execution-workspace-steps [data-execution-step="verification"]').click();
+  const panel = page.locator('#verification-plans-host');
+  const retry = panel.getByRole('button', { name: '重试验收清单', exact: true });
+  const failureTitle = panel.getByRole('heading', { name: '验收清单生成未完成', exact: true });
+  await failureTitle.waitFor();
+  await page.waitForFunction(() => document.activeElement?.matches('.vp-failure h3'));
+  await retry.click();
+  const dialog = page.locator('#automatic-delivery-dialog');
+  await dialog.getByText('从验收清单继续', { exact: true }).waitFor();
+  await dialog.getByText(/最多新增 3 次验收清单模型调用/u).waitFor();
+  assert.equal(await dialog.getByRole('button', { name: '重试验收清单', exact: true }).isDisabled(), true);
+  await page.keyboard.press('Escape');
+  assert.equal(await dialog.isVisible(), false);
+  assert.equal(verificationCalls, 3);
+  assert.deepEqual(errors, []);
+});
+
 test('automatic delivery in Edge pauses only for the missing business answer and delivers the repaired candidate', { timeout: 180000, skip: !native }, async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'tf-automatic-delivery-'));
   const calls = [], meetingCalls = [], modelErrors = [], pageErrors = [];

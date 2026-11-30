@@ -1009,6 +1009,22 @@ test('an unfinished HTTP stage reopens and adds only missing checks before brows
   assert.equal(sent[0].httpTargetSteps, 22);
   assert.deepEqual(sent[0].engineeringContract.routes[0].requirementIds, requirements);
   await f.service.shutdown();
+  const previousPolicy = new Map([
+    ['1c47f19146e8952ba739a57c60cfd778bda549f4fa77d116b50b8c8023bbba80', 'ccd17542294b61c811c01042e7d93a64a7331731ef71ad97b2a44027638e361e'],
+    ['9dc9ec361fb49b34282e66b348e3dda23ea6fd7f80a072ef591fb96d3cbd3300', '9b54c0405e21cfedd64ae4e7bdfdabba46e224df60865181b6af8070eed49749'],
+  ]).get(verificationPolicyHash);
+  if (previousPolicy) {
+    const db = new DatabaseSync(path.join(f.rootDir, 'verification.sqlite'));
+    try {
+      const row = db.prepare('SELECT snapshot FROM proposals WHERE id=?').get(first.id);
+      const stored = JSON.parse(row.snapshot);
+      stored.binding.policyHash = previousPolicy;
+      stored.key = contentRevision(stored.binding);
+      const revision = contentRevision({ proposal: first.proposal, binding: stored.binding, policyHash: previousPolicy });
+      db.prepare('UPDATE proposals SET snapshot=?,context_key=?,revision=? WHERE id=?')
+        .run(JSON.stringify(stored), stored.key, revision, first.id);
+    } finally { db.close(); }
+  }
   const reopened = await f.open(), second = await wait(reopened, (await propose(reopened)).id, 'draft');
   assert.equal(second.generationStage, 'http-supplement');
   assert.equal(second.nextGenerationStage, 'browser');

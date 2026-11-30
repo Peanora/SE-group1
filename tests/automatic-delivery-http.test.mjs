@@ -11,7 +11,8 @@ import { createEngineeringModel } from '../lib/engineering-model.mjs';
 import * as planner from '../lib/planner.mjs';
 import { ProjectStore } from '../lib/store.mjs';
 import { describeExecutionSubject } from '../lib/team-access.mjs';
-import { verificationModelPolicy } from '../lib/verification-model.mjs';
+import { createVerificationModel, verificationModelPolicy } from '../lib/verification-model.mjs';
+import { HTTP_LIMITS } from '../lib/verification-contract.mjs';
 import { createVerificationPlanningService } from '../lib/verification-planning-service.mjs';
 import { source, spec, proposal as engineeringDraft } from './helpers/engineering-role-case.mjs';
 
@@ -47,7 +48,7 @@ async function waitFor(read, matches, label) {
 }
 
 async function fixture(t, { clarify = false, verificationDefinition = definition, allowDevelopment = true, teamEnabled = false, slowPlanningIntent,
-  specFixture = spec, engineeringFixture = engineeringDraft, firstVerificationAllowance, specificationGate, verificationGate, meeting } = {}) {
+  specFixture = spec, engineeringFixture = engineeringDraft, firstVerificationAllowance, specificationGate, verificationGate, verificationFetch, meeting } = {}) {
   const temporaryRoot = await realpath(os.tmpdir());
   const directory = await mkdtemp(path.join(temporaryRoot, 'automatic-delivery-http-'));
   let store;
@@ -67,10 +68,13 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
   const getPlanning = (...args) => store.getPersistedRun(...args);
   function openVerification() { return createVerificationPlanningService({ rootDir: path.join(directory, 'verification-planning'),
     getPlanning, getPlanningSync: getPlanning, config, ...(verificationAllowance ? { maxAttempts: verificationAllowance } : {}),
-    dependencies: { createModel: () => async input => {
+    dependencies: { createModel: ({ config: modelConfig }) => async input => {
       calls.verification++;
       assert.equal(input.binding.specRevision.length, 64);
       if (verificationGate) await verificationGate;
+      if (verificationFetch) return createVerificationModel({ config: modelConfig,
+        fetchImpl: (url, request) => verificationFetch(calls.verification, url, request),
+      })(input);
       const proposal = typeof verificationDefinition === 'function' ? verificationDefinition(calls.verification, input) : verificationDefinition;
       await input.onReceipt({ model: config.model, finishReason: 'stop', usage, content: JSON.stringify(proposal) });
       return { proposal, model: config.model, usage, policyHash: verificationModelPolicy.hash, coverage: 'structural_only' };
@@ -777,7 +781,7 @@ test('a saved joint definition can continue after both batches without a seventh
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 6, start: 1 });
 });
 
-test('automatic delivery resumes a settled partial HTTP draft and completes all stages without importing or editing it', async t => {
+function stagedVerificationFixture() {
   const requirementIds = Array.from({ length: 16 }, (_, index) => 'R-' + String(index + 1).padStart(3, '0'));
   const largeSpec = { ...structuredClone(spec), requirements: requirementIds.map((id, index) => ({
     ...spec.requirements[0], id, title: '资源规则 ' + (index + 1),
@@ -787,12 +791,71 @@ test('automatic delivery resumes a settled partial HTTP draft and completes all 
   const httpStage = { ...structuredClone(definition), steps: [{ ...structuredClone(definition.steps[0]),
     requirementIds: requirementIds.slice(0, -1) }] };
   delete httpStage.browser;
+  return { requirementIds, specFixture: largeSpec, engineeringFixture: largeEngineering, httpStage };
+}
+
+test('staged HTTP validation gives actionable retry feedback and keeps failed receipt contents private', async t => {
+  const { requirementIds, specFixture, engineeringFixture, httpStage } = stagedVerificationFixture();
+  httpStage.steps[0].requirementIds = requirementIds;
+  const privateTitle = 'SYNTHETIC-PRIVATE-PROPOSAL-TITLE';
+  const privateMalformed = 'SYNTHETIC-PRIVATE-MALFORMED-PROPOSAL';
+  const invalid = { ...httpStage, name: privateTitle, limits: { ...HTTP_LIMITS } };
+  const requests = [];
+  const f = await fixture(t, { specFixture, engineeringFixture, verificationFetch(attempt, _url, { body }) {
+    const [system, user] = JSON.parse(body).messages;
+    requests.push({ prompt: system.content, context: JSON.parse(user.content) });
+    if (attempt !== 2) return modelResponse(invalid);
+    return Response.json({
+      choices: [{ finish_reason: 'stop', message: { content: `{"name":"${privateMalformed}",}` } }],
+      usage: { prompt_tokens: usage.inputTokens, completion_tokens: usage.outputTokens },
+    });
+  } });
+  const delivery = await f.start();
+  const failed = await waitFor(delivery.status, state => state.status === 'failed', 'HTTP 阶段三次校验失败');
+  const base = `${delivery.route}/verification-plans`;
+  const { body: { proposals } } = await f.request(base);
+  assert.equal(proposals.length, 3);
+  assert.ok(proposals.every(item => item.generationStage === 'http' && item.status === 'failed' && item.receiptState === 'saved'));
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 3, start: 0 });
+  assert.equal(failed.stage, 'verification');
+  assert.equal(failed.proposalId, proposals.at(-1).id);
+  assert.match(failed.message, /limits/u);
+  assert.match(failed.message, /timeoutMs.*requestTimeoutMs/u);
+  for (const { prompt } of requests) assert.equal(prompt.includes(JSON.stringify(HTTP_LIMITS)), false);
+  assert.match(requests[1].context.retryFeedback, /limits/u);
+  assert.match(requests[1].context.retryFeedback, /timeoutMs.*requestTimeoutMs/u);
+  assert.match(requests[2].context.retryFeedback, /JSON/u);
+
+  const endpoint = proposal => `${base}/${proposal.id}/repair-draft`;
+  const latest = await f.request(endpoint(proposals.at(-1)));
+  assert.equal(latest.status, 200, JSON.stringify(latest.body));
+  assert.equal(latest.body.proposalId, proposals.at(-1).id);
+  assert.equal(latest.body.diagnostic.field, 'limits');
+  assert.equal(latest.body.diagnostic.canLoad, false);
+  assert.deepEqual(latest.body.diagnostic.missing, []);
+  assert.equal(Object.hasOwn(latest.body, 'draft'), false);
+  assert.equal(Object.hasOwn(latest.body.diagnostic, 'suggestedRepair'), false);
+  assert.match(latest.body.diagnostic.message, /timeoutMs.*requestTimeoutMs/u);
+  const malformed = await f.request(endpoint(proposals[1]));
+  assert.equal(malformed.status, 200, JSON.stringify(malformed.body));
+  assert.equal(malformed.body.diagnostic.canLoad, false);
+  assert.equal(Object.hasOwn(malformed.body, 'draft'), false);
+  assert.match(malformed.body.diagnostic.message, /JSON|清单对象/u);
+  const edit = await f.request(`${endpoint(proposals.at(-1))}?edit=1`);
+  assert.equal(edit.status, 409);
+  const visible = JSON.stringify([failed, requests, latest.body, malformed.body, edit.body]);
+  for (const value of [privateTitle, privateMalformed, config.apiKey]) assert.equal(visible.includes(value), false);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 3, start: 0 });
+});
+
+test('automatic delivery resumes a settled partial HTTP draft and completes all stages without importing or editing it', async t => {
+  const { requirementIds, specFixture, engineeringFixture, httpStage } = stagedVerificationFixture();
   const additions = { sessions: [], steps: [{
     ...structuredClone(definition.steps[0]), id: 'later-read', dependsOn: ['read'],
     requirementIds: [requirementIds.at(-1)], request: { ...definition.steps[0].request, id: 'later-request' },
   }] };
   const browser = { ...definition.browser, steps: definition.browser.steps.map(step => ({ ...step, requirementIds })) };
-  const f = await fixture(t, { specFixture: largeSpec, engineeringFixture: largeEngineering, firstVerificationAllowance: 1,
+  const f = await fixture(t, { specFixture, engineeringFixture, firstVerificationAllowance: 1,
     verificationDefinition: (call, input) => {
       assert.equal(input.generationStage, ['http', 'http-supplement', 'browser'][call - 1]);
       if (call === 2) assert.deepEqual(input.previousHttp.steps, httpStage.steps);

@@ -74,7 +74,7 @@ function verificationRetryContext() {
   if (status?.status !== 'failed' || !run.planRevision || typeof status.updatedAt !== 'string' || !status.updatedAt
     || !Number.isSafeInteger(maxAttempts) || maxAttempts < 0 || maxAttempts > 3
     || state.health?.teamAccess?.enabled && state.actorRole !== 'owner') return null;
-  return { projectId: state.project.id, runId: run.id, planRevision: run.planRevision, updatedAt: status.updatedAt, maxAttempts };
+  return { projectId: state.project.id, runId: run.id, planRevision: run.planRevision, updatedAt: status.updatedAt, proposalId: status.proposalId, maxAttempts, message: status.message };
 }
 function executionContext() {
   if (state.selectionPending) return { projectId: '', runId: '', specRevision: '', planRevision: '', planningStatus: 'unconfirmed' };
@@ -105,9 +105,11 @@ function syncExecutionPanel() {
     verificationPlans = createVerificationPlans({ api: verificationApi, getContext: executionContext, onError: error => showError(error, 'verification'),
       onUpdate: renderDeliveryProgress, onApproved: () => { openDeliveryStage('coding'); void plannedPanel?.refresh(); }, autoRepairOnPropose: true,
       failureRecovery: state.health.verificationPlanning.failureRecovery === true, canEdit: () => !state.health?.teamAccess?.enabled || state.actorRole === 'owner',
-      automated: automaticOwnsRun });
+      automated: automaticOwnsRun, getAutomaticRetry: verificationRetryContext,
+      onAutomaticRetry: retry => { if (!state.busy && !state.selectionPending) showAutomaticConsent(retry); } });
     verificationContextKey = next; void verificationPlans.mount($('#verification-plans-host'));
   } else if (verificationPlans && next !== verificationContextKey) { verificationContextKey = next; void verificationPlans.refresh(); }
+  else verificationPlans?.syncStatus();
   const plannedAvailable = available && state.health?.plannedExecution?.available === true && state.health.plannedExecution.profile === 'planned-web-v1';
   $('#planned-execution-section').hidden = !plannedAvailable;
   $('#planned-execution-unavailable').hidden = !state.health || plannedAvailable;
@@ -547,7 +549,10 @@ function renderWorkspaceContext(steps = workflowSteps()) {
     if (presentation) {
       const [caption, label, status, nextAction] = presentation;
       title = caption; action = nextAction; visualStatus = status;
-      note = automatic.status === 'completed' && !downloadReady ? '源码暂不可下载。打开交付核对当前版本和预览状态。' : automatic.message || current.detail || current.text;
+      const preparation = current.id === 'verification' && ['failed', 'interrupted'].includes(automatic.status) ? verificationPlans?.workflowProgress() : null;
+      const usePanelDetail = preparation?.state === 'failed' && (preparation.hasDiagnostic || !automatic.message || automatic.message === '验收清单未通过校验。');
+      note = automatic.status === 'completed' && !downloadReady ? '源码暂不可下载。打开交付核对当前版本和预览状态。'
+        : usePanelDetail ? preparation.detail : automatic.message || current.detail || current.text;
       kind = automatic.status === 'needs_clarification' ? 'clarify' : `delivery:${current.id}`;
       const retry = verificationRetryContext();
       if (retry) { action = retry.maxAttempts ? '重试验收清单' : '使用已保存清单继续'; kind = 'retry-verification'; }
@@ -630,10 +635,13 @@ function openDeliveryStage(stage) {
   const verification = $('#verification-plans-section');
   if (stage === 'verification') {
     const automatic = automaticStatus();
-    if (automatic?.status === 'failed' && automatic.stage === 'verification' && automatic.proposalId) {
-      void verificationPlans?.selectProposal(automatic.proposalId);
+    const summary = !verification.hidden ? $('summary', verification) : $('#verification-plans-unavailable');
+    focusWorkspaceTarget(summary);
+    if (automatic?.stage === 'verification' && ['failed', 'interrupted'].includes(automatic.status) && automatic.proposalId) {
+      void verificationPlans?.selectProposal(automatic.proposalId).then(selected => {
+        if (selected && run?.id === state.run?.id && document.activeElement === summary) verificationPlans?.focusFailure();
+      });
     }
-    focusWorkspaceTarget(!verification.hidden ? $('summary', verification) : $('#verification-plans-unavailable'));
   }
   else focusWorkspaceTarget(plannedPanel?.focusStage(stage) || $('#planned-execution-unavailable'));
 }
