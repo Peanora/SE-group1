@@ -156,7 +156,7 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
       assert.equal(check('after').actual, 'dropped');
     }
   });
-  test('native drag starts on the named card before scrolling vertically stacked mobile columns', nativeReadinessOptions, async () => {
+  test('native drag starts on the named card before scrolling partially visible desktop or stacked mobile columns', nativeReadinessOptions, async () => {
     const { validateProjectFiles } = await import('../lib/project-files.mjs');
     const app = `import { readFile } from 'node:fs/promises';
       export async function createApp() { return { async handle({ path }) {
@@ -168,7 +168,7 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
       <header>Task board</header><main><section data-testid="todo"><h2>To do</h2>${['First', 'Second', 'Third'].map((title, id) =>
         `<article data-id="${id}" data-testid="task-card" draggable="true"><strong>${title}</strong><p>Card details</p></article>`).join('')}
       </section><section data-testid="doing"><h2>Doing</h2></section><section><h2>Complete</h2></section></main><footer>End</footer><script src="/drag.js"></script>`;
-    const css = `header { min-height: 630px } main { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px }
+    const css = `header { min-height: 560px } main { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px }
       section { min-height: 180px; padding: 12px; box-sizing: border-box } article { height: 146px; background: #e0e0e0; margin-block: 8px }
       footer { min-height: 180px } @media (max-width: 700px) { main { grid-template-columns: 1fr; } }`;
     const script = `const target = document.querySelector('[data-testid=doing]');
@@ -184,9 +184,9 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
       { path: 'public/board.css', content: css }, { path: 'public/drag.js', content: script }]);
     const step = (id, op, fields) => ({ id, op, session: 'writer', requirementIds: ['R1'], ...fields });
     const member = (id, testId, value) => step(id, 'containsItem', { testId, itemTestId: 'task-card', value });
-    const browser = { version: 1, sessions: ['writer'], steps: [step('home', 'goto', { path: '/' }), member('before', 'todo', 'First'),
-      step('move', 'drag', { testId: 'task-card', targetTestId: 'doing', sourceText: 'First' }),
-      member('moved', 'doing', 'First'), member('untouched', 'todo', 'Second'), member('also_untouched', 'todo', 'Third')] };
+    const browser = { version: 1, sessions: ['writer'], steps: [step('home', 'goto', { path: '/' }), member('before', 'todo', 'Second'),
+      step('move', 'drag', { testId: 'task-card', targetTestId: 'doing', sourceText: 'Second' }),
+      member('moved', 'doing', 'Second'), member('untouched', 'todo', 'First'), member('also_untouched', 'todo', 'Third')] };
     const report = await nativeBrowserScenario('stacked-column-drag', files, browser);
     assert.equal(report.status, 'passed', JSON.stringify(report));
     assert.equal(report.terminationConfirmed, true);
@@ -379,7 +379,7 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
     const scenario = definition(); scenario.limits = { timeoutMs: 5000, actionTimeoutMs: behavior.actionTimeoutMs ?? 100 }; behavior.modifyScenario?.(scenario);
     const manifest = { binding: base, browser: normalizeBrowserScenario(scenario, ['R1']), requirements: ['R1'], manifestHash: 'c'.repeat(64) }; brands.add(manifest);
     const binding = { ...base, taskId: 'task', attemptId: 'attempt', candidateCommit: 'd'.repeat(40), sourceHash: digest(JSON.stringify(files)), manifestHash: manifest.manifestHash, browserPolicyHash: browserScenarioPolicyHash, reviewPolicyHash: 'e'.repeat(64) };
-    const seen = { runtimes: [], stops: 0, launched: 0, closed: 0, contexts: [], worlds: 0, actions: [], inspections: [] }; let connected = true;
+    const seen = { runtimes: [], stops: 0, launched: 0, closed: 0, contexts: [], worlds: 0, actions: [], inspections: [], dragPresses: 0 }; let connected = true;
     const launchBrowser = async () => {
       seen.launched++; behavior.onLaunch?.(manifest);
       return { version: 'trusted-fixture-edge', browser: { isConnected: () => connected, newContext: async options => {
@@ -388,6 +388,11 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
           on: (name, handler) => handlers.set(name, handler), route: async (_pattern, handler) => { context.routeHandler = handler; }, routeWebSocket: async (_pattern, handler) => { context.socketHandler = handler; },
           close: async () => { context.closed = true; },
           newPage: async () => {
+            let dragAction, held = false, movedWhileHeld = false;
+            const sourceLocator = selection => ({
+              hover: async ({ timeout }) => { dragAction = { op: 'drag', ...selection, timeout }; },
+              boundingBox: async () => ({ x: 100, y: 100, width: 100, height: 40 }),
+            });
             const page = { current: 'about:blank', on: (name, handler) => pageHandlers.set(name, handler), url: () => page.current, isClosed: () => context.closed === true, close: async () => { context.closed = true; },
               goto: async target => { page.current = target; await context.routeHandler({ request: () => ({ url: () => target }), continue: async () => {}, abort: async () => {} });
                 return await behavior.onGoto?.({ context, page, pageHandlers, manifest, target }) ?? { status: () => 200 }; },
@@ -395,11 +400,19 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
               getByTestId: testId => ({ testId, fill: async (value, options) => { seen.actions.push({ op: 'fill', testId, timeout: options.timeout }); context.value = value; await behavior.onFill?.({ context, manifest, timeout: options.timeout }); }, click: async options => { seen.actions.push({ op: 'click', testId, timeout: options.timeout }); assert.equal(testId, 'submit'); await behavior.onClick?.({ context, manifest, timeout: options.timeout }); if (behavior.delayedSubmit) setTimeout(() => { context.message = 'submitted'; }, 35); else context.message = 'submitted'; },
                 selectOption: async ({ value }, options) => { seen.actions.push({ op: 'select', testId, value, timeout: options.timeout }); context.value = value; return [value]; },
                 and: label => ({ ...label, self: true }),
-                filter: ({ has }) => ({ or: self => ({ filter: ({ visible }) => ({ dragTo: async (target, options) => {
-                  seen.actions.push({ op: 'drag', testId, targetTestId: target.testId, label: has.label, exact: has.exact && self.exact,
-                    visible: visible && has.visible && self.visible, self: self.self, timeout: options.timeout }); context.message = 'dropped';
-                } }) }) }),
-                dragTo: async (target, options) => { seen.actions.push({ op: 'drag', testId, targetTestId: target.testId, timeout: options.timeout }); context.message = 'dropped'; } }),
+                 filter: ({ has }) => ({ or: self => ({ filter: ({ visible }) => sourceLocator({ testId, label: has.label, exact: has.exact && self.exact,
+                   visible: visible && has.visible && self.visible, self: self.self }) }) }),
+                 ...sourceLocator({ testId }),
+                 scrollIntoViewIfNeeded: async () => {
+                   assert.ok(held && movedWhileHeld, 'target must scroll after the source drag starts');
+                   dragAction.targetTestId = testId;
+                 },
+               }),
+               mouse: {
+                 move: async () => { if (held) movedWhileHeld = true; },
+                 down: async () => { seen.dragPresses++; held = true; movedWhileHeld = false; },
+                 up: async () => { assert.ok(dragAction.targetTestId); seen.actions.push(dragAction); held = false; context.message = 'dropped'; },
+               },
             }; context.page = page; handlers.get('page')?.(page); return page;
           },
           newCDPSession: async () => ({ detach: async () => {}, send: async (method, options) => {
@@ -407,6 +420,8 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
             if (method === 'Page.createIsolatedWorld') { seen.worlds++; return { executionContextId: seen.worlds }; }
             const testId = options.arguments[0].value, sourceText = options.arguments[1]?.value, targetTestId = options.arguments[2]?.value;
             const expectedOrder = options.arguments[3]?.value;
+             const point = options.arguments[5]?.value;
+             if (point) return { result: { value: { hit: !behavior.wrongDragHit } } };
             const value = { count: testId === null ? 0 : behavior.duplicate ? 2 : 1, visible: testId !== null, text: behavior.wrongText ? 'different' : context.message, value: context.value, width: context.options.viewport.width, scroll: context.options.viewport.width + (behavior.overflow ? 100 : 0), left: 0, right: context.options.viewport.width, boxWidth: context.options.viewport.width };
             seen.inspections.push({ testId }); const override = await behavior.onInspect?.({ context, testId, sourceText, targetTestId, expectedOrder, value, manifest, pageHandlers });
             return { result: { value: { ...value, ...override } } };
@@ -564,6 +579,16 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
     const f = await fixture(t, { modifyScenario: scenario => { Object.assign(scenario, dragDefinition()); scenario.steps[2].sourceText = 'Task [A]'; },
       onInspect: ({ testId, sourceText }) => testId === 'task-card' && sourceText === 'Task [A]' ? { count: 2, visible: false } : {} });
     assert.equal((await run(f)).status, 'failed');
+    assert.deepEqual(f.seen.actions, []);
+  });
+  test('trusted mock rejects drag if the pointer no longer hits the approved source', async t => {
+    const f = await fixture(t, { wrongDragHit: true, modifyScenario: scenario => Object.assign(scenario, dragDefinition()),
+      onInspect: ({ testId }) => testId === 'message' ? { text: 'waiting' } : {} });
+    const report = await run(f);
+    assert.equal(report.status, 'failed');
+    assert.equal(report.checks.find(item => item.id === 'BROWSER-DESKTOP-before').passed, true);
+    assert.equal(report.checks.find(item => item.id === 'BROWSER-DESKTOP-move').passed, false);
+    assert.equal(f.seen.dragPresses, 0);
     assert.deepEqual(f.seen.actions, []);
   });
   test('containsItem rejects matches outside the container, hidden targets, and ambiguous cards', async t => {

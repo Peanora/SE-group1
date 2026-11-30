@@ -362,6 +362,9 @@ test('HTTP generation rejects successful mutation of a deleted captured record a
   const negative = structuredClone(draft);
   negative.steps.at(-1).request.assertions[0].value = 404;
   assert.deepEqual(inspectStagedHttp(negative, context).missing, []);
+  const separateTenant = structuredClone(draft);
+  separateTenant.steps.at(-1).request.session = 'reader';
+  assert.deepEqual(inspectStagedHttp(separateTenant, context).missing, []);
   const otherRecord = structuredClone(draft);
   const otherCreate = structuredClone(create);
   otherCreate.id = 'create-other';
