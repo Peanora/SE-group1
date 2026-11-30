@@ -169,6 +169,50 @@ test('rejects failing, skipped or empty test files even when the trusted Node pr
   assert.deepEqual(await readdir(f.workspace), []);
 });
 
+test('reports the exact approved test line with a bounded assertion category and keeps exception text private', async t => {
+  const f = await fixture(t), body = ["import test from 'node:test';", "import assert from 'node:assert/strict';",
+    "test('private case name', () => {", "  assert.equal(2, 3, 'private assertion text');", '});'].join('\n');
+  const checked = await verifyArtifact({ ...f, artifact: nodeTests, files: [...files, { path: 'tests/core.test.mjs', content: body }], timeoutMs: 10000 });
+  assert.equal(checked.passed, false);
+  assert.deepEqual(checked.actual.diagnostics, [{ file: 'tests/core.test.mjs', line: 4, reason: 'assertion_failed' }]);
+  assert.equal(checked.actual.failed, 1);
+  assert.equal(checked.process.terminationConfirmed, true);
+  assert.doesNotMatch(JSON.stringify(checked), /private case name|private assertion text/u);
+});
+
+test('distinguishes a failed test file with no summary from a passing designated suite', async t => {
+  const f = await fixture(t), artifact = { ...nodeTests, paths: ['tests/core.test.mjs', 'tests/loader.test.mjs'] };
+  const checked = await verifyArtifact({ ...f, artifact, files: [...files,
+    { path: 'tests/core.test.mjs', content: normalTest },
+    { path: 'tests/loader.test.mjs', content: "import '../public/boot.js';\n" },
+    { path: 'public/boot.js', content: "document.body.textContent = 'private loader details';\n" },
+  ], timeoutMs: 10000 });
+  assert.equal(checked.passed, false);
+  assert.equal(checked.actual.files, 1);
+  assert.equal(checked.actual.tests, 1);
+  assert.equal(checked.actual.passed, 1);
+  assert.deepEqual(checked.actual.missingReports, ['tests/loader.test.mjs']);
+  assert.deepEqual(checked.actual.diagnostics, [{ file: 'tests/loader.test.mjs', caseLine: 1, reason: 'test_file_failed' }]);
+  assert.equal(checked.process.terminationConfirmed, true);
+  assert.doesNotMatch(JSON.stringify(checked), /document is not defined|private loader details|public\/boot\.js/u);
+});
+
+test('candidate diagnostics cannot insert foreign paths, strings or out-of-bounds locations', async t => {
+  const f = await fixture(t);
+  f.sandbox.run = async () => ({ terminationConfirmed: true, stopReason: null, truncated: false, exitCode: 1, stdout: JSON.stringify({
+    success: false, reports: [{ file: 'tests/core.test.mjs', success: false, counts: { tests: 1, passed: 0, failed: 1, skipped: 0, cancelled: 0, todo: 0 } }],
+    diagnostics: [
+      { file: 'tests/private.test.mjs', reason: 'assertion_failed', line: 1 },
+      { file: 'tests/core.test.mjs', reason: 'private_error', line: 1 },
+      { file: 'tests/core.test.mjs', reason: 'assertion_failed', line: 10000, output: 'private text' },
+    ],
+  }) });
+  const checked = await verifyArtifact({ ...f, artifact: nodeTests, files: [...files, { path: 'tests/core.test.mjs', content: normalTest }] });
+  assert.equal(checked.passed, false);
+  assert.deepEqual(checked.actual.diagnostics, [{ file: 'tests/core.test.mjs', reason: 'assertion_failed' }]);
+  assert.doesNotMatch(JSON.stringify(checked), /private|10000/u);
+});
+
 test('unconfirmed termination preserves the test scratch directory and never reports a pass', async t => {
   const f = await fixture(t);
   f.sandbox.run = async () => ({ terminationConfirmed: false, pid: 42, exitCode: null, stopReason: 'timeout', stdout: 'private output' });
