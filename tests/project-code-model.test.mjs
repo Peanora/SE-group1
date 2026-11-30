@@ -52,6 +52,17 @@ test('the prompt names the required entrypoint when it is absent from a writable
   await model({ task: JSON.stringify({ ...task, writablePaths: ['src/app.mjs'] }) });
 });
 
+test('a verified parent option supplies both the native value and unfiltered semantics', async () => {
+  const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
+    const { messages } = JSON.parse(options.body);
+    assert.match(messages[0].content, /^browserSelectOptions /u);
+    assert.match(messages[0].content, /priority-filter 的“全部”选项须使用 value="all"/u);
+    assert.match(messages[0].content, /从 API URL 省略 priority 参数/u);
+    return responseFor();
+  } });
+  await model({ task: JSON.stringify({ ...task, browserSelectOptions: [{ testId: 'priority-filter', values: ['high', 'all'] }] }), files });
+});
+
 async function withEnv(values, run) {
   const previous = Object.fromEntries(Object.keys(values).map(key => [key, process.env[key]]));
   try {

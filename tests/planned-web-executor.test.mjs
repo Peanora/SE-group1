@@ -189,6 +189,14 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
           observed: order ? { targetCount: 1, values: ['second', 'first'] } : { count: 3 }, guardFailures: {} });
       }
     }
+    if (active.mode === 'browser-select-option-failure' && active.browser === 1) {
+      report.status = 'failed';
+      for (const view of ['DESKTOP', 'MOBILE']) {
+        const check = report.checks.find(item => item.id === `BROWSER-${view}-query_input`);
+        Object.assign(check, { passed: false, actual: JSON.stringify({ operation: 'select', currentGuardSatisfied: true,
+          observed: { count: 1, visible: true, value: 'private-current-value' }, guardFailures: {} }) });
+      }
+    }
     return report;
   } } });
   const { startPlannedWebExecution, isPlannedWebTaskAccepted } = await import('../lib/planned-web-executor.mjs');
@@ -202,13 +210,16 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     const assetLoadError = mode === 'browser-asset-load-error';
     const domBindingError = mode === 'browser-dom-binding-error';
     const queryError = mode.startsWith('browser-query-');
+    const selectOptionError = mode === 'browser-select-option-failure';
     const queryIngressError = mode.startsWith('query-ingress-');
     const entrypointMode = mode.startsWith('entrypoint-');
     const artifactError = mode.startsWith('artifact-feedback-');
     const serverModuleLinkError = mode.startsWith('startup-server-module-');
     const missingServerModule = mode === 'startup-server-module-missing-file';
     const definition = loginIssue ? loginProposal() : mode.startsWith('ingress-') ? ingressProposal()
-      : queryIngressError ? queryIngressProposal() : queryError ? queryProposal(mode.endsWith('-order')) : artifactError ? artifactProposal() : proposal();
+      : queryIngressError ? queryIngressProposal() : selectOptionError ? queryProposal(true)
+      : queryError ? queryProposal(mode.endsWith('-order')) : artifactError ? artifactProposal() : proposal();
+    if (selectOptionError) Object.assign(definition.browser.steps[1], { testId: 'priority-filter', value: 'all' });
     if (domBindingError) Object.assign(definition.browser.steps[1], { op: 'text', value: '1' });
     const approved = manifest(definition), seen = active = { mode, preflights: 0, code: 0, review: 0, http: 0, browser: 0, previous: [], feedbacks: [], responseFeedbacks: [] };
     const executionTask = loginIssue ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/resources.js', 'public/api.js'] }] }
@@ -514,6 +525,15 @@ export async function load() {
     assert.doesNotMatch(f.seen.feedbacks[1], /private-search-sentinel|private-candidate-data/u);
     assert.equal(f.record.versions[0].acceptance.browser.status, 'failed');
     assert.equal(f.record.versions[0].acceptance.review, null);
+    assert.equal(f.seen.review, 1);
+    assert.equal(f.record.status, 'accepted');
+  });
+  test('a confirmed select failure on the unique visible control reports the approved exact option only', async t => {
+    const f = await execute(t, 'browser-select-option-failure', { maxCalls: 2, maxReviewCalls: 1 });
+    const feedback = JSON.parse(f.seen.feedbacks[1]);
+    assert.deepEqual(feedback.browser.map(item => item.selectOption), [{ testId: 'priority-filter', value: 'all' }, { testId: 'priority-filter', value: 'all' }]);
+    assert.doesNotMatch(f.seen.feedbacks[1], /private-current-value/u);
+    assert.equal(f.record.versions[0].acceptance.browser.status, 'failed');
     assert.equal(f.seen.review, 1);
     assert.equal(f.record.status, 'accepted');
   });
