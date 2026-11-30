@@ -19,6 +19,7 @@ test('configured roles use independent requests and persist admission and exact-
   let persisted;
   let leaveUsageUnknown = true;
   let firstUniquenessProposal = true;
+  let firstChecklistReview = true;
   const upstream = http.createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
@@ -37,6 +38,12 @@ test('configured roles use independent requests and persist admission and exact-
     if (context.role === 'business:R-UNIQUE' && isProposal && firstUniquenessProposal) {
       reply.rules[0].observable = { text: reply.rules[0].observable[0] };
       firstUniquenessProposal = false;
+    }
+    if (context.stage === 'checklist' && context.role === 'architect' && firstChecklistReview) {
+      firstChecklistReview = false;
+      reply.findings = [{ kind: 'source_rework', sourceQuote: '同版本架构、模块/需求映射和独立Review',
+        location: 'architecture 输入与证据', impact: '当前没有已执行的架构证据。',
+        condition: '在规格确认前生成同版本架构及独立 Review 记录。', blocking: true }];
     }
     response.setHeader('Content-Type', 'application/json');
     response.end(JSON.stringify(upstreamEnvelope(reply, leaveUsageUnknown ? {} : { prompt_tokens: 52, completion_tokens: 18 })));
@@ -70,7 +77,7 @@ test('configured roles use independent requests and persist admission and exact-
   const bypass = await operation({ action: 'approve_spec', revision: run.specRevision });
   assert.equal(bypass.status, 409);
   persisted = async () => currentMeeting((await app.store.getPersistedRun(project.id, run.id)).run).modelRequests.attempts.at(-1).reserved;
-  for (let index = 0; index < 7; index++) {
+  for (let index = 0; index < 8; index++) {
     const advanced = await operation({ action: 'advance_spec_meeting', roundId: currentMeeting(run).id, revision: run.specRevision });
     assert.equal(advanced.status, 200, await advanced.text());
     if (index === 1) {
@@ -80,6 +87,17 @@ test('configured roles use independent requests and persist admission and exact-
       const attempt = partial.nodes.find(node => node.id === 'proposals').attempts.at(-1);
       assert.deepEqual(attempt.proposalFailures, [{ seat: 'business:R-UNIQUE', message: 'R-UNIQUE.observable 须为不超过 10 项的数组。', retryable: true }]);
       assert.equal(attempt.retryable, true);
+    }
+    if (index === 5) {
+      const partial = currentMeeting(run);
+      const checklist = partial.nodes.find(node => node.id === 'checklist');
+      assert.equal(partial.status, 'waiting');
+      assert.equal(checklist.status, 'awaiting_review');
+      assert.equal(checklist.attempts.at(-1).retryable, true);
+      assert.equal(checklist.blocking.length, 0);
+      assert.equal(run.stages.find(stage => stage.id === 'architecture').attempt, 0);
+      const premature = await operation({ action: 'approve_spec', revision: run.specRevision, meetingRevision: 'unchecked' });
+      assert.equal(premature.status, 409);
     }
   }
   const round = currentMeeting(run);
@@ -111,6 +129,9 @@ test('configured roles use independent requests and persist admission and exact-
   assert.ok(comparison.positions.some(position => position.seat !== 'business:R-CANCEL'
     && position.proposalRevision && position.rule.startsWith(position.seat + ' · ')));
   assert.ok(calls.every(call => call.reservation > 0));
+  const architectReviews = calls.filter(call => call.context.stage === 'checklist' && call.context.role === 'architect');
+  assert.equal(architectReviews.length, 2);
+  assert.ok(architectReviews[1].context.retryFeedback);
   assert.equal(round.modelRequests.attempts.reduce((sum, attempt) => sum + attempt.used, 0), calls.length);
   assert.equal(round.modelRequests.attempts[0].requests[0].usage.inputTokens, null);
   assert.ok(round.modelRequests.attempts.flatMap(attempt => attempt.requests).some(call => call.usage.outputTokens === 18));
@@ -376,6 +397,56 @@ test('review receipts resolve each scoped historical blocker and identify exact 
   malformed = true;
   await assert.rejects(models.review(request), error => error.code === 'meeting_model_invalid_output'
     && /没有返回有效 JSON/u.test(error.message) && !error.message.includes('PRIVATE-SYNTHETIC-TEXT'));
+});
+
+test('checklist review checks definition fields and requires exact historical resolutions', async () => {
+  const architecture = { id: 'architecture', definitionOnly: true, requiredEvidence: '同版本架构和模块映射',
+    rules: [{ requirementId: 'R-01', executed: false }] };
+  const obligation = { id: 'prior-checklist-finding', condition: '检查本版是否定义所需证据。' };
+  const request = { nodeId: 'checklist', role: 'architect', artifactRevision: 'frozen-checklist',
+    binding: { specRevision: 'known-spec' }, artifact: { checklist: [architecture] }, obligations: [obligation] };
+  const definitionIssue = { stageId: architecture.id, definitionField: 'requiredEvidence',
+    location: '架构设计所需证据', impact: '清单未说明用什么证据核对接口职责。',
+    condition: '在清单定义中明确接口职责映射也需留存。', blocking: true };
+  const resolutions = [{ id: obligation.id, resolved: true, evidence: '当前清单已声明阶段所需证据。' }];
+  const valid = { evidence: '已核对现有清单的输入和证据定义。', findings: [definitionIssue], resolutions };
+  let reply = valid, observed;
+  const models = createSpecificationMeetingModels({
+    resolve: () => ({ baseUrl: 'http://127.0.0.1:9999', model: 'checklist-test' }),
+    fetchImpl: async (_url, { body }) => {
+      const [system, user] = JSON.parse(body).messages;
+      observed = { prompt: system.content, input: JSON.parse(user.content) };
+      return new Response(JSON.stringify(upstreamEnvelope(reply)));
+    },
+  });
+
+  const blocked = await models.review(request);
+  assert.match(observed.prompt, /definitionOnly[=:]\s*true/u);
+  assert.match(observed.prompt, /executed[=:]\s*false/u);
+  assert.match(observed.prompt, /stageId/u);
+  assert.match(observed.prompt, /definitionField/u);
+  assert.deepEqual(observed.input.artifact.checklist, [architecture]);
+  assert.deepEqual(observed.input.requiredResolutionIds, [obligation.id]);
+  assert.equal(blocked.passed, false);
+  assert.deepEqual(blocked.findings, [definitionIssue]);
+  assert.deepEqual(blocked.resolutions, resolutions);
+
+  for (const finding of [
+    { ...definitionIssue, stageId: undefined },
+    { ...definitionIssue, stageId: 'not-in-checklist' },
+    { ...definitionIssue, definitionField: undefined },
+    { ...definitionIssue, definitionField: 'actualArchitectureReview' },
+    { ...definitionIssue, kind: 'source_rework', sourceQuote: architecture.requiredEvidence },
+  ]) {
+    reply = { ...valid, findings: [finding] };
+    await assert.rejects(models.review(request), { code: 'meeting_model_invalid_output' });
+  }
+  reply = { ...valid, findings: [], resolutions: [] };
+  await assert.rejects(models.review(request), { code: 'meeting_model_invalid_output', message: /prior-checklist-finding/u });
+  reply = { ...valid, findings: [], resolutions: [{ ...resolutions[0], resolved: false }] };
+  assert.equal((await models.review(request)).passed, false);
+  reply = { ...valid, findings: [] };
+  assert.equal((await models.review(request)).passed, true);
 });
 
 test('model messages cannot forge platform binding or smuggle provider credentials into review evidence', async () => {

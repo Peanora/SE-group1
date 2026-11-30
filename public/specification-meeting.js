@@ -1,5 +1,5 @@
 import { createTaskOrchestration } from './task-orchestration-view.js';
-import { projectSpecificationCanvas } from './specification-canvas-model.js';
+import { projectSpecificationCanvas, specificationRouteKind } from './specification-canvas-model.js';
 
 const escape = value => String(value ?? '').replace(/[&<>"']/g, character => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -41,6 +41,8 @@ const routeNames = {
   source_rework: '按原文修订',
   cross_requirement_conflict: '协调跨条款冲突',
   human_decision: '由用户裁决',
+  stage_definition: '阶段清单需由平台修正',
+  checklist_recheck: '阶段清单待复核',
   review_required: '待规格主笔核对',
 };
 const label = (round, role) => round?.seats?.[role] ?? roleLabels[role] ?? role;
@@ -176,6 +178,37 @@ function mayRepair({ max, used, latest, unsettled }) {
   return used < max && !unsettled && latest?.status !== 'no_change';
 }
 
+function openBlockingRoutes(round) {
+  return list(round.discussion?.routes).filter(item => item.blocking && item.status === 'open');
+}
+
+function clauseForRoute(route, requirementIds) {
+  if (route.nodeId === 'checklist' || ['human_decision', 'stage_definition'].includes(route.kind)) return;
+  const clauses = list(route.requirementIds);
+  if (clauses.every(id => requirementIds.has(id))) return clauses[0];
+}
+
+function legacyChecklistNode(round) {
+  if (!isModelRound(round) || round.status !== 'blocked') return;
+  const node = list(round.nodes).find(item => item.status !== 'passed');
+  if (node?.id === 'checklist' && node.status === 'rejected' && list(node.blocking).some(item => !item.stageId || !item.definitionField)) return node;
+}
+
+function checklistRecheckIssue(run, round, node) {
+  if (node.attempts.some(item => item.definitionRecheck === true)) return '本版已重新核对阶段清单，请查看最新评审记录。';
+  if (node.attempts.length >= 20) return '本节点的评审尝试次数已用尽。';
+  if (list(run.specReview.rounds).some(item => list(item.modelRequests?.attempts).some(attempt =>
+    attempt.used == null || list(attempt.requests).some(request => request.usage == null)))) return '先前的模型请求仍待核对，重新核对暂不可用。';
+  const ledger = round.modelRequests;
+  const used = list(ledger?.attempts).reduce((sum, attempt) => sum + (attempt.used ?? attempt.reserved), 0);
+  // Each checklist stage owner is joined by an independent reviewer, and confirmation has three reviewers.
+  const required = list(round.checklist).length + 4;
+  if (ledger && ledger.limit - used < required) return '本版模型评审的剩余额度不足以核对阶段清单和联合确认材料。';
+  return '';
+}
+
+const checklistReviewNote = '本阶段核对清单中是否写明放行条件和所需证据。架构文档与模块映射将在规格联合确认后的工程规划阶段生成。';
+
 function nodeEvidence(node, phase, round) {
   const blocker = findingsMarkup(node?.blocking, round);
   const latest = node?.attempts?.at(-1);
@@ -304,25 +337,29 @@ function proposalDetail(round, topic, seat, selectedReviewer) {
   </section>`;
 }
 
-function routingEvidence(round, canRevise) {
+function routingEvidence(round, canRevise, requirementIds) {
   const routes = list(round.discussion.routes);
-  const groups = Object.entries(routeNames).map(([kind, title]) => ({ kind, title, entries: routes.filter(route => route.kind === kind) }));
+  const groups = Object.entries(routeNames).map(([kind, title]) => ({ kind, title, entries: routes.filter(route => specificationRouteKind(route) === kind) }));
+  const stageTitles = new Map(list(round.checklist).map(item => [item.id, item.title]));
   return `<section class="sm-sheet sm-routing" aria-label="问题分流记录">
     <div class="sm-evidence-head"><div><h4>问题分流记录</h4><p>按依据与影响确定处理去向。阻塞项关闭后才放行规格。</p></div>
       <span class="sm-chip">${routes.length} 项</span></div>
+    ${legacyChecklistNode(round) ? `<p class="sm-message">${checklistReviewNote}</p>` : ''}
     ${routes.length ? groups.filter(group => group.entries.length).map(group => `<section class="sm-route-group" data-route-kind="${group.kind}">
       <h5>${group.title}</h5><ul class="sm-line-list">${group.entries.map(route => {
         const clauses = list(route.requirementIds);
         const open = route.status === 'open';
+        const clause = canRevise && open && clauseForRoute(route, requirementIds);
         return `<li><div class="sm-route-title"><strong>${escape(route.question || route.location || clauses.join('、') || '规格层问题')}</strong>
           <span class="sm-chip" data-tone="${route.status === 'closed' ? 'passed' : open && route.blocking ? 'blocked' : 'pending'}">
             ${open ? route.blocking ? '阻塞' : '保留' : route.status === 'resolved_pending_recheck' ? '待复核' : '已关闭'}</span></div>
           ${route.impact ? `<p>${escape(route.impact)}</p>` : ''}
           ${clauses.length || route.role ? `<p>${joined(clauses)}${clauses.length && route.role ? ' · ' : ''}${escape(route.role ? label(round, route.role) : '')}</p>` : ''}
+          ${route.stageId && route.definitionField ? `<p>${escape(stageTitles.get(route.stageId) ?? route.stageId)} · <code>${escape(route.definitionField)}</code></p>` : ''}
           ${route.sourceQuote ? `<blockquote>${escape(route.sourceQuote)}</blockquote>` : ''}
           ${route.condition ? `<p><strong>复核条件</strong> ${escape(route.condition)}</p>` : ''}
-          ${canRevise && open && group.kind !== 'human_decision' ? `<button type="button" class="text-button" data-meeting="revise-clause"
-            data-clause="${escape(clauses[0] ?? '')}">修订规格条款</button>` : ''}
+          ${clause ? `<button type="button" class="text-button" data-meeting="revise-clause"
+            data-clause="${escape(clause)}">修订规格条款</button>` : ''}
         </li>`;
       }).join('')}</ul>
     </section>`).join('') : `<p class="sm-message">${round.discussion.phase === 'routing' ? '本轮没有需分流的问题。' : '交叉质疑结束后会在这里汇总。'}</p>`}
@@ -436,10 +473,28 @@ function reviewActions({ round, current, run, busy, pending, canEdit, modelRevie
   } else if (round.status === 'awaiting_decision') {
     body = '<button type="button" class="button button-primary" data-meeting="issues">查看问题并裁决</button>';
   } else if (round.status === 'blocked') {
-    body = '<p>按阻塞项修改相关条款并保存，在新版本重新发起评审。原意见和复核条件将随新轮次保留。</p>';
+    const blockers = openBlockingRoutes(round);
+    const requirementIds = new Set(run.spec.requirements.map(item => item.id));
+    const hasEditableBlocker = blockers.some(item => clauseForRoute(item, requirementIds));
+    const legacyChecklist = legacyChecklistNode(round);
+    const recheckIssue = legacyChecklist && checklistRecheckIssue(run, round, legacyChecklist);
     const repair = repairBudget(run, modelReview);
-    const canRepair = model && canEdit && modelReview?.available && mayRepair(repair);
-    if (round.discussion?.routes?.length) body += `<button type="button" class="button ${canRepair ? 'button-outline' : 'button-primary'}" data-meeting="view" data-view="routing">查看问题分流</button>`;
+    const canRepair = model && canEdit && modelReview?.available && mayRepair(repair) && hasEditableBlocker
+      && blockers.every(item => clauseForRoute(item, requirementIds));
+    if (legacyChecklist) {
+      body = `<p>${checklistReviewNote}</p>`;
+      if (recheckIssue) body += `<p>${recheckIssue}</p>`;
+      else body += `<div class="sm-model-start"><button type="button" class="button button-primary" data-meeting="recheck-checklist"${disabled}>重新核对阶段清单</button>
+        <p>点击后会沿用当前规格，调用已配置的模型服务核对阶段清单和联合确认材料，计入本次评审预算。</p></div>`;
+      if (!modelReview?.available) body += '<p>模型评审服务不可用，请在 Agent 角色中核对配置。</p>';
+    } else if (blockers.some(item => item.kind === 'stage_definition')) {
+      body = '<p>评审发现阶段清单定义的问题，请由平台维护方核对标出的阶段和字段。</p>';
+    } else if (hasEditableBlocker) {
+      body = '<p>按阻塞项修改相关条款并保存，在新版本重新发起评审。原意见和复核条件将随新轮次保留。</p>';
+    } else {
+      body = '<p>评审意见尚未定位到可修订的规格条款，可在问题分流中查看详情。</p>';
+    }
+    if (round.discussion?.routes?.length) body += `<button type="button" class="button ${canRepair || legacyChecklist && !recheckIssue ? 'button-outline' : 'button-primary'}" data-meeting="view" data-view="routing">查看问题分流</button>`;
     if (canRepair) {
       body += `<div class="sm-model-start"><button type="button" class="button button-primary" data-meeting="repair"${disabled}>${repair.latest?.status === 'failed' ? '重试自动修订并复核' : '自动修订并复核'}</button>
         <p>点击授权将本版规格和阻塞意见提交给已配置的模型服务。还可尝试 ${repair.max - repair.used} 次规格修订，每次最多调用 1 次。保存新版后会按已授权的评审额度重新复核。</p></div>`;
@@ -523,10 +578,10 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
   function renderEvidence() {
     const panel = container.querySelector('#spec-meeting-content');
     if (!panel || !canvasContext?.round) return;
-    const { round, canRevise } = canvasContext;
+    const { round, canRevise, requirementIds } = canvasContext;
     let body = '';
     if (view === 'records') body = `<section class="sm-sheet"><h4>并行专业席位</h4>${seatLanes(round)}${proposalEvidence(round)}</section>${issueEvidence(round)}`;
-    if (view === 'routing' && round.discussion) body = routingEvidence(round, canRevise);
+    if (view === 'routing' && round.discussion) body = routingEvidence(round, canRevise, requirementIds);
     if (view === 'features') body = featureEvidence(round);
     if (view === 'gates') body = gateEvidence(round);
     for (const button of container.querySelectorAll('.sm-views button')) {
@@ -618,7 +673,8 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
     if (canvasSlot) {
       const livePhase = pending && (!repairing || round?.status === 'in_progress') ? activeNode : undefined;
       const scene = projectSpecificationCanvas({ round, topic, livePhase, canConfirm, rejected, current });
-      canvasContext = { key: `${contextId}/${topic?.id ?? ''}`, scene, round, topic, canConfirm, current, canRevise, specRevision: run.specRevision };
+      canvasContext = { key: `${contextId}/${topic?.id ?? ''}`, scene, round, topic, canConfirm, current, canRevise,
+        requirementIds: new Set(run.spec.requirements.map(item => item.id)), specRevision: run.specRevision };
       canvasSlot.append(canvasHost);
       drawCanvas();
       focusInsideGraph(focusedGraphControl);
@@ -644,11 +700,15 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
     }
   });
 
-  async function advanceReview(id, retriedNodes) {
+  async function advanceReview(id, retriedNodes, recheckChecklist = false) {
     for (let step = 0; step < 18; step++) {
       const latest = getState().run;
       const round = roundOf(latest);
-      if (latest?.id !== id || !isCurrentRound(latest, round) || !['in_progress', 'waiting'].includes(round.status)) return;
+      if (latest?.id !== id || !isCurrentRound(latest, round)) return;
+      if (!['in_progress', 'waiting'].includes(round.status)) {
+        const checklist = step === 0 && recheckChecklist && legacyChecklistNode(round);
+        if (!checklist || checklistRecheckIssue(latest, round, checklist)) return;
+      }
       await submit('advance_spec_meeting', { revision: latest.specRevision, roundId: round.id });
       const updated = getState().run;
       const currentRound = roundOf(updated);
@@ -668,7 +728,9 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
       const round = roundOf(run);
       if (run?.id !== id || !isCurrentRound(run, round) || !isModelRound(round) || round.status !== 'blocked') return;
       const repair = repairBudget(run, modelReview);
-      if (!modelReview?.available || !mayRepair(repair)) return;
+      const blockers = openBlockingRoutes(round);
+      const requirementIds = new Set(run.spec.requirements.map(item => item.id));
+      if (!modelReview?.available || !mayRepair(repair) || !blockers.length || !blockers.every(item => clauseForRoute(item, requirementIds))) return;
       const revised = await submit('repair_spec_meeting', { revision: run.specRevision, roundId: round.id });
       if (revised?.id !== id || getState().run?.id !== id) return;
       if (revised.specRevision === run.specRevision) {
@@ -720,8 +782,8 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
 
     const context = getState();
     const id = context.run?.id;
-    if (!id || automaticOwnsMeeting(context.run) || pendingRun || context.busy || context.canEdit === false || !['start', 'start-model', 'continue', 'repair'].includes(action)) return;
-    if (['start-model', 'repair'].includes(action) && !context.modelReview?.available) return;
+    if (!id || automaticOwnsMeeting(context.run) || pendingRun || context.busy || context.canEdit === false || !['start', 'start-model', 'continue', 'repair', 'recheck-checklist'].includes(action)) return;
+    if (['start-model', 'repair', 'recheck-checklist'].includes(action) && !context.modelReview?.available) return;
     pendingRun = id;
     repairing = action === 'repair';
     error = '';
@@ -732,10 +794,10 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
         const repair = repairBudget(context.run, context.modelReview);
         await repairAndReview(id, repair.max - repair.used, retriedNodes);
       } else {
-        if (action !== 'continue') {
+        if (action === 'start' || action === 'start-model') {
           await submit('start_spec_meeting', { revision: context.run.specRevision, scenario: action === 'start-model' ? 'model_review' : scenario });
         }
-        await advanceReview(id, retriedNodes);
+        await advanceReview(id, retriedNodes, action === 'recheck-checklist');
       }
     } catch (failure) {
       if (getState().run?.id === id) error = failure.message;

@@ -447,14 +447,15 @@ const listen = server => new Promise(resolve => {
   server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`));
 });
 
-for (const { name, askFirst, secondCore } of [
+for (const { name, askFirst, secondCore, recheckChecklist } of [
   { name: '未承诺扩展无需回答，首版规格、工程规划与导出可继续', askFirst: false, secondCore: false },
   { name: '回覆一次核心问题后，新增可选扩展无法打开第二轮问答', askFirst: true, secondCore: false },
   { name: '用完一轮人工裁决后，新增核心阻塞保留且没有第二轮问答', askFirst: true, secondCore: true },
+  { name: '保留规格和原回执，重新核对旧版阶段清单意见后联合确认', askFirst: false, secondCore: false, recheckChecklist: true },
 ]) test(`Edge 仅明确范围 · ${name}`, { timeout: 60000 }, async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'spec-scope-browser-'));
   const upstreamErrors = [];
-  let issuedSecondFinding = false;
+  let issuedSecondFinding = false, issuedChecklistFinding = false;
   const upstream = createServer(async (request, response) => {
     try {
       assert.equal(request.url, '/chat/completions');
@@ -482,6 +483,11 @@ for (const { name, askFirst, secondCore } of [
         }] : [], resolutions: context.obligations.map(item => ({
           id: item.id, resolved: true, evidence: '对照本版规则核实历史复核条件。',
         })) };
+        if (recheckChecklist && context.stage === 'checklist' && context.role === 'architect' && !issuedChecklistFinding) {
+          issuedChecklistFinding = true;
+          reply.findings.push({ stageId: 'architecture', definitionField: 'requiredEvidence', blocking: true,
+            location: '架构设计的证据定义', impact: '同版架构的输入与证据需要核对。', condition: '检查同版架构及模块映射。' });
+        }
       } else throw new Error('模型夹具收到未知请求类型。');
       response.setHeader('Content-Type', 'application/json');
       response.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(reply) } }],
@@ -531,6 +537,62 @@ for (const { name, askFirst, secondCore } of [
   }
 
   const panel = page.locator('#specification-meeting-host');
+  if (recheckChecklist) {
+    const recheck = panel.getByRole('button', { name: '重新核对阶段清单', exact: true });
+    const routing = panel.getByRole('button', { name: '问题分流', exact: true });
+    const repair = panel.locator('[data-meeting="repair"], [data-meeting="revise-clause"]');
+    await panel.getByText('评审发现阶段清单定义的问题，请由平台维护方核对标出的阶段和字段。', { exact: true }).waitFor();
+    await routing.click();
+    await panel.getByRole('heading', { name: '阶段清单需由平台修正', exact: true }).waitFor();
+    assert.equal(await recheck.count(), 0);
+    assert.equal(await repair.count(), 0);
+
+    // Reproduce a persisted pre-upgrade rejection without using any user runs.
+    const round = currentMeeting(run);
+    const revision = run.specRevision;
+    const checklist = round.nodes.find(node => node.id === 'checklist');
+    const priorNodes = structuredClone(round.nodes.slice(0, round.nodes.indexOf(checklist)));
+    for (const finding of [...checklist.blocking, ...checklist.reviews[0].findings, ...checklist.attempts[0].reviewReceipts[0].findings]) {
+      delete finding.stageId;
+      delete finding.definitionField;
+    }
+    const route = round.discussion.routes.find(item => item.nodeId === 'checklist');
+    route.kind = 'review_required';
+    delete route.stageId;
+    delete route.definitionField;
+    const originalAttempt = structuredClone(checklist.attempts[0]);
+    const originalLimit = round.modelRequests.limit;
+    const used = round.modelRequests.attempts.reduce((sum, attempt) => sum + (attempt.used ?? attempt.reserved), 0);
+    round.modelRequests.limit = used + round.checklist.length + 3;
+    await app.store.save(project);
+    await page.reload();
+    await panel.getByText('本版模型评审的剩余额度不足以核对阶段清单和联合确认材料。', { exact: true }).waitFor();
+    assert.equal(await recheck.count(), 0);
+
+    round.modelRequests.limit = originalLimit;
+    await app.store.save(project);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload();
+    await routing.click();
+    await panel.getByRole('heading', { name: '阶段清单待复核', exact: true }).waitFor();
+    assert.equal(await repair.count(), 0);
+    assert.equal(await panel.evaluate(host => document.documentElement.scrollWidth <= innerWidth + 1 && host.scrollWidth <= host.clientWidth + 1), true);
+    const actions = [];
+    page.on('request', request => {
+      if (request.method() === 'POST' && request.url().endsWith('/action')) actions.push(request.postDataJSON());
+    });
+    await recheck.focus();
+    await page.keyboard.press('Enter');
+    await panel.getByRole('button', { name: '前往联合确认', exact: true }).waitFor();
+    const reopened = currentMeeting(run);
+    assert.equal(reopened.id, round.id);
+    assert.equal(run.specRevision, revision);
+    assert.deepEqual(reopened.nodes.slice(0, priorNodes.length), priorNodes);
+    assert.deepEqual(reopened.nodes.find(node => node.id === 'checklist').attempts[0], originalAttempt);
+    assert.ok(actions.length > 0);
+    assert.ok(actions.every(action => action.action === 'advance_spec_meeting' && action.revision === revision && action.roundId === round.id));
+    assert.equal(run.stages.find(stage => stage.id === 'architecture').attempt, 0);
+  }
   if (secondCore) {
     await until(() => currentMeeting(run)?.status === 'blocked');
     assert.ok(currentMeeting(run).clarificationLimitReached);

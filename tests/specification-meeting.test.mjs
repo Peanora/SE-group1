@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createApp } from '../server.mjs';
 import { ProjectStore } from '../lib/store.mjs';
 import { assertSpecApproval, contentRevision } from '../lib/planning-review.mjs';
-import { OfflineSpecificationRoles, currentMeeting, assertSpecificationMeeting, startSpecificationMeeting } from '../lib/specification-meeting.mjs';
+import { OfflineSpecificationRoles, advanceSpecificationMeeting, currentMeeting, assertSpecificationMeeting, startSpecificationMeeting } from '../lib/specification-meeting.mjs';
 import { reservationMeetingPlanner, reservationMeetingSource } from '../examples/specification-meeting.mjs';
 
 async function until(predicate) { for (let i = 0; i < 1000; i++) { if (predicate()) return; await delay(5); } assert.fail('等待规格停点超时'); }
@@ -30,6 +30,70 @@ export async function meetingFixture(t, options = {}) {
   };
   return { directory, app, project, run, action, start, advance, drive, answer };
 }
+
+test('已停止自动运行的旧阶段清单可在同一规格和轮次复核，保留原阻塞并逐项关闭', async t => {
+  const calls = [];
+  const f = await meetingFixture(t, { agentEnvironment: { LLM_BASE_URL: 'http://127.0.0.1:4321', LLM_MODEL: 'fixture' },
+    async specificationMeetingModelFetch(_url, { body }) {
+      const request = JSON.parse(JSON.parse(body).messages[1].content);
+      calls.push([request.stage, request.role, request.requiredResolutionIds]);
+      const output = request.requirements ? { issues: [], rules: request.requirements.map(item => ({ requirementId: item.id,
+        rule: item.description, exception: '拒绝违规操作。', observable: item.acceptance })) }
+        : { evidence: '核对当前定义及证据应产生的阶段。', findings: [], resolutions: request.requiredResolutionIds.map(id => ({ id,
+          resolved: true, evidence: '实际架构证据在规格联合确认后的架构阶段核对。' })) };
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(output) } }],
+        usage: { prompt_tokens: 10, completion_tokens: 5 } });
+    },
+  });
+  await f.start('model_review');
+  for (let step = 0; step < 4; step++) await f.advance();
+  const round = currentMeeting(f.run);
+  const oldRoles = new OfflineSpecificationRoles();
+  const formerFinding = { location: 'architecture 输入与证据', impact: '尚无架构证据。', condition: '规格确认前补交架构独立 Review。', blocking: true };
+  await advanceSpecificationMeeting(f.run, { revision: f.run.specRevision, roundId: round.id }, { executor: {
+    async review(request) {
+      const receipt = await oldRoles.review(request);
+      return { ...receipt, passed: false, findings: [formerFinding] };
+    },
+  } });
+  f.run.automaticDelivery = { status: 'failed', stage: 'spec' };
+  const checklist = round.nodes.find(node => node.id === 'checklist');
+  const originalAttempt = structuredClone(checklist.attempts[0]);
+  const originalSpec = f.run.specRevision;
+  const originalCalls = calls.length;
+  assert.equal(round.status, 'blocked');
+  await assert.rejects(f.action({ action: 'approve_spec', revision: originalSpec }), /规格评审|联合确认/u);
+  await assert.rejects(f.action({ action: 'advance_spec_meeting', revision: originalSpec, roundId: 'other-round' }), /换版/u);
+  await assert.rejects(f.action({ action: 'repair_spec_meeting', revision: originalSpec, roundId: round.id }), /规格条款/u);
+  const originalLimit = currentMeeting(f.run).modelRequests.limit;
+  currentMeeting(f.run).modelRequests.limit = originalCalls + 9;
+  await assert.rejects(f.advance(), /预算不足/u);
+  currentMeeting(f.run).modelRequests.limit = originalLimit;
+  const uncertain = currentMeeting(f.run).modelRequests.attempts.at(-1).requests[0];
+  const originalUsage = uncertain.usage;
+  uncertain.usage = null;
+  await assert.rejects(f.advance(), /用量待核对/u);
+  currentMeeting(f.run).modelRequests.attempts.at(-1).requests[0].usage = originalUsage;
+  assert.equal(calls.length, originalCalls);
+
+  await f.advance();
+  const current = currentMeeting(f.run);
+  const savedChecklist = current.nodes.find(node => node.id === 'checklist');
+  assert.equal(savedChecklist.status, 'passed');
+  assert.deepEqual(savedChecklist.attempts[0], originalAttempt);
+  assert.equal(savedChecklist.attempts[1].definitionRecheck, true);
+  assert.deepEqual(current.obligations.map(item => item.condition), [formerFinding.condition]);
+  assert.deepEqual(calls.slice(originalCalls).map(([stage, role, ids]) => [stage, role, ids.length]),
+    ['architect', 'pm', 'tester', 'developer', 'integrator', 'delivery', 'independent'].map((role, index) => ['checklist', role, index === 0 ? 1 : 0]));
+  assert.equal(f.run.specRevision, originalSpec);
+  assert.equal(f.run.specReview.rounds.length, 1);
+  assert.equal(current.id, round.id);
+  await f.advance();
+  assertSpecificationMeeting(f.run);
+  assert.equal(f.run.stages.find(stage => stage.id === 'architecture').status, 'pending');
+  await f.action({ action: 'approve_spec', revision: originalSpec, meetingRevision: currentMeeting(f.run).bundleRevision });
+  assert.equal(currentMeeting(f.run).confirmation.kind, 'human_confirmation_of_model_review');
+});
 
 test('同一异议保留各席选项和影响，后出现的阻塞不能被首个非阻塞意见掩盖', async t => {
   const roles = new OfflineSpecificationRoles();

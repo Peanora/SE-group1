@@ -104,3 +104,16 @@ test('缺席提案不显示回执总数，旧协议不推断逐席交叉 Review 
   assert.equal(old.node('reviews').gateLabel, '历史协议未记录逐席回执');
   assert.equal(old.node('reviews').gateState, 'waiting');
 });
+
+test('阶段清单定义缺陷及旧回执待复核从清单节点分流', () => {
+  const round = finishedRound();
+  const legacy = { id: 'legacy', nodeId: 'checklist', kind: 'review_required', blocking: true, status: 'open' };
+  const defect = { id: 'defect', nodeId: 'checklist', kind: 'stage_definition', blocking: true, status: 'open' };
+  round.discussion.routes = [legacy, defect];
+  const graph = build({ round });
+  assert.equal(graph.node('route:checklist_recheck').gateLabel, '待重新核对 · 1 项');
+  assert.equal(graph.node('route:stage_definition').gateLabel, '待平台核对 · 1 项');
+  assert.ok(!graph.byId.has('route:review_required'));
+  assert.deepEqual(graph.edges.filter(edge => edge.target.startsWith('route:')).map(({ source, target }) => [source, target]),
+    [['checklist', 'route:stage_definition'], ['checklist', 'route:checklist_recheck']]);
+});

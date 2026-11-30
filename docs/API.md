@@ -28,13 +28,14 @@
 
 - 启用使用 `{action:"start_spec_meeting",revision:specRevision,scenario:"reservation"}`。另有 `reject_review`、`late_review` 离线场景，以及可能计费的 `model_review`。显式选择模型模式授权后续提交当前项目材料至配置的服务。选择动作本身发出零次请求。同一基线已有会议时应继续原轮次。启用模型模式后，修订和裁决继续使用模型 Review。
 - 推进使用 `{action:"advance_spec_meeting",revision:specRevision,roundId}`，一次最多通过一个节点。返回最新运行及 `planningIssue`，结论和版本绑定由后端核验。模型请求先保存额度预留，再派发至配置服务。`round.modelRequests` 保存每轮额度、各次预留及角色回执摘要。用量未知表示为 `null`。中断后未结算的预留计入上限。
+- 旧模型轮次在阶段清单上被未定位到清单字段的意见阻塞时，可通过同一推进动作发起一次同版复核。前置节点已通过且本轮额度足以完成阶段清单及联合确认节点时才派发。原阻塞回执保留，原席须逐项提交复核。回执或用量待核对时返回 409。阶段清单的新阻塞回执须提供 `stageId` 和 `definitionField`，分流为 `stage_definition`。
 - 自动修订使用 `{action:"repair_spec_meeting",revision:specRevision,roundId}`，要求同版模型轮次已阻塞并可定位到既有条款。账本在派发前保存，次数及返工结果持久化于 `run.specReview.repairAttempts`。修订成功生成新规格，旧意见仍需在新轮复核。每个运行最多 3 次修订请求，计入同一个评审模型额度。
 - 规格裁决的 `planningIssue.qa` 保留 `id` 和兼容文本 `question`，另提供独立的 `prompt`、`options`、`impact`、`requirementIds` 和 `roles` 供单选界面使用。旧议题 ID 和已保存草稿仍有效。
 - 工作台的必审模型运行以首版已承诺需求为范围。人工澄清和业务裁决共用一次提交机会，同一议题的草稿保存不消耗机会。有来源支持的核心问题仍未解决时，可在轮次的 `clarificationLimitReached` 读取停点原因。
 - 裁决复用 `answer_planning_issue`。`issueId` 取当前问题，`answers` 为议题 ID 到列出的准确选项的映射，`continue:false` 保存草稿，`true` 要求全部阻塞已答。新答案生成新版规格和会议。
 - 联合确认：`{action:"approve_spec",revision:specRevision,meetingRevision:bundleRevision,feedback}`。已启用会议时缺失联合包版本、自测/必审未通过、旧版本、未关阻塞或包变化均返回409。成功才继续原架构/任务及计划确认。
 
-运行包含 `specReview:{required,currentRoundId,rounds}`。新轮次 `reviewProtocol:3` 的 `discussion` 保存阶段、共同议题、独立提案位置、具名质疑、待收集回执和问题分流记录。提案与质疑回执分别绑定版本。分流的 `routes` 包含问题编号、去向、影响条款、阻塞状态、来源或复核条件。可选择的用户问题仍使用 `round.issues` 和现有裁决动作。其他返工项进入现有规格修订。旧轮次保留各自协议的版本门禁。
+运行包含 `specReview:{required,currentRoundId,rounds}`。新轮次 `reviewProtocol:3` 的 `discussion` 保存阶段、共同议题、独立提案位置、具名质疑、待收集回执和问题分流记录。提案与质疑回执分别绑定版本。分流的 `routes` 包含问题编号、去向、影响条款、阻塞状态、来源或复核条件。可选择的用户问题仍使用 `round.issues` 和现有裁决动作。能定位到用户规格条款的返工项进入现有规格修订，清单定义问题显示对应阶段及字段。旧轮次保留各自协议的版本门禁。
 
 专业提案保留 `requiredReviewers`、`artifactRevision`、`selfTest`、`reviews` 和 `blocking`。角色缺席、超时、无效回执进入持久等待。重试复用已签收的同版提案证据。已经收到的合法质疑和人工议题可以汇总，尚未取得的必审证据继续挡住规格放行。未裁决的阻塞议题在换版时保留原轮次和规格版本引用。裁决记录来自平台保存的答案与回执，草案内自带的 `meetingDecisions` 不构成裁决。项目并发操作继续返回 409。
 

@@ -2,12 +2,21 @@ const SPECIALTIES = {
   interaction: '交互席', data: '数据席', access: '权限席', interface: '接口席', reliability: '可靠性席',
 };
 const ROUTES = {
-  human_decision: '用户裁决', source_rework: '按原文修订', cross_requirement_conflict: '协调跨条款冲突', review_required: '规格主笔核对',
+  human_decision: { title: '用户裁决', waiting: '待裁决', caption: '需要裁决' },
+  source_rework: { title: '按原文修订' },
+  cross_requirement_conflict: { title: '协调跨条款冲突' },
+  review_required: { title: '规格主笔核对' },
+};
+const CHECKLIST_ROUTES = {
+  stage_definition: { title: '阶段清单定义问题', pending: '待平台核对', caption: '定义问题' },
+  checklist_recheck: { title: '阶段清单复核', pending: '待重新核对', caption: '需要复核' },
 };
 
 const list = value => Array.isArray(value) ? value : [];
 const state = (label, gateState = 'waiting') => ({ gateState, gateLabel: label });
 const short = value => typeof value === 'string' && value.length ? value.slice(0, 10) : undefined;
+
+export const specificationRouteKind = route => route.nodeId === 'checklist' && route.kind === 'review_required' ? 'checklist_recheck' : route.kind;
 
 function bindingMatches(binding, expected) {
   if (!binding || !expected?.specRevision) return false;
@@ -116,18 +125,21 @@ export function projectSpecificationCanvas({ round, topic, livePhase, canConfirm
 
   const blockingRoutes = list(round?.discussion?.routes).filter(route => route.blocking && route.status !== 'closed'
     && (!topic?.requirementId || !list(route.requirementIds).length || route.requirementIds.includes(topic.requirementId)));
-  for (const [kind, title] of Object.entries(ROUTES)) {
-    const routes = blockingRoutes.filter(route => route.kind === kind);
-    if (!routes.length) continue;
-    const route = routes.find(item => item.status === 'open') ?? routes[0];
-    const evidence = route.status === 'resolved_pending_recheck' ? state('待新版复核')
-      : kind === 'human_decision' ? state(`待裁决 · ${routes.length} 项`) : state(`待修订 · ${routes.length} 项`, 'failed');
-    add(`route:${kind}`, title, '问题处理', ['decisions'], evidence,
-      { kind: 'decision', label: '阻塞分流' }, { kind: 'decision', phase: 'decisions', route }, kind === 'human_decision' ? '需要裁决' : '退回修订');
+  function branchRoutes(source, category, options) {
+    for (const [kind, { title, waiting, pending = '待修订', caption = '退回修订' }] of Object.entries(options)) {
+      const routes = blockingRoutes.filter(route => specificationRouteKind(route) === kind);
+      if (!routes.length) continue;
+      const route = routes.find(item => item.status === 'open') ?? routes[0];
+      const evidence = route.status === 'resolved_pending_recheck' ? state('待新版复核')
+        : state(`${waiting ?? pending} · ${routes.length} 项`, waiting ? 'waiting' : 'failed');
+      add(`route:${kind}`, title, category, [source], evidence,
+        { kind: 'decision', label: '阻塞分流' }, { kind: 'decision', phase: source, route }, caption);
+    }
   }
-
+  branchRoutes('decisions', '问题处理', ROUTES);
   phase('specification', '汇编设计规格', '规格与确认', ['decisions']);
   phase('checklist', '确定阶段 Review 要求', '规格与确认', ['specification']);
+  branchRoutes('checklist', '规格与确认', CHECKLIST_ROUTES);
   phase('confirmation', '规格与清单联合确认', '规格与确认', ['checklist']);
   return { tasks, nodes, edges, byId };
 }
