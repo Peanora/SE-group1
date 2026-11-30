@@ -91,7 +91,8 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     if (active.mode === 'missing-http-checks') report.checks = [];
     if (active.mode === 'unknown-http') { report.status = 'reconciliation_required'; report.terminationConfirmed = false; report.processes[0].terminationConfirmed = false; }
     if (active.mode === 'format-late-http' && active.http === 2) { active.httpEntered = true; await new Promise(resolve => { active.releaseHttp = resolve; }); }
-    const moduleStartupFailure = active.mode.startsWith('startup-server-module-') && active.code <= 2;
+    const moduleStartupFailure = active.mode.startsWith('startup-server-module-')
+      && active.code <= (active.mode === 'startup-server-module-missing-file' ? 1 : 2);
     if (active.mode === 'format-plus-http-failure' && active.http === 2 || active.mode.startsWith('startup-') && active.code === 1 || active.mode === 'repeated-self-check-failure') {
       report.status = 'failed'; report.checks[0].passed = false; report.checks[0].actual = 'controlled startup failure';
       if (active.mode.startsWith('startup-')) report.startupDiagnostic = { phase: 'startup', code: active.mode === 'startup-invalid-code' ? 'untrusted-private-text' : 'sqlite_transaction_unsupported', sourceLocation: { name: active.mode === 'startup-invalid-path' ? '../private.mjs' : 'src/app.mjs', line: 1 } };
@@ -171,6 +172,7 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     const domBindingError = mode === 'browser-dom-binding-error';
     const queryError = mode.startsWith('browser-query-');
     const serverModuleLinkError = mode.startsWith('startup-server-module-');
+    const missingServerModule = mode === 'startup-server-module-missing-file';
     const definition = loginIssue ? loginProposal() : mode.startsWith('ingress-') ? ingressProposal() : queryError ? queryProposal(mode.endsWith('-order')) : proposal();
     if (domBindingError) Object.assign(definition.browser.steps[1], { op: 'text', value: '1' });
     const approved = manifest(definition), seen = active = { mode, preflights: 0, code: 0, review: 0, http: 0, browser: 0, previous: [], feedbacks: [], responseFeedbacks: [] };
@@ -179,7 +181,8 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
         : assetLoadError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/index.html', 'public/actions.js', 'public/other.html'] }] }
         : domBindingError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/index.html', 'public/actions.js'] }] }
         : queryError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/scripts/board.js', 'public/scripts/api.js'] }] }
-        : serverModuleLinkError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'src/routes/tasks.mjs', 'src/db.mjs'] }] } : task;
+        : serverModuleLinkError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'src/routes/tasks.mjs', 'src/db.mjs',
+          ...(missingServerModule ? ['src/first/format.mjs', 'src/second/format.mjs'] : [])] }] } : task;
     const provider = async input => {
       assert.deepEqual(JSON.parse(input.task).acceptedVerification.browser.steps, approved.compiled.browser.steps, 'coding receives approved exact acceptance before changing source');
       const call = ++seen.code;
@@ -188,7 +191,7 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       if (mode === 'missing-browser-login') files.push({ path: 'public/api.js', content: "window.api = { me: () => fetch('/api/auth/me') };\n" },
         { path: 'public/resources.js', content: "async function boot() { const reader = await window.api.me(); if (!reader.ok) location.href = '/login.html'; }\n" });
       if (moduleLinkError) files.push(
-        { path: 'public/main.js', content: call === 1 ? "import { createTask,\n  updateTask as save, deleteTask } from './api.js';\nimport { reexported } from './reexports.js';\n// private module content is not part of feedback\n" : "import { createTask } from './api.js';\n" },
+        { path: 'public/main.js', content: call === 1 ? "import { createTask,\n  updateTask as save, deleteTask } from './api.js';\nimport './missing.js';\nimport { reexported } from './reexports.js';\n// private module content is not part of feedback\n" : "import { createTask } from './api.js';\n" },
         { path: 'public/api.js', content: 'export function createTask() {}\n' },
         { path: 'public/reexports.js', content: "export * from './another.js';\n" });
       if (assetLoadError) files.push(
@@ -224,7 +227,23 @@ export async function load() {
           ? "export function getTasks(suffix) { return requestJson('/api/tasks' + suffix); }\nexport function getStats(suffix) { return requestJson('/api/stats' + suffix); }"
           : "export function getTasks() { return requestJson('/api/tasks'); }\nexport async function getStats() { return await requestJson('/api/stats'); }" });
       }
-      if (serverModuleLinkError) {
+      if (missingServerModule) {
+        files.push({ path: 'src/routes/tasks.mjs', content: call === 1 ? [
+          "import { createTask } from './db.mjs'; // private diagnostic canary",
+          "import format from './format.mjs';",
+          "import * as rules from './rules.mjs';",
+          "import './side-effect.mjs';",
+          "import ext from 'node:path';",
+          "import absolute from '/private-path.mjs';",
+          "import query from './private-query.mjs?field=data';",
+          "const lazy = import('./private-dynamic.mjs');",
+          '/*', "import './private-comment.mjs';", '*/',
+          'export { createTask, format, rules, ext, absolute, query, lazy };',
+        ].join('\n') : "export { createTask } from '../db.mjs';" },
+        { path: 'src/db.mjs', content: 'export function createTask() {}' },
+        { path: 'src/first/format.mjs', content: 'export default function format() {}' },
+        { path: 'src/second/format.mjs', content: 'export default function format() {}' });
+      } else if (serverModuleLinkError) {
         const name = call === 1 || mode === 'startup-server-module-repeated' ? 'updateTask' : 'deleteTask';
         files.push({ path: 'src/routes/tasks.mjs', content: call <= 2
           ? `import { createTask,\n  ${name} as changeTask } from '../db.mjs';\nexport { createTask, changeTask };\n`
@@ -334,6 +353,7 @@ export async function load() {
         { importer: 'public/main.js', module: 'public/api.js', name: 'updateTask' },
         { importer: 'public/main.js', module: 'public/api.js', name: 'deleteTask' },
       ]);
+      assert.deepEqual(item.possibleMissingLocalModules, [{ importer: 'public/main.js', specifier: './missing.js', resolvedPath: 'public/missing.js' }]);
       assert.match(item.repairModuleHint, /只读/u);
     }
     assert.doesNotMatch(f.seen.feedbacks[1], /private module content|reexported/u);
@@ -425,6 +445,21 @@ export async function load() {
       assert.equal(f.seen.review, 1);
       assert.equal(f.record.status, 'accepted');
     }
+  });
+  test('startup feedback identifies only bounded ordinary missing local imports and a unique same-basename file', async t => {
+    const f = await execute(t, 'startup-server-module-missing-file', { maxCalls: 2, maxReviewCalls: 1 });
+    const startup = JSON.parse(f.seen.feedbacks[1]).startupDiagnostic;
+    assert.deepEqual(startup.possibleMissingLocalModules, [
+      { importer: 'src/routes/tasks.mjs', specifier: './db.mjs', resolvedPath: 'src/routes/db.mjs', existingPath: 'src/db.mjs' },
+      { importer: 'src/routes/tasks.mjs', specifier: './format.mjs', resolvedPath: 'src/routes/format.mjs' },
+      { importer: 'src/routes/tasks.mjs', specifier: './rules.mjs', resolvedPath: 'src/routes/rules.mjs' },
+      { importer: 'src/routes/tasks.mjs', specifier: './side-effect.mjs', resolvedPath: 'src/routes/side-effect.mjs' },
+    ]);
+    assert.doesNotMatch(f.seen.feedbacks[1], /node:path|private-|src\/first|src\/second/u);
+    assert.equal(f.record.versions[0].selfCheck.status, 'error');
+    assert.equal(f.record.versions[0].acceptance, null);
+    assert.equal(f.seen.review, 1);
+    assert.equal(f.record.status, 'accepted');
   });
   for (const [mode, reviewCalls, cause] of [['repeated-self-check-failure', 0, 'self_check'], ['repeated-review-failure', 2, 'review']]) {
     test(`an unchanged ${cause} failure stops after one automatic correction`, async t => {
