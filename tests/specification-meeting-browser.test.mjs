@@ -79,7 +79,7 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   await designSpec.click();
   assert.equal(await collaborationHeading.evaluate(node => document.activeElement === node), true);
   const livePhase = card('baseline').getByText('等待本次响应', { exact: true });
-  const zoomIn = graph.locator('[data-task-canvas="in"]');
+  const restorePositions = graph.getByRole('button', { name: '恢复节点位置', exact: true });
   await page.getByRole('button', { name: '启动离线评审演示', exact: true }).click();
   try {
     await until(() => baselineRequested);
@@ -92,7 +92,7 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
     assert.deepEqual(await pendingCards.evaluateAll(items => Array.from(new Set(items.map(item => item.dataset.gateState)))), ['waiting']);
     assert.equal(await canvas.locator('button[data-meeting="challenge"]').count(), 0);
     assert.equal(await card('reviews').getAttribute('data-gate-state'), 'waiting');
-    await zoomIn.focus();
+    await restorePositions.focus();
   } finally {
     releaseBaseline();
   }
@@ -101,7 +101,7 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   await card('route:human_decision').waitFor();
   assert.notEqual(await designSpec.getAttribute('data-state'), 'done');
   await livePhase.waitFor({ state: 'hidden' });
-  assert.equal(await zoomIn.evaluate(node => document.activeElement === node), true);
+  assert.equal(await restorePositions.evaluate(node => document.activeElement === node), true);
   assert.equal(currentMeeting(run).status, 'awaiting_decision');
   assert.equal(await page.getByRole('button', { name: '确认规格与阶段清单并继续', exact: true }).isDisabled(), true);
   const planLink = `${origin}/?${new URLSearchParams({ project: project.id, run: run.id, view: 'plan' })}`;
@@ -132,12 +132,17 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   await edge('reviews', 'decisions').waitFor({ state: 'attached' });
   await edge('decisions', 'specification').waitFor({ state: 'attached' });
   assert.equal(await edge('route:human_decision', 'specification').count(), 0);
-  const zoomLabel = graph.locator('[data-task-zoom-value]');
-  const originalZoom = Number.parseFloat(await zoomLabel.innerText());
-  await canvas.hover({ position: { x: 20, y: 55 } });
-  await page.mouse.wheel(0, -120);
-  await page.waitForFunction(zoom => Number.parseFloat(document.querySelector('.sm-collab-canvas [data-task-zoom-value]').textContent) > zoom, originalZoom);
-  await graph.locator('[data-task-canvas="fit"]').click();
+  assert.equal(await graph.locator('[data-task-canvas="in"],[data-task-canvas="out"],[data-task-canvas="fit"]').count(), 0);
+  const baselineWidth = () => card('baseline').evaluate(node => node.getBoundingClientRect().width);
+  const assertWheelScroll = async () => {
+    await canvas.hover({ position: { x: 20, y: 55 } });
+    await canvas.evaluate(element => { element.scrollTop = 0; });
+    const width = await baselineWidth();
+    await page.mouse.wheel(0, 120);
+    await page.waitForFunction(() => document.querySelector('.sm-collab-canvas .task-graph-scroll').scrollTop > 0);
+    assert.equal(await baselineWidth(), width);
+  };
+  await assertWheelScroll();
   const minimap = graph.locator('.task-navigator');
   await minimap.waitFor();
   assert.ok(await minimap.locator('.task-navigator-nodes rect').count() >= topic.positions.length);
@@ -164,7 +169,7 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   await page.mouse.move(x + 14, y + 12, { steps: 8 });
   await page.mouse.up();
   assert.notEqual(await proposalEdge.getAttribute('d'), initialPath);
-  await graph.locator('[data-task-canvas="reset"]').click();
+  await restorePositions.click();
   assert.equal(await proposalEdge.getAttribute('d'), initialPath);
   assert.equal(run.specRevision, currentMeeting(run).binding.specRevision);
   const detail = canvas.locator('.task-expanded-slot [data-specification-detail]');
@@ -187,11 +192,11 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   const evidenceBody = detail.locator('.sm-canvas-detail-body');
   await evidenceBody.evaluate(element => { element.style.maxHeight = '48px'; element.scrollTop = 0; });
   await evidenceBody.hover();
-  const evidenceZoom = await zoomLabel.innerText();
+  const evidenceNodeWidth = await baselineWidth();
   const canvasTop = await canvas.evaluate(element => element.scrollTop);
   await page.mouse.wheel(0, 120);
   await page.waitForFunction(() => document.querySelector('.sm-canvas-detail-body').scrollTop > 0);
-  assert.equal(await zoomLabel.innerText(), evidenceZoom);
+  assert.equal(await baselineWidth(), evidenceNodeWidth);
   assert.equal(await canvas.evaluate(element => element.scrollTop), canvasTop);
   await evidenceBody.evaluate(element => { element.style.removeProperty('max-height'); });
   await panel.screenshot({ path: path.join(output, 'design-specification-collaboration.png'),
@@ -200,16 +205,17 @@ test('Edge新建手动规划：设计规格依次通过六节点、业务裁决�
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await discussion.evaluate(graph => document.documentElement.scrollWidth <= innerWidth + 1 &&
     graph.scrollWidth <= graph.clientWidth + 1), true);
+  await assertWheelScroll();
   await discussion.screenshot({ path: path.join(output, 'collaboration-390.png'),
     style: '#toast, .skip-link, .topbar, #workspace-nav { visibility: hidden; }' });
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await zoomIn.click();
-  const selectedZoom = await zoomLabel.innerText();
+  const selectedScrollTop = await canvas.evaluate(element => { element.scrollTop = 120; return element.scrollTop; });
+  assert.ok(selectedScrollTop > 0);
   const mountedCanvas = await canvas.elementHandle();
   const assertSameCanvas = async () => {
     await canvas.waitFor();
     assert.equal(await canvas.evaluate((element, previous) => element === previous, mountedCanvas), true);
-    assert.equal(await zoomLabel.innerText(), selectedZoom);
+    assert.equal(await canvas.evaluate(element => element.scrollTop), selectedScrollTop);
     assert.equal(await proposal.getAttribute('aria-expanded'), 'true');
     assert.equal(await challenge.getAttribute('aria-pressed'), 'true');
   };

@@ -5,8 +5,6 @@ import { renderExpandedFlow, bindExpandedFlow } from './task-expanded-flow.js';
 
 const ORDER_KEY = 'taskflow.workflow.lanes.v2';
 const POSITION_KEY = 'taskflow.workflow.positions.v2';
-const zoomLabel = zoom => `${Number((zoom * 100).toFixed(zoom < .01 ? 2 : zoom < .1 ? 1 : 0))}%`;
-const sizerStyle = (width, height, zoom) => `width:${Math.ceil(width * zoom)}px;height:${Math.ceil(height * zoom)}px`;
 
 function buildGraph(tasks) {
   const dependencies = new Map(tasks.map(task => [task.id, []]));
@@ -62,7 +60,7 @@ function fallbackCanvas(model, escape) {
     const id = escape(node.taskId);
     return `<button type="button" class="task-fallback-card ${agent ? 'dev-task' : ''} ${escape(node.className)}" style="left:${x}px;top:${y}px;width:${node.width}px;height:${node.height}px" data-focus-key="task-${escape(node.id)}" data-flow-node="${escape(node.id)}" data-phase-id="${escape(node.phaseId)}" data-flow-part="${node.kind}" data-owner-task="${id}" data-task="${id}"${node.card ? ` data-collaboration-node="${id}"` : ''} aria-pressed="${node.selected}" aria-expanded="${node.expanded}"><small>${node.card ? escape(node.card.label) : `${id} · 编码任务`}</small><strong>${escape(node.title)}</strong></button>`;
   });
-  return `<div class="task-graph task-flow-surface" data-plan-canvas style="width:${model.width}px;height:${model.height}px;transform:scale(${model.zoom})">${frames.join('')}<svg class="task-edges" width="${model.width}" height="${model.height}" aria-hidden="true"><defs><marker id="taskflow-end" viewBox="0 0 8 8" refX="7" refY="4" orient="auto" markerWidth="6" markerHeight="6"><path d="M0 0L8 4L0 8Z" fill="currentColor"/></marker></defs>${paths.join('')}</svg>${cards.join('')}</div>`;
+  return `<div class="task-graph task-flow-surface" data-plan-canvas style="width:${model.width}px;height:${model.height}px">${frames.join('')}<svg class="task-edges" width="${model.width}" height="${model.height}" aria-hidden="true"><defs><marker id="taskflow-end" viewBox="0 0 8 8" refX="7" refY="4" orient="auto" markerWidth="6" markerHeight="6"><path d="M0 0L8 4L0 8Z" fill="currentColor"/></marker></defs>${paths.join('')}</svg>${cards.join('')}</div>`;
 }
 
 function loadViews(storageKey) {
@@ -79,10 +77,8 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
   const narrow = matchMedia('(max-width: 850px)');
   narrow.addEventListener('change', onLayoutChange);
   let contextKey = '';
-  let zoom = 1;
   let focusRelations = false;
-  let manualZoom = false;
-  let centerPending = false;
+  let resetScrollLeftPending = false;
   let editingKey = '', editing = false;
   let orderKey;
   let model, focusedTaskKey;
@@ -95,7 +91,7 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
   const viewportObserver = typeof ResizeObserver === 'function'
     ? new ResizeObserver(() => {
       if (!observedViewport?.isConnected) return;
-      fitWidth(observedViewport);
+      resetInitialScrollLeft(observedViewport);
       scheduleNavigator();
     }) : null;
 
@@ -109,10 +105,8 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
       ? activeElement.dataset.focusKey : null;
     if (layoutKey !== contextKey) {
       contextKey = layoutKey;
-      zoom = 1;
-      manualZoom = false;
       focusRelations = false;
-      centerPending = true;
+      resetScrollLeftPending = true;
     }
     return layoutKey;
   }
@@ -210,7 +204,7 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
     }
     const inspected = layout.nodes.find(node => node.selected);
     const { width, height } = layout;
-    model = { ...layout, key: layoutKey, vertical: false, zoom, groupUnit: specification ? '节点' : undefined,
+    model = { ...layout, key: layoutKey, vertical: false, zoom: 1, groupUnit: specification ? '节点' : undefined,
       editing: editingGraph, onNodeMove: (id, position) => saveNodePosition(layoutKey, id, position),
       onConnect: (from, to) => { if (layoutKey === contextKey) changeLink(from, to); } };
     const enhanced = typeof window.taskflowTaskCanvas === 'function';
@@ -220,18 +214,12 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
           <div class="task-orchestration-heading"><h3>${specification ? '规格评审工作流' : '模块工作流'}</h3><p>${summary}</p></div>
           ${editable ? `<button type="button" class="task-canvas-relations" data-task-canvas="edit-links" data-focus-key="task-canvas-edit-links" aria-pressed="${editingGraph}">编辑连线</button>` : ''}
           <button type="button" class="task-canvas-relations" data-task-canvas="relations" data-focus-key="task-canvas-relations" aria-pressed="${focusRelations}">突出关联</button>
-          <div class="task-orchestration-tools" role="group" aria-label="画布缩放">
-            <button type="button" data-task-canvas="out" data-focus-key="task-canvas-out" aria-label="缩小">−</button>
-            <span data-task-zoom-value>${zoomLabel(zoom)}</span>
-            <button type="button" data-task-canvas="in" data-focus-key="task-canvas-in" aria-label="放大">+</button>
-            <button type="button" data-task-canvas="fit" data-focus-key="task-canvas-fit">适应画布</button>
-            ${enhanced ? '<button type="button" data-task-canvas="reset" data-focus-key="task-canvas-reset">恢复节点位置</button>' : ''}
-          </div>
+          ${enhanced ? '<button type="button" class="task-canvas-relations" data-task-canvas="reset" data-focus-key="task-canvas-reset">恢复节点位置</button>' : ''}
         </div>
         ${editor}
         <div class="task-canvas-window">
-          <div class="task-graph-scroll" data-plan-canvas role="region" aria-label="${specification ? '规格评审协作画布' : '开发任务依赖画布'}" tabindex="0" data-focus-key="task-canvas" data-graph-context="${escape(layoutKey)}" data-graph-width="${width}" data-graph-height="${height}">
-            <div class="task-graph-sizer" style="${sizerStyle(width, height, zoom)}">${diagram}${expanded ? `<div class="task-expanded-slot" data-phase-id="${escape(inspected.phaseId)}" style="${expandedStyle()}">${expanded}</div>` : ''}</div>
+          <div class="task-graph-scroll" data-plan-canvas role="region" aria-label="${specification ? '规格评审协作画布' : '开发任务依赖画布'}" tabindex="0" data-focus-key="task-canvas" data-graph-context="${escape(layoutKey)}">
+            <div class="task-graph-sizer" style="width:${width}px;height:${height}px">${diagram}${expanded ? `<div class="task-expanded-slot" data-phase-id="${escape(inspected.phaseId)}" style="${expandedStyle()}">${expanded}</div>` : ''}</div>
           </div>
         </div>
         <div class="task-canvas-dock">
@@ -239,7 +227,7 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
             <div class="task-canvas-legend" aria-label="${specification ? '协作图图例' : '任务图图例'}">
               <span class="task-legend-selected">${specification ? '当前节点' : '当前模块'}</span><span class="task-legend-upstream">前置路径</span><span class="task-legend-downstream">${specification ? '后续路径' : '集成后核对后继'}</span><span class="task-legend-repair">${specification ? '阻塞时进入裁决或返工' : 'Review 阻塞时退回编码'}</span>
             </div>
-            <span class="task-canvas-note">滚轮缩放，拖动空白处平移。${specification ? '单击节点展开评审证据' : '单击编码任务展开流程'}${enhanced ? '，拖动节点调整位置' : ''}。</span>
+            <span class="task-canvas-note">滚轮上下浏览，拖动空白处平移。${specification ? '单击节点展开评审证据' : '单击编码任务展开流程'}${enhanced ? '，拖动节点调整位置' : ''}。</span>
           </div>
           <button type="button" class="task-navigator" data-focus-key="task-canvas-navigator" aria-label="${specification ? '协作图' : '任务图'}小地图，方向键平移，回车居中" title="点击定位，方向键平移，回车居中">
             <svg class="task-navigator-map" viewBox="0 0 ${width} ${height}" aria-hidden="true">
@@ -287,7 +275,7 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
 
   function expandedStyle() {
     const { x, y, width, height } = model.detailBounds;
-    return `left:${x * zoom}px;top:${y * zoom}px;width:${width}px;height:${height}px;transform:scale(${zoom})`;
+    return `left:${x}px;top:${y}px;width:${width}px;height:${height}px`;
   }
 
   function storePositions(values) {
@@ -341,13 +329,11 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
       }).join('');
     }
     const visible = viewportGeometry(viewport);
-    // Lane headings live in the scaled graph. Keep them readable while panning right.
-    viewport.style.setProperty('--task-lane-scroll-x', `${Math.max(0, visible.x / zoom)}px`);
     const clamp = (value, max) => Math.min(max, Math.max(0, value));
-    const left = clamp(visible.x / zoom, width);
-    const top = clamp(visible.y / zoom, height);
-    const right = clamp((visible.x + viewport.clientWidth) / zoom, width);
-    const bottom = clamp((visible.y + viewport.clientHeight) / zoom, height);
+    const left = clamp(visible.x, width);
+    const top = clamp(visible.y, height);
+    const right = clamp(visible.x + viewport.clientWidth, width);
+    const bottom = clamp(visible.y + viewport.clientHeight, height);
     map.querySelector('.task-navigator-shade').setAttribute('d', `M0 0H${width}V${height}H0Z M${left} ${top}H${right}V${bottom}H${left}Z`);
     const outline = map.querySelector('.task-navigator-viewport');
     outline.setAttribute('x', left);
@@ -371,7 +357,10 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
       observedViewport = viewport;
       if (viewport) viewportObserver?.observe(viewport);
     }
-    if (viewport) scheduleNavigator();
+    if (viewport) {
+      resetInitialScrollLeft(viewport);
+      scheduleNavigator();
+    }
     const detail = specification ? null : viewport?.querySelector('.task-expanded-flow');
     if (detail) {
       const id = expandedId, key = orderKey;
@@ -385,7 +374,6 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
     if (!slot) {
       canvas?.destroy();
       surface = canvas = null;
-      if (viewport) fitWidth(viewport);
       return;
     }
     if (!canvas) {
@@ -396,75 +384,24 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
     }
     if (surface.parentElement !== slot) slot.append(surface);
     canvas.render(model);
-    fitWidth(viewport);
     if (focusedTaskKey) {
       Array.from(surface.querySelectorAll('[data-flow-node]')).find(node => node.dataset.focusKey === focusedTaskKey)?.focus({ preventScroll: true });
       focusedTaskKey = null;
     }
   }
 
-  function fitWidth(viewport) {
-    if (viewport.clientWidth < 3) return;
-    if (!manualZoom && !narrow.matches) {
-      const compactOverview = !expandedId && model.groups.length <= 3 && model.height <= 820;
-      const fitHeight = compactOverview ? (viewport.clientHeight - 2) / model.height : 1;
-      const fit = Math.max(.76, Math.min(1, (viewport.clientWidth - 2) / model.width, fitHeight));
-      if (Math.abs(fit - zoom) > .0005) setZoom(viewport, fit, { fit: true });
-    }
-    if (centerPending) {
-      centerPending = false;
-      const key = contextKey;
-      // The workspace restores its previous scroll position after sync has returned.
-      requestAnimationFrame(() => {
-        const current = observedViewport;
-        if (key !== contextKey || !current?.clientWidth) return;
-        current.scrollLeft = 0;
-        scheduleNavigator();
-      });
-    }
+  function resetInitialScrollLeft(viewport) {
+    if (!resetScrollLeftPending || !viewport.clientWidth) return;
+    resetScrollLeftPending = false;
+    const key = contextKey;
+    // The workspace restores its previous scroll position after sync has returned.
+    requestAnimationFrame(() => {
+      const current = observedViewport;
+      if (key !== contextKey || !current?.clientWidth) return;
+      current.scrollLeft = 0;
+      scheduleNavigator();
+    });
   }
-
-  function setZoom(viewport, requested, { fit = false, anchor } = {}) {
-    const oldZoom = zoom;
-    zoom = Math.max(.001, Math.min(2, requested));
-    if (zoom === oldZoom && !fit) return;
-    const sizer = viewport.querySelector('.task-graph-sizer');
-    const previousBounds = anchor && sizer.getBoundingClientRect();
-    const centerX = (viewport.scrollLeft + Math.min(viewport.clientWidth, sizer.offsetWidth) / 2) / oldZoom;
-    const centerY = (viewport.scrollTop + Math.min(viewport.clientHeight, sizer.offsetHeight) / 2) / oldZoom;
-    sizer.style.cssText = sizerStyle(model.width, model.height, zoom);
-    model = { ...model, zoom };
-    const panel = sizer.querySelector('.task-expanded-slot');
-    if (panel) panel.style.cssText = expandedStyle();
-    if (canvas) canvas.render(model);
-    else sizer.firstElementChild.style.transform = `scale(${zoom})`;
-    host.querySelector('[data-task-zoom-value]').textContent = zoomLabel(zoom);
-    if (anchor) {
-      // The sizer's auto margins change when the graph starts or stops overflowing.
-      const bounds = sizer.getBoundingClientRect();
-      const ratio = zoom / oldZoom;
-      viewport.scrollLeft += (anchor.x - previousBounds.left) * ratio + bounds.left - anchor.x;
-      viewport.scrollTop += (anchor.y - previousBounds.top) * ratio + bounds.top - anchor.y;
-    } else {
-      viewport.scrollLeft = fit ? (viewport.scrollWidth - viewport.clientWidth) / 2 : centerX * zoom - Math.min(viewport.clientWidth, sizer.offsetWidth) / 2;
-      viewport.scrollTop = fit ? 0 : centerY * zoom - Math.min(viewport.clientHeight, sizer.offsetHeight) / 2;
-    }
-    scheduleNavigator();
-  }
-
-  host.addEventListener('wheel', event => {
-    const viewport = event.target.closest('.task-graph-scroll');
-    if (!viewport || viewport !== observedViewport) return;
-    const evidence = event.target.closest('.sm-canvas-detail-body');
-    if (evidence && evidence.scrollHeight > evidence.clientHeight) return;
-    event.preventDefault();
-    if (!event.deltaY || viewport.classList.contains('is-panning')) return;
-    const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
-      : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? viewport.clientHeight : 1;
-    const delta = Math.max(-240, Math.min(240, event.deltaY * unit));
-    manualZoom = true;
-    setZoom(viewport, zoom * 1.25 ** (-delta / 120), { anchor: { x: event.clientX, y: event.clientY } });
-  }, { passive: false });
 
   host.addEventListener('click', event => {
     if (event.target.closest('[data-collapse-module]')) {
@@ -488,7 +425,7 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
       const x = event.detail ? (event.clientX - bounds.left - (bounds.width - width * scale) / 2) / scale : width / 2;
       const y = event.detail ? (event.clientY - bounds.top - (bounds.height - height * scale) / 2) / scale : height / 2;
       const visible = viewportGeometry(viewport);
-      viewport.scrollBy(x * zoom - visible.x - viewport.clientWidth / 2, y * zoom - visible.y - viewport.clientHeight / 2);
+      viewport.scrollBy(x - visible.x - viewport.clientWidth / 2, y - visible.y - viewport.clientHeight / 2);
       scheduleNavigator();
       return;
     }
@@ -511,13 +448,6 @@ export function createTaskOrchestration(host, { escape, onLayoutChange, onChange
       persistViews(orderStorage, savedOrder);
       persistViews(positionStorage, savedPositions);
       onLayoutChange();
-    } else if (action.dataset.taskCanvas === 'fit') {
-      manualZoom = true;
-      const fit = Math.min(viewport.clientWidth / Number(viewport.dataset.graphWidth), viewport.clientHeight / Number(viewport.dataset.graphHeight), 1);
-      setZoom(viewport, fit, { fit: true });
-    } else {
-      manualZoom = true;
-      setZoom(viewport, zoom * (action.dataset.taskCanvas === 'in' ? 1.25 : .8));
     }
   });
 

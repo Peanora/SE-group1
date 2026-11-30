@@ -548,6 +548,7 @@ function TaskCanvas({ model }: { model: CanvasModel }) {
         zoomOnDoubleClick={false}
         zoomOnScroll={false}
         zoomOnPinch={false}
+        zoomActivationKeyCode={null}
         disableKeyboardA11y
         proOptions={proOptions}
       />

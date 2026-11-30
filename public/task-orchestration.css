@@ -259,14 +259,11 @@
   background: var(--task-paper);
 }
 
-.task-orchestration-root :is(.task-canvas-legend, .task-orchestration-tools) {
+.task-orchestration-root .task-canvas-legend {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   min-inline-size: 0;
-}
-
-.task-orchestration-root .task-canvas-legend {
   gap: 5px 13px;
   color: var(--task-quiet);
   font-size: 11px;
@@ -300,45 +297,6 @@
 
 .task-orchestration-root .task-canvas-legend .task-legend-repair::before {
   background: repeating-linear-gradient(to right, #96764d 0 3px, transparent 3px 5px);
-}
-
-.task-orchestration-root .task-orchestration-tools {
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--task-line);
-  border-radius: 8px;
-  background: #f5f7ff;
-}
-
-.task-orchestration-root .task-orchestration-tools button {
-  min-inline-size: 34px;
-  min-block-size: 32px;
-  padding-inline: 8px;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--task-ink);
-  font-size: 12px;
-  white-space: normal;
-}
-
-.task-orchestration-root .task-orchestration-tools button[data-task-canvas="fit"] {
-  margin-inline-start: 4px;
-  border-inline-start-color: var(--task-line);
-}
-
-.task-orchestration-root .task-orchestration-tools button:hover:enabled {
-  border-color: var(--task-line);
-  background: var(--task-accent-soft);
-  color: var(--task-accent);
-}
-
-.task-orchestration-root .task-orchestration-tools [data-task-zoom-value] {
-  min-inline-size: 5ch;
-  text-align: center;
-  color: var(--task-quiet);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
 }
 
 .task-orchestration-root .task-graph-scroll,
@@ -571,8 +529,7 @@
   color: #674016;
 }
 
-.task-orchestration-root .task-graph-scroll:focus-visible,
-.task-orchestration-root .task-orchestration-tools button:focus-visible {
+.task-orchestration-root .task-graph-scroll:focus-visible {
   outline: 2px solid var(--task-accent);
   outline-offset: -2px;
 }
@@ -708,7 +665,7 @@
     padding-inline: 12px;
   }
 
-  .task-orchestration-root :is(.task-canvas-relations,.task-orchestration-tools button) {
+  .task-orchestration-root .task-canvas-relations {
     min-block-size: 40px;
   }
 
@@ -730,7 +687,6 @@
 
 .task-orchestration-root .task-graph-scroll[data-plan-canvas] {
   block-size: clamp(410px, 57dvh, 650px);
-  overscroll-behavior: contain;
   touch-action: none;
   scrollbar-color: #b3c1de var(--task-board);
   background-size: 16px 16px;
@@ -969,11 +925,6 @@
 .task-orchestration-root .task-graph-scroll[data-plan-canvas] .dev-task.selected:not([class*="sim-"], .draft-downstream, .draft-changed) .dev-task-top > span:last-child {
   background: #dde4ff;
   color: #33427e;
-}
-
-.task-orchestration-root .task-graph-zone:has(.task-graph-scroll[data-plan-canvas]) .task-orchestration-tools button[data-task-canvas="reset"] {
-  border-inline-start-color: var(--task-line);
-  color: #495d82;
 }
 
 .task-orchestration-root .task-canvas-note {

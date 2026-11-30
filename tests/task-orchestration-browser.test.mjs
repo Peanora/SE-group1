@@ -61,7 +61,7 @@ await page.getByRole('tab', { name: /任务编排/ }).click();
 async function canvasGesturePoint(canvas) {
   await canvas.scrollIntoViewIfNeeded();
   const point = await canvas.evaluate(element => {
-    if (element.scrollHeight - element.clientHeight <= 200) throw new Error('放大后画布有纵向平移空间');
+    if (element.scrollHeight - element.clientHeight <= 200) throw new Error('画布需要有纵向滚动空间');
     element.scrollLeft = 0;
     element.scrollTop = 0;
     const rect = element.getBoundingClientRect();
@@ -174,34 +174,33 @@ for (const width of [1440, 390]) test(`真实 Edge ${width}px：开发任务依�
   await focus.click();
   assert.equal(await focus.getAttribute('aria-pressed'), 'false');
 
-  const zoom = root.locator('[data-task-zoom-value]');
-  const zoomPercent = async () => Number.parseInt(await zoom.innerText(), 10);
-  const baselineZoom = await zoomPercent();
-  assert.ok(baselineZoom > 0);
-  await control('放大').click();
-  const increasedZoom = await zoomPercent();
-  assert.ok(increasedZoom > baselineZoom);
   const canvas = root.locator('.task-graph-scroll[data-plan-canvas]');
+  assert.equal(await root.locator('[data-task-canvas="in"],[data-task-canvas="out"],[data-task-canvas="fit"]').count(), 0);
   const point = await canvasGesturePoint(canvas);
   await canvas.evaluate(element => { element.scrollTop = 120; });
-  const wheelPosition = () => canvas.evaluate((element, y) => {
-    const graph = element.querySelector('.task-graph-sizer');
-    const transform = getComputedStyle(graph.querySelector('.react-flow__viewport')).transform;
-    return { pageY: scrollY, graphY: (y - graph.getBoundingClientRect().top) / new DOMMatrixReadOnly(transform).a };
-  }, point.y);
+  const wheelPosition = () => canvas.evaluate(element => ({
+    pageY: scrollY, top: element.scrollTop, left: element.scrollLeft,
+    nodeWidth: element.querySelector('.dev-task').getBoundingClientRect().width,
+  }));
   const initialWheelPosition = await wheelPosition();
   await page.mouse.move(point.x, point.y);
-  for (const direction of [-120, 120]) {
-    const before = await zoomPercent();
+  for (const direction of [120, -120]) {
+    const before = (await wheelPosition()).top;
     await page.mouse.wheel(0, direction);
-    await page.waitForFunction(([before, direction]) => {
-      const percent = Number.parseInt(document.querySelector('[data-task-zoom-value]').textContent, 10);
-      return direction < 0 ? percent > before : percent < before;
-    }, [before, direction]);
+    await page.waitForFunction(([before, direction]) =>
+      (document.querySelector('.task-graph-scroll[data-plan-canvas]').scrollTop - before) * direction > 0,
+    [before, direction]);
     const after = await wheelPosition();
-    assert.equal(after.pageY, initialWheelPosition.pageY, '画布缩放不滚动页面');
-    assert.ok(Math.abs(after.graphY - initialWheelPosition.graphY) <= 2, '缩放保留鼠标所在的画布纵向坐标');
+    assert.equal(after.pageY, initialWheelPosition.pageY);
+    assert.equal(after.left, initialWheelPosition.left);
+    assert.equal(after.nodeWidth, initialWheelPosition.nodeWidth, '滚轮只纵向滚动画布');
   }
+  await canvas.evaluate(element => { element.scrollTop = 0; });
+  const pageTop = await page.evaluate(() => scrollY);
+  assert.ok(pageTop > 0, '画布上方有可滚动页面内容');
+  await page.mouse.wheel(0, -120);
+  await page.waitForFunction(top => scrollY < top, pageTop);
+  assert.equal(await canvas.evaluate(element => element.scrollTop), 0, '画布到顶后滚轮继续移动页面');
 
   const dragPoint = await canvasGesturePoint(canvas);
   const target = { x: dragPoint.x, y: dragPoint.y - 75 };
@@ -226,12 +225,6 @@ for (const width of [1440, 390]) test(`真实 Edge ${width}px：开发任务依�
   await page.waitForFunction(axis => Number(document.querySelector('.task-navigator-viewport')?.getAttribute(axis)) > 0, scrollAxis);
   assert.ok(await canvas.evaluate((element, axis) => (axis === 'x' ? element.scrollLeft : element.scrollTop) > 0, scrollAxis), '小地图方向键同步平移画布和视图框');
   assert.ok(Number(await viewportMarker.getAttribute('height')) > 0);
-  await control('缩小').click();
-  assert.ok(await zoomPercent() < increasedZoom);
-  await control('适应画布').click();
-  assert.ok(await zoomPercent() > 0);
-  assert.equal(await canvas.evaluate(element => element.scrollWidth <= element.clientWidth + 1
-    && element.scrollHeight <= element.clientHeight + 1), true);
   const firstTask = taskCard(canvas, 'A'), sibling = taskCard(canvas, 'C'), next = taskCard(canvas, 'D');
   assert.equal(await canvas.locator('[data-workflow-module][data-flow-part="agent"]').count(), 5, '每项真实任务只画一个模块节点');
   assert.equal(await canvas.locator('[data-flow-node]').count(), 5);
@@ -263,8 +256,7 @@ for (const width of [1440, 390]) test(`真实 Edge ${width}px：开发任务依�
   const startPath = await edge.getAttribute('d');
   await task.scrollIntoViewIfNeeded();
   const dragStart = await centerOf(task);
-  const scale = Number.parseFloat(await zoom.innerText()) / 100;
-  await dragPointer(page, dragStart, { x: dragStart.x + 36 * scale, y: dragStart.y + 64 * scale });
+  await dragPointer(page, dragStart, { x: dragStart.x + 36, y: dragStart.y + 64 });
   await page.waitForFunction(x => Number(document.querySelector('[data-map-task="B"]').getAttribute('x')) !== x, start.x);
   const moved = await position('B');
   assert.ok(moved.y - start.y >= 35, `节点纵向位移 ${moved.y - start.y}px 应超过旧的移动边界`);
@@ -285,7 +277,6 @@ for (const width of [1440, 390]) test(`真实 Edge ${width}px：开发任务依�
   await page.reload();
   await page.getByRole('tab', { name: /任务编排/ }).click();
   await navigator.locator('[data-map-task="B"]').waitFor({ state: 'attached' });
-  await control('适应画布').click();
   assertSameSlot(await position('B'), moved);
   assert.deepEqual(await businessEdges(), savedEdges);
   await control('恢复节点位置').click();
@@ -325,7 +316,7 @@ for (const width of [1440, 390]) test(`真实 Edge ${width}px：开发任务依�
   assert.deepEqual(errors, []);
 });
 
-test('真实 Edge 390px：80 项长链可适应到 10% 以下并完整显示', { timeout: 30000 }, async t => {
+test('真实 Edge 390px：80 项长链可滚动到末层任务', { timeout: 30000 }, async t => {
   const taskId = index => `T-${index + 1}`;
   const planner = { ...simulationPlanner,
     generateTasks: () => Array.from({ length: 80 }, (_, index) => ({
@@ -345,12 +336,22 @@ test('真实 Edge 390px：80 项长链可适应到 10% 以下并完整显示', {
     .sort((a, b) => a.id - b.id).map(({ box }) => ({ x: box.x, top: box.top, bottom: box.bottom })));
   assert.ok(chain.every((box, i) => !i || box.top > chain[i - 1].bottom && Math.abs(box.x - chain[i - 1].x) <= 1),
     '同一板块内的连续依赖自上而下，展开长链不用向右追线');
-  assert.ok(await canvas.evaluate(element => element.scrollHeight > element.clientHeight * 10));
-  await root.getByRole('button', { name: '适应画布', exact: true }).click();
-  const zoom = Number.parseFloat(await root.locator('[data-task-zoom-value]').innerText());
-  assert.ok(zoom > 0 && zoom < 10);
-  assert.equal(await canvas.evaluate(element => element.scrollWidth <= element.clientWidth + 1
-    && element.scrollHeight <= element.clientHeight + 1), true);
+  const point = await canvasGesturePoint(canvas);
+  const distance = await canvas.evaluate(element => element.scrollHeight);
+  assert.ok(distance > await canvas.evaluate(element => element.clientHeight * 10));
+  await page.mouse.move(point.x, point.y);
+  await page.mouse.wheel(0, distance);
+  await page.waitForFunction(() => {
+    const viewport = document.querySelector('.task-graph-scroll[data-plan-canvas]');
+    return viewport.scrollTop >= viewport.scrollHeight - viewport.clientHeight - 1;
+  });
+  const last = taskCard(canvas, taskId(79));
+  const before = chain.at(-1);
+  assert.equal(await last.evaluate((element, height) => {
+    const viewport = element.closest('.task-graph-scroll').getBoundingClientRect();
+    const card = element.getBoundingClientRect();
+    return card.top >= viewport.top && card.bottom <= viewport.bottom && card.height === height;
+  }, before.bottom - before.top), true);
 });
 
 test('真实 Edge 390px：画布修改直接依赖，保存并重新确认按图执行计划', { timeout: 60000 }, async t => {
@@ -405,9 +406,26 @@ test('真实 Edge 390px：画布修改直接依赖，保存并重新确认按图
     getComputedStyle(path).stroke !== 'none' && getComputedStyle(path).display !== 'none' && getComputedStyle(path).markerEnd !== 'none'));
   assert.equal(await pulse.evaluate(node => getComputedStyle(node).animationName), 'none');
 
-  await control('适应画布').click();
-  await canvas.scrollIntoViewIfNeeded();
-  await dragPointer(page, await centerOf(port('output', 'B')), await centerOf(port('input', 'E')));
+  const outputPort = port('output', 'B'), inputPort = port('input', 'E');
+  await outputPort.scrollIntoViewIfNeeded();
+  const from = await centerOf(outputPort);
+  const targetPoint = await centerOf(inputPort);
+  const viewport = await centerOf(canvas);
+  const beforeScroll = await canvas.evaluate(element => element.scrollTop);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x, from.y + 8);
+  await page.mouse.wheel(0, targetPoint.y - viewport.y);
+  await page.waitForFunction(before => {
+    const target = document.querySelector('[data-task-connector="input"][data-owner-task="E"]');
+    const canvas = target.closest('.task-graph-scroll');
+    const bounds = canvas.getBoundingClientRect();
+    const port = target.getBoundingClientRect();
+    return canvas.scrollTop > before && port.top >= bounds.top && port.bottom <= bounds.bottom;
+  }, beforeScroll);
+  const to = await centerOf(inputPort);
+  await page.mouse.move(to.x, to.y, { steps: 12 });
+  await page.mouse.up();
   await edge('B', 'E').waitFor({ state: 'attached' });
   await root.getByText('计划修订预览', { exact: true }).waitFor();
   await taskCard(canvas, 'B').press('Alt+ArrowDown');
