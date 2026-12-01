@@ -41,6 +41,49 @@ function responseFor(proposal = { files: replacement }, extra = {}) {
   return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(proposal) } }], ...extra }));
 }
 
+test('scoped numeric status wiring advice follows applicable source references without treating source as a browser result', async () => {
+  const view = { path: 'public/stats.js', content: [
+    'export function createStatsView(doc) {',
+    '  const el = doc.querySelector(\'[data-testid="completion-rate"]\');',
+    '  function render(items) { el.textContent = items.length; }',
+    '  return { render };',
+    '}',
+  ].join('\n') };
+  const html = { path: 'public/index.html', content: '<output data-testid="completion-rate">0%</output>' };
+  const board = { path: 'public/board.js', content: 'export function render(tasks) {}' };
+  const step = { op: 'text', testId: 'completion-rate', value: '33%' };
+  const context = {
+    writablePaths: [view.path, board.path], engineeringContract: { views: [{ selectors: [{ testId: step.testId, role: 'status' }] }] },
+    acceptedVerification: { browser: { steps: [step] } },
+  };
+  let system, user;
+  const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
+    const { messages } = JSON.parse(options.body);
+    system = messages[0].content;
+    user = JSON.parse(messages[1].content);
+    return responseFor();
+  } });
+  const ask = (files, referenceFiles = [], current = context) =>
+    model({ task: JSON.stringify(current), files, referenceFiles, literalFiles: referenceFiles.length > 0 });
+  await ask([board, html, view]);
+  assert.match(system, /public\/stats\.js 导出 createStatsView/u);
+  assert.match(system, /完整任务集合/u);
+  await ask([board], [html, view]);
+  assert.match(system, /若采用这份实现/u);
+  assert.deepEqual(user.files, [board]);
+  assert.deepEqual(user.referenceFiles, normalized([html, view]));
+  for (const [files, references, selected] of [
+    [[{ ...board, content: 'import { createStatsView } from "./stats.js";' }, html], [view], context],
+    [[board, { ...html, content: html.content.replace('0%', '33%') }, view], [], context],
+    [[board, html, view], [], { ...context, writablePaths: [board.path] }],
+    [[board, html, view], [], { ...context, acceptedVerification: { browser: { steps: [{ ...step, value: '0%' }] } } }],
+    [[board, html, view], [], { ...context, engineeringContract: { views: [] } }],
+  ]) {
+    await ask(files, references, selected);
+    assert.doesNotMatch(system, /请核对统计渲染接线/u);
+  }
+});
+
 test('scoped query instructions lead the request when the fixed helpers ignore arguments', async () => {
   const queryTask = JSON.stringify({ ...task, readonlyQueryHelpers: [
     { file: 'public/scripts/api.js', name: 'getTasks', endpoint: '/api/tasks' },
