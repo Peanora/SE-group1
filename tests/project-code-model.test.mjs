@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createProjectCodeModel, decodeProjectCodeResponse } from '../lib/project-code-model.mjs';
+import { createProjectCodeModel, decodeProjectCodeResponse, getProjectCodeTransportFailure } from '../lib/project-code-model.mjs';
 import { getModelRequestEvidence, runModelRequestWithEvidence } from '../lib/model-request-evidence.mjs';
 
 const config = { baseUrl: 'https://model.invalid/v1', model: 'project-model', apiKey: 'secret-project-key' };
@@ -609,8 +609,12 @@ test('code native wrapper covers URL, input and cancellation checks before any H
 });
 
 test('code reset and locally settled cancellation do not acknowledge a remote terminal', async () => {
-  const reset = createProjectCodeModel({ config, fetchImpl: async () => { throw Object.assign(new Error(config.apiKey), { responseComplete: true, dispatched: false }); } });
-  await codeEvidence(reset({ task, files }), { dispatched: true, responseComplete: false });
+  const providerError = Object.assign(new Error(config.apiKey),
+    { code: 'model_http_error', httpStatus: 504, responseComplete: true, dispatched: false });
+  const reset = createProjectCodeModel({ config, fetchImpl: async () => { throw providerError; } });
+  const connectionFailure = await codeEvidence(reset({ task, files }), { dispatched: true, responseComplete: false });
+  assert.deepEqual(getProjectCodeTransportFailure(connectionFailure), { code: 'model_connection_error' });
+  assert.equal(getProjectCodeTransportFailure(providerError), null);
   const controller = new AbortController(); let entered;
   const ready = new Promise(resolve => { entered = resolve; });
   const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
@@ -619,31 +623,49 @@ test('code reset and locally settled cancellation do not acknowledge a remote te
   const pending = model({ task, files, signal: controller.signal }); await ready; controller.abort();
   const failure = await codeEvidence(pending, { dispatched: true, responseComplete: false });
   assert.equal(failure.name, 'AbortError');
+  assert.equal(getProjectCodeTransportFailure(failure), null);
 });
 
-for (const status of [200, 401]) test(`code HTTP ${status} interrupted body stays incomplete and hides provider diagnostics`, async () => {
+for (const status of [200, 401, 504]) test(`code HTTP ${status} interrupted body stays incomplete and hides provider diagnostics`, async () => {
   let read = 0;
   const model = createProjectCodeModel({ config, fetchImpl: async () => new Response(new ReadableStream({ pull(controller) {
     if (read++ === 0) controller.enqueue(new TextEncoder().encode('{"choices":['));
     else controller.error(new Error(config.apiKey));
   } }), { status }) });
-  await codeEvidence(model({ task, files }), { dispatched: true, responseComplete: false });
+  const failure = await codeEvidence(model({ task, files }), { dispatched: true, responseComplete: false });
+  assert.deepEqual(getProjectCodeTransportFailure(failure), { code: 'model_connection_error' });
 });
 
 test('code complete HTTP errors, invalid JSON and invalid UTF-8 carry terminal evidence without accepting files', async () => {
-  for (const response of [new Response(config.apiKey, { status: 401 }), new Response(null, { status: 401 }), new Response(null, { status: 200 }), new Response('{ incomplete JSON'), new Response(new Uint8Array([0xff]))]) {
+  const invalid = { code: 'model_response_invalid' };
+  for (const [response, expected] of [
+    [new Response(config.apiKey, { status: 401 }), { code: 'model_http_error', httpStatus: 401 }],
+    [new Response(null, { status: 401 }), { code: 'model_http_error', httpStatus: 401 }],
+    [new Response(config.apiKey, { status: 504 }), { code: 'model_http_error', httpStatus: 504 }],
+    [new Response(null, { status: 200 }), invalid],
+    [new Response('{ incomplete JSON'), invalid],
+    [new Response(new Uint8Array([0xff])), invalid],
+    [new Response('[]'), invalid],
+    [new Response(JSON.stringify({ error: config.apiKey, httpStatus: 504 })), invalid],
+  ]) {
     let receipts = 0;
     const model = createProjectCodeModel({ config, fetchImpl: async () => response });
-    await codeEvidence(model({ task, files, onReceipt: () => { receipts++; } }), { dispatched: true, responseComplete: true });
+    const failure = await codeEvidence(model({ task, files, onReceipt: () => { receipts++; } }), { dispatched: true, responseComplete: true });
+    const diagnostic = getProjectCodeTransportFailure(failure);
+    assert.deepEqual(diagnostic, expected);
+    assert.equal(Object.isFrozen(diagnostic), true);
     assert.equal(receipts, 0);
   }
 });
 
 test('code bounds error bodies and model JSON cannot forge transport evidence', async () => {
-  const oversized = createProjectCodeModel({ config, fetchImpl: async () => new Response('x'.repeat(512 * 1024 + 1), { status: 401 }) });
-  await codeEvidence(oversized({ task, files }), { dispatched: true, responseComplete: false });
-  const result = await createProjectCodeModel({ config, fetchImpl: async () => responseFor({ files: replacement, responseComplete: true, dispatched: false }) })({ task, files });
+  const oversized = createProjectCodeModel({ config, fetchImpl: async () => new Response('x'.repeat(512 * 1024 + 1), { status: 504 }) });
+  const failure = await codeEvidence(oversized({ task, files }), { dispatched: true, responseComplete: false });
+  assert.deepEqual(getProjectCodeTransportFailure(failure), { code: 'model_response_too_large' });
+  const result = await createProjectCodeModel({ config, fetchImpl: async () => responseFor({ files: replacement,
+    responseComplete: true, dispatched: false, code: 'model_http_error', httpStatus: 504 }) })({ task, files });
   assert.equal(getModelRequestEvidence(result), null);
+  assert.equal(getProjectCodeTransportFailure(result), null);
   assert.equal(Object.hasOwn(result, 'responseComplete'), false);
   assert.deepEqual(result.files, normalized(replacement));
 });

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { createPlannedExecutionService } from '../lib/planned-execution-service.mjs';
+import { plannedFailureHelp } from '../lib/planned-failure-help.mjs';
 import { createVerificationPlanningService } from '../lib/verification-planning-service.mjs';
 import { verificationModelPolicy } from '../lib/verification-model.mjs';
 import { contentRevision, planningRevision } from '../lib/planning-review.mjs';
@@ -16,6 +17,19 @@ import { engineeringTasks } from '../lib/engineering-planner.mjs';
 // cannot obtain a real execution-result brand and never proves software accepted.
 const ids = { projectId: 'project', runId: 'run' };
 const config = { baseUrl: 'https://planned-service.synthetic.invalid/v1', model: 'synthetic-planned', apiKey: 'synthetic-private-planned-key' };
+
+test('coding failure help preserves checked causes and missing receipts without provider content', () => {
+  const call = { role: 'coding', dispatched: true, requestState: 'completed', receiptConfirmed: false };
+  const record = { status: 'failed', errorCode: 'execution_failed', versions: [], modelCalls: [call] };
+  assert.equal(plannedFailureHelp({ record }).detail, '编码请求已结束，未保存可用回执。');
+  call.transportFailure = { code: 'model_http_error', httpStatus: 504, privateBody: 'provider raw response' };
+  assert.equal(plannedFailureHelp({ record }).detail, '编码模型服务返回 HTTP 504。本次请求没有可用的编码回执。');
+  call.transportFailure = { code: 'model_connection_error' };
+  call.requestState = 'unknown';
+  record.status = 'reconciliation_required';
+  assert.match(plannedFailureHelp({ record }).detail, /连接或响应读取中断.*回执和用量仍待核对/u);
+});
+
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 async function until(read, label = '服务状态') { const end = Date.now() + 5000; for (;;) { const value = await read(); if (value) return value; assert.ok(Date.now() < end, `${label}超时`); await new Promise(done => setTimeout(done, 5)); } }
 function definition() { return { version: 1, id: 'resources', name: '资源定义', sessions: [], steps: [{ id: 'read', type: 'request', requirementIds: ['R1'], dependsOn: [], request: { id: 'get', method: 'GET', path: '/resources', assertions: [{ id: 'ok', op: 'status', value: 200 }] } }], browser: { version: 1, sessions: ['visitor'], steps: [{ id: 'home', session: 'visitor', requirementIds: ['R1'], op: 'goto', path: '/' }, { id: 'list', session: 'visitor', requirementIds: ['R1'], op: 'visible', testId: 'resources', value: true }] } }; }
