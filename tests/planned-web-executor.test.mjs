@@ -20,14 +20,23 @@ function disconnectedStatsFiles() {
     { path: 'public/stats.js', content: "import { computeStats } from './board.js';\nexport function createStatsView({ document: doc }) { const el = doc.querySelector('[data-testid=\"completion-rate\"]'); function render(tasks) { el.textContent = computeStats(tasks) + '%'; } return { render }; }" },
   ];
 }
-function disconnectedSortFiles() {
-  return [
+function disconnectedSortFiles(withInitializer = false) {
+  const files = [
     { path: 'public/index.html', content: '<select data-testid="ordering"><option value="latest">Latest</option></select><template><div></div></template><script type="module" src="/app.js"></script>' },
     { path: 'public/app.js', content: "import { getTasks } from './net.js';\nimport { createBoardRenderer } from './list.js';\nconst renderer = createBoardRenderer({document});\nasync function refresh() { renderer.render(await getTasks()); }" },
     { path: 'public/net.js', content: "export async function requestJson(path) { return fetch(path); }\nexport function getTasks() { return requestJson('/api/tasks'); }" },
     { path: 'public/list.js', content: 'export function createBoardRenderer({ document: doc }) { return { render(tasks) { doc.title = String(tasks.length); } }; }' },
     { path: 'public/criteria.js', content: "export function suffix(state) { const p = new URLSearchParams(); p.set('order',state.sort); return '?' + p; }\nexport function listPath(state) { return `/api/tasks${suffix(state)}`; }" },
   ];
+  if (withInitializer) {
+    const list = files.find(file => file.path === 'public/list.js');
+    list.content = "import { listPath } from './criteria.js';\n" + list.content + [
+      '', 'export function wireFilters({ document: doc, changed }) {',
+      '  const sort = doc.querySelector(\'[data-testid="ordering"]\');',
+      "  sort.addEventListener('change', () => changed(listPath({ sort: sort.value })));", '}',
+    ].join('\n');
+  }
+  return files;
 }
 const binding = { projectId: 'planned-project', runId: 'planned-run', taskId: 'planned-task', specRevision: 'a'.repeat(64), planRevision: 'b'.repeat(64) };
 const base = Object.fromEntries(['projectId', 'runId', 'specRevision', 'planRevision'].map(key => [key, binding[key]]));
@@ -294,9 +303,9 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       report.status = 'failed'; report.checks[0].passed = false; report.checks[0].actual = '不同提交的失败结果';
     }
     if (active.mode === 'duplicate-browser-check') report.checks[1] = { ...report.checks[0] };
-    if (['browser-item-order-before', 'browser-disconnected-sort'].includes(active.mode) && active.browser === 1) {
+    if (['browser-item-order-before', 'browser-disconnected-sort', 'browser-unused-sort-setup'].includes(active.mode) && active.browser === 1) {
       report.status = 'failed';
-      const failed = active.mode === 'browser-disconnected-sort' ? 'result_order' : 'initial_order';
+      const failed = active.mode === 'browser-item-order-before' ? 'initial_order' : 'result_order';
       const { values } = input.manifest.browser.steps.find(step => step.id === failed);
       for (const view of ['DESKTOP', 'MOBILE']) {
         const check = report.checks.find(item => item.id === `BROWSER-${view}-${failed}`);
@@ -417,11 +426,12 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     if (['browser-completion-unit', 'browser-disconnected-stats'].includes(mode)) Object.assign(definition.browser.steps[1], { op: 'text', testId: 'completion-rate', value: '33%' });
     if (mode === 'browser-query-delayed-clear-order') definition.browser.steps.splice(1, 0,
       { id: 'clear_search', session: 'visitor', requirementIds: ['R1'], op: 'fill', testId: 'search-input', value: '' });
-    if (['browser-item-order-before', 'browser-disconnected-sort'].includes(mode)) {
+    const sortControl = ['browser-disconnected-sort', 'browser-unused-sort-setup'].includes(mode);
+    if (mode === 'browser-item-order-before' || sortControl) {
       const row = { op: 'itemOrder', session: 'visitor', requirementIds: ['R1'], testId: 'column-todo', itemTestId: 'task-card' };
       const values = ['private-order-first', 'private-order-second'];
       definition.browser.steps.splice(1, 1, { ...row, id: 'initial_order', values },
-        { id: 'activate_sort', session: 'visitor', requirementIds: ['R1'], ...(mode === 'browser-disconnected-sort'
+        { id: 'activate_sort', session: 'visitor', requirementIds: ['R1'], ...(sortControl
           ? { op: 'select', testId: 'ordering', value: 'latest' } : { op: 'click', testId: 'sort-tasks' }) },
         { ...row, id: 'result_order', values: [...values].reverse() });
     }
@@ -440,7 +450,7 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     const approved = manifest(definition), seen = active = { mode, preflights: 0, code: 0, review: 0, http: 0, browser: 0, previous: [], feedbacks: [], responseFeedbacks: [] };
     const executionTask = loginIssue ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/resources.js', 'public/api.js'] }] }
       : mode === 'browser-disconnected-stats' ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', ...disconnectedStatsFiles().map(file => file.path)] }] }
-      : mode === 'browser-disconnected-sort' ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', ...disconnectedSortFiles().map(file => file.path)] }] }
+      : sortControl ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', ...disconnectedSortFiles().map(file => file.path)] }] }
       : moduleLinkError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/main.js', 'public/api.js', 'public/reexports.js'] }] }
         : assetLoadError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/index.html', 'public/actions.js', 'public/other.html'] }] }
         : domBindingError || editBinding ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/index.html', 'public/actions.js'] }] }
@@ -456,7 +466,7 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       seen.feedbacks.push(input.feedback);
       const files = [{ path: mode === 'outside-write-path' ? 'src/unconfirmed.mjs' : 'src/app.mjs', content: `export async function createApp(){return {handle:async()=>({status:200,headers:{},body:'resources'})}}\n// candidate ${call} ${mode}\n` }];
       if (mode === 'browser-disconnected-stats' && call === 1) files.push(...disconnectedStatsFiles());
-      if (mode === 'browser-disconnected-sort' && call === 1) files.push(...disconnectedSortFiles());
+      if (sortControl && call === 1) files.push(...disconnectedSortFiles(mode === 'browser-unused-sort-setup'));
       if (entrypointMode && (call === 1 || mode === 'entrypoint-exhausted')) {
         files.splice(0, 1, { path: 'src/db.mjs', content: 'export const database = {};\n' }, { path: 'src/routes/tasks.mjs', content: './tasks.mjs' });
       }
@@ -914,6 +924,32 @@ export async function load() {
     const changedBinding = structuredClone(record);
     changedBinding.versions[0].acceptance.browser.binding.sourceHash = 'b'.repeat(64);
     assert.doesNotMatch(await diagnose(files, changedBinding), /未见 change\/input/u);
+  });
+  test('an imported module with an unused sort initializer is diagnosed for its writable startup on both repair paths', async t => {
+    const { graphFailureDiagnosis } = await import('../lib/planned-execution-service.mjs');
+    const f = await execute(t, 'browser-unused-sort-setup', { maxCalls: 2, maxReviewCalls: 1 });
+    const hints = JSON.parse(f.seen.feedbacks[1]).browser.map(item => item.itemOrder.hint);
+    assert.equal(hints.length, 2);
+    assert.equal(hints[0], hints[1]);
+    assert.match(hints[0], /ordering=latest.*wireFilters.*change.*未找到对 wireFilters 的引用.*可写的 public\/list.js 的 createBoardRenderer/u);
+    assert.doesNotMatch(hints[0], /未被加载|未见 change\/input|private-order/u);
+    const version = f.record.versions[0], files = disconnectedSortFiles(true);
+    const record = { ...f.record, versions: [version], candidateCommit: version.commit, writablePaths: ['public/list.js'] };
+    const diagnose = (source, r = record) => graphFailureDiagnosis(r, f.compiled.browser, async () => source, () => f.compiled);
+    assert.ok((await diagnose(files)).includes(hints[0]));
+    const append = (path, code) => files.map(file => file.path === path ? { ...file, content: file.content + '\n' + code } : file);
+    for (const changed of [
+      append('public/list.js', 'queueMicrotask(wireFilters);'),
+      append('public/app.js', "import { wireFilters as initialize } from './list.js';\ninitialize({document});"),
+      append('public/app.js', "import * as ui from './list.js';\nui[key]({document});"),
+      append('public/app.js', "document.addEventListener('change', reload);"),
+      append('public/app.js', "import('./plugin.js');"),
+      files.map(file => file.path === 'public/list.js' ? { ...file, content: file.content.replace('ordering', 'different') } : file),
+    ]) assert.doesNotMatch(await diagnose(changed), /未找到对 wireFilters/u);
+    assert.doesNotMatch(await diagnose(files, { ...record, writablePaths: ['public/criteria.js'] }), /未找到对 wireFilters/u);
+    const stale = structuredClone(record);
+    stale.versions[0].acceptance.browser.binding.sourceHash = 'b'.repeat(64);
+    assert.doesNotMatch(await diagnose(files, stale), /未找到对 wireFilters/u);
   });
   test('excess cards after a real edit action identify the exact mismatched hidden field only with a test-id lookup', async t => {
     const f = await execute(t, 'browser-edit-identity-mismatch', { maxCalls: 2, maxReviewCalls: 1 });
