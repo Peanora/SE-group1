@@ -118,6 +118,10 @@ test('drag repair diagnoses a confirmed missed placement from bounded public-sou
   const evidence = browserFailedDragMove(step, observation, files);
   assert.match(evidence.hint, /未见原生拖放.*dragstart.*dragover.*drop.*持久化/u);
   assert.doesNotMatch(JSON.stringify(evidence), /private/u);
+  const handlers = "function install({ move }) {\n  function move(event) {\n    move(id, status);\n  }\n  root.addEventListener('drop', move);\n}";
+  assert.equal(browserFailedDragMove(step, observation, [{ ...files[0], content: handlers }]).cause, 'shadowed_drop_callback');
+  assert.equal(browserFailedDragMove(step, observation, [{ ...files[0], content: handlers.replace('function move(', 'function handleDrop(')
+    .replace("'drop', move", "'drop', handleDrop") }]).cause, undefined);
   assert.doesNotMatch(browserFailedDragMove(step, observation, [{ ...files[0], content: "item.addEventListener('pointerdown', begin)" }]).hint, /未见/u);
   assert.doesNotMatch(browserFailedDragMove(step, observation, []).hint, /未见/u);
   assert.equal(browserFailedDragMove(step, { ...observation, expected: { ...observation.expected, target: 'other' } }, files), null);
