@@ -108,6 +108,21 @@ test('numbered order repair evidence distinguishes default display from the sort
   assert.equal(browserItemOrderMismatch({ steps: [before, { ...sort, op: 'fill' }, after] }, before, observation(names)).phase, 'order_assertion');
 });
 
+test('percentage diagnostics require exact approved text and one visible matching element', async () => {
+  const { browserMissingPercentageSuffix } = await import('../lib/planned-web-executor.mjs');
+  const step = { op: 'text', testId: 'completion-rate', value: '33%' };
+  const actual = { operation: 'text', testId: 'completion-rate', expected: '33%', currentGuardSatisfied: true,
+    observed: { count: 1, visible: true, text: '33' } };
+  const { hint, ...result } = browserMissingPercentageSuffix(step, actual);
+  assert.deepEqual(result, { testId: 'completion-rate', expected: '33%', observed: '33' });
+  assert.match(hint, /data-testid="completion-rate".*HTTP 数值类型/u);
+  for (const changed of [{ expected: '30%' }, { testId: 'another-rate' }, { currentGuardSatisfied: false },
+    { observed: { ...actual.observed, text: '32' } }, { observed: { ...actual.observed, count: 2 } },
+    { observed: { ...actual.observed, visible: false } }]) {
+    assert.equal(browserMissingPercentageSuffix(step, { ...actual, ...changed }), null);
+  }
+});
+
 if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
   test('planned execution independent probes keep real Git and branded manifests while mocking external verification infrastructure', () => {
     const env = { ...process.env, TASKFLOW_PLANNED_CORE_CHILD: '1' }; delete env.NODE_TEST_CONTEXT;
@@ -236,8 +251,9 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       report.status = 'failed';
       for (const view of ['DESKTOP', 'MOBILE']) {
         const check = report.checks.find(item => item.id === `BROWSER-${view}-resources`);
-        Object.assign(check, { passed: false, actual: JSON.stringify({ operation: 'text', currentGuardSatisfied: true,
-          observed: { count: 1, visible: true, text: view === 'DESKTOP' ? '0' : '10' }, guardFailures: {} }) });
+        Object.assign(check, { passed: false, actual: JSON.stringify({ operation: 'text', testId: 'completion-rate',
+          expected: '33%', currentGuardSatisfied: true,
+          observed: { count: 1, visible: true, text: view === 'DESKTOP' ? '33' : '10' }, guardFailures: {} }) });
       }
     }
     if (active.mode.startsWith('browser-query-') && active.browser === 1) {
@@ -306,7 +322,7 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       Object.assign(definition.browser.steps[1], { op: 'containsItem', value: 'Approved title', itemTestId: 'resource-card' });
       definition.browser.steps.splice(1, 0, { id: 'save', op: 'click', session: 'visitor', requirementIds: ['R1'], testId: 'save-resource' });
     } else if (domBindingError) Object.assign(definition.browser.steps[1], { op: 'text', value: '1' });
-    if (mode === 'browser-completion-unit') Object.assign(definition.browser.steps[1], { op: 'text', testId: 'stats-completion', value: '0%' });
+    if (mode === 'browser-completion-unit') Object.assign(definition.browser.steps[1], { op: 'text', testId: 'completion-rate', value: '33%' });
     if (mode === 'browser-query-delayed-clear-order') definition.browser.steps.splice(1, 0,
       { id: 'clear_search', session: 'visitor', requirementIds: ['R1'], op: 'fill', testId: 'search-input', value: '' });
     if (mode === 'browser-item-order-before') {
@@ -741,7 +757,7 @@ export async function load() {
     const f = await execute(t, 'browser-completion-unit', { maxCalls: 2, maxReviewCalls: 1 });
     const [desktop, mobile] = JSON.parse(f.seen.feedbacks[1]).browser;
     assert.equal(desktop.completionUnitMissing, true);
-    assert.match(desktop.repairCompletionHint, /百分号/u);
+    assert.match(desktop.repairCompletionHint, /data-testid="completion-rate".*百分号/u);
     assert.equal(mobile.completionUnitMissing, undefined);
     assert.equal(f.record.versions[0].acceptance.browser.status, 'failed');
     assert.equal(f.record.status, 'accepted');

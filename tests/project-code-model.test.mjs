@@ -70,15 +70,34 @@ test('the scoped completion percent belongs inside its approved visible element'
     leading = messages[0].content.split('\n', 1)[0];
     return responseFor();
   } });
-  const step = { op: 'text', testId: 'stats-completion', value: '0%' };
+  const step = { op: 'text', testId: 'completion-rate', value: '33%' };
   const run = () => model({ task: JSON.stringify({ ...task, writablePaths: ['public/js/board.js'],
     acceptedVerification: { browser: { steps: [step] } } }), files });
   await run();
-  assert.match(leading, /^批准清单直接读取 data-testid="stats-completion"/u);
+  assert.match(leading, /^批准清单直接读取 data-testid="completion-rate"/u);
   assert.match(leading, /接口的数值类型/u);
-  step.value = '0';
+  step.value = '33';
   await run();
-  assert.doesNotMatch(leading, /stats-completion/u);
+  assert.doesNotMatch(leading, /completion-rate/u);
+});
+
+test('the coding prompt preserves inherited controls and stable card nodes only for relevant frontend scope', async () => {
+  const board = { path: 'public/scripts/board.js', content: 'export const savedBoard = true;' };
+  const existingTask = { id: 'board', writePaths: [board.path] };
+  const activeTask = { id: 'stats', writePaths: [board.path] };
+  const context = { ...task, activeTask, tasks: [existingTask, activeTask], writablePaths: [board.path],
+    acceptedVerification: { browser: { steps: [{ op: 'click', itemTestId: 'task-card', sourceText: 'existing issue' }] } } };
+  let prompt;
+  const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
+    prompt = JSON.parse(options.body).messages[0].content;
+    return responseFor();
+  } });
+  await model({ task: JSON.stringify(context), files: [...files, board] });
+  assert.match(prompt, /当前已有且与其他任务共享的前端文件：public\/scripts\/board.js/u);
+  assert.match(prompt, /按记录 ID 更新现有节点/u);
+  assert.match(prompt, /保留原有控件和事件绑定/u);
+  await model({ task: JSON.stringify({ ...context, writablePaths: ['src/app.mjs'] }), files: [...files, board] });
+  assert.doesNotMatch(prompt, /当前已有且与其他任务共享的前端文件|按记录 ID 更新现有节点/u);
 });
 
 test('only files missing from the fixed source and unbuildable in this stage are excluded from page mounts', async () => {

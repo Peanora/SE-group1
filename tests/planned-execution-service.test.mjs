@@ -231,8 +231,13 @@ test('task graph quotes preserve the 48-call ceiling and dispatch a twenty-task 
 test('same-plan retries take per-task failure diagnostics from settled attempts and discard a task’s superseded failures', async t => {
   const complete = id => ({ id, status: 'completed' });
   const failed = (id, version) => ({ id, status: 'failed', record: { versions: [version] } });
-  const browser = failed('implement', { acceptance: { browser: { checks: [{ id: 'BROWSER-DESKTOP-read', passed: false,
-    actual: JSON.stringify({ operation: 'containsItem', testId: 'resources', expected: 'Known item', observed: { itemCount: 0, targetCount: 1, text: 'PRIVATE DOM TEXT' } }) }] } } });
+  const browser = failed('implement', { acceptance: { browser: { checks: [{
+    id: 'BROWSER-DESKTOP-read', passed: false,
+    actual: JSON.stringify({ operation: 'containsItem', testId: 'resources', expected: 'Known item', observed: { itemCount: 0, targetCount: 1, text: 'PRIVATE DOM TEXT' } }),
+  }, {
+    id: 'BROWSER-MOBILE-edit', passed: false,
+    actual: JSON.stringify({ operation: 'click', testId: 'edit-resource', observed: { itemCount: 1, itemVisible: true, controlCount: 1, text: 'PRIVATE DOM TEXT' } }),
+  }] } } });
   const commit = '1'.repeat(40);
   const review = failed('module-1', { commit, acceptance: { review: { status: 'completed', openBlockingIssues: 1, binding: { candidateCommit: commit } },
     issues: [{ severity: 'blocking', status: 'open', message: 'Deleting the item must request confirmation first.' }] } });
@@ -259,6 +264,7 @@ test('same-plan retries take per-task failure diagnostics from settled attempts 
   const current = f.coreDiagnostics[2];
   assert.deepEqual(current.map(item => item.taskId), ['implement', 'module-1']);
   assert.match(current[0].message, /BROWSER-DESKTOP-read.*"itemCount":0.*"targetCount":1/u);
+  assert.match(current[0].message, /BROWSER-MOBILE-edit.*"controlCount":1/u);
   assert.doesNotMatch(current[0].message, /PRIVATE DOM TEXT/u);
   await start(third, 4);
   assert.deepEqual(f.coreDiagnostics[3].map(item => item.taskId), ['integrate']);
