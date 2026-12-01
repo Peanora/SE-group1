@@ -3,7 +3,7 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import path from 'node:path';
 import { openPlannedWorkerStore } from '../lib/planned-worker-store.mjs';
 import { inspectWorkerRepair, workerCopy, workerExact, workerHash, workerNeed, workerPolicyHash, workerRepairEvidenceHash, WORKER_ID, normalizeWorkerModelConfig, workerModelConfigRevision } from '../lib/planned-worker-contract.mjs';
-import { verifyWorkerAuthorization, createWorkerResultSigner, signCompletedWorkerResult, signStoppedWorkerResult, signPausedWorkerCheckpoint, signRetiredWorkerCheckpoint, verifyWorkerPausedTaskResume } from '../lib/planned-worker-seals.mjs';
+import { verifyWorkerAuthorization, createVerifiedWorkerReplayGrant, createWorkerResultSigner, signCompletedWorkerResult, signStoppedWorkerResult, signPausedWorkerCheckpoint, signRetiredWorkerCheckpoint, verifyWorkerPausedTaskResume } from '../lib/planned-worker-seals.mjs';
 import { createVerificationControl, compileManifest, compileTaskManifest } from '../lib/verification-contract.mjs';
 import { startPlannedWebExecution } from '../lib/planned-web-executor.mjs';
 import { startPlannedTaskExecution, plannedTaskIntegration, inspectPlannedTaskGraph, capturePausedTaskCheckpoint, retirePausedTaskCheckpoint } from '../lib/planned-task-executor.mjs';
@@ -165,6 +165,7 @@ async function main() {
       maxReviewCalls: grant.budget.maxReviewCalls, maxConcurrency: grant.budget.maxConcurrency, timeoutMs: Math.max(1, grant.deadlineAt - Date.now()), deadlineAt: grant.deadlineAt, ...(resumePermit ? { resumePermit } : {}), assertCurrent: current,
       ...(grant.retryDiagnostics ? { retryDiagnostics: grant.retryDiagnostics } : {}),
       ...(grant.retrySources ? { retrySources: grant.retrySources } : {}),
+      ...(grant.retrySources?.some(source => source.replay) ? { verifiedRetryGrant: createVerifiedWorkerReplayGrant({ store, lease, manifest }) } : {}),
       onEvent: event => { try { store.event(lease, event); } catch {} } };
     handle = grant.mode === 'graph' ? startPlannedTaskExecution(options) : startPlannedWebExecution({ ...options, binding: { ...grant.binding, taskId: 'whole' }, initialSource, repairNote,
       ...(evolution ? { evolutionSeed: evolution.seed } : {}) });

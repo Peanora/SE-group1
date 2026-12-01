@@ -1,11 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { preflightPlannedTasks } from '../scripts/check-planned-tasks.mjs';
 import { createVerificationControl, compileManifest, compileTaskManifest } from '../lib/verification-contract.mjs';
 import { browserScenarioChecks } from '../lib/browser-scenario-contract.mjs';
 import { integrationReviewRepairTargets } from '../lib/planned-execution-service.mjs';
 import { unconsumedReviewAdvice, validTaskRepairAdvice } from '../lib/planned-retry-sources.mjs';
 import { reconcilePlannedReviewIssues } from '../lib/planned-review-issues.mjs';
+import { createApprovedWorkerJob, workerBootstrapNonce, inspectWorkerAuthorization } from '../lib/planned-worker-contract.mjs';
+import { openPlannedWorkerStore } from '../lib/planned-worker-store.mjs';
+import { assertVerifiedWorkerReplay, createVerifiedWorkerReplayGrant, createWorkerResultSigner, historicalTaskReplayGate,
+  signStoppedWorkerResult, verifyWorkerAuthorization, verifyWorkerOutcome } from '../lib/planned-worker-seals.mjs';
 
 // Controller records are explicit fixtures. These tests never issue a grant or run candidate code.
 async function fixture() {
@@ -113,4 +121,67 @@ test('a settled graph carries only an authorized integration review instruction 
     const changed = structuredClone(graph); mutate(changed);
     assert.deepEqual(unconsumedReviewAdvice(changed, authorization, 'retry'), []);
   }
+});
+
+test('exact source replay requires a live signed worker lease and its settled accepted ancestor', async t => {
+  const { graph, grant: { task, manifest } } = await fixture();
+  const root = await mkdtemp(path.join(tmpdir(), 'planned-replay-grant-'));
+  const store = openPlannedWorkerStore({ rootDir: path.join(root, 'workers') });
+  t.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
+  const hash = text => createHash('sha256').update(text).digest('hex');
+  const common = { task, manifest, binding: manifest.binding, proposalId: 'proposal', revision: 'a'.repeat(64), sourceRevision: 'e'.repeat(64),
+    contextHash: 'b'.repeat(64), engineeringHash: 'c'.repeat(64), sourceGeneration: 0, rootIdentity: store.identity,
+    configRevision: 'f'.repeat(64), deadlineAt: Date.now() + 60000, assertCurrent: () => true };
+  function claim(jobId, options = {}) {
+    const job = createApprovedWorkerJob({ ...common, ...options, jobId, executionId: jobId });
+    store.reserve(job, store.signAuthorization(job)); store.markDispatch(job.id);
+    const signer = createWorkerResultSigner();
+    const lease = store.claim(job.id, workerBootstrapNonce(job), { instanceId: job.id, generation: 1, publicKey: signer.publicKey, endpoint: 'test', pid: process.pid });
+    return { job, lease, signer };
+  }
+  const original = claim('original'), ancestor = graph.tasks[0], record = ancestor.record;
+  const sourceReportPath = 'workers/jobs/original/task-run-one/planned-web-two/execution.json';
+  record.reportPath = path.join(root, ...sourceReportPath.split('/'));
+  record.shellHash = '3'.repeat(64);
+  const baseSourceHash = '4'.repeat(64), usage = { inputTokens: 10, outputTokens: 5 };
+  const review = Object.assign(record.modelCalls[0], { attempt: 1, usage });
+  const coding = { ...review, id: 'original-code', role: 'coding', inputSourceHash: baseSourceHash, candidateCommit: null };
+  record.modelCalls.unshift(coding);
+  for (const call of record.modelCalls) { store.callIntent(original.lease, call); store.callReceipt(original.lease, call); }
+  Object.assign(graph, { tasks: [ancestor], modelCalls: record.modelCalls, totalModelCalls: 2, finishedAt: new Date().toISOString(), usage: { inputTokens: 20, outputTokens: 10 } });
+  const outcome = signStoppedWorkerResult({ store, ...original, record: graph, graph, manifest });
+  store.finish(original.lease, { outcome, graph, record: graph }, outcome.body.settlement);
+  const settlement = { store, jobId: original.job.id, envelope: outcome, record: graph, graph, manifest, assertCurrent: () => true, verifyEvidence: async () => true };
+  const result = await verifyWorkerOutcome(settlement);
+  await store.consumeOutcome(result, settlement);
+  const scoped = compileTaskManifest({ manifest, tasks: task.tasks, taskId: ancestor.id });
+  assert.equal(historicalTaskReplayGate(ancestor, scoped), true);
+  const replay = { baseSourceHash, sourceHash: record.versions[0].sourceHash, shellHash: record.shellHash,
+    sourceReportHash: hash(JSON.stringify(record, null, 2)), sourceTaskManifestHash: scoped.manifestHash, sourceReportPath };
+  const reference = { taskId: ancestor.id, sourceExecutionId: original.job.id, candidateCommit: ancestor.candidateCommit,
+    files: [{ path: ancestor.writePaths[0], content: 'project source', baseHash: null, contentHash: hash('project source') }], replay };
+  const next = claim('next', { retrySources: [reference] });
+  const binding = { ...common.binding, sourceRevision: common.sourceRevision, taskId: ancestor.id }, input = { retrySource: reference, binding, manifestHash: scoped.manifestHash };
+  const cap = createVerifiedWorkerReplayGrant({ store, lease: next.lease, manifest });
+  const data = verifyWorkerAuthorization({ store, jobId: next.job.id });
+  assert.deepEqual(assertVerifiedWorkerReplay(cap, input), { sourceReportPath: record.reportPath, sourceRootDir: root });
+  for (const fake of [reference, data, inspectWorkerAuthorization(data), structuredClone(cap)]) {
+    assert.throws(() => assertVerifiedWorkerReplay(fake, input), { code: 'worker_replay_grant_required' });
+  }
+  for (const changed of [{ binding: { ...binding, runId: 'other' } }, { manifestHash: manifest.manifestHash },
+    { retrySource: { ...reference, files: [] } }]) assert.throws(() => assertVerifiedWorkerReplay(cap, { ...input, ...changed }), { code: 'worker_replay_scope_changed' });
+  store.finish(next.lease, { status: 'stopped' }, { actualCalls: 0, usage: { inputTokens: 0, outputTokens: 0 }, terminationConfirmed: true });
+  assert.throws(() => assertVerifiedWorkerReplay(cap, input), { code: 'worker_lease_stale' });
+  const corrupt = { ...reference, replay: { ...replay, sourceReportHash: '5'.repeat(64) } };
+  const changed = claim('tampered', { retrySources: [corrupt] });
+  assert.throws(() => assertVerifiedWorkerReplay(createVerifiedWorkerReplayGrant({ store, lease: changed.lease, manifest }),
+    { ...input, retrySource: corrupt }), { code: 'worker_retry_source_changed' });
+  for (const options of [{ retrySources: [reference], retryDiagnostics: [{ taskId: ancestor.id, message: 'A new issue needs a repair.' }] },
+    { retrySources: [{ ...reference, replay: { ...replay, sourceTaskManifestHash: manifest.manifestHash } }] },
+    { retrySources: [{ ...reference, replay: { ...replay, sourceReportPath: 'workers/jobs/original/../../other/execution.json' } }] }]) {
+    assert.throws(() => createApprovedWorkerJob({ ...common, jobId: 'denied', executionId: 'denied', ...options }), { code: 'worker_retry_sources_invalid' });
+  }
+  const failed = structuredClone(ancestor);
+  failed.record.versions[0].acceptance.test.status = 'failed';
+  assert.equal(historicalTaskReplayGate(failed, scoped), false);
 });
