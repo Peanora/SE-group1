@@ -206,7 +206,7 @@ Cookie为8小时HttpOnly/SameSite=Strict的随机会话，数据库仅保存令�
 
 执行能力中的 `budget.unlimited` 为 `true`，`maxAttempts`、`remainingAttempts`、`totalModelCalls`、`remainingModelCalls` 在累计额度位置返回 `null`。单轮预算及每条执行的实际 `totalModelCalls` 继续按原字段记录。保留旧 SQLite 账本的记录和已有预留。开始新执行前仍需取得当前确认、项目检查点及正常停止证据。
 
-`failureHelp` 可包含 `title`、`detail`、`nextStep` 与固定 `action`。`POST /:id/revise-checklist` 只接受空对象。当前负责人可以用最新同计划、已停止且已诊断出登录步骤缺失的失败执行准备新计划修订。回复 `{run}`。旧检查记录绑定旧版本，新的方案及验收清单仍需确认。已识别的旧清单不能触发重复付费开发。
+`failureHelp` 可包含 `title`、`detail`、`nextStep` 与固定 `action`。`POST /:id/revise-checklist` 只接受空对象。当前负责人可以用最新同计划、已停止且已诊断出清单前置缺失的失败执行准备新计划修订。可诊断前置包括登录步骤，以及状态读回依赖的原写入。回复 `{run}`。旧检查记录绑定旧版本，新的方案及验收清单仍需确认。已识别的旧清单不能触发重复付费开发。
 
 执行读取的 `workflow` 提供首页流程图使用的阶段摘要，包含 `stage`、`testing`、`selfCheck`、`reviewPending`、`reworkCount`、`cause` 与 `errorCode`。自动返工在同一执行内记录 `automatic_rework` 事件及下轮编号。独立接口测试与浏览器测试在同一固定版本并发运行，两项通过后才请求该版本的独立 Review。测试失败或有效阻塞意见在原预算内触发新代码版本及完整复验。仅格式或位置不合法的已保存 Review 可以在同一版本重审。导出仍由同版本验收证据和封签决定。
 

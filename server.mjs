@@ -15,6 +15,7 @@ import { createVerificationRepairRoutingModel } from './lib/verification-model-r
 import { inspectVerificationProposal } from './lib/verification-contract.mjs';
 import { executionWorkflowTask } from './lib/workflow-module.mjs';
 import { missingHttpCountDependencies } from './lib/verification-http-count-dependencies.mjs';
+import { missingHttpStateDependencies } from './lib/verification-http-state-dependencies.mjs';
 import { loginContinuationDraft, loginRevisionNote, loginRevisionTask, previousLoginPlan } from './lib/verification-login-continuation.mjs';
 import { reconcileEndedPreviews } from './lib/preview-output-recovery.mjs';
 import { AGENT_ROLES, createAgentSettings } from './lib/agent-settings.mjs';
@@ -220,14 +221,15 @@ export async function createApp(options = {}) {
         const { run } = store.getPersistedRun(binding.projectId, binding.runId);
         const proposal = structuredClone(checked.definition);
         const contract = run.engineeringPlan?.proposal;
-        const missing = missingHttpCountDependencies(proposal.steps, contract);
+        const dependencies = () => [...missingHttpCountDependencies(proposal.steps, contract), ...missingHttpStateDependencies(proposal.steps, contract)];
+        const missing = dependencies();
         if (!missing.length) return null;
         for (const issue of missing) {
           const consumer = proposal.steps.find(step => step.id === issue.dependencyStepId);
           consumer.dependsOn = [...new Set([...consumer.dependsOn, ...issue.missingDependencyIds])];
         }
-        if (missingHttpCountDependencies(proposal.steps, contract).length) return null;
-        const feedback = `核对原清单 ${sourceProposalId} 后补齐已创建数据的必要依赖。${missing.map(item => `${item.readerId} 通过 ${item.dependencyStepId} 等待 ${item.missingDependencyIds.join('、')}。`).join('')}`;
+        if (dependencies().length) return null;
+        const feedback = `核对原清单 ${sourceProposalId} 后补齐状态读回的前置步骤。${missing.map(item => `${item.readerId} 通过 ${item.dependencyStepId} 等待 ${item.missingDependencyIds.join('、')}。`).join('')}`;
         return { proposal, feedback };
       },
       getSettingsRevision: () => agentSettings.view().revision,
@@ -628,14 +630,18 @@ export async function createApp(options = {}) {
             const failure = executions.findLast(item => item.current);
             if (!failure || failure.id !== segments[6] || failure.active || failure.status !== 'failed' || failure.failureHelp?.action !== 'review_checklist'
               || failure.binding?.planRevision !== run.planRevision || run.status !== 'succeeded') {
-              throw new HttpError(409, '当前执行已经变化，或没有需要修订的登录检查。请刷新进度。');
+              throw new HttpError(409, '当前执行已经变化，或没有需要修订的验收步骤。请刷新进度。');
             }
             const tasks = structuredClone(run.tasks);
-            const pageTask = loginRevisionTask(tasks);
-            if (!pageTask) throw new HttpError(409, '当前计划没有可保存验收调整的开发任务。');
-            const setup = loginRevisionNote((run.planVersion ?? 1) + 1, failure.failureHelp.detail);
-            if (pageTask.description.length + setup.length + 2 > 5000) throw new HttpError(409, '这项开发任务的说明已达上限。请在开发任务中整理说明后重试。');
-            pageTask.description += `\n\n${setup}`;
+            const stateDependency = failure.failureHelp.code === 'http_state_dependency_missing';
+            const target = stateDependency ? tasks.find(item => item.id === failure.failureHelp.taskId) : loginRevisionTask(tasks);
+            if (!target) throw new HttpError(409, '当前计划没有可保存验收调整的开发任务。');
+            const planVersion = (run.planVersion ?? 1) + 1;
+            const setup = stateDependency
+              ? `验收清单修订 v${planVersion}。补齐重启前已批准的状态写入依赖，保留请求、断言和任务图。${failure.failureHelp.detail}`
+              : loginRevisionNote(planVersion, failure.failureHelp.detail);
+            if (target.description.length + setup.length + 2 > 5000) throw new HttpError(409, '这项开发任务的说明已达上限。请在开发任务中整理说明后重试。');
+            target.description += `\n\n${setup}`;
             const updated = await atPlanRevisionCheckpoint(projectId, () => orchestrator.action(projectId, runId, {
               action: 'revise_plan', revision: run.planRevision, tasks, feedback: setup,
             }, { assertAccess: () => { requestChecks.get(request)?.(); } }));
