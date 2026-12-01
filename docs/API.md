@@ -61,6 +61,8 @@
 
 若已中断的模型请求是清单修复，且已确认本地处理结束、原规格与计划未变、原校验回执可完整核对，可返回 `{mode:"replace_interrupted",agentRole:"verification_repair"}`。负责人在该 POST 同时提交 `mode:"replace_interrupted"` 及上述当前版本和用量确认。系统在同一事务里释放原本地活动位并写入一次替代请求，原记录仍保持 `reconciliation_required`，用量仍未知。替代请求的 `supersedesUnconfirmed` 关联旧请求，`repairOf` 关联已核对的校验回执。替代请求再次中断时保留全部证据并停止替代派发。独立验收门禁沿用当前规格和计划。
 
+若已结束的失败研发绑定旧计划，当前计划已重新确认且规格、来源及任务图相同，继续验收时可从原冻结清单核对已存在的 HTTP 测试数据依赖。平台仅补齐确定缺失的依赖边，保存新计划的联合草案并执行当前审批；原请求、断言及浏览器动作全部保留。该修复本身不调用模型，后续研发仍使用当前授权。
+
 规格评审因结构化阶段清单意见暂停后，可在原规格和轮次复核实际发生且尚未评审的平台定义字段修订。GET 返回 `retryStageChecklist`。负责人可向 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-stage-checklist` 提交 `{modelUsageConfirmed:true,specRevision,roundId,updatedAt}`。系统检查剩余预算和已结算回执，保留已通过节点和旧意见，要求原评审席位复核，复验通过后继续同一自动运行。
 
 旧版开发已失败且确认停止后，可修订并确认工程计划。此时 `retry-verification` 可按当前已确认版本生成新清单，并用新清单派发研发。旧开发和验收保留原版本归属。有活动开发或失败候选仍属于当前计划时，继续请求返回 409。
