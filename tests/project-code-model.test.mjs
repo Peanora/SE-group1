@@ -197,6 +197,23 @@ test('initial board coding receives scoped drag wiring even when no dedicated dr
     acceptedVerification: { browser: { steps: [{ op: 'drag', targetTestId: 'in-progress' }] } } }), files: [] });
 });
 
+test('scoped HTTP page checks name the engineering controls a writable page must render', async () => {
+  const page = { type: 'request', id: 'board', request: { method: 'GET', path: '/board', assertions: [
+    { id: 'ok', op: 'status', value: 200 }, { id: 'one', op: 'textIncludes', value: 'find-input' },
+    { id: 'two', op: 'textIncludes', value: 'data-testid="mode-button"' }, { id: 'other', op: 'textIncludes', value: 'private prose' },
+  ] } };
+  const contract = { views: [{ path: '/board', selectors: [{ role: 'textbox', testId: 'find-input' }, { role: 'button', testId: 'mode-button' }] }] };
+  const context = { ...task, writablePaths: ['src/app.mjs', 'public/board.html'], acceptedVerification: { steps: [page] }, engineeringContract: contract };
+  const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
+    const prompt = JSON.parse(options.body).messages[0].content;
+    assert.match(prompt, /GET \/board 的 textbox（find-input）.*button（data-testid="mode-button"）.*可见控件/u);
+    assert.doesNotMatch(prompt, /private prose/u);
+    return responseFor();
+  } });
+  await model({ task: JSON.stringify(context), files: [] });
+  await model({ task: JSON.stringify(context), files });
+});
+
 test('query coding immediately clears local state before a subsequent sort', async () => {
   const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
     const { messages } = JSON.parse(options.body);

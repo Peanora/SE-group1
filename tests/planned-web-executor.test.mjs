@@ -129,6 +129,29 @@ test('drag repair diagnoses a confirmed missed placement from bounded public-sou
   assert.equal(browserFailedDragMove({ ...step, expect: 'stay' }, observation, files), null);
 });
 
+test('page repair lists each missing engineering control only for a bound successful GET response', async () => {
+  const { httpPageControlFeedback } = await import('../lib/planned-web-executor.mjs');
+  const binding = { projectId: 'p', runId: 'r', specRevision: 's', planRevision: 'p', taskId: 't', attemptId: 'a', candidateCommit: 'c', sourceHash: 'h' };
+  const values = ['query', 'mode', 'stats'];
+  const step = { id: 'page', type: 'request', request: { method: 'GET', path: '/', assertions: [
+    { id: 'ok', op: 'status', value: 200 }, ...values.map(value => ({ id: value, op: 'textIncludes', value })),
+    { id: 'unregistered', op: 'textIncludes', value: 'private detail' },
+  ] } };
+  const manifest = { manifestHash: 'm', policyHash: 'p', steps: [step], checks: step.request.assertions };
+  const view = { views: [{ path: '/', selectors: values.map((testId, index) => ({ testId, role: ['textbox', 'button', 'region'][index] })) }] };
+  const report = { status: 'failed', terminationConfirmed: true, binding, sourceHash: 'h', manifestHash: 'm', policyHash: 'p',
+    processes: [{ status: 'stopped', terminationConfirmed: true, stopAcknowledged: true, sourceUnchanged: true, exitCode: 0 }],
+    checks: step.request.assertions.map(rule => ({ id: rule.id, stepId: 'page', passed: ['ok','stats'].includes(rule.id),
+      actual: rule.id === 'ok' ? 'HTTP 200' : rule.id === 'stats' ? '符合固定断言' : '响应未满足固定断言' })) };
+  const { pageControlHint } = httpPageControlFeedback(report, binding, manifest, view);
+  assert.match(pageControlHint, /textbox（query）.*button（mode）/u);
+  assert.doesNotMatch(pageControlHint, /stats|private detail/u);
+  assert.deepEqual(httpPageControlFeedback(report, { ...binding, candidateCommit: 'other' }, manifest, view), {});
+  assert.deepEqual(httpPageControlFeedback({ ...report, terminationConfirmed: false }, binding, manifest, view), {});
+  report.checks[0].actual = 'HTTP 404';
+  assert.deepEqual(httpPageControlFeedback(report, binding, manifest, view), {});
+});
+
 test('percentage diagnostics require exact approved text and one visible matching element', async () => {
   const { browserMissingPercentageSuffix } = await import('../lib/planned-web-executor.mjs');
   const step = { op: 'text', testId: 'completion-rate', value: '33%' };
