@@ -114,6 +114,39 @@ async function fixture(t, options = {}) {
   };
 }
 
+test('combined status reads one approval per definition, compares every stored binding and rechecks on the next read', async t => {
+  const f = await fixture(t);
+  const { execution: first } = await f.service.start(await f.input());
+  await f.finished();
+  const { execution: second } = await f.service.start(await f.input());
+  await until(async () => (await f.service.list(ids)).executions.every(row => !row.active));
+  const original = f.verification;
+  let lists = 0, frozenChecks = 0, revoked = false;
+  await f.reopen({ verificationService: { ...original,
+    list(value) { lists++; return original.list(value); },
+    assertFrozenExecution(value) {
+      frozenChecks++;
+      if (revoked) throw new Error('simulated approval revocation');
+      return original.assertFrozenExecution(value);
+    },
+  } });
+  const db = new DatabaseSync(path.join(f.directory, 'planned', 'planned.sqlite'));
+  try { db.prepare("UPDATE executions SET binding=json_set(binding,'$.specRevision',?) WHERE id=?").run('0'.repeat(64), first.id); }
+  finally { db.close(); }
+  lists = 0; frozenChecks = 0;
+  const [verification, development] = await f.service.readAutomaticStatus(ids);
+  assert.equal(verification.status, 'fulfilled');
+  assert.equal(development.status, 'fulfilled');
+  assert.deepEqual(development.value.executions.map(row => [row.id, row.current]), [[first.id, false], [second.id, true]]);
+  assert.equal(lists, 1);
+  assert.equal(frozenChecks, 1);
+  revoked = true;
+  const fresh = await f.service.list(ids);
+  assert.ok(fresh.executions.every(row => !row.current));
+  assert.equal(lists, 2);
+  assert.equal(frozenChecks, 2);
+});
+
 test('missing Playwright dependency is rejected before coding, reservation or execution', async t => {
   const f = await fixture(t, { loadBrowserDriver: async () => { throw new Error('loader diagnostic must stay private'); } });
   await assert.rejects(f.service.start(await f.input()), error => error.code === 'browser_dependency_unavailable'
