@@ -2,11 +2,48 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createProjectReviewModel, projectReviewPolicy, validateProjectReviewResponse, decodeProjectReviewResponseV2, getProjectReviewResponseFeedback, normalizeProjectReviewResponseFeedback, projectReviewEvidenceOrigin, PROJECT_REVIEW_HISTORY_LIMIT } from '../lib/project-review-model.mjs';
 import { getModelRequestEvidence } from '../lib/model-request-evidence.mjs';
+import { reviewModuleEntries } from '../lib/project-review-module-entries.mjs';
 
 const clear = { summary: '当前候选没有发现阻塞问题。', issues: [], resolutions: [] };
 const config = { baseUrl: 'https://model.invalid/v1', model: 'project-review', apiKey: 'private-review-secret' };
 const reply = raw => new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(raw) } }] }));
 const wire = raw => ({ summary: raw.summary, issues: raw.issues.map(({ evidence, ...issue }) => issue), resolutions: raw.resolutions });
+
+test('Review distinguishes HTML module roots and their transitive imports while retaining independent findings', async () => {
+  const html = ['<!-- <script type="module" src="/old.js"></script> -->',
+    '<template><script type="module" src="old.js"></script></template>', '<textarea><script type="module" src="old.js"></script></textarea>',
+    '<p title=\'<script type="module" src="old.js">\'>text</p>', '<SCRIPT SRC="/board.js" TYPE=module></SCRIPT>'].join('\n');
+  const files = [
+    { path: 'public/index.html', content: html }, { path: 'public/board.js', content: "import { render } from './view.js';\nrender();" },
+    { path: 'public/view.js', content: "export { render } from './ui/render.js';" }, { path: 'public/ui/render.js', content: 'export function render(){throw new Error();}' },
+    { path: 'public/old.js', content: "import { missing } from './board.js';" }, { path: 'public/second.html', content: '<script type="module" src="old.js"></script>' },
+  ];
+  const issue = { severity: 'blocking', file: files[3].path, line: 1, message: '真实入口的渲染函数总是抛错。' };
+  const previousIssues = [{ id: 'historic', severity: 'blocking', file: files[4].path, line: 1, message: '核对模块接口。' }];
+  const resolutions = [{ id: 'historic', status: 'open', reason: '第二页面仍直接加载该模块。' }];
+  const model = createProjectReviewModel({ config, fetchImpl: async (_url, options) => {
+    const messages = JSON.parse(options.body).messages, input = JSON.parse(messages[1].content);
+    const [home, second] = input.staticModuleEntries;
+    assert.deepEqual(home, { page: 'public/index.html', entries: [{ file: 'public/board.js', line: 5 }],
+      imports: [{ from: 'public/board.js', line: 1, to: 'public/view.js' }, { from: 'public/view.js', line: 1, to: 'public/ui/render.js' }],
+      outsideStaticGraph: ['public/old.js'] });
+    assert.deepEqual(second.entries, [{ line: 1, file: 'public/old.js' }]);
+    assert.deepEqual(second.outsideStaticGraph, []);
+    assert.deepEqual(input.previousIssues, previousIssues);
+    return reply({ ...clear, issues: [issue], resolutions });
+  } });
+  const result = await model({ task: '审查两个页面。', files, previousIssues });
+  assert.deepEqual(result.issues, [{ ...issue, evidence: files[3].content }]); assert.deepEqual(result.resolutions, resolutions);
+});
+
+test('incomplete static module facts are omitted for unresolved roots, imports, import maps and base URLs', () => {
+  const html = '<script type="module" src="./a.js"></script>';
+  for (const [page, script] of [[html, "import 'bare-package';"], [html, "import './missing.js';"], [html, 'invalid ! js'],
+    [html.replace('a.js','missing.js'), ''], ['<base href="/nested/">'+html, ''], ['<script type="importmap">{"imports":{}}</script>'+html, ''],
+    ['<script type="module">import "/a.js";</script>'+html, '']]) {
+    assert.equal(reviewModuleEntries(new Map([['public/index.html',[page]],['public/a.js',[script]]])), undefined);
+  }
+});
 
 test('project Review accepts the full allowed multi-file snapshot and never accepts candidate completion fields', async () => {
   const files = Array.from({ length: 24 }, (_, index) => ({ path: `src/module-${index}.mjs`, content: `// ${'x'.repeat(40_000)}\nexport const value=${index};` }));
