@@ -111,7 +111,7 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
     const numericMismatch = input.manifest.steps.some(step => step.id === 'numeric') && input.files.some(file => file.path === 'src/feature.mjs' && file.content.includes('100 / 2'));
     return { status: ready && !numericMismatch ? 'passed' : 'failed', binding: structuredClone(input.binding), sourceHash: hash(validateProjectFiles(input.files)), manifestHash: input.manifest.manifestHash, policyHash: input.manifest.policyHash,
       terminationConfirmed: true, processes: [{ ...stopped, pid: 1 }], checks: input.manifest.checks.map(rule => ({ id: rule.id, name: rule.name, passed: ready && !(numericMismatch && rule.id === 'numeric_value'),
-        ...(numericMismatch && rule.id === 'numeric_value' ? { actual: '响应未满足固定断言', numericMismatch: true } : {}) })) };
+        ...(numericMismatch && rule.id === 'numeric_value' ? { actual: '响应未满足固定断言' } : rule.id === 'numeric_status' ? { actual: 'HTTP 200' } : {}) })) };
   } } });
   mock.module(new URL('../lib/browser-scenarios.mjs', import.meta.url).href, { namedExports: { runBrowserScenarios: async input => ({ status: 'passed', binding: structuredClone(input.binding), sourceHash: hash(validateProjectFiles(input.files)), manifestHash: input.manifest.manifestHash,
     browserPolicyHash: browserScenarioPolicyHash, browser: { closed: true, version: 'synthetic-edge' }, terminationConfirmed: true,
@@ -383,7 +383,7 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
     const entry = "import { readFeature } from './feature.mjs'; export function createApp(){ function handle({path}){ if(path==='/feature') return readFeature(); } return {handle}; }";
     const helper = "export function json(status,payload){ return {status,body:JSON.stringify(payload)}; }";
     let featureCalls = 0, integrationCalls = 0;
-    const result = await execute(t, 'numeric-rework', { executionTasks, codingReply(id, input, defaults) {
+    const result = await execute(t, 'numeric-rework', { executionTasks, dependencyExecution: true, codingReply(id, input, defaults) {
       const files = id === 'base' ? [{ path: 'src/app.mjs', content: entry }, { path: 'src/http.mjs', content: helper }, defaults[1]] : id === 'feature'
         ? [{ path: 'src/feature.mjs', content: `import {json} from './http.mjs'; export function readFeature(){const ratio=${++featureCalls === 1 ? '100 / 2' : '1 / 2'};return json(200,{ratio});}` }]
         : [{ ...defaults[0], content: defaults[0].content + ++integrationCalls }];

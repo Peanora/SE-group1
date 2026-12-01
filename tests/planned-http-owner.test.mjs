@@ -11,7 +11,7 @@ function context() {
   return { tasks, integration: tasks[2], routes: [{ method: 'GET', path: '/report', requirementIds: ['R2'] }],
     definition: { steps: [{ id: 'read', type: 'request', requirementIds: ['R2'], request: { method: 'GET', path: '/report',
       assertions: [{ id: 'status', op: 'status', value: 200 }, { id: 'amount', op: 'jsonEquals', path: '$.amount', value: 0.5 }] } }] },
-    checks: [{ id: 'status', passed: true }, { id: 'amount', passed: false, numericMismatch: true }, { id: 'SYS_FINAL', passed: true }],
+    checks: [{ id: 'status', passed: true, actual: 'HTTP 200' }, { id: 'amount', passed: false, actual: '响应未满足固定断言' }, { id: 'SYS_FINAL', passed: true }],
     files: [
       { path: 'src/app.mjs', content: "import {serve} from './calculation.mjs'; export function createApp(){ function handle({path}){ if(path==='/report') return serve(); } return {handle}; }" },
       { path: 'src/calculation.mjs', content: "import {json} from './http.mjs'; export function serve(){return json(200, compute());} function compute(){const amount=1/2;return {amount};}" },
@@ -22,7 +22,8 @@ test('numeric owner requires one executed numeric result, one route owner, and t
   const ok = numericHttpOwner(context());
   assert.equal(ok.taskId, 'totals'); assert.equal(ok.file, 'src/calculation.mjs'); assert.equal(ok.line, 1);
   const rejected = [
-    input => { delete input.checks[1].numericMismatch; },
+    input => { input.checks[1].actual = '该断言未执行或前置步骤失败'; },
+    input => { input.checks[0].actual = 'HTTP 400'; },
     input => { input.checks.push({id: 'artifact', passed: false}); },
     input => { input.routes.push({ ...input.routes[0] }); },
     input => { input.tasks[0].requirementIds.push('R2'); },
