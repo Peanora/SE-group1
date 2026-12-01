@@ -1021,6 +1021,38 @@ test('an interrupted development can be retried only after that same failure and
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 2 });
 });
 
+test('a verified local interruption keeps its missing token usage while a new same-plan execution is authorized', async t => {
+  const f = await fixture(t, { allowSameDevelopmentRetry: true });
+  const delivery = await f.start();
+  const started = await waitFor(delivery.status, state => state.executionId, '开发开始');
+  const { body: { run } } = await f.request(delivery.route);
+  const execution = f.executions.get(delivery.id);
+  const missing = { id: randomUUID(), kind: 'model', role: 'coding', dispatched: true, requestState: 'completed',
+    receiptConfirmed: false, receiptHash: null, usage: { inputTokens: null, outputTokens: null } };
+  Object.assign(execution, { status: 'reconciliation_required', totalModelCalls: 1, modelCalls: [missing] });
+  const interrupted = await waitFor(delivery.status, state => state.status === 'interrupted', '核对上一次开发');
+  const route = `${delivery.route}/automatic-delivery/retry-development`;
+  const input = { modelUsageConfirmed: true, executionId: started.executionId, planRevision: run.planRevision, updatedAt: interrupted.updatedAt };
+  Object.assign(execution, { status: 'failed', active: false, recovery: { kind: 'verified_local_interruption', unknownCallIds: [randomUUID()] } });
+  assert.equal((await delivery.status()).retryDevelopment, undefined);
+  assert.equal((await f.request(route, input)).status, 409);
+  execution.recovery.unknownCallIds = [missing.id];
+  const eligible = await waitFor(delivery.status, state => state.retryDevelopment, '原本机运行已核对');
+  assert.equal(eligible.retryDevelopment.unknownUsageCalls, 1);
+  assert.equal(eligible.usageByStage.development.totalModelCalls, 1);
+  assert.equal(eligible.usageByStage.development.usage.inputTokens, null);
+  assert.equal((await f.request(route, { ...input, modelUsageConfirmed: false })).status, 400);
+  assert.equal((await f.request(route, input)).status, 202);
+  assert.equal((await f.request(route, input)).status, 409);
+  const current = await waitFor(delivery.status, state => state.executionId && state.executionId !== started.executionId, '同版新开发开始');
+  assert.equal(current.usageUncertain, true);
+  assert.equal(current.downloadAvailable, false);
+  const [old, fresh] = f.executions.get(delivery.id);
+  assert.deepEqual(old.modelCalls, [missing]);
+  assert.deepEqual(fresh.budget, old.budget);
+  assert.equal(fresh.revision, old.revision);
+});
+
 test('failed automatic status refreshes diagnostics only from its exact current execution without rewriting history', async t => {
   const f = await fixture(t, { allowSameDevelopmentRetry: true });
   const delivery = await f.start();

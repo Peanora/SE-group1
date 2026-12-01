@@ -97,7 +97,7 @@ function developmentRetryContext() {
     || typeof status.updatedAt !== 'string' || !status.updatedAt || !run?.planRevision
     || state.health?.teamAccess?.enabled && state.actorRole !== 'owner') return null;
   return { mode: 'development', projectId: state.project.id, runId: run.id, planRevision: run.planRevision,
-    executionId, updatedAt: status.updatedAt };
+    executionId, updatedAt: status.updatedAt, unknownUsageCalls: status.retryDevelopment.unknownUsageCalls ?? 0 };
 }
 function executionContext() {
   if (state.selectionPending) return { projectId: '', runId: '', specRevision: '', planRevision: '', planningStatus: 'unconfirmed' };
@@ -1430,6 +1430,9 @@ function showAutomaticConsent(retry = null) {
     ? retry.mode === 'generate' ? '验收清单会沿用当前计划继续生成或修复，产生的模型用量记入本次运行。' : '将使用已保存的合格清单继续，本轮只产生开发和审查的模型用量。'
     : `规格整理最多 ${specificationMaxCalls} 次。规格评审和返工合计最多 ${specificationReviewMaxCalls} 次模型请求，其中自动修订最多 ${specificationRepairMaxAttempts} 次。工程设计最多 ${engineeringMaxCalls} 次。验收清单生成和修复的模型用量按实际记录。`;
   if (retry?.agentRole === 'verification_repair') budget.textContent += '清单修复 Agent 会按上一轮的校验问题继续处理。';
+  if (development && Number.isSafeInteger(retry.unknownUsageCalls) && retry.unknownUsageCalls > 0) {
+    budget.textContent += `原开发进程已退出，有 ${retry.unknownUsageCalls} 次模型请求的用量仍未知。本次重新开发将单独记录用量。`;
+  }
   if (!development) budget.textContent += '整体验收的编码及审查合计最多 6 次，按任务开发时合计最多 48 次。';
   if (!development && Number.isSafeInteger(developmentTimeoutMs) && developmentTimeoutMs > 0) {
     const duration = developmentTimeoutMs % 60000 === 0 ? `${developmentTimeoutMs / 60000} 分钟` : `${developmentTimeoutMs / 1000} 秒`;

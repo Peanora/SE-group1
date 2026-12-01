@@ -285,14 +285,17 @@ test('Edge requires fresh consent to retry one failed development on its existin
   assert.deepEqual(submitted, []);
 
   // An already opened consent must not apply to a different failure snapshot.
-  status = { ...status, updatedAt: new Date(Date.parse(status.updatedAt) + 1000).toISOString() };
+  status = { ...status, status: 'interrupted', retryDevelopment: { executionId, unknownUsageCalls: 1 },
+    updatedAt: new Date(Date.parse(status.updatedAt) + 1000).toISOString() };
   await page.locator('#automatic-consent').check();
   await page.locator('#confirm-automatic').click();
   await page.locator('#error-text').filter({ hasText: /当前开发记录或计划版本已变化/u }).waitFor();
   assert.deepEqual(submitted, []);
 
+  await page.setViewportSize({ width: 1366, height: 768 });
   await page.reload();
   await retryDevelopment.click();
+  await dialog.getByText(/1 次模型请求的用量仍未知/u).waitFor();
   await page.locator('#automatic-consent').check();
   await page.locator('#confirm-automatic').click();
   await until(() => submitted.length === 1, '重新开发未提交精确绑定');
