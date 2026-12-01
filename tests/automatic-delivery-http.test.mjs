@@ -998,6 +998,37 @@ test('an interrupted development can be retried only after that same failure and
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 2 });
 });
 
+test('failed automatic status refreshes diagnostics only from its exact current execution without rewriting history', async t => {
+  const f = await fixture(t, { allowSameDevelopmentRetry: true });
+  const delivery = await f.start();
+  await waitFor(delivery.status, state => state.executionId, '首次开发开始');
+  const execution = f.executions.get(delivery.id);
+  const historical = 'Historical blocker pending review of a prior candidate';
+  Object.assign(execution, { status: 'failed', active: false, failureHelp: { detail: historical } });
+  await waitFor(delivery.status, state => state.status === 'failed', '失败开发已结束');
+  const { body: { run: before } } = await f.request(delivery.route);
+  assert.equal(before.automaticDelivery.message, historical);
+
+  const detail = '任务 statistics。检查 BROWSER-DESKTOP-empty-completion。预期「0%」，实测「0」。';
+  Object.assign(execution, { failureHelp: { detail }, workflow: { stage: 'testing' } });
+  for (const override of [
+    { active: true }, { current: false }, { status: 'reconciliation_required' }, { proposalId: randomUUID() },
+    { revision: 'a'.repeat(64) }, { binding: { ...execution.binding, contextHash: 'f'.repeat(64) } },
+  ]) {
+    f.executions.set(delivery.id, { ...execution, ...override });
+    assert.equal((await delivery.status()).message, historical, JSON.stringify(override));
+  }
+  f.executions.set(delivery.id, execution);
+  const visible = await delivery.status();
+  assert.equal(visible.status, 'failed');
+  assert.equal(visible.stage, 'testing');
+  assert.equal(visible.message, detail);
+  assert.equal(visible.downloadAvailable, false);
+  const { body: { run: after } } = await f.request(delivery.route);
+  assert.deepEqual(after.automaticDelivery, before.automaticDelivery);
+  assert.equal(f.calls.start, 1);
+});
+
 test('late accepted development recovers only the exact interrupted delivery in the read-only status', async t => {
   const f = await fixture(t, { allowSameDevelopmentRetry: true });
   const delivery = await f.start();

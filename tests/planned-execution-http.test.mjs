@@ -134,7 +134,29 @@ async function connectedFixture(t, mode = 'held') {
           { id: `BROWSER-${view}-list-page`, passed: false, actual },
         ]) } } }];
       }
-      entered.resolve(); return { id: record.id, snapshot: () => structuredClone(record), cancel: () => release.resolve(record), done: ['fake-accepted', 'login-failed'].includes(mode) ? Promise.resolve(record) : release.promise };
+      if (mode === 'graph-browser-failed' || mode === 'graph-review-blocked') {
+        const inherited = { id: 'prior-sqlite', message: 'Historical SQLite blocker', severity: 'blocking', status: 'open' };
+        const prior = { commit: 'a'.repeat(40), acceptance: { issues: [inherited], review: { status: 'completed', openBlockingIssues: 1 } } };
+        const resolved = { commit: 'b'.repeat(40), acceptance: { issues: [{ ...inherited, status: 'resolved' }], review: { status: 'completed', openBlockingIssues: 0 } } };
+        const commit = 'c'.repeat(40), blocking = mode === 'graph-review-blocked';
+        const failingGate = blocking ? {
+          phase: 'review', issues: [{ ...inherited, id: 'new-review', message: 'Actual current Review blocker' }],
+          test: { status: 'passed' }, browser: { status: 'passed' },
+          review: { status: 'completed', openBlockingIssues: 1, binding: { candidateCommit: commit } },
+        } : {
+          phase: 'testing', issues: [inherited],
+          browser: { status: 'failed', checks: [{ id: 'BROWSER-DESKTOP-list', passed: false,
+            actual: JSON.stringify({ operation: 'text', expected: '0%', observed: { text: '0' } }) }] },
+        };
+        delete record.versions;
+        Object.assign(record, { profileId: 'planned-task-run-v1', status: 'failed', tasks: [
+          { id: 'foundation', status: 'completed', dependsOn: [], record: { taskId: 'foundation', status: 'accepted', finishedAt: 'done', versions: [prior, resolved] } },
+          { id: 'statistics', status: 'failed', dependsOn: ['foundation'], record: { taskId: 'statistics', status: 'failed', finishedAt: 'done',
+            errorCode: 'retry_exhausted', versions: [{ commit, acceptance: failingGate }] },
+          history: [{ taskId: 'statistics', status: 'failed', finishedAt: 'earlier', versions: [prior] }] },
+        ] });
+      }
+      entered.resolve(); return { id: record.id, snapshot: () => structuredClone(record), cancel: () => release.resolve(record), done: ['accepted', 'failed'].includes(record.status) ? Promise.resolve(record) : release.promise };
     } } });
   t.after(async () => { release.resolve({ status: 'reconciliation_required', terminationConfirmed: false }); await app.close(); assert.equal(path.dirname(directory), path.resolve(os.tmpdir())); assert.ok(path.basename(directory).startsWith('planned-http-connected-')); await rm(directory, { recursive: true, force: true }); });
   const reserved = (await verification.propose({ ...identity, contractRevision: (await verification.list(identity)).capabilities.contractRevision })).proposal;
@@ -167,6 +189,29 @@ test('automatic health and both admissions report the same stale isolation confi
   assert.equal(f.project.runs.length, 1);
   assert.equal(f.coreCalls(), 0);
   assert.deepEqual((await f.request()).body.executions, []);
+});
+
+test('failed graph overview shows the current browser evidence and retains inherited Review history', async t => {
+  const f = await connectedFixture(t, 'graph-browser-failed');
+  assert.equal((await f.start()).status, 202);
+  const failed = await until(async () => (await f.request()).body.executions.find(execution => execution.status === 'failed'));
+  assert.equal(failed.workflow.stage, 'testing');
+  assert.equal(failed.workflow.errorCode, 'retry_exhausted');
+  assert.equal(failed.failureHelp.taskId, 'statistics');
+  assert.equal(failed.failureHelp.checkId, 'BROWSER-DESKTOP-list');
+  assert.match(failed.failureHelp.detail, /预期「0%」，实测「0」/u);
+  assert.doesNotMatch(failed.failureHelp.detail, /Historical SQLite blocker/u);
+  assert.deepEqual(failed.reviewHistory.filter(entry => entry.taskId === 'foundation').map(entry => entry.issues[0].status), ['open', 'resolved']);
+  assert.ok(failed.reviewHistory.some(entry => entry.taskId === 'statistics' && entry.issues[0].message === 'Historical SQLite blocker'));
+});
+
+test('failed graph overview still shows a completed Review blocker on the current candidate', async t => {
+  const f = await connectedFixture(t, 'graph-review-blocked');
+  assert.equal((await f.start()).status, 202);
+  const failed = await until(async () => (await f.request()).body.executions.find(execution => execution.status === 'failed'));
+  assert.equal(failed.workflow.stage, 'review');
+  assert.equal(failed.failureHelp.taskId, 'statistics');
+  assert.equal(failed.failureHelp.detail, 'Actual current Review blocker');
 });
 
 test('a missing-login result offers a versioned checklist repair without spending another execution', async t => {
