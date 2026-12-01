@@ -322,7 +322,7 @@ test('项目模型发送完整任务资料及固定Web契约，只返回规范�
       assert.deepEqual(JSON.parse(body.messages[1].content), { task, files, feedback });
       const system = body.messages[0].content;
       for (const required of ['src/app.mjs', 'createApp({databasePath})', 'body:string|Buffer', 'SQLite', 'stdout', 'console.log', 'public', 'self', 'Shell', '.platform',
-        'app_', 'app_session', 'HttpOnly', 'Authorization 不会透传', '256KiB', '逐任务候选要在当前文件集内启动', '与静态表完全一致的 URL 键', '返回完整的 404 响应',
+        'app_', 'app_session', 'HttpOnly', 'Authorization 不会透传', '256KiB', 'img-src 仅允许同源图片', '不能嵌入 data: URL', '逐任务候选要在当前文件集内启动', '与静态表完全一致的 URL 键', '返回完整的 404 响应',
         '不能在基础任务顶层导入、预加载或引用尚未产出的下游文件', '下游任务使用已交付的扩展接口', '保留已确认的选择器']) assert.ok(system.includes(required), required);
       assert.ok(!options.body.includes(config.apiKey));
       return responseFor({ files: replacement, commands: ['ignored'], passed: true, status: 'accepted' }, { usage: { prompt_tokens: 100, completion_tokens: 80 } });

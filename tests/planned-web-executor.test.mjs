@@ -152,6 +152,24 @@ test('page repair lists each missing engineering control only for a bound succes
   assert.deepEqual(httpPageControlFeedback(report, binding, manifest, view), {});
 });
 
+test('console-error hints identify only linked CSS image declarations without copying data URLs', async () => {
+  const { browserCssDataImageHint } = await import('../lib/planned-web-executor.mjs');
+  const step = { op: 'goto', path: '/' }, observation = { operation: 'goto', expected: '/', observed: { status: 200, sameTarget: true },
+    currentGuardSatisfied: false, guardFailures: { console_error: 1 } };
+  const files = [{ path: 'public/index.html', content: '<head><link rel="stylesheet" href="/app.css"></head><template>card</template>' },
+    { path: 'public/app.css', content: "select {\n  background-image: url('data:image/svg+xml;base64,private-payload');\n}" }];
+  const hint = browserCssDataImageHint(step, observation, files);
+  assert.match(hint, /public\/app.css 第 2 行.*background-image.*可能触发 img-src 'self'/u);
+  assert.doesNotMatch(hint, /private-payload/u);
+  assert.equal(browserCssDataImageHint(step, { ...observation, guardFailures: { console_error: '1' } }, files), '');
+  assert.equal(browserCssDataImageHint(step, { ...observation, guardFailures: { page_error: 1 } }, files), '');
+  assert.equal(browserCssDataImageHint(step, { ...observation, observed: { status: 404, sameTarget: true } }, files), '');
+  assert.equal(browserCssDataImageHint(step, { ...observation, expected: '/other' }, files), '');
+  assert.equal(browserCssDataImageHint(step, observation, [{ ...files[0], content: '<template>' + files[0].content + '</template>' }, files[1]]), '');
+  assert.equal(browserCssDataImageHint(step, observation, [files[0], { ...files[1], content: '/* ' + files[1].content + ' */' }]), '');
+  assert.equal(browserCssDataImageHint(step, observation, [files[0], { ...files[1], content: '.hint {content:"{background-image:url(data:image/svg+xml,example)"}' }]), '');
+});
+
 test('percentage diagnostics require exact approved text and one visible matching element', async () => {
   const { browserMissingPercentageSuffix } = await import('../lib/planned-web-executor.mjs');
   const step = { op: 'text', testId: 'completion-rate', value: '33%' };
