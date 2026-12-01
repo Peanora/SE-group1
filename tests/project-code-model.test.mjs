@@ -63,6 +63,24 @@ test('a verified parent option supplies both the native value and unfiltered sem
   await model({ task: JSON.stringify({ ...task, browserSelectOptions: [{ testId: 'priority-filter', values: ['high', 'all'] }] }), files });
 });
 
+test('the scoped completion percent belongs inside its approved visible element', async () => {
+  let leading;
+  const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
+    const { messages } = JSON.parse(options.body);
+    leading = messages[0].content.split('\n', 1)[0];
+    return responseFor();
+  } });
+  const step = { op: 'text', testId: 'stats-completion', value: '0%' };
+  const run = () => model({ task: JSON.stringify({ ...task, writablePaths: ['public/js/board.js'],
+    acceptedVerification: { browser: { steps: [step] } } }), files });
+  await run();
+  assert.match(leading, /^批准清单直接读取 data-testid="stats-completion"/u);
+  assert.match(leading, /接口的数值类型/u);
+  step.value = '0';
+  await run();
+  assert.doesNotMatch(leading, /stats-completion/u);
+});
+
 test('only files missing from the fixed source and unbuildable in this stage are excluded from page mounts', async () => {
   const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
     const { messages } = JSON.parse(options.body);
