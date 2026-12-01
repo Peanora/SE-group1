@@ -30,7 +30,7 @@ if (!process.env.TASKFLOW_PROPOSAL_REPAIR_CHILD) {
   let active; const stopped = { status: 'stopped', exitCode: 0, terminationConfirmed: true, sourceUnchanged: true, stopAcknowledged: true };
   mock.module(new URL('../lib/windows-sandbox.mjs', import.meta.url).href, { namedExports: { createWindowsSandbox: () => ({ preflight: async () => ({ kind: 'inert-repair-infrastructure' }) }) } });
   mock.module(new URL('../lib/http-scenarios.mjs', import.meta.url).href, { namedExports: { runHttpScenarios: async input => {
-    const ready = !(++active.http === 1 && ['self-failure', 'unchanged-assisted', 'repeat-unchanged'].includes(active.mode));
+    const ready = !(++active.http === 1 && ['self-failure', 'unchanged-assisted', 'repeat-unchanged', 'final-multifile'].includes(active.mode));
     return { status: ready ? 'passed' : 'failed', binding: structuredClone(input.binding), manifestHash: input.manifest.manifestHash, policyHash: input.manifest.policyHash, sourceHash: hash(validateProjectFiles(input.files)), terminationConfirmed: true, processes: [{ ...stopped, pid: 1 }], checks: input.manifest.checks.map(rule => ({ ...rule,
       passed: ready || rule.id !== 'ok', actual: !ready && rule.id === 'ok' ? 'HTTP 503' : rule.name,
     })) };
@@ -42,7 +42,7 @@ if (!process.env.TASKFLOW_PROPOSAL_REPAIR_CHILD) {
       return { ...rule, passed, actual: passed ? rule.name : JSON.stringify({ operation: 'visible', observed: { count: 0, visible: false } }) };
     }) };
   } } });
-  const { createProjectCodeModel } = await import('../lib/project-code-model.mjs');
+  const { createProjectCodeModel, decodeProjectCodeResponse } = await import('../lib/project-code-model.mjs');
   const { createProjectReviewModel } = await import('../lib/project-review-model.mjs');
   const { startPlannedWebExecution, isPlannedWebTaskAccepted } = await import('../lib/planned-web-executor.mjs');
   const { inspectPlannedSource, assertPlannedSource } = await import('../lib/planned-source.mjs');
@@ -62,10 +62,15 @@ if (!process.env.TASKFLOW_PROPOSAL_REPAIR_CHILD) {
         if (coding && mode === 'outside-first' && number === 1) files.push({ path: `docs/${privateReviewKey}.md`, content: 'The distinct configured Review key is private.' },
           { path: `docs/${'a'.repeat(161)}.md`, content: 'Exclude overlong path hints.' });
         if (coding && mode === 'duplicate-first' && number === 1) files.push({ path: 'src/app.mjs', content: '// ambiguous duplicate must not be written' });
-        const useLiteralFiles = coding && ['invalid-first', 'duplicate-first'].includes(mode) && number === 2;
-        if (useLiteralFiles) { assert.equal('response_format' in request, false); assert.match(request.messages[0].content, /TASKFLOW-FILES\/1/u); }
+        if (coding && mode === 'final-multifile') files.push({ path: 'public/app.css', content: `/* approved fixture ${number} */\n` });
+        const useLiteralFiles = coding && ['invalid-first', 'duplicate-first', 'final-multifile'].includes(mode) && number === 2;
+        if (useLiteralFiles) {
+          assert.equal('response_format' in request, false);
+          assert.match(request.messages[0].content, /TASKFLOW-FILES\/1/u);
+          assert.doesNotMatch(request.messages[0].content, /只输出 JSON 对象/u);
+        }
         const content = coding ? mode === 'credential' ? JSON.stringify({ files: [{ path: 'src/app.mjs', content: fakeKey }] }) : bad ? badJSON : useLiteralFiles
-          ? `TASKFLOW-FILES/1\nFILE ${files[0].path}\n${files[0].content}END-TASKFLOW-FILE\nEND-TASKFLOW-FILES` : JSON.stringify({ files }) : JSON.stringify({ summary: 'Native local Review fixture',
+          ? ['TASKFLOW-FILES/1', ...files.map(file => `FILE ${file.path}\n${file.content}END-TASKFLOW-FILE`), 'END-TASKFLOW-FILES'].join('\n') : JSON.stringify({ files }) : JSON.stringify({ summary: 'Native local Review fixture',
           issues: mode === 'blocking-format' && number === 1 ? [{ severity: 'blocking', file: input.files[0].path, line: 1, message: 'Retain this original issue across proposal repair' }] : [],
           resolutions: (input.previousIssues ?? []).map(issue => ({ id: issue.id, status: 'resolved', reason: 'Current candidate was reviewed against the original issue' })) });
         if (mode === 'stale' && coding) f.live = false;
@@ -90,12 +95,33 @@ if (!process.env.TASKFLOW_PROPOSAL_REPAIR_CHILD) {
         message: 'Diagnostic blocking obligation is still source history', evidence: input.files[0].content.split('\n')[0].trim() }], resolutions: [] };
       await input.onReceipt({ model: 'free-diagnostic-fixture', finishReason: 'stop', usage: { inputTokens: 0, outputTokens: 0 }, content: JSON.stringify(response) }); return response;
     } : createProjectReviewModel({ config: mode === 'unsent-review' ? { ...config, baseUrl: 'invalid%native-url' } : config });
-    handle = startPlannedWebExecution({ outputDir: root, binding, task, manifest: approval.manifest, provider, reviewer,
+    const approvedTask = structuredClone(task);
+    if (mode === 'final-multifile') approvedTask.tasks[0].writePaths.push('public/app.css');
+    handle = startPlannedWebExecution({ outputDir: root, binding, task: approvedTask, manifest: approval.manifest, provider, reviewer,
       reviewerKind: mode === 'diagnostic-blocking' ? 'diagnostic' : 'model', maxCalls, maxReviewCalls: mode === 'blocking-format' ? 2 : 1, timeoutMs: 30000, assertCurrent: () => f.live });
     f.record = await handle.done; f.handle = handle; f.manifest = approval.manifest; assert.ifError(f.serverError);
     t.after(async () => { await new Promise(resolve => server.close(resolve)); assert.equal(path.dirname(root), path.resolve(os.tmpdir())); assert.ok(path.basename(root).startsWith('proposal-repair-')); await rm(root, { recursive: true, force: true }); }); return f;
   }
   const inspect = f => inspectPlannedSource({ rootDir: f.root, reportPath: f.record.reportPath, binding, writablePaths: ['src/app.mjs'] });
+  test('a later file with an invalid contentType key cannot authorize applying even the valid prefix', () => {
+    const malformed = '{"files":[{"path":"src/app.mjs","content":"valid prefix"},{"path":"public/app.css",contentType:"body{}"}]}';
+    for (const literalFiles of [false, true]) {
+      assert.throws(() => decodeProjectCodeResponse(malformed, { literalFiles }), { code: 'invalid_model_response' });
+      assert.throws(() => decodeProjectCodeResponse(malformed.replace('contentType:', '"contentType":'), { literalFiles }), { code: 'invalid_model_response' });
+    }
+  });
+  test('the final funded multi-file candidate repair uses strict literal files and replays both source receipts', async t => {
+    const f = await execute(t, 'final-multifile'), { record } = f;
+    assert.equal(record.status, 'accepted', record.error);
+    assert.deepEqual(record.versions.map(v => v.selfCheck.status), ['failed', 'passed']);
+    assert.deepEqual(record.modelCalls.filter(c => c.role === 'coding').map(c => c.codeWireVersion ?? 1), [1, 2]);
+    assert.equal(f.coding, 2);
+    assert.equal(f.review, 1);
+    const paths = ['src/app.mjs', 'public/app.css'];
+    const source = await inspectPlannedSource({ rootDir: f.root, reportPath: record.reportPath, binding, writablePaths: paths });
+    assert.equal(assertPlannedSource(source, binding, paths).provenance.sourceModelReceiptHashes.length, 3);
+    assert.equal(isPlannedWebTaskAccepted(record, f.manifest), true);
+  });
   for (const mode of ['invalid-first', 'outside-first']) test(`native complete ${mode} is never applied, stays paid history, then creates attempt2 candidate and complete acceptance`, async t => {
     const f = await execute(t, mode), { record } = f; assert.equal(record.status, 'accepted', record.error); assert.equal(record.terminationConfirmed, true); assert.equal(record.errorCode, null); assert.equal(f.coding, 2); assert.equal(f.review, 1); assert.equal(record.totalModelCalls, 3); assert.deepEqual(record.usage, { inputTokens: 7, outputTokens: 10 });
     assert.deepEqual(record.versions.map(version => version.attempt), [2]); assert.equal(record.modelCalls[0].proposalRejection.reason, mode === 'invalid-first' ? 'proposal_invalid' : 'proposal_outside_scope'); assert.equal(record.modelCalls[0].proposalRejection.applied, false); assert.equal(record.modelCalls[1].attempt, 2); assert.equal(f.persisted.length, 3);
