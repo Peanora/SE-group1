@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -106,11 +107,22 @@ test('a settled signed graph failure supplies bounded diagnostics to a new immut
     [{ ...diagnostic, message: 'x'.repeat(501) }], [{ ...diagnostic, message: 'not\nallowed' }]]) {
     assert.throws(() => createApprovedWorkerJob({ ...nextInput, retryDiagnostics: invalid }), { code: 'worker_retry_diagnostics_invalid' });
   }
-  const next = createApprovedWorkerJob({ ...nextInput, retryDiagnostics: [diagnostic] });
+  const file = { path: (task.tasks[0].writePaths ?? task.tasks[0].suggestedFiles)[0], content: 'retained file\n', baseHash: null,
+    contentHash: createHash('sha256').update('retained file\n').digest('hex') };
+  const reference = { taskId: diagnostic.taskId, sourceExecutionId: 'first-execution', candidateCommit: 'a'.repeat(40), files: [file] };
+  for (const invalid of [[reference, reference], [{ ...reference, sourceExecutionId: nextInput.executionId }],
+    [{ ...reference, taskId: 'not-a-task' }], [{ ...reference, files: [{ ...file, path: '../src/app.mjs' }] }],
+    [{ ...reference, files: [{ ...file, content: 'changed' }] }], [{ ...reference, files: [{ ...file, baseHash: file.contentHash }] }],
+    [{ ...reference, approved: true }], [{ ...reference, files: [{ ...file, content: 'x'.repeat(512 * 1024) }] }]]) {
+    assert.throws(() => createApprovedWorkerJob({ ...nextInput, retrySources: invalid }), { code: 'worker_retry_sources_invalid' });
+  }
+  const next = createApprovedWorkerJob({ ...nextInput, retryDiagnostics: [diagnostic], retrySources: [reference] });
   const envelope = store.signAuthorization(next);
   store.reserve(next, envelope);
   const grant = verifyWorkerAuthorization({ store, jobId: next.id });
   assert.deepEqual(inspectWorkerAuthorization(grant).retryDiagnostics, [diagnostic]);
+  assert.deepEqual(inspectWorkerAuthorization(grant).retrySources, [reference]);
+  assert.ok(Object.isFrozen(grant.retrySources[0].files[0]));
   assert.ok(Object.isFrozen(grant.retryDiagnostics[0]));
   assert.equal(grant.definition.manifestHash, manifest.manifestHash);
   assert.equal(grant.budget.maxModelCalls, outcome.body.settlement.releasedReservation);

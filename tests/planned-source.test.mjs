@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { inspectPlannedSource, assertPlannedSource } from '../lib/planned-source.mjs';
+import { inspectPlannedSource, assertPlannedSource, plannedSourceReferenceFiles } from '../lib/planned-source.mjs';
 import { installWebShell } from '../lib/web-delivery.mjs';
 import { applyProjectFiles, validateProjectFiles } from '../lib/project-files.mjs';
 
@@ -55,6 +55,9 @@ async function fixture(t) {
 test('real Git/native-receipt source creates only an immutable reuse capability, never inherited acceptance', async t => {
   const f = await fixture(t), source = await f.create({ blocking: true }), handle = await source.inspect(), data = assertPlannedSource(handle, binding, writablePaths);
   assert.deepEqual(data.files, source.files); assert.equal(data.provenance.sourceCommit, source.record.candidateCommit); assert.equal(data.provenance.sourceReportHash, hash(await readFile(source.reportPath)));
+  assert.deepEqual(plannedSourceReferenceFiles(handle, writablePaths), source.files.map(file => ({ ...file, baseHash: null, contentHash: hash(file.content) })));
+  assert.deepEqual(plannedSourceReferenceFiles(handle, ['src/other.mjs']), []);
+  assert.throws(() => plannedSourceReferenceFiles(structuredClone(handle), writablePaths));
   assert.equal(data.previousIssues.length, 1); assert.equal(data.previousIssues[0].status, 'open'); assert.equal(data.previousFailures.self[0].id, 'business-check');
   assert.equal(Object.hasOwn(data, 'accepted'), false); assert.equal(Object.hasOwn(data, 'acceptance'), false); assert.ok(Object.isFrozen(data) && Object.isFrozen(data.files[0]));
   for (const fake of [structuredClone(handle), JSON.parse(JSON.stringify(handle)), { id: handle.id, kind: 'owned_planned_source' }]) assert.throws(() => assertPlannedSource(fake, binding, writablePaths));
@@ -63,7 +66,8 @@ test('real Git/native-receipt source creates only an immutable reuse capability,
 
 test('all ancestor blocking survives a later coding-only failure without a new Review', async t => {
   const f = await fixture(t), parent = await f.create({ blocking: true }), child = await f.create({ initial: parent, acceptance: false, suffix: 'child' });
-  const data = assertPlannedSource(await child.inspect(), binding, writablePaths);
+  const childHandle = await child.inspect(), data = assertPlannedSource(childHandle, binding, writablePaths);
+  assert.deepEqual(plannedSourceReferenceFiles(childHandle, writablePaths), child.files.map(file => ({ ...file, baseHash: hash(parent.files[0].content), contentHash: hash(file.content) })));
   assert.deepEqual(data.previousIssues.map(issue => issue.id), [parent.issue.id]); assert.ok(data.provenance.sourceModelReceiptHashes.includes(parent.record.modelCalls[0].receiptHash));
 });
 

@@ -164,6 +164,7 @@ async function main() {
     const options = { outputDir, binding: grant.binding, task: grant.task, manifest, provider, reviewer, executable: bootstrap.executable, maxCalls: grant.budget.maxCalls,
       maxReviewCalls: grant.budget.maxReviewCalls, maxConcurrency: grant.budget.maxConcurrency, timeoutMs: Math.max(1, grant.deadlineAt - Date.now()), deadlineAt: grant.deadlineAt, ...(resumePermit ? { resumePermit } : {}), assertCurrent: current,
       ...(grant.retryDiagnostics ? { retryDiagnostics: grant.retryDiagnostics } : {}),
+      ...(grant.retrySources ? { retrySources: grant.retrySources } : {}),
       onEvent: event => { try { store.event(lease, event); } catch {} } };
     handle = grant.mode === 'graph' ? startPlannedTaskExecution(options) : startPlannedWebExecution({ ...options, binding: { ...grant.binding, taskId: 'whole' }, initialSource, repairNote,
       ...(evolution ? { evolutionSeed: evolution.seed } : {}) });
