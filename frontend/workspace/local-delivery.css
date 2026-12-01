@@ -40,7 +40,7 @@
   border-radius: 8px;
   background: #f5f6f9;
 }
-.ev-navigation a {
+.project-evolution .ev-navigation a {
   display: inline-flex;
   align-items: center;
   min-block-size: 28px;
@@ -53,7 +53,7 @@
   text-decoration: none;
   transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
-.ev-navigation a:hover {
+.project-evolution .ev-navigation a:hover {
   background: #ffffff;
   border-color: #e2e4ec;
   color: var(--ev-ink);
