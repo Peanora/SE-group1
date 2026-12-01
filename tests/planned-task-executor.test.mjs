@@ -2,7 +2,7 @@ import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createVerificationControl, compileManifest } from '../lib/verification-contract.mjs';
@@ -106,9 +106,10 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
     processes: [{ ...stopped, kind: 'runtime', pid: 2 }, { ...stopped, kind: 'runtime', pid: 3 }, { ...stopped, kind: 'browser', pid: 4 }], checks: browserScenarioChecks(input.manifest.browser).map(rule => ({ ...rule, passed: true })) }) } });
   const { startPlannedTaskExecution, isPlannedTaskRunAccepted, plannedTaskIntegration } = await import('../lib/planned-task-executor.mjs');
   const { isPlannedWebDeliveryAccepted, isPlannedWebTaskAccepted } = await import('../lib/planned-web-executor.mjs');
+  const { inspectPlannedSource } = await import('../lib/planned-source.mjs');
   const { runModelRequestWithEvidence } = await import('../lib/model-request-evidence.mjs');
 
-  async function execute(t, mode = 'normal', { executionTasks = tasks, dependencyExecution = false, retryDiagnostics, selectReset, deletion, cardActions } = {}) {
+  async function execute(t, mode = 'normal', { executionTasks = tasks, dependencyExecution = false, retryDiagnostics, retrySources, codingReply, selectReset, deletion, cardActions } = {}) {
     const outputDir = await mkdtemp(path.join(os.tmpdir(), 'planned-leased-'));
     t.after(async () => { assert.equal(path.dirname(outputDir), path.resolve(os.tmpdir())); assert.ok(path.basename(outputDir).startsWith('planned-leased-')); await rm(outputDir, { recursive: true, force: true }); });
     const accepted = approved(executionTasks, selectReset, deletion, cardActions); seen = { code: [], review: [], http: [], readonly: [], sharedIngress: [], priorDiagnostics: [], reviewPriorDiagnostics: [], selectContext: [], deleteContext: [], cardContext: [], reviewScopes: [] };
@@ -132,7 +133,8 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
         : id === 'feature' ? [{ path: denied ? 'src/app.mjs' : 'src/feature.mjs', content: 'export const feature = true;\n' }]
           : id === 'integration' ? [{ path: 'docs/README.md', content: '# 集成完成的候选说明\n' }]
             : [{ path: `src/${id}.mjs`, content: 'export const ready = true;\n' }];
-      await input.onReceipt({ model: 'synthetic-code', finishReason: 'stop', usage: { inputTokens: 3, outputTokens: 4 }, content: JSON.stringify({ files }) }); return { files };
+      const reply = codingReply?.(id, input, files) ?? { files, content: JSON.stringify({ files }) };
+      await input.onReceipt({ model: 'synthetic-code', finishReason: 'stop', usage: { inputTokens: 3, outputTokens: 4 }, content: reply.content }); return { files: reply.files };
     };
     const reviewer = async input => {
       const context = JSON.parse(input.task), id = context.activeTask.id; seen.review.push(id);
@@ -151,7 +153,7 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
       ...(cardActions ? { browserCardActions: { edit: { itemTestId: 'untrusted' } }, engineeringContract: { views: [{
         path: '/', selectors: [{ testId: 'task-item', role: 'listitem' }],
       }] } } : {}),
-      ...(dependencyExecution ? { dependencyExecution: true } : {}) }, manifest: accepted.manifest, provider, reviewer, maxCalls: mode === 'retry-diagnostic' ? 2 : 1, maxReviewCalls: 1, timeoutMs: 60000, assertCurrent: () => true, retryDiagnostics });
+      ...(dependencyExecution ? { dependencyExecution: true } : {}) }, manifest: accepted.manifest, provider, reviewer, maxCalls: mode === 'retry-diagnostic' ? 2 : 1, maxReviewCalls: 1, timeoutMs: 60000, assertCurrent: () => true, retryDiagnostics, retrySources });
     const record = await execution.done; return { ...accepted, execution, record, outputDir, seen };
   }
   test('three actual tasks claim immutable attempts, preserve real Git bases, release dependencies after gates and rerun full integration', async t => {
@@ -166,6 +168,86 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
     assert.equal(record.transaction.status, 'succeeded'); assert.equal(record.transaction.budget.unknown, 0); assert.ok(record.attempts.every(attempt => attempt.terminationState === 'confirmed'));
     const final = plannedTaskIntegration(record, manifest); assert.equal(isPlannedWebTaskAccepted(final, manifest), true); assert.equal(isPlannedWebDeliveryAccepted({ record: final, manifest }), true);
     assert.equal(JSON.parse(await readFile(record.reportPath, 'utf8')).status, 'accepted');
+  });
+  const referenceFile = (path, content, baseHash = null) => ({
+    path, content, baseHash, contentHash: createHash('sha256').update(content, 'utf8').digest('hex'),
+  });
+  const referenceRow = (taskId, files) => ({ taskId, sourceExecutionId: 'settled-earlier-job', candidateCommit: 'c'.repeat(40), files });
+  const appReference = referenceFile('src/app.mjs', 'export function createApp(){return {handle:()=>({status:200,body:"retained"})}}\n');
+  const pageReference = referenceFile('public/index.html', '<div data-testid="base">retained page</div>\n');
+  const useReference = 'TASKFLOW-FILES/1\nUSE-REFERENCE\nEND-TASKFLOW-FILES';
+  test('verified graph rerun explicitly adopts or overrides only applicable files and checks each new commit', async t => {
+    const graph = structuredClone(tasks);
+    graph[1].writePaths.push('src/app.mjs', 'public/index.html');
+    const feature = referenceFile('src/feature.mjs', 'export const feature = "old";\n');
+    const changedByPredecessor = referenceFile('src/app.mjs', '// conflicts with fresh predecessor\n', 'f'.repeat(64));
+    const retainedPageChange = referenceFile('public/index.html', '<div data-testid="base">compatible change</div>\n', pageReference.contentHash);
+    const correctedFeature = { path: feature.path, content: 'export const feature = "corrected";\n' };
+    const retrySources = [referenceRow('base', [appReference, pageReference]),
+      referenceRow('feature', [feature, changedByPredecessor, retainedPageChange])];
+    const offered = {};
+    const f = await execute(t, 'normal', { executionTasks: graph, retrySources, codingReply(id, input) {
+      offered[id] = input.referenceFiles;
+      if (id === 'integration') return;
+      assert.equal(input.literalFiles, true);
+      assert.ok(Object.isFrozen(input.referenceFiles) && input.referenceFiles.every(Object.isFrozen));
+      assert.ok(input.referenceFiles.every(file => Object.keys(file).sort().join(',') === 'content,path'));
+      if (id === 'base') return { files: input.referenceFiles, content: useReference };
+      return { files: input.referenceFiles.map(file => file.path === feature.path ? correctedFeature : file),
+        content: `TASKFLOW-FILES/1\nUSE-REFERENCE\nFILE ${feature.path}\n${correctedFeature.content}END-TASKFLOW-FILE\nEND-TASKFLOW-FILES` };
+    } });
+    assert.equal(f.record.status, 'accepted', f.record.error);
+    assert.deepEqual(offered.feature.map(file => file.path).sort(), [retainedPageChange.path, feature.path]);
+    assert.equal(offered.integration, undefined);
+    assert.deepEqual(f.seen.review, ['base', 'feature', 'integration']);
+    for (const [index, item] of f.record.tasks.entries()) {
+      const version = item.record.versions[0], call = item.record.modelCalls[0];
+      assert.equal(version.selfCheck.status, 'passed');
+      for (const gate of [version.selfCheck, version.acceptance.test, version.acceptance.browser, version.acceptance.review]) {
+        assert.equal(gate.binding.candidateCommit, item.candidateCommit);
+      }
+      assert.notEqual(item.candidateCommit, retrySources[0].candidateCommit);
+      if (index) assert.equal(item.baseCommit, f.record.tasks[index - 1].candidateCommit);
+      if (item.id === 'integration') continue;
+      assert.equal(call.codeWireVersion, 2);
+      assert.equal(call.referenceSource.executionId, retrySources[index].sourceExecutionId);
+      const receipt = JSON.parse(await readFile(call.receiptPath, 'utf8'));
+      assert.deepEqual(receipt.referenceFiles, offered[item.id]);
+      assert.match(receipt.content, /^TASKFLOW-FILES\/1\nUSE-REFERENCE\n/u);
+    }
+    assert.equal(isPlannedTaskRunAccepted(f.record, f.manifest), true);
+    const workspace = f.record.tasks.at(-1).record.workspace;
+    for (const file of [appReference, retainedPageChange, correctedFeature]) assert.equal(await readFile(path.join(workspace, file.path), 'utf8'), file.content);
+    const replay = () => inspectPlannedSource({ rootDir: path.dirname(f.record.reportPath), reportPath: f.record.tasks.at(-1).record.reportPath,
+      binding, writablePaths: [...new Set(graph.flatMap(item => item.writePaths))] });
+    await replay();
+    const receiptPath = f.record.tasks[0].record.modelCalls[0].receiptPath;
+    const tampered = JSON.parse(await readFile(receiptPath, 'utf8'));
+    tampered.referenceFiles[0].content += '\n// changed after signing\n';
+    await writeFile(receiptPath, JSON.stringify(tampered));
+    await assert.rejects(replay());
+  });
+  test('omitting USE-REFERENCE retains only returned files even when valid prior files were offered', async t => {
+    const f = await execute(t, 'normal', { retrySources: [referenceRow('base', [appReference, pageReference])],
+      codingReply(id, input, files) {
+        if (id !== 'base') return;
+        assert.equal(input.referenceFiles.length, 2);
+        const [app] = files;
+        return { files: [app], content: `TASKFLOW-FILES/1\nFILE ${app.path}\n${app.content}END-TASKFLOW-FILE\nEND-TASKFLOW-FILES` };
+      } });
+    assert.equal(f.record.status, 'accepted', f.record.error);
+    const workspace = f.record.tasks[0].record.workspace;
+    assert.notEqual(await readFile(path.join(workspace, appReference.path), 'utf8'), appReference.content);
+    await assert.rejects(readFile(path.join(workspace, pageReference.path)), { code: 'ENOENT' });
+  });
+  test('returning different files than the signed USE-REFERENCE receipt rejects the candidate before verification', async t => {
+    const f = await execute(t, 'normal', { retrySources: [referenceRow('base', [appReference, pageReference])],
+      codingReply: (id, input, files) => ({ files, content: useReference }) });
+    assert.equal(f.record.status, 'failed');
+    assert.deepEqual(f.seen.code, ['base']);
+    assert.deepEqual(f.seen.review, []);
+    assert.deepEqual(f.seen.http, []);
+    assert.equal(f.record.tasks[0].record.versions.length, 0);
   });
   test('scoped coding receives only parent select values from the same page while both acceptance scopes stay authoritative', async t => {
     const { record, seen } = await execute(t, 'normal', { selectReset: 'all' });
