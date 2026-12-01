@@ -140,6 +140,7 @@ export async function createApp(options = {}) {
       getPlanning: async (projectId, runId) => store.getPersistedRun(projectId, runId),
       getPlanningSync: (projectId, runId) => store.getPersistedRun(projectId, runId),
       getConfig: () => resolveAgent('verification'),
+      dependencies: { createModel: (await import('./lib/verification-model-repair-routing.mjs')).createVerificationRepairRoutingModel },
     });
     if (options.plannedExecutionService === undefined) await reconcileEndedPreviews(path.join(plannedRoot, 'previews'));
     plannedExecutionService = options.plannedExecutionService === null ? null : options.plannedExecutionService ?? await (await import('./lib/planned-execution-service.mjs')).createPlannedExecutionService({

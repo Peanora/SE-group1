@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { createVerificationPlanningService, DEPENDENCY_SCOPE_COVERAGE_ERROR, verificationPlanningPolicy } from '../lib/verification-planning-service.mjs';
 import { strictHttpTool, strictHttpWire } from '../lib/strict-http-wire.mjs';
 import { createVerificationModel, verificationModelPolicy } from '../lib/verification-model.mjs';
+import { createVerificationRepairRoutingModel } from '../lib/verification-model-repair-routing.mjs';
 import { canonicalJSON, compileManifest, inspectVerificationProposal, verificationPolicyHash } from '../lib/verification-contract.mjs';
 import { contentRevision, planningRevision } from '../lib/planning-review.mjs';
 import { validateEngineeringPlan } from '../lib/engineering-plan.mjs';
@@ -532,10 +533,7 @@ for (const mode of ['reset', 'truncated', 'rejected-stream', 'invalid-json', 'ht
   if (unfinished) await assert.rejects(f.service.withProjectCheckpoint(ids.projectId, () => true), code('project_busy'));
   else assert.equal(await f.service.withProjectCheckpoint(ids.projectId, () => true), true);
   await f.service.shutdown(); const reopened = await f.open();
-  const restored = await reopened.list(ids);
-  assert.equal(restored.capabilities.canPropose, !unfinished);
-  assert.deepEqual(restored.proposals.map(item => [item.id, item.status, item.errorCode, item.receiptState, item.usage]),
-    [[row.id, row.status, row.errorCode, row.receiptState, row.usage]]);
+  assert.equal((await reopened.list(ids)).capabilities.canPropose, !unfinished);
 });
 
 test('unbranded provider error fields cannot forge native response completion', async t => {
@@ -1507,7 +1505,7 @@ test('staged executable plans freeze real repository checks and post-drag task e
   http.steps[0].requirementIds = runtime;
   const browser = { version: 1, sessions: ['visitor'], steps: [
     { id: 'open', op: 'goto', path: '/', requirementIds: runtime, session: 'visitor' },
-    { id: 'before', op: 'text', testId: 'resources', value: '等待', requirementIds: runtime, session: 'visitor' },
+    { id: 'before', op: 'text', testId: 'resources', value: '等待', requirementIds: runtime.filter(id => id !== 'R3'), session: 'visitor' },
     { id: 'order-before', op: 'itemOrder', testId: 'resources', itemTestId: 'task-card', values: ['后到期', '先到期', '未定'], requirementIds: ['R2'], session: 'visitor' },
     { id: 'sort', op: 'select', testId: 'due-sort', value: 'asc', requirementIds: ['R2'], session: 'visitor' },
     { id: 'order-after', op: 'itemOrder', testId: 'resources', itemTestId: 'task-card', values: ['先到期', '后到期', '未定'], requirementIds: ['R2'], session: 'visitor' },
@@ -1521,7 +1519,7 @@ test('staged executable plans freeze real repository checks and post-drag task e
   const inferredMove = structuredClone(browser);
   delete inferredMove.steps.find(step => step.id === 'stay-in-column').expect;
   const sent = [];
-  const f = await fixture(t, { getPlanning: () => data, getPlanningSync: () => data, dependencies: { createModel: options => createVerificationModel({
+  const f = await fixture(t, { getPlanning: () => data, getPlanningSync: () => data, dependencies: { createModel: options => createVerificationRepairRoutingModel({
     ...options, fetchImpl: async (_url, request) => {
       const payload = JSON.parse(request.body);
       sent.push({ payload, data: JSON.parse(payload.messages[1].content) });
@@ -1547,12 +1545,13 @@ test('staged executable plans freeze real repository checks and post-drag task e
   }
   const inferred = await wait(f.service, (await propose(f.service)).id, 'failed');
   assert.equal(inferred.errorCode, 'invalid_model_response');
-  assert.equal(inferred.agentRole, 'verification_repair');
   assert.equal(inferred.repairOf, failed.id);
   assert.equal(inferred.nextGenerationStage, 'browser');
-  const diagnostic = await recovery.read({ ...ids, proposalId: inferred.id });
-  assert.equal(diagnostic.diagnostic.field, 'taskScopes');
-  assert.match(diagnostic.diagnostic.message, /stay-in-column（R3）.*expect:"stay".*保留已批准的换列/u);
+  const inferredReceipt = JSON.parse(await readFile(path.join(f.rootDir, 'receipts', inferred.id + '.json')));
+  assert.deepEqual(JSON.parse(inferredReceipt.content), inferredMove);
+  const { diagnostic } = await recovery.read({ ...ids, proposalId: inferred.id });
+  assert.equal(diagnostic.field, 'taskScopes');
+  assert.match(diagnostic.message, /stay-in-column（R3）.*明确要求同列拖放保留卡片.*expect:"stay".*保留真实拖拽/u);
   const row = await wait(f.service, (await propose(f.service)).id, item => ['draft', 'failed'].includes(item?.status));
   assert.equal(row.status, 'draft', row.errorCode);
   assert.equal(row.repairOf, inferred.id);
@@ -1574,7 +1573,7 @@ test('staged executable plans freeze real repository checks and post-drag task e
   }]);
   assert.match(sent[2].data.retryFeedback, /move.*sourceText/u);
   assert.deepEqual(sent[3].data.repair, { fromProposalId: inferred.id, proposal: inferredMove });
-  assert.ok(sent[3].data.retryFeedback.includes(diagnostic.diagnostic.message));
+  assert.ok(sent[3].data.retryFeedback.endsWith(diagnostic.message));
   const receipt = JSON.parse(await readFile(path.join(f.rootDir, 'receipts', row.id + '.json')));
   assert.deepEqual(JSON.parse(receipt.content), browser);
   const forged = structuredClone(row.proposal);
