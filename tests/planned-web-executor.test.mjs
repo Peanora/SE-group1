@@ -173,6 +173,18 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       }
     }
     if (active.mode === 'missing-http-checks') report.checks = [];
+    if (active.mode.startsWith('request-exit-') && (active.mode === 'request-exit-independent' ? active.http === 2
+      : active.http === 1 || active.mode === 'request-exit-repeated' && active.http === 2)) {
+      report.status = 'failed';
+      Object.assign(report.checks.find(check => check.id === 'ok'), { passed: false, actual: '请求未完成、响应无效或预算已耗尽' });
+      Object.assign(report.checks.find(check => check.id === 'SYS_FINAL'), { passed: false, actual: '源码、批准或停止结论未满足' });
+      Object.assign(report.processes[0], { status: 'failed', stopReason: 'unexpected_exit', errorCode: 'unexpected_exit',
+        signal: null, exitCode: 2, stopAcknowledged: false, stderr: 'private-runtime-stderr' });
+      if (active.mode === 'request-exit-foreign') report.binding.candidateCommit = '1'.repeat(40);
+      if (active.mode === 'request-exit-changed') report.processes[0].sourceUnchanged = false;
+      if (active.mode === 'request-exit-timeout') report.processes[0].stopReason = 'timeout';
+      if (active.mode === 'request-exit-unknown') report.processes[0].terminationConfirmed = false;
+    }
     if (active.mode === 'unknown-http') { report.status = 'reconciliation_required'; report.terminationConfirmed = false; report.processes[0].terminationConfirmed = false; }
     if (active.mode === 'format-late-http' && active.http === 2) { active.httpEntered = true; await new Promise(resolve => { active.releaseHttp = resolve; }); }
     const moduleStartupFailure = active.mode.startsWith('startup-server-module-')
@@ -881,6 +893,28 @@ export async function load() {
       assert.equal(f.seen.review, 1);
       assert.equal(f.record.status, 'accepted');
     }
+  });
+  for (const phase of ['self', 'independent', 'repeated']) test(`post-ready request exit provides candidate-bound repair evidence: ${phase}`, async t => {
+    const f = await execute(t, `request-exit-${phase}`, { maxCalls: 3, maxReviewCalls: 1 });
+    const feedback = JSON.parse(f.seen.feedbacks[1]);
+    assert.equal(feedback.failedCandidate.candidateCommit, f.record.versions[0].commit);
+    assert.equal(feedback.httpRequestExit.stepId, 'read');
+    assert.equal(feedback.httpRequestExit.requestId, 'resource');
+    assert.equal(feedback.httpRequestExit.method, 'GET');
+    assert.doesNotMatch(f.seen.feedbacks[1], /private-runtime-stderr/u);
+    assert.equal(f.seen.code, 2);
+    const first = f.record.versions[0];
+    if (phase === 'independent') assert.equal(first.acceptance.review, null);
+    else assert.equal(first.acceptance, null);
+    assert.equal(f.record.status, phase === 'repeated' ? 'failed' : 'accepted');
+    assert.equal(f.seen.review, phase === 'repeated' ? 0 : 1);
+    if (phase === 'repeated') assert.equal(f.record.errorCode, 'rework_no_progress');
+  });
+  for (const reason of ['foreign', 'changed', 'unknown', 'timeout']) test(`post-ready request exit rejects incomplete repair evidence: ${reason}`, async t => {
+    const f = await execute(t, `request-exit-${reason}`, { maxCalls: 2, maxReviewCalls: 1 });
+    assert.equal(f.record.status, 'failed');
+    assert.equal(f.seen.code, 1);
+    assert.equal(f.seen.review, 0);
   });
   test('startup feedback identifies only bounded ordinary missing local imports and a unique same-basename file', async t => {
     const f = await execute(t, 'startup-server-module-missing-file', { maxCalls: 2, maxReviewCalls: 1 });
