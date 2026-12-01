@@ -1,11 +1,12 @@
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { inspectPlannedSource, assertPlannedSource, plannedSourceReferenceFiles } from '../lib/planned-source.mjs';
+import { inspectPlannedSource, inspectInterruptedReferenceFiles, assertPlannedSource, plannedSourceReferenceFiles } from '../lib/planned-source.mjs';
+import { canonicalJSON } from '../lib/verification-contract.mjs';
 import { installWebShell } from '../lib/web-delivery.mjs';
 import { applyProjectFiles, validateProjectFiles } from '../lib/project-files.mjs';
 
@@ -51,6 +52,67 @@ async function fixture(t) {
   }
   return { root, records, create };
 }
+
+test('interrupted reference extraction rejects an arbitrary worker store', async () => {
+  await assert.rejects(inspectInterruptedReferenceFiles({ interruptedWorker: { store: { interruptedOutcome() { return {}; } }, jobId: 'untrusted' } }));
+});
+
+test('sealed interruption recovers only the preceding receipted candidate as task reference files', async t => {
+  if (!process.env.TASKFLOW_INTERRUPTED_SOURCE_FIXTURE) {
+    const env = { ...process.env, TASKFLOW_INTERRUPTED_SOURCE_FIXTURE: '1' }; delete env.NODE_TEST_CONTEXT;
+    const probe = spawnSync(process.execPath, ['--experimental-test-module-mocks', '--test', '--test-name-pattern=sealed interruption recovers', import.meta.filename],
+      { env, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+    assert.equal(probe.status, 0, probe.stdout + probe.stderr); return;
+  }
+  const f = await fixture(t), source = await f.create({ acceptance: false }), { record } = source;
+  const [version] = record.versions, jobId = randomUUID();
+  const ids = { ...binding, runId: record.runId, taskId: record.taskId, attemptId: record.attemptId, manifestHash: record.manifestHash };
+  record.modelCalls[0].terminationConfirmed = true;
+  record.writablePaths = writablePaths;
+  record.taskExecution = { integration: false, taskId: record.taskId, attemptId: record.attemptId };
+  Object.assign(version.selfCheck, { binding: { ...ids, sourceHash: version.sourceHash, candidateCommit: version.commit },
+    manifestHash: record.manifestHash, sourceHash: version.sourceHash, terminationConfirmed: true });
+  const tail = { ...ids, id: randomUUID(), role: 'coding', kind: 'model', attempt: 2, candidateCommit: null,
+    inputSourceHash: version.sourceHash, usage: { inputTokens: null, outputTokens: null }, dispatched: true,
+    terminationConfirmed: true, receiptConfirmed: false, requestState: 'completed', errorCode: 'receipt_failed' };
+  record.modelCalls.push(tail); record.totalModelCalls++; await source.save();
+  const graph = { ...binding, runId: record.runId, profileId: 'planned-task-run-v1', status: 'failed', terminationConfirmed: true, modelCalls: record.modelCalls,
+    tasks: [{ id: record.taskId, status: 'failed', writePaths: writablePaths, attemptId: record.attemptId, candidateCommit: version.commit, record }] };
+  let signed;
+  const seal = () => { signed = { graph: structuredClone(graph), body: { purpose: 'taskflow/verified-local-interruption/v1', jobId,
+    graphHash: hash(canonicalJSON(graph)), unknownCallIds: [tail.id] } }; }; seal();
+  const store = Object.freeze({ interruptedOutcome: id => id === jobId ? signed : null, jobDirectory: () => f.root });
+  mock.module(new URL('../lib/planned-worker-store.mjs', import.meta.url).href, { namedExports: {
+    assertPlannedWorkerStore: object => { assert.equal(object, store); return store; },
+  } });
+  const options = { rootDir: f.root, reportPath: source.reportPath, expectedRecord: record, binding: ids,
+    writablePaths, referencePaths: writablePaths, interruptedWorker: { store, jobId } };
+  const get = extra => inspectInterruptedReferenceFiles({ ...options, ...extra });
+  await assert.rejects(source.inspect({ interruptedWorker: options.interruptedWorker }));
+  const actual = await get();
+  assert.deepEqual(actual, { candidateCommit: version.commit, sourceHash: version.sourceHash,
+    files: source.files.map(file => ({ ...file, contentHash: hash(file.content), baseHash: null })) });
+  assert.throws(() => assertPlannedSource(actual, binding, writablePaths));
+  assert.throws(() => plannedSourceReferenceFiles(actual, writablePaths));
+  for (const extra of [{ expectedRecord: { ...record, status: 'accepted' } }, { binding: { ...ids, runId: 'other' } },
+    { referencePaths: [...writablePaths, 'public/other.js'] }, { interruptedWorker: { store, jobId: 'other' } }]) await assert.rejects(get(extra));
+  signed.body.unknownCallIds.push('second'); await assert.rejects(get()); seal();
+  signed.body.graphHash = 'f'.repeat(64); await assert.rejects(get()); seal();
+  graph.modelCalls = [tail, ...record.modelCalls]; seal(); await assert.rejects(get()); graph.modelCalls = record.modelCalls; seal();
+  for (const change of [{ inputSourceHash: 'f'.repeat(64) }, { receiptConfirmed: true }, { candidateCommit: version.commit },
+    { finishReason: 'stop' }, { errorCode: 'other' }, { attempt: 1 }]) {
+    const original = { ...tail }; Object.assign(tail, change); seal(); await source.save(); await assert.rejects(get());
+    for (const key of Object.keys(change)) delete tail[key]; Object.assign(tail, original);
+  }
+  seal(); await source.save();
+  const late = path.join(source.directory, 'model-coding-2.json');
+  await writeFile(late, '{}'); await assert.rejects(get()); await rm(late);
+  if (process.platform === 'win32') {
+    const alternate = path.join(source.directory, 'MODEL-CODING-2.JSON');
+    await writeFile(alternate, '{}'); await assert.rejects(get()); await rm(alternate);
+  }
+  await writeFile(path.join(source.workspace, source.files[0].path), 'changed candidate'); await assert.rejects(get());
+});
 
 test('real Git/native-receipt source creates only an immutable reuse capability, never inherited acceptance', async t => {
   const f = await fixture(t), source = await f.create({ blocking: true }), handle = await source.inspect(), data = assertPlannedSource(handle, binding, writablePaths);
