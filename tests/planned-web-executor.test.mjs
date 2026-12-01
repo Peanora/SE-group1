@@ -220,12 +220,16 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
           ...(guard === 'console_error' ? { text: 'private-not-for-model' } : {}) });
       }
     }
-    if (active.mode === 'browser-dom-binding-error' && active.browser === 1) {
+    if (active.mode.startsWith('browser-dom-binding-') && active.browser === 1) {
+      const membership = active.mode === 'browser-dom-binding-membership';
       report.status = 'failed';
       for (const view of ['DESKTOP', 'MOBILE']) {
         const check = report.checks.find(item => item.id === `BROWSER-${view}-resources`);
         check.passed = false;
-        check.actual = JSON.stringify({ operation: 'text', observed: { count: 1, visible: true, text: '0' } });
+        check.actual = JSON.stringify(membership ? { operation: 'containsItem', testId: 'resources',
+          expected: { container: 'resources', item: 'resource-card', label: 'Approved title' },
+          observed: { itemCount: 0, itemVisible: false, targetCount: 1, targetVisible: true, withinTarget: false, text: 'private DOM' },
+          currentGuardSatisfied: true, guardFailures: {} } : { operation: 'text', observed: { count: 1, visible: true, text: '0' } });
       }
     }
     if (active.mode === 'browser-completion-unit' && active.browser === 1) {
@@ -284,7 +288,8 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     const loginIssue = mode.startsWith('missing-browser-login');
     const moduleLinkError = mode === 'browser-module-link-error';
     const assetLoadError = mode === 'browser-asset-load-error';
-    const domBindingError = mode === 'browser-dom-binding-error';
+    const domBindingError = mode.startsWith('browser-dom-binding-');
+    const missingMembership = mode === 'browser-dom-binding-membership';
     const editBinding = mode.startsWith('browser-edit-identity-');
     const queryError = mode.startsWith('browser-query-');
     const selectOptionError = mode === 'browser-select-option-failure';
@@ -297,7 +302,10 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       : queryIngressError ? queryIngressProposal() : selectOptionError ? queryProposal(true)
       : queryError ? queryProposal(mode.endsWith('-order')) : artifactError ? artifactProposal() : proposal();
     if (selectOptionError) Object.assign(definition.browser.steps[1], { testId: 'priority-filter', value: 'all' });
-    if (domBindingError) Object.assign(definition.browser.steps[1], { op: 'text', value: '1' });
+    if (missingMembership) {
+      Object.assign(definition.browser.steps[1], { op: 'containsItem', value: 'Approved title', itemTestId: 'resource-card' });
+      definition.browser.steps.splice(1, 0, { id: 'save', op: 'click', session: 'visitor', requirementIds: ['R1'], testId: 'save-resource' });
+    } else if (domBindingError) Object.assign(definition.browser.steps[1], { op: 'text', value: '1' });
     if (mode === 'browser-completion-unit') Object.assign(definition.browser.steps[1], { op: 'text', testId: 'stats-completion', value: '0%' });
     if (mode === 'browser-query-delayed-clear-order') definition.browser.steps.splice(1, 0,
       { id: 'clear_search', session: 'visitor', requirementIds: ['R1'], op: 'fill', testId: 'search-input', value: '' });
@@ -398,8 +406,11 @@ export async function createApp() {
         ].join('\n') : '<script src="/actions.js"></script>' },
         { path: 'public/actions.js', content: call === 1 ? "const style = document.createElement('style');\nstyle.textContent='private-style';\ndocument.head.appendChild(style);" : "document.querySelector('main').style.minBlockSize='4rem';" },
         { path: 'public/other.html', content: '<script src="/ignored-other-page.js"></script>' });
-      if (domBindingError) files.push({ path: 'public/index.html', content: '<span data-testid="resources">0</span>' },
-        { path: 'public/actions.js', content: call === 1 ? "const resources = document.getElementById('resources');" : 'const resources = document.querySelector(\'[data-testid="resources"]\');' });
+      if (domBindingError) files.push({ path: 'public/index.html', content: missingMembership
+        ? `<ul data-testid="resources" ${call > 1 ? 'id="resources"' : ''}></ul>` : '<span data-testid="resources">0</span>' },
+        { path: 'public/actions.js', content: missingMembership
+          ? "function byId(id) { return document.getElementById(id); }\nconst list = byId('resources');"
+          : call === 1 ? "const resources = document.getElementById('resources');" : 'const resources = document.querySelector(\'[data-testid="resources"]\');' });
       if (editBinding) files.push({ path: 'public/index.html', content: `<input type="hidden" id="task-edit-id" ${call > 1 ? 'data-testid="task-edit-id"' : ''}>` },
         { path: 'public/actions.js', content: mode.endsWith('-id-lookup')
           ? "function qs(id) { return document.getElementById(id); }\nconst edit = qs('task-edit-id');"
@@ -636,6 +647,25 @@ export async function load() {
     assert.equal(f.record.versions[0].acceptance.browser.status, 'failed');
     assert.equal(f.seen.review, 1);
     assert.equal(f.record.status, 'accepted');
+  });
+  test('missing card after a completed browser click sends fixed HTML and JS binding evidence to rework', async t => {
+    const f = await execute(t, 'browser-dom-binding-membership', { maxCalls: 2, maxReviewCalls: 1 });
+    const feedback = JSON.parse(f.seen.feedbacks[1]);
+    assert.equal(feedback.browser.length, 2);
+    for (const item of feedback.browser) {
+      const { hint, ...proof } = item.missingMembership;
+      assert.deepEqual(proof, { containerTestId: 'resources', itemTestId: 'resource-card', targetCount: 1, itemCount: 0,
+        afterAction: { id: 'save', operation: 'click', testId: 'save-resource' } });
+      assert.match(hint, /仅通过按钮点击检查不能证明保存成功/u);
+      assert.deepEqual(item.possibleDomBindingMismatch.pages, ['public/index.html']);
+      assert.deepEqual(item.possibleDomBindingMismatch.scripts, ['public/actions.js']);
+      assert.match(item.possibleDomBindingMismatch.hint, /getElementById/u);
+    }
+    assert.doesNotMatch(f.seen.feedbacks[1], /private DOM|Approved title/u);
+    assert.equal(f.record.versions[0].acceptance.browser.status, 'failed');
+    assert.equal(f.record.versions[0].acceptance.review, null);
+    assert.equal(f.record.status, 'accepted');
+    assert.equal(f.seen.review, 1);
   });
   for (const shape of ['count', 'order', 'inline-path', 'built-path', 'wrong-endpoint', 'forwarded']) test(`confirmed browser ${shape} checks only diagnose query arguments that are dropped by fixed helpers`, async t => {
     const f = await execute(t, `browser-query-${shape}`, { maxCalls: 2, maxReviewCalls: 1 });

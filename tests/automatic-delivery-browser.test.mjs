@@ -241,6 +241,65 @@ test('Edge opens the failed checklist retry consent from the affected record wit
   assert.deepEqual(errors, []);
 });
 
+test('Edge requires fresh consent to retry one failed development on its existing plan', { timeout: 30000 }, async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'tf-retry-development-browser-'));
+  let app, browser;
+  t.after(async () => {
+    await browser?.close();
+    try { await app?.close(); }
+    finally {
+      const target = await realpath(directory);
+      assert.equal(path.dirname(target), await realpath(os.tmpdir()));
+      assert.ok(path.basename(target).startsWith('tf-retry-development-browser-'));
+      await rm(target, { recursive: true, force: true });
+    }
+  });
+  app = await createApp({ dataDir: directory, teamEnabled: false, stepDelayMs: 0, agentEnvironment: {} });
+  const project = await app.store.create({ name: '开发恢复浏览器验证', source: { filename: 'notice.md', content: requirement } });
+  const run = await app.orchestrator.createRun(project.id, { mode: 'local' });
+  await until(() => run.status !== 'running', '本地规格没有保存');
+  const planRevision = 'a'.repeat(64), executionId = 'fixture-failed-development', submitted = [], errors = [];
+  let status = { enabled: true, status: 'failed', stage: 'testing', updatedAt: new Date().toISOString(),
+    message: '本次开发候选未通过检查。', executionId, retryDevelopment: { executionId } };
+  Object.assign(run, { planRevision, automaticDelivery: status });
+  await app.store.save(project);
+  await listen(app.server);
+  const origin = endpoint(app.server);
+  const statusUrl = `${origin}/api/projects/${project.id}/runs/${run.id}/automatic-delivery`;
+  browser = await chromium.launch({ channel: 'msedge', headless: true });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route(statusUrl, route => route.fulfill({ json: status }));
+  await page.route(`${statusUrl}/retry-development`, route => {
+    assert.equal(route.request().method(), 'POST');
+    submitted.push(route.request().postDataJSON());
+    return route.fulfill({ status: 202, json: {} });
+  });
+  await page.goto(`${origin}/?${new URLSearchParams({ project: project.id, run: run.id, view: 'execution' })}`);
+  const dialog = page.locator('#automatic-delivery-dialog'), label = '按原计划重新开发';
+  const retryDevelopment = page.locator('[data-workspace-next]').filter({ hasText: label });
+  await retryDevelopment.click();
+  await dialog.getByRole('heading', { name: label, exact: true }).waitFor();
+  await dialog.getByText(/参考已核验的失败记录/u).waitFor();
+  assert.equal(await page.locator('#confirm-automatic').isDisabled(), true);
+  assert.deepEqual(submitted, []);
+
+  // An already opened consent must not apply to a different failure snapshot.
+  status = { ...status, updatedAt: new Date(Date.parse(status.updatedAt) + 1000).toISOString() };
+  await page.locator('#automatic-consent').check();
+  await page.locator('#confirm-automatic').click();
+  await page.locator('#error-text').filter({ hasText: /当前开发记录或计划版本已变化/u }).waitFor();
+  assert.deepEqual(submitted, []);
+
+  await page.reload();
+  await retryDevelopment.click();
+  await page.locator('#automatic-consent').check();
+  await page.locator('#confirm-automatic').click();
+  await until(() => submitted.length === 1, '重新开发未提交精确绑定');
+  assert.deepEqual(submitted, [{ modelUsageConfirmed: true, executionId, planRevision, updatedAt: status.updatedAt }]);
+  assert.deepEqual(errors, []);
+});
+
 test('automatic delivery in Edge pauses only for the missing business answer and delivers the repaired candidate', { timeout: 180000, skip: !native }, async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'tf-automatic-delivery-'));
   const calls = [], meetingCalls = [], modelErrors = [], pageErrors = [];

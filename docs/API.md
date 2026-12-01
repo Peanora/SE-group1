@@ -69,7 +69,7 @@
 
 自动运行停在工程阶段后，如果负责人用 `revalidate_engineering` 从保存的同版回执恢复计划并重新确认，`retry-verification` 可继续独立验收。当前计划必须绑定该重校结果，且工程回执没有待核对状态。
 
-若已确认计划和清单仍适用，GET 自动交付状态可返回 `retryDevelopment:{executionId}`。负责人向 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-development` 提交 `{modelUsageConfirmed:true,executionId,planRevision,updatedAt}`。只有同一已批准定义的最新开发已失败、已结算且没有活动或待核对记录时才可派发新执行。原定义、预算和并发配方沿用，旧执行完整保留。Worker 可以从同一清单已签名结算的历史记录提取仍未解决的任务诊断。诊断只提供给对应任务的首次编码请求。新候选接受独立 Review 和完整验收。
+若已确认计划和清单仍适用，GET 自动交付状态可返回 `retryDevelopment:{executionId}`。负责人可从「当前进度」确认用量并按原计划重新开发。页面向 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-development` 提交 `{modelUsageConfirmed:true,executionId,planRevision,updatedAt}`。只有同一已批准定义的最新开发已失败、已结算且没有阻塞活动时才可派发新执行。原定义、预算和并发配方沿用，旧执行完整保留。Worker 可以从同一清单已签名结算的历史记录提取仍未解决的任务诊断。浏览器已找到容器但未找到预期条目时，可结合已核对的失败源码定位 HTML 与脚本的容器标识差异。诊断只提供给对应任务的首次编码请求。新候选接受独立 Review 和完整验收。
 
 自动推进曾显示中断时，若同一开发记录后来已有明确失败终态且派发的模型请求均确认回执，GET 也可提供同版重试授权入口。状态查询不派发执行。POST 会再次核对当前记录、批准、结算、预算和所有进行中的作业。
 
