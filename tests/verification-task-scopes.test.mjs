@@ -171,6 +171,9 @@ test('same-page scoped edit and delete require the uniquely declared member rout
   assert.deepEqual(targets[0].unavailableScopedActions.map(action => [action.testId, action.ownerTaskId]), [['task-edit-button', 'B'], ['task-delete-button', 'B']]);
   assert.equal(targets[1].unavailableScopedActions, undefined);
 
+  current[1].outputs = ['PUT /api/tasks/:recordId、DELETE /api/tasks/:recordId接口'];
+  current[0].outputs = ['PUT /api/tasks/:recordId只核对成功状态'];
+  assert.deepEqual(diagnose(), [blocked]);
   current[0].outputs = ['src/a.mjs implements PUT /api/tasks/:recordId'];
   assert.deepEqual(diagnose(), [{ ...blocked, stepId: 'u_delete', method: 'DELETE' }]);
   current[0].outputs = ['Observable behavior'];
