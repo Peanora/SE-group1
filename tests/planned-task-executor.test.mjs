@@ -17,7 +17,7 @@ const tasks = [
   { id: 'feature', title: '新增功能', description: '实现独立功能', dependsOn: ['base'], requirementIds: ['R2'], inputs: ['已验收基础'], outputs: ['功能模块'], acceptance: ['功能正常'], writePaths: ['src/feature.mjs'] },
   { id: 'integration', title: '集成与说明', description: '完整集成与交付说明', dependsOn: ['feature'], requirementIds: ['R1', 'R2'], inputs: ['全部已验收模块'], outputs: ['集成说明与完整验证'], acceptance: ['整体验收通过'], writePaths: ['docs/README.md'] },
 ];
-function approved(executionTasks = tasks, selectReset, deletion, cardActions, readback) {
+function approved(executionTasks = tasks, selectReset, deletion, cardActions, readback, numericRework) {
   const proposal = { version: 1, id: 'leased-joint', name: '逐任务批准定义', sessions: [],
     steps: ['base', 'feature'].map((id, index) => ({ id, type: 'request', dependsOn: [], requirementIds: [`R${index + 1}`], request: { id: `${id}_request`, method: 'GET', path: `/${id}`, assertions: [{ id: `${id}_status`, op: 'status', value: 200 }] } })),
     browser: { version: 1, sessions: ['base_session', 'feature_session'], steps: ['base', 'feature'].flatMap((id, index) => [
@@ -27,6 +27,9 @@ function approved(executionTasks = tasks, selectReset, deletion, cardActions, re
       const scoped = item.id === 'integration' ? ['base', 'feature'] : item.id === 'base' ? ['base'] : ['feature'];
       return { taskId: item.id, httpStepIds: scoped, browserStepIds: scoped.map(id => `${id}_visible`) };
     }) };
+  if (numericRework) proposal.steps.push({ id: 'numeric', type: 'request', dependsOn: [], requirementIds: ['R2'],
+    request: { id: 'numeric_read', method: 'GET', path: '/feature', assertions: [{ id: 'numeric_status', op: 'status', value: 200 },
+      { id: 'numeric_value', op: 'jsonEquals', path: '$.ratio', value: 0.5 }] } });
   if (selectReset !== undefined) {
     const steps = proposal.browser.steps, feature = steps.findIndex(step => step.id === 'feature_visible');
     Object.assign(steps[feature - 1], { path: '/board-entry', expectedPath: '/' });
@@ -105,8 +108,10 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
   mock.module(new URL('../lib/http-scenarios.mjs', import.meta.url).href, { namedExports: { runHttpScenarios: async input => {
     seen.http.push({ taskId: input.binding.taskId, steps: input.manifest.steps.map(step => step.id) });
     const ready = input.manifest.steps.every(step => step.id !== 'feature' || input.files.some(file => file.path === 'src/feature.mjs'));
-    return { status: ready ? 'passed' : 'failed', binding: structuredClone(input.binding), sourceHash: hash(validateProjectFiles(input.files)), manifestHash: input.manifest.manifestHash, policyHash: input.manifest.policyHash,
-      terminationConfirmed: true, processes: [{ ...stopped, pid: 1 }], checks: input.manifest.checks.map(rule => ({ id: rule.id, name: rule.name, passed: ready })) };
+    const numericMismatch = input.manifest.steps.some(step => step.id === 'numeric') && input.files.some(file => file.path === 'src/feature.mjs' && file.content.includes('100 / 2'));
+    return { status: ready && !numericMismatch ? 'passed' : 'failed', binding: structuredClone(input.binding), sourceHash: hash(validateProjectFiles(input.files)), manifestHash: input.manifest.manifestHash, policyHash: input.manifest.policyHash,
+      terminationConfirmed: true, processes: [{ ...stopped, pid: 1 }], checks: input.manifest.checks.map(rule => ({ id: rule.id, name: rule.name, passed: ready && !(numericMismatch && rule.id === 'numeric_value'),
+        ...(numericMismatch && rule.id === 'numeric_value' ? { actual: '响应未满足固定断言', numericMismatch: true } : {}) })) };
   } } });
   mock.module(new URL('../lib/browser-scenarios.mjs', import.meta.url).href, { namedExports: { runBrowserScenarios: async input => ({ status: 'passed', binding: structuredClone(input.binding), sourceHash: hash(validateProjectFiles(input.files)), manifestHash: input.manifest.manifestHash,
     browserPolicyHash: browserScenarioPolicyHash, browser: { closed: true, version: 'synthetic-edge' }, terminationConfirmed: true,
@@ -119,7 +124,8 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
   async function execute(t, mode = 'normal', { executionTasks = tasks, dependencyExecution = false, retryDiagnostics, retrySources, codingReply, selectReset, deletion, cardActions, readback } = {}) {
     const outputDir = await mkdtemp(path.join(os.tmpdir(), 'planned-leased-'));
     t.after(async () => { assert.equal(path.dirname(outputDir), path.resolve(os.tmpdir())); assert.ok(path.basename(outputDir).startsWith('planned-leased-')); await rm(outputDir, { recursive: true, force: true }); });
-    const accepted = approved(executionTasks, selectReset, deletion, cardActions, readback); seen = { code: [], review: [], http: [], readonly: [], sharedIngress: [], priorDiagnostics: [], operatorDiagnoses: [], reviewPriorDiagnostics: [], selectContext: [], deleteContext: [], cardContext: [], reviewScopes: [] };
+    const numericRework = mode === 'numeric-rework';
+    const accepted = approved(executionTasks, selectReset, deletion, cardActions, readback, numericRework); seen = { code: [], review: [], http: [], readonly: [], sharedIngress: [], priorDiagnostics: [], operatorDiagnoses: [], reviewPriorDiagnostics: [], selectContext: [], deleteContext: [], cardContext: [], reviewScopes: [] };
     function captureDelete(role, context) {
       if (deletion) seen.deleteContext.push({ role, taskId: context.activeTask.id, contract: context.browserDeleteConfirmation,
         clicks: context.acceptedVerification.browser.steps.filter(step => step.op === 'click').map(step => step.id) });
@@ -162,7 +168,8 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
       ...(cardActions ? { browserCardActions: { edit: { itemTestId: 'untrusted' } }, engineeringContract: { views: [{
         path: '/', selectors: [{ testId: 'task-item', role: 'listitem' }],
       }] } } : {}),
-      ...(dependencyExecution ? { dependencyExecution: true } : {}) }, manifest: accepted.manifest, provider, reviewer, maxCalls: mode === 'retry-diagnostic' ? 2 : 1, maxReviewCalls: 1, timeoutMs: 60000, assertCurrent: () => true, retryDiagnostics, retrySources });
+      ...(numericRework ? { engineeringContract: { routes: [{ method: 'GET', path: '/feature', requirementIds: ['R2'] }] } } : {}),
+      ...(dependencyExecution ? { dependencyExecution: true } : {}) }, manifest: accepted.manifest, provider, reviewer, maxCalls: mode === 'retry-diagnostic' || numericRework ? 2 : 1, maxReviewCalls: numericRework ? 2 : 1, timeoutMs: 60000, assertCurrent: () => true, retryDiagnostics, retrySources });
     const record = await execution.done; return { ...accepted, execution, record, outputDir, seen };
   }
   test('three actual tasks claim immutable attempts, preserve real Git bases, release dependencies after gates and rerun full integration', async t => {
@@ -369,6 +376,29 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
   test('a later task cannot overwrite the accepted foundation outside its exact domain', async t => {
     const result = await execute(t, 'readonly'); assert.equal(result.record.status, 'failed'); assert.equal(result.record.terminationConfirmed, true);
     assert.deepEqual(result.seen.code, ['base', 'feature']); assert.equal(result.record.tasks[2].status, 'pending');
+  });
+  test('a verified numeric integration failure reopens only its owning task and descendants for fresh acceptance', async t => {
+    const executionTasks = structuredClone(tasks);
+    executionTasks[0].writePaths.push('src/http.mjs');
+    const entry = "import { readFeature } from './feature.mjs'; export function createApp(){ function handle({path}){ if(path==='/feature') return readFeature(); } return {handle}; }";
+    const helper = "export function json(status,payload){ return {status,body:JSON.stringify(payload)}; }";
+    let featureCalls = 0, integrationCalls = 0;
+    const result = await execute(t, 'numeric-rework', { executionTasks, codingReply(id, input, defaults) {
+      const files = id === 'base' ? [{ path: 'src/app.mjs', content: entry }, { path: 'src/http.mjs', content: helper }, defaults[1]] : id === 'feature'
+        ? [{ path: 'src/feature.mjs', content: `import {json} from './http.mjs'; export function readFeature(){const ratio=${++featureCalls === 1 ? '100 / 2' : '1 / 2'};return json(200,{ratio});}` }]
+        : [{ ...defaults[0], content: defaults[0].content + ++integrationCalls }];
+      return { files, content: JSON.stringify({ files }) };
+    } });
+    const { record, manifest, seen } = result;
+    assert.equal(record.status, 'accepted', JSON.stringify({ error: record.error, tasks: record.tasks.map(t => [t.id, t.status, t.record?.error]), reworks: record.reworks }));
+    assert.equal(isPlannedTaskRunAccepted(record, manifest), true);
+    assert.deepEqual(seen.code, ['base', 'feature', 'integration', 'feature', 'integration']);
+    assert.deepEqual(seen.review, ['base', 'feature', 'feature', 'integration']);
+    assert.match(seen.priorDiagnostics[3], /numeric_value.*\$\.ratio.*src\/feature.mjs/u);
+    assert.equal(seen.priorDiagnostics[4], undefined);
+    assert.deepEqual(record.reworks[0].issues, []);
+    assert.equal(record.reworks[0].ownerCandidateCommit, record.tasks[1].history[0].candidateCommit);
+    assert.equal(record.tasks[2].history[0].versions.at(-1).acceptance, null);
   });
   test('a settled retry diagnosis reaches only the first coding request of its approved task', async t => {
     const message = '前次功能的删除操作缺少页面内确认。';
