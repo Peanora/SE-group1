@@ -94,7 +94,7 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
       assert.equal(report.checks.find(item => item.id === `BROWSER-${view}-login`).actual, 'Sign in');
     }
   });
-  test('native select, labeled rich-card drag, column membership, and exact item order in both Edge viewports', nativeReadinessOptions, async () => {
+  test('native select, labeled rich-card drag, same-column drop and exact item order in both Edge viewports', nativeReadinessOptions, async () => {
     const { validateProjectFiles } = await import('../lib/project-files.mjs');
     const app = `import { readFile } from 'node:fs/promises';
       export async function createApp() { return { async handle({ path }) {
@@ -119,8 +119,9 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
       zone.addEventListener('drop', e => {
         e.preventDefault();
         if (e.isTrusted && e.dataTransfer.getData('text/plain') === 'Task [A]') {
+          const alreadyInside = zone.contains(cards[0]);
           zone.append(cards[0]);
-          document.querySelector('[data-testid=message]').textContent = 'dropped';
+          document.querySelector('[data-testid=message]').textContent = alreadyInside ? 'stayed' : 'dropped';
         }
       });`;
     const files = validateProjectFiles([{ path: 'src/app.mjs', content: app }, { path: 'public/index.html', content: markup }, { path: 'public/drag.js', content: script }]);
@@ -134,6 +135,8 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
       order('changed-order', ['Task [AB]', 'Task [A]']),
       { id: 'source-membership', session: 'writer', requirementIds: ['R1'], op: 'containsItem', testId: 'todo-zone', itemTestId: 'task-card', value: 'Task [A]' });
     browser.steps.push({ id: 'target-membership', session: 'writer', requirementIds: ['R1'], op: 'containsItem', testId: 'drop-zone', itemTestId: 'task-card', value: 'Task [A]' });
+    browser.steps.push({ id: 'stay', session: 'writer', requirementIds: ['R1'], op: 'drag', testId: 'task-card', targetTestId: 'drop-zone', sourceText: 'Task [A]', expect: 'stay' });
+    browser.steps.push({ id: 'stayed', session: 'writer', requirementIds: ['R1'], op: 'text', testId: 'message', value: 'stayed' });
     browser.steps.push({ id: 'fits', session: 'writer', requirementIds: ['R1'], op: 'fitsViewport', testId: 'board' });
     const report = await nativeBrowserScenario('select-drag-viewport', files, browser);
     assert.equal(report.status, 'passed', JSON.stringify(report));
@@ -144,6 +147,9 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
       assert.equal(check('select-priority').actual, 'high');
       assert.equal(check('selected').actual, 'high');
       assert.deepEqual(JSON.parse(check('move').actual), { source: 'task-card', target: 'drop-zone', sourceText: 'Task [A]' });
+      assert.deepEqual(JSON.parse(check('stay').actual), { source: 'task-card', target: 'drop-zone', sourceText: 'Task [A]', expect: 'stay' });
+      assert.deepEqual(check('stay').expected, JSON.parse(check('stay').actual));
+      assert.equal(check('stayed').actual, 'stayed');
       for (const [id, values] of [['initial-order', ['Task [A]', 'Task [AB]']], ['changed-order', ['Task [AB]', 'Task [A]']]]) {
         assert.deepEqual(check(id).expected, { container: 'todo-zone', item: 'task-card', values });
         assert.deepEqual(JSON.parse(check(id).actual), { container: 'todo-zone', item: 'task-card', values });
@@ -154,6 +160,21 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
       }
       assert.equal(check('fits').actual, true);
       assert.equal(check('after').actual, 'dropped');
+    }
+    const noNativeDrag = { ...browser, steps: [browser.steps[0], {
+      id: 'non-draggable', session: 'writer', requirementIds: ['R1'], op: 'drag', testId: 'task-card', targetTestId: 'drop-zone', sourceText: 'Already complete', expect: 'stay',
+    }] };
+    const rejected = await nativeBrowserScenario('same-column-without-native-drag', files, noNativeDrag);
+    assert.equal(rejected.status, 'failed', JSON.stringify(rejected));
+    assert.equal(rejected.terminationConfirmed, true);
+    for (const view of ['DESKTOP', 'MOBILE']) {
+      const check = rejected.checks.find(item => item.id === `BROWSER-${view}-non-draggable`);
+      assert.equal(check.passed, false);
+      const { observed, currentGuardSatisfied } = JSON.parse(check.actual);
+      assert.equal(currentGuardSatisfied, true);
+      assert.equal(observed.startedInTarget, true);
+      assert.equal(observed.dragStarted, false);
+      assert.equal(observed.dragEnded, false);
     }
   });
   test('native drag starts on the named card before scrolling partially visible desktop or stacked mobile columns', nativeReadinessOptions, async () => {
@@ -285,6 +306,16 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
     }
     const noAssertion = dragDefinition(); noAssertion.steps = noAssertion.steps.filter(step => ['goto', 'drag'].includes(step.op));
     assert.throws(() => normalizeBrowserScenario(noAssertion, ['R1']), { code: 'invalid_browser_scenario' });
+  });
+  test('same-column drag requires an exact named card and records its explicit assertion mode', () => {
+    const raw = dragDefinition();
+    raw.steps = [raw.steps[0], { ...raw.steps[2], expect: 'stay', sourceText: 'Task A' }];
+    const expected = browserScenarioChecks(normalizeBrowserScenario(raw, ['R1'])).find(check => check.id === 'BROWSER-DESKTOP-move').expected;
+    assert.deepEqual(expected, { source: 'task-card', target: 'drop-zone', sourceText: 'Task A', expect: 'stay' });
+    for (const change of [step => { delete step.sourceText; }, step => { step.sourceText = '\u200b'; }, step => { step.expect = 'move'; }]) {
+      const invalid = structuredClone(raw); change(invalid.steps[1]);
+      assert.throws(() => normalizeBrowserScenario(invalid, ['R1']), { code: 'invalid_browser_scenario' });
+    }
   });
   test('scoped click validates paired selectors and exact title without becoming a result assertion', () => {
     const raw = dragDefinition(); raw.steps[2] = cardClick();

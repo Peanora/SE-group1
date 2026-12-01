@@ -6,7 +6,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { createVerificationPlanningService, verificationPlanningPolicy } from '../lib/verification-planning-service.mjs';
+import { createVerificationPlanningService, DEPENDENCY_SCOPE_COVERAGE_ERROR, verificationPlanningPolicy } from '../lib/verification-planning-service.mjs';
 import { strictHttpTool, strictHttpWire } from '../lib/strict-http-wire.mjs';
 import { createVerificationModel, verificationModelPolicy } from '../lib/verification-model.mjs';
 import { canonicalJSON, compileManifest, inspectVerificationProposal, verificationPolicyHash } from '../lib/verification-contract.mjs';
@@ -1527,6 +1527,16 @@ test('staged executable plans freeze real repository checks and post-drag task e
   const recovery = createVerificationRecovery({ root: f.rootDir, getPlanning: () => data });
   const recovered = await recovery.read({ ...ids, proposalId: failed.id });
   assert.match(recovered.diagnostic.message, /move.*sourceText/u);
+  const db = new DatabaseSync(path.join(f.rootDir, 'verification.sqlite'));
+  const historicalFailure = db.prepare('UPDATE proposals SET error=? WHERE id=?');
+  try {
+    historicalFailure.run(DEPENDENCY_SCOPE_COVERAGE_ERROR, failed.id);
+    assert.deepEqual(await recovery.read({ ...ids, proposalId: failed.id }), recovered);
+    await assert.rejects(recovery.read({ ...ids, proposalId: failed.id }, { editable: true }), /阶段清单失败记录仅供查看/u);
+  } finally {
+    historicalFailure.run(failed.errorCode, failed.id);
+    db.close();
+  }
   const row = await wait(f.service, (await propose(f.service)).id, item => ['draft', 'failed'].includes(item?.status));
   assert.equal(row.status, 'draft', row.errorCode);
   assert.equal(row.repairOf, failed.id);

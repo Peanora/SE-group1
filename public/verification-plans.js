@@ -200,7 +200,8 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
   const base = () => `/api/projects/${encodeURIComponent(context.projectId)}/runs/${encodeURIComponent(context.runId)}/verification-plans`;
   const repairPath = row => `${base()}/${encodeURIComponent(row.id)}/repair-draft`;
   const hasStagedDiagnosis = row => failureRecovery && row?.status === 'failed' && row.origin === 'model' && row.generationStage && row.receiptState === 'saved'
-    && ['invalid_proposal', 'invalid_model_response', 'abnormal_finish'].includes(row.errorCode);
+    && (['invalid_proposal', 'invalid_model_response', 'abnormal_finish'].includes(row.errorCode)
+      || row.generationStage === 'browser' && row.errorCode === 'dependency_verification_coverage_required');
   const hasRecovery = row => failureRecovery && row?.status === 'failed' && row.origin === 'model' && !row.generationStage && row.receiptState === 'saved'
     && row.finishReason === 'stop' && ['invalid_proposal', 'invalid_model_response'].includes(row.errorCode);
   const counterDraft = row => failureRecovery && row?.status === 'draft' && repeatedCounterSteps(row.proposal).length > 0;

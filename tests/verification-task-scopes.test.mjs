@@ -89,6 +89,39 @@ test('staged scope inference reports missing modalities per task without synthes
   assert.deepEqual(raw, original);
 });
 
+test('mixed board requirement uses initial columns for foundation and real cross-column proof for its owner', () => {
+  const requirements = ['R1', 'R2'];
+  const currentTasks = [
+    { id: 'base', title: '看板基础', acceptance: ['展示待完成、进行中、已完成三列'], requirementIds: ['R1'],
+      dependsOn: [], writePaths: ['public/index.html'] },
+    { id: 'move', title: '拖拽切换', acceptance: ['拖拽任务到其他状态列', '同列拖放保持任务归属'], requirementIds: ['R1', 'R2'],
+      dependsOn: ['base'], writePaths: ['public/drag.js'] },
+  ];
+  const action = (id, op, requirementIds, options) => ({ id, session: 'board', op, requirementIds, ...options });
+  const raw = { version: 1, id: 'split-board', name: 'Approved board actions', sessions: [], steps: [
+    http('board', 'R1'), http('boundary', 'R2'),
+  ], browser: { version: 1, sessions: ['board'], steps: [
+    action('open', 'goto', ['R1'], { path: '/' }),
+    action('columns', 'visible', ['R1'], { testId: 'column-todo', value: true }),
+    action('drop', 'drag', ['R1'], { testId: 'task-item', targetTestId: 'column-doing', sourceText: 'Alpha' }),
+    action('moved', 'containsItem', ['R1'], { testId: 'column-doing', itemTestId: 'task-item', value: 'Alpha' }),
+    action('same_column', 'drag', ['R2'], { testId: 'task-item', targetTestId: 'column-doing', sourceText: 'Alpha', expect: 'stay' }),
+    action('stayed', 'containsItem', ['R2'], { testId: 'column-doing', itemTestId: 'task-item', value: 'Alpha' }),
+  ] } };
+  const options = { proposal: raw, tasks: currentTasks, requirements, binding };
+  const { taskScopes, missing } = planVerificationTaskScopes({ ...options, dragRequirements: ['R1'] });
+  assert.deepEqual(missing, []);
+  assert.deepEqual(taskScopes.map(scope => scope.browserStepIds), [['columns'], ['moved', 'stayed']]);
+  assert.deepEqual(inspectVerificationProposal({ ...options, proposal: { ...raw, taskScopes } }).taskScopes, taskScopes);
+
+  const claimsLaterOperation = [{ ...taskScopes[0], browserStepIds: ['moved'] }, taskScopes[1]];
+  assert.ok(browserTaskScopePrefixIssues({ ...options, browser: raw.browser, taskScopes: claimsLaterOperation })
+    .some(issue => issue.taskId === 'base' && issue.ownerTaskId === 'move' && issue.stepId === 'drop'));
+  const actionUsesOnlyInitialColumn = [taskScopes[0], { ...taskScopes[1], browserStepIds: ['columns', 'stayed'] }];
+  assert.throws(() => inspectVerificationProposal({ ...options, proposal: { ...raw, taskScopes: actionUsesOnlyInitialColumn } }),
+    /拖拽后状态的结果断言/u);
+});
+
 test('staged browser scopes exclude same-page prefixes that use a later task', () => {
   const raw = proposal(), taskScopes = structuredClone(raw.taskScopes);
   delete raw.taskScopes;

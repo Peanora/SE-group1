@@ -435,6 +435,24 @@ test('the proposal panel reports HTTP step overflow only above the limit and ope
   assert.equal(await page.evaluate(() => window.requests.filter(r => r.method === 'POST').length), 0);
 });
 
+test('a failed browser scope loads its read-only diagnosis without submitting a model request', async t => {
+  const page = await pageFor(t, { width: 390, height: 844 });
+  await page.evaluate(() => {
+    const { capabilities, proposals } = window.states.a;
+    Object.assign(capabilities, { canImportDefinition: true, canPropose: false });
+    Object.assign(proposals[0], { origin: 'model', status: 'failed', generationStage: 'browser',
+      receiptState: 'saved', finishReason: 'stop', errorCode: 'dependency_verification_coverage_required', proposal: null, revision: null });
+    window.mode.diagnostic = { message: '步骤 same-column 的需求没有批准换列验收。', canLoad: false, missing: [] };
+  });
+  await refresh(page);
+  await page.locator('.vp-failure').getByText('步骤 same-column 的需求没有批准换列验收。', { exact: true }).waitFor();
+  assert.equal(await button(page, '载入失败草案并修改').isVisible(), false);
+  assert.equal(await button(page, '导入已核对的联合清单').isEnabled(), true);
+  const requests = await page.evaluate(() => window.requests.filter(r => r.url.endsWith('/repair-draft') || r.method === 'POST'));
+  assert.ok(requests.some(r => r.method === 'GET' && r.url.endsWith('/proposal-1/repair-draft')));
+  assert.ok(requests.every(r => r.method === 'GET'));
+});
+
 test('the current staged failure shows its diagnosis and version-bound recovery above usage details', async t => {
   const page = await pageFor(t, { width: 390, height: 844 });
   await page.evaluate(() => {
