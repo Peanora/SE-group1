@@ -12,6 +12,8 @@ import { verificationModelPolicy } from '../lib/verification-model.mjs';
 import { contentRevision, planningRevision } from '../lib/planning-review.mjs';
 import { validateEngineeringPlan } from '../lib/engineering-plan.mjs';
 import { engineeringTasks } from '../lib/engineering-planner.mjs';
+import { openPlannedWorkerStore } from '../lib/planned-worker-store.mjs';
+import { writeInterruptedWorkerFixture } from './fixtures/planned-worker-interruption.mjs';
 
 // The core below is an inert accounting fixture. It starts no process or model,
 // cannot obtain a real execution-result brand and never proves software accepted.
@@ -113,6 +115,44 @@ async function fixture(t, options = {}) {
     async finished() { return until(async () => { const state = await service.list(ids); return state.executions.findLast(item => ['failed', 'accepted', 'stopped', 'reconciliation_required'].includes(item.status)) && state; }); },
   };
 }
+
+test('restart reconciles an exited registered worker across the approval, dispatch and budget stores once', async t => {
+  const f = await fixture(t, { dependencyExecution: true, taskCount: 2, approved: false });
+  const proposal = { ...f.row.proposal, taskScopes: f.data.run.tasks.map(task => ({ taskId: task.id, httpStepIds: ['read'], browserStepIds: ['list'] })) };
+  const action = { ...ids, proposalId: f.row.id, revision: f.row.revision, feedback: '核对完整验收' };
+  const { revision } = (await f.verification.revise({ ...action, proposal })).proposal;
+  await f.verification.approve({ ...action, revision });
+  const gate = deferred(), holdDispatch = { dependencies: {}, withCheckpoint: async (_id, work) => { await gate.promise; return work(); } };
+  await f.reopen(holdDispatch);
+  const { execution: { id } } = await f.service.start(await f.input({ revision }));
+  const grant = f.verification.workerExecution({ ...ids, proposalId: f.row.id, revision, executionId: id, jobId: id });
+  await f.service.shutdown();
+  const store = openPlannedWorkerStore({ rootDir: path.join(f.directory, 'planned', 'workers') });
+  try {
+    const { snapshot, grantHash } = await writeInterruptedWorkerFixture({ store, manifest: grant.manifest, task: grant.task, binding: grant.manifest.binding,
+      jobId: id, executionId: id, proposalId: grant.proposalId, revision, ...Object.fromEntries(['contextHash', 'engineeringHash', 'sourceRevision', 'sourceGeneration'].map(k => [k,grant.binding[k]])) });
+    const db = new DatabaseSync(path.join(f.directory, 'planned', 'planned.sqlite'));
+    try {
+      db.prepare("UPDATE worker_outbox SET phase='dispatched', grant_hash=? WHERE execution_id=?").run(grantHash,id);
+      db.prepare("UPDATE executions SET status='reconciliation_required',binding=?,record=? WHERE id=?").run(JSON.stringify(grant.binding),JSON.stringify(snapshot),id);
+    } finally { db.close(); }
+    for (let restart = 0; restart < 2; restart++) {
+      await f.reopen(holdDispatch, true);
+      const row = await until(async () => (await f.service.list(ids)).executions.find(e => e.id === id && !e.active && e.recovery));
+      assert.equal(row.status,'failed'); assert.equal(row.accepted,false); assert.equal(row.totalModelCalls,2);
+      assert.deepEqual(row.usage,{inputTokens:null,outputTokens:null});
+      assert.deepEqual(row.recovery,{kind:'verified_local_interruption',unknownCallIds:['unconfirmed']});
+      assert.deepEqual(f.query('SELECT used_calls,reserved_calls,attempts FROM budgets').map(v=>({...v})),[{used_calls:2,reserved_calls:0,attempts:1}]);
+      assert.deepEqual(f.query('SELECT phase,settled FROM worker_outbox').map(v=>({...v})),[{phase:'interruption_settled',settled:1}]);
+      const verificationDb = new DatabaseSync(path.join(f.directory, 'verification', 'verification.sqlite'), { readOnly: true });
+      try {
+        assert.equal(verificationDb.prepare('SELECT active FROM proposals WHERE id=?').get(grant.proposalId).active, 0);
+        assert.equal(verificationDb.prepare('SELECT phase FROM worker_executions WHERE job_id=?').get(id).phase, 'completed');
+      } finally { verificationDb.close(); }
+      assert.equal(f.coreCalls(),0);
+    }
+  } finally { store.close(); }
+});
 
 test('combined status reads one approval per definition, compares every stored binding and rechecks on the next read', async t => {
   const f = await fixture(t);
