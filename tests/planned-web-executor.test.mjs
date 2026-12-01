@@ -12,6 +12,14 @@ import { inspectPlannedSource } from '../lib/planned-source.mjs';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const sourceHash = files => hash(validateProjectFiles(files));
+function disconnectedStatsFiles() {
+  return [
+    { path: 'public/index.html', content: '<output data-testid="completion-rate">0%</output><script type="module" src="/main.js"></script>' },
+    { path: 'public/main.js', content: "import { createBoardRenderer } from './board.js';\nconst renderer = createBoardRenderer({document});\nfunction refresh(tasks) { renderer.render(tasks); }" },
+    { path: 'public/board.js', content: 'export function computeStats(tasks) { return tasks.length; }\nexport function createBoardRenderer({ document: doc }) { function render(tasks) { doc.title = String(tasks.length); } return { render }; }' },
+    { path: 'public/stats.js', content: "import { computeStats } from './board.js';\nexport function createStatsView({ document: doc }) { const el = doc.querySelector('[data-testid=\"completion-rate\"]'); function render(tasks) { el.textContent = computeStats(tasks) + '%'; } return { render }; }" },
+  ];
+}
 const binding = { projectId: 'planned-project', runId: 'planned-run', taskId: 'planned-task', specRevision: 'a'.repeat(64), planRevision: 'b'.repeat(64) };
 const base = Object.fromEntries(['projectId', 'runId', 'specRevision', 'planRevision'].map(key => [key, binding[key]]));
 function proposal() {
@@ -321,13 +329,13 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
           currentGuardSatisfied: true, guardFailures: {} } : { operation: 'text', observed: { count: 1, visible: true, text: '0' } });
       }
     }
-    if (active.mode === 'browser-completion-unit' && active.browser === 1) {
+    if (['browser-completion-unit', 'browser-disconnected-stats'].includes(active.mode) && active.browser === 1) {
       report.status = 'failed';
       for (const view of ['DESKTOP', 'MOBILE']) {
         const check = report.checks.find(item => item.id === `BROWSER-${view}-resources`);
         Object.assign(check, { passed: false, actual: JSON.stringify({ operation: 'text', testId: 'completion-rate',
           expected: '33%', currentGuardSatisfied: true,
-          observed: { count: 1, visible: true, text: view === 'DESKTOP' ? '33' : '10' }, guardFailures: {} }) });
+          observed: { count: 1, visible: true, text: active.mode === 'browser-disconnected-stats' ? '0%' : view === 'DESKTOP' ? '33' : '10', width: view === 'DESKTOP' ? 1280 : 376 }, guardFailures: {} }) });
       }
     }
     if (active.mode.startsWith('browser-query-') && active.browser === 1) {
@@ -396,7 +404,7 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       Object.assign(definition.browser.steps[1], { op: 'containsItem', value: 'Approved title', itemTestId: 'resource-card' });
       definition.browser.steps.splice(1, 0, { id: 'save', op: 'click', session: 'visitor', requirementIds: ['R1'], testId: 'save-resource' });
     } else if (domBindingError) Object.assign(definition.browser.steps[1], { op: 'text', value: '1' });
-    if (mode === 'browser-completion-unit') Object.assign(definition.browser.steps[1], { op: 'text', testId: 'completion-rate', value: '33%' });
+    if (['browser-completion-unit', 'browser-disconnected-stats'].includes(mode)) Object.assign(definition.browser.steps[1], { op: 'text', testId: 'completion-rate', value: '33%' });
     if (mode === 'browser-query-delayed-clear-order') definition.browser.steps.splice(1, 0,
       { id: 'clear_search', session: 'visitor', requirementIds: ['R1'], op: 'fill', testId: 'search-input', value: '' });
     if (mode === 'browser-item-order-before') {
@@ -420,6 +428,7 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     }
     const approved = manifest(definition), seen = active = { mode, preflights: 0, code: 0, review: 0, http: 0, browser: 0, previous: [], feedbacks: [], responseFeedbacks: [] };
     const executionTask = loginIssue ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/resources.js', 'public/api.js'] }] }
+      : mode === 'browser-disconnected-stats' ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', ...disconnectedStatsFiles().map(file => file.path)] }] }
       : moduleLinkError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/main.js', 'public/api.js', 'public/reexports.js'] }] }
         : assetLoadError ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/index.html', 'public/actions.js', 'public/other.html'] }] }
         : domBindingError || editBinding ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/index.html', 'public/actions.js'] }] }
@@ -434,6 +443,7 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       const call = ++seen.code;
       seen.feedbacks.push(input.feedback);
       const files = [{ path: mode === 'outside-write-path' ? 'src/unconfirmed.mjs' : 'src/app.mjs', content: `export async function createApp(){return {handle:async()=>({status:200,headers:{},body:'resources'})}}\n// candidate ${call} ${mode}\n` }];
+      if (mode === 'browser-disconnected-stats' && call === 1) files.push(...disconnectedStatsFiles());
       if (entrypointMode && (call === 1 || mode === 'entrypoint-exhausted')) {
         files.splice(0, 1, { path: 'src/db.mjs', content: 'export const database = {};\n' }, { path: 'src/routes/tasks.mjs', content: './tasks.mjs' });
       }
@@ -835,6 +845,39 @@ export async function load() {
     assert.equal(mobile.completionUnitMissing, undefined);
     assert.equal(f.record.versions[0].acceptance.browser.status, 'failed');
     assert.equal(f.record.status, 'accepted');
+  });
+  test('bound zero-percent failure supplies the real writable render call site to coding and same-plan retry', async t => {
+    const { graphFailureDiagnosis } = await import('../lib/planned-execution-service.mjs');
+    const { createProjectCodeModel } = await import('../lib/project-code-model.mjs');
+    const f = await execute(t, 'browser-disconnected-stats', { maxCalls: 2, maxReviewCalls: 1 });
+    const [version] = f.record.versions;
+    const historical = { ...f.record, candidateCommit: version.commit, versions: [version] };
+    const source = disconnectedStatsFiles();
+    const diagnose = (record, files = source) => graphFailureDiagnosis(record, f.compiled.browser, async () => files, () => f.compiled);
+    const retry = await diagnose(historical);
+    const evidence = JSON.parse(f.seen.feedbacks[1]);
+    const hints = evidence.browser.map(item => item.statsRenderHint);
+    assert.equal(hints.length, 2);
+    assert.equal(hints[0], hints[1]);
+    assert.match(retry, /completion-rate 预期 33%，实测 0%/u);
+    assert.ok(retry.includes(hints[0]), 'same cause at different viewport widths preserves the entire bounded diagnosis');
+    assert.match(hints[0], /public\/board\.js.*createBoardRenderer.*statsView\.render\(tasks\).*反向导入/u);
+    assert.doesNotMatch(await diagnose({ ...historical, writablePaths: ['public/stats.js'] }), /statsView\.render/u);
+    assert.doesNotMatch(await diagnose({ ...historical, candidateCommit: 'e'.repeat(40) }), /statsView\.render/u);
+    assert.doesNotMatch(await diagnose(historical, source.map(file => file.path.endsWith('board.js')
+      ? { ...file, content: file.content + "\nimport { createStatsView } from './stats.js';" } : file)), /statsView\.render/u);
+    const wrongBinding = structuredClone(historical);
+    wrongBinding.versions[0].acceptance.browser.binding.sourceHash = 'f'.repeat(64);
+    assert.doesNotMatch(await diagnose(wrongBinding), /statsView\.render/u);
+    const sent = [];
+    const model = createProjectCodeModel({ config: { baseUrl: 'http://model.invalid', model: 'capture' }, fetchImpl: async (_url, init) => {
+      sent.push(JSON.parse(JSON.parse(init.body).messages[1].content));
+      return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ files: [source[0]] }) } }] }));
+    } });
+    await model({ task: 'approved', files: source, feedback: f.seen.feedbacks[1] });
+    await model({ task: 'approved', files: source, feedback: JSON.stringify({ priorDiagnosis: retry }) });
+    assert.equal(JSON.parse(sent[0].feedback).browser[0].statsRenderHint, hints[0]);
+    assert.equal(JSON.parse(sent[1].feedback).priorDiagnosis, retry);
   });
   test('excess cards after a real edit action identify the exact mismatched hidden field only with a test-id lookup', async t => {
     const f = await execute(t, 'browser-edit-identity-mismatch', { maxCalls: 2, maxReviewCalls: 1 });
