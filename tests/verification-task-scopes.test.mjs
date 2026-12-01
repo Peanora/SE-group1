@@ -18,6 +18,37 @@ const binding = { projectId: 'project', runId: 'run', specRevision: 'a'.repeat(6
 const digest = value => createHash('sha256').update(canonicalJSON(value)).digest('hex');
 const tasks = () => ['A', 'B', 'C'].map((id, index) => ({ id, title: `Task ${id}`, description: `Observable ${id}`, requirementIds: [`R${index + 1}`], dependsOn: id === 'B' ? ['A'] : [], writePaths: [`src/${id.toLowerCase()}.mjs`], inputs: ['Approved interfaces'], outputs: ['Observable behavior'], acceptance: [`Verify R${index + 1}`] }));
 const http = (id, requirementId, dependsOn = [], extra = {}) => ({ id, type: 'request', dependsOn, requirementIds: [requirementId], request: { id: `${id}_request`, method: 'GET', path: `/${id}`, assertions: [{ id: `${id}_ok`, op: 'status', value: 200 }], ...extra } });
+test('full HTTP examples require the GET route, successful result, matching requirement and a unique implementing task', async () => {
+  const { approvedHttpReadbacks } = await import('../lib/planned-web-executor.mjs');
+  const [other, owner, docs] = tasks();
+  docs.requirementIds = [...owner.requirementIds];
+  docs.writePaths = ['README.md'];
+  const route = { method: 'GET', path: '/api/stats', requirementIds: ['R2'] };
+  const graph = { dependencyExecution: true, tasks: [other, owner, docs], engineeringContract: { routes: [route] } };
+  const fields = [{ path: '$.rate', value: 1 / 3 }, { path: '$.label', value: '1' }, { path: '$.ready', value: false }, { path: '$.error', value: null }];
+  const step = http('read', 'R2', [], { path: route.path, assertions: [{ op: 'status', value: 200 },
+    ...fields.map(field => ({ op: 'jsonEquals', ...field })), { op: 'jsonEquals', path: '$.key', value: '${createdId}' }] });
+  const examples = (tasksGraph, active, read = step, scoped = []) => approvedHttpReadbacks(tasksGraph, active, { steps: scoped }, { steps: [read] });
+  assert.deepEqual(examples(graph, owner)[0].fields, fields.map(field => ({ ...field, type: field.value === null ? 'null' : typeof field.value })));
+  for (const active of [other, docs]) assert.deepEqual(examples(graph, active), []);
+  assert.deepEqual(examples(graph, owner, step, [step]), []);
+  for (const changed of [{ ...step, requirementIds: ['R1'] }, { ...step, request: { ...step.request, method: 'PATCH' } },
+    { ...step, request: { ...step.request, path: '/api/other' } },
+    { ...step, request: { ...step.request, assertions: [{ op: 'status', value: 403 }, ...step.request.assertions.slice(1)] } }]) {
+    assert.deepEqual(examples(graph, owner, changed), []);
+  }
+  const second = { ...other, requirementIds: owner.requirementIds };
+  assert.deepEqual(examples({ ...graph, tasks: [second, owner] }, owner), []);
+  second.outputs = ['GET /api/stats'];
+  assert.deepEqual(examples({ ...graph, tasks: [second, owner] }, owner), []);
+  assert.equal(examples({ ...graph, tasks: [second, owner] }, second).length, 1);
+  const dynamic = { ...graph, engineeringContract: { routes: [{ ...route, path: '/api/stats/:id' }] } };
+  const byId = { ...step, request: { ...step.request, path: '/api/stats/${itemId}?detail=1' } };
+  assert.equal(examples(dynamic, owner, byId)[0].path, byId.request.path);
+  dynamic.engineeringContract.routes.push({ ...route, path: '/api/stats/:other' });
+  assert.deepEqual(examples(dynamic, owner, byId), []);
+});
+
 function proposal() {
   return { version: 1, id: 'task-scopes', name: 'Approved task observations', sessions: [], steps: [
     http('a', 'R1', [], { captures: [{ name: 'itemId', path: '$.id' }] }), http('c', 'R3'),

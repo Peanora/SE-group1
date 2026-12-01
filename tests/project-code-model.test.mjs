@@ -84,6 +84,20 @@ test('scoped numeric status wiring advice follows applicable source references w
   }
 });
 
+test('numeric readback examples reach the prompt before instructions to reuse verified files', async () => {
+  const reference = [{ path: 'src/stats.mjs', content: 'export const rate = (n, total) => Math.round(n / total * 100);\n' }];
+  const context = { ...task, writablePaths: [reference[0].path], httpReadbackExamples: [{ stepId: 'after_update', requestId: 'stats_after_done',
+    method: 'GET', path: '/api/stats', fields: [{ path: '$.completionRate', type: 'number', value: 1 / 3 }] }] };
+  const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
+    const { messages } = JSON.parse(options.body);
+    assert.match(messages[0].content, /^httpReadbackExamples .*GET \/api\/stats 的 \$\.completionRate \(number\) = 0\.3333333333333333/u);
+    assert.match(messages[0].content, /使用 USE-REFERENCE 前逐项核对参考文件.*存在差异时须用 FILE 块完整覆盖/u);
+    assert.deepEqual(JSON.parse(messages[1].content).referenceFiles, reference);
+    return responseFor();
+  } });
+  await model({ task: JSON.stringify(context), files, referenceFiles: reference, literalFiles: true });
+});
+
 test('scoped query instructions lead the request when the fixed helpers ignore arguments', async () => {
   const queryTask = JSON.stringify({ ...task, readonlyQueryHelpers: [
     { file: 'public/scripts/api.js', name: 'getTasks', endpoint: '/api/tasks' },

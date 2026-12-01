@@ -17,7 +17,7 @@ const tasks = [
   { id: 'feature', title: '新增功能', description: '实现独立功能', dependsOn: ['base'], requirementIds: ['R2'], inputs: ['已验收基础'], outputs: ['功能模块'], acceptance: ['功能正常'], writePaths: ['src/feature.mjs'] },
   { id: 'integration', title: '集成与说明', description: '完整集成与交付说明', dependsOn: ['feature'], requirementIds: ['R1', 'R2'], inputs: ['全部已验收模块'], outputs: ['集成说明与完整验证'], acceptance: ['整体验收通过'], writePaths: ['docs/README.md'] },
 ];
-function approved(executionTasks = tasks, selectReset, deletion, cardActions) {
+function approved(executionTasks = tasks, selectReset, deletion, cardActions, readback) {
   const proposal = { version: 1, id: 'leased-joint', name: '逐任务批准定义', sessions: [],
     steps: ['base', 'feature'].map((id, index) => ({ id, type: 'request', dependsOn: [], requirementIds: [`R${index + 1}`], request: { id: `${id}_request`, method: 'GET', path: `/${id}`, assertions: [{ id: `${id}_status`, op: 'status', value: 200 }] } })),
     browser: { version: 1, sessions: ['base_session', 'feature_session'], steps: ['base', 'feature'].flatMap((id, index) => [
@@ -37,6 +37,13 @@ function approved(executionTasks = tasks, selectReset, deletion, cardActions) {
       { id: 'unrelated_priority', session: 'base_session', requirementIds: ['R1'], op: 'select', testId: 'priority-filter', value: 'unrelated' },
       { id: 'unrelated_selector', session: 'feature_session', requirementIds: ['R2'], op: 'select', testId: 'sort-direction', value: 'asc' },
     );
+  }
+  if (readback) {
+    proposal.steps.push({ id: 'after_update', type: 'request', dependsOn: ['feature'], requirementIds: ['R2'], request: {
+      id: 'stats_after_done', method: 'GET', path: '/api/stats', assertions: [{ id: 'ok_after_update', op: 'status', value: 200 },
+        { id: 'rate_after_update', op: 'jsonEquals', path: '$.completionRate', value: 1 / 3 }],
+    } });
+    proposal.taskScopes.find(row => row.taskId === 'integration').httpStepIds.push('after_update');
   }
   if (deletion) {
     proposal.steps.find(step => step.id === 'feature').request.method = 'DELETE';
@@ -109,10 +116,10 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
   const { inspectPlannedSource } = await import('../lib/planned-source.mjs');
   const { runModelRequestWithEvidence } = await import('../lib/model-request-evidence.mjs');
 
-  async function execute(t, mode = 'normal', { executionTasks = tasks, dependencyExecution = false, retryDiagnostics, retrySources, codingReply, selectReset, deletion, cardActions } = {}) {
+  async function execute(t, mode = 'normal', { executionTasks = tasks, dependencyExecution = false, retryDiagnostics, retrySources, codingReply, selectReset, deletion, cardActions, readback } = {}) {
     const outputDir = await mkdtemp(path.join(os.tmpdir(), 'planned-leased-'));
     t.after(async () => { assert.equal(path.dirname(outputDir), path.resolve(os.tmpdir())); assert.ok(path.basename(outputDir).startsWith('planned-leased-')); await rm(outputDir, { recursive: true, force: true }); });
-    const accepted = approved(executionTasks, selectReset, deletion, cardActions); seen = { code: [], review: [], http: [], readonly: [], sharedIngress: [], priorDiagnostics: [], operatorDiagnoses: [], reviewPriorDiagnostics: [], selectContext: [], deleteContext: [], cardContext: [], reviewScopes: [] };
+    const accepted = approved(executionTasks, selectReset, deletion, cardActions, readback); seen = { code: [], review: [], http: [], readonly: [], sharedIngress: [], priorDiagnostics: [], operatorDiagnoses: [], reviewPriorDiagnostics: [], selectContext: [], deleteContext: [], cardContext: [], reviewScopes: [] };
     function captureDelete(role, context) {
       if (deletion) seen.deleteContext.push({ role, taskId: context.activeTask.id, contract: context.browserDeleteConfirmation,
         clicks: context.acceptedVerification.browser.steps.filter(step => step.op === 'click').map(step => step.id) });
@@ -149,6 +156,7 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
     };
     const execution = startPlannedTaskExecution({ outputDir, binding, task: { title: '任务图工程', tasks: executionTasks,
       reviewScope: { laterTaskIds: ['untrusted'] },
+      ...(readback ? { httpReadbackExamples: ['spoofed'], engineeringContract: { routes: [{ method: 'GET', path: '/api/stats', requirementIds: ['R2'] }] } } : {}),
       ...(selectReset === undefined ? {} : { browserSelectOptions: [{ testId: 'untrusted', values: ['spoof'] }] }),
       ...(deletion ? { browserDeleteConfirmation: { testId: 'untrusted' } } : {}),
       ...(cardActions ? { browserCardActions: { edit: { itemTestId: 'untrusted' } }, engineeringContract: { views: [{
@@ -177,6 +185,20 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
   const appReference = referenceFile('src/app.mjs', 'export function createApp(){return {handle:()=>({status:200,body:"retained"})}}\n');
   const pageReference = referenceFile('public/index.html', '<div data-testid="base">retained page</div>\n');
   const useReference = 'TASKFLOW-FILES/1\nUSE-REFERENCE\nEND-TASKFLOW-FILES';
+  test('first coding call with retained source gets only the owned full-manifest HTTP readback and preserves scoped checks', async t => {
+    const retained = referenceFile('src/feature.mjs', 'export const ready = true;\n');
+    const f = await execute(t, 'normal', { readback: true, retrySources: [referenceRow('feature', [retained])], codingReply(id, input) {
+      const context = JSON.parse(input.task);
+      if (id !== 'feature') { assert.equal(context.httpReadbackExamples, undefined); return; }
+      assert.deepEqual(input.referenceFiles.map(file => file.path), [retained.path]);
+      assert.deepEqual(context.acceptedVerification.steps.map(step => step.id), ['feature']);
+      assert.deepEqual(context.httpReadbackExamples, [{ stepId: 'after_update', requestId: 'stats_after_done', method: 'GET', path: '/api/stats',
+        fields: [{ path: '$.completionRate', type: 'number', value: 1 / 3 }] }]);
+      return { files: input.referenceFiles, content: useReference };
+    } });
+    assert.equal(f.record.status, 'accepted', f.record.error);
+    assert.deepEqual(f.seen.code, ['base', 'feature', 'integration']);
+  });
   test('verified graph rerun explicitly adopts or overrides only applicable files and checks each new commit', async t => {
     const graph = structuredClone(tasks);
     graph[1].writePaths.push('src/app.mjs', 'public/index.html');
