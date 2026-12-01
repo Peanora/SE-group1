@@ -1184,6 +1184,50 @@ function stagedVerificationFixture() {
   return { requirementIds, specFixture: largeSpec, engineeringFixture: largeEngineering, httpStage };
 }
 
+test('automatic repair rebuilds HTTP after the same authenticated supplement gap repeats', async t => {
+  const { requirementIds, specFixture, engineeringFixture, httpStage } = stagedVerificationFixture();
+  const last = requirementIds.at(-1);
+  const entry = engineeringFixture.tasks[0];
+  entry.writePaths.push('public/index.html');
+  entry.outputs = ['src/app.mjs provides GET /api/resources and DELETE /api/resources/:id'];
+  entry.workflowModule = { group: '资源管理', name: '资源入口' };
+  engineeringFixture.tasks.push({ ...structuredClone(entry), id: 'task-delivery', title: '资源验收',
+    workflowModule: { group: '交付验收', name: '资源验收' }, dependsOn: [entry.id], requirementIds: [last],
+    writePaths: ['README.md'], inputs: ['资源接口和页面'], outputs: ['资源项目运行说明'], acceptance: ['可查看资源列表'] });
+  engineeringFixture.routes.push({ id: 'route-remove', method: 'DELETE', path: '/api/resources/:id',
+    roles: ['ROLE-001'], request: '指定资源编号', response: '返回删除结果', errors: [], requirementIds: [requirementIds[0], last] });
+  const ineffective = { sessions: [], steps: [{ ...structuredClone(httpStage.steps[0]), id: 'extra', requirementIds: [last],
+    request: { id: 'extra-read', method: 'GET', path: '/api/resources', assertions: [{ id: 'extra-status', op: 'status', value: 200 }] } }] };
+  const corrected = { ...httpStage, steps: [...httpStage.steps, { id: 'remove', type: 'request', dependsOn: [], requirementIds: [last],
+    request: { id: 'delete-resource', method: 'DELETE', path: '/api/resources/1', assertions: [{ id: 'delete-status', op: 'status', value: 204 }] } }] };
+  const browser = { ...definition.browser, steps: definition.browser.steps.map(step => ({ ...step, requirementIds })) };
+  const outputs = [httpStage, ineffective, ineffective, corrected, browser], sent = [];
+  const f = await fixture(t, { specFixture, engineeringFixture, verificationFetch(attempt, _url, { body }) {
+    sent.push(JSON.parse(JSON.parse(body).messages[1].content));
+    assert.ok(attempt <= outputs.length, 'all accepted coverage must stop dispatching verification requests');
+    return modelResponse(outputs[attempt - 1]);
+  } });
+  const delivery = await f.start();
+  const state = await waitFor(delivery.status, item => item.executionId, '重建接口清单后自动开始开发');
+  const { body: { run } } = await f.request(delivery.route);
+  const { body: { proposals: rows } } = await f.request(`${delivery.route}/verification-plans`);
+  assert.equal(run.dependencyExecution, true);
+  assert.deepEqual(rows.map(row => [row.generationStage, row.status, row.receiptState]), [
+    ['http', 'draft', 'saved'], ['http-supplement', 'failed', 'saved'], ['http-supplement', 'failed', 'saved'],
+    ['http', 'draft', 'saved'], ['browser', 'approved', 'saved'],
+  ]);
+  assert.equal(rows[3].agentRole, 'verification_repair');
+  assert.equal(rows[3].repairOf, rows[2].id);
+  assert.deepEqual(sent[2].previousHttp, rows[0].proposal);
+  assert.equal(sent[3].previousHttp, undefined);
+  assert.match(sent[3].retryFeedback, /DELETE \/api\/resources\/:parameter/u);
+  assert.match(sent[3].retryFeedback, /同一接口草案的两次补充/u);
+  assert.deepEqual(sent[3].repair, { fromProposalId: rows[2].id, proposal: null });
+  assert.deepEqual(rows[4].proposal.taskScopes.map(scope => scope.taskId), run.tasks.map(task => task.id));
+  assert.equal(state.proposalId, rows[4].id);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: outputs.length, start: 1 });
+});
+
 test('staged HTTP stops on alternating diagnoses and keeps failed receipt contents private', async t => {
   const { requirementIds, specFixture, engineeringFixture, httpStage } = stagedVerificationFixture();
   httpStage.steps[0].requirementIds = requirementIds;
@@ -1301,6 +1345,10 @@ test('a dispatched checklist repair with no receipt stops automatic delivery wit
   const { body: { proposals: rows } } = await f.request(`${delivery.route}/verification-plans`);
   assert.equal(state.usageUncertain, true);
   assert.equal(state.retryVerification, undefined);
+  assert.match(state.message, /第 1 次/u);
+  assert.match(state.message, /第 2 次/u);
+  assert.match(state.message, /传输中断/u);
+  assert.match(state.message, /未收到完整回执/u);
   assert.deepEqual(rows.map(row => row.status), ['failed', 'reconciliation_required']);
   assert.equal(rows[1].agentRole, 'verification_repair');
   assert.equal(rows[1].repairOf, rows[0].id);

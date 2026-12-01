@@ -532,7 +532,10 @@ for (const mode of ['reset', 'truncated', 'rejected-stream', 'invalid-json', 'ht
   if (unfinished) await assert.rejects(f.service.withProjectCheckpoint(ids.projectId, () => true), code('project_busy'));
   else assert.equal(await f.service.withProjectCheckpoint(ids.projectId, () => true), true);
   await f.service.shutdown(); const reopened = await f.open();
-  assert.equal((await reopened.list(ids)).capabilities.canPropose, !unfinished);
+  const restored = await reopened.list(ids);
+  assert.equal(restored.capabilities.canPropose, !unfinished);
+  assert.deepEqual(restored.proposals.map(item => [item.id, item.status, item.errorCode, item.receiptState, item.usage]),
+    [[row.id, row.status, row.errorCode, row.receiptState, row.usage]]);
 });
 
 test('unbranded provider error fields cannot forge native response completion', async t => {
@@ -1477,6 +1480,7 @@ test('staged executable plans freeze real repository checks and post-drag task e
   const data = planning(ids.projectId, ids.runId, 16), { run } = data;
   Object.assign(run.spec.requirements[0], { title: '拖拽状态', description: '拖拽卡片切换状态', acceptance: ['目标列出现已拖拽的卡片'] });
   Object.assign(run.spec.requirements[1], { title: '截止日期排序', description: '按截止日期排序', acceptance: ['切换排序后卡片顺序变化'] });
+  Object.assign(run.spec.requirements[2], { title: '边界情况', description: '同列拖放保留卡片', acceptance: ['真正在原列拖放后保留同一卡片和原有数量'] });
   const constraints = [
     ['目录结构与模块划分', ['源代码按职责分离', 'README 与实际目录结构一致']],
     ['测试与运行验证', ['自动化测试可以执行并全部通过']],
@@ -1509,15 +1513,19 @@ test('staged executable plans freeze real repository checks and post-drag task e
     { id: 'order-after', op: 'itemOrder', testId: 'resources', itemTestId: 'task-card', values: ['先到期', '后到期', '未定'], requirementIds: ['R2'], session: 'visitor' },
     { id: 'move', op: 'drag', testId: 'task-card', targetTestId: 'resources', sourceText: '测试任务', requirementIds: ['R1', 'R2'], session: 'visitor' },
     { id: 'after', op: 'containsItem', testId: 'resources', itemTestId: 'task-card', value: '测试任务', requirementIds: ['R1'], session: 'visitor' },
+    { id: 'stay-in-column', op: 'drag', testId: 'task-card', targetTestId: 'resources', sourceText: '测试任务', expect: 'stay', requirementIds: ['R3'], session: 'visitor' },
+    { id: 'unchanged-count', op: 'count', testId: 'task-card', value: 4, requirementIds: ['R3'], session: 'visitor' },
   ] };
   const invalid = structuredClone(browser);
   delete invalid.steps.find(step => step.id === 'move').sourceText;
+  const inferredMove = structuredClone(browser);
+  delete inferredMove.steps.find(step => step.id === 'stay-in-column').expect;
   const sent = [];
   const f = await fixture(t, { getPlanning: () => data, getPlanningSync: () => data, dependencies: { createModel: options => createVerificationModel({
     ...options, fetchImpl: async (_url, request) => {
       const payload = JSON.parse(request.body);
       sent.push({ payload, data: JSON.parse(payload.messages[1].content) });
-      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify([http, invalid, browser][sent.length - 1]) } }] });
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify([http, invalid, inferredMove, browser][sent.length - 1]) } }] });
     },
   }) } });
   const prior = await wait(f.service, (await propose(f.service)).id, 'draft');
@@ -1537,9 +1545,17 @@ test('staged executable plans freeze real repository checks and post-drag task e
     historicalFailure.run(failed.errorCode, failed.id);
     db.close();
   }
+  const inferred = await wait(f.service, (await propose(f.service)).id, 'failed');
+  assert.equal(inferred.errorCode, 'invalid_model_response');
+  assert.equal(inferred.agentRole, 'verification_repair');
+  assert.equal(inferred.repairOf, failed.id);
+  assert.equal(inferred.nextGenerationStage, 'browser');
+  const diagnostic = await recovery.read({ ...ids, proposalId: inferred.id });
+  assert.equal(diagnostic.diagnostic.field, 'taskScopes');
+  assert.match(diagnostic.diagnostic.message, /stay-in-column（R3）.*expect:"stay".*保留已批准的换列/u);
   const row = await wait(f.service, (await propose(f.service)).id, item => ['draft', 'failed'].includes(item?.status));
   assert.equal(row.status, 'draft', row.errorCode);
-  assert.equal(row.repairOf, failed.id);
+  assert.equal(row.repairOf, inferred.id);
   assert.equal(row.actions.canApprove, true);
   assert.deepEqual(row.proposal.steps.slice(0, 1), prior.proposal.steps);
   assert.deepEqual(row.proposal.browser.steps, browser.steps);
@@ -1548,7 +1564,7 @@ test('staged executable plans freeze real repository checks and post-drag task e
   assert.ok(row.proposal.taskScopes.find(scope => scope.taskId === 'BASE').browserStepIds.includes('after'));
   assert.ok(row.proposal.taskScopes.find(scope => scope.taskId === 'BASE').browserStepIds.includes('order-after'));
   assert.equal(row.proposal.taskScopes.find(scope => scope.taskId === 'FINAL').httpStepIds.length, 4);
-  assert.equal(sent.length, 3);
+  assert.equal(sent.length, 4);
   assert.equal(sent[0].payload.max_tokens, verificationModelPolicy.largePlanMaxTokens);
   assert.equal(sent[0].data.remainingHttpSteps, 37);
   assert.ok(sent[0].data.requirements.every(item => !artifactIds.includes(item.id)));
@@ -1557,6 +1573,8 @@ test('staged executable plans freeze real repository checks and post-drag task e
     taskId: 'BASE', requirements: runtime.map(id => ({ id, pages: ['/'] })), readyRequirementIds: runtime,
   }]);
   assert.match(sent[2].data.retryFeedback, /move.*sourceText/u);
+  assert.deepEqual(sent[3].data.repair, { fromProposalId: inferred.id, proposal: inferredMove });
+  assert.ok(sent[3].data.retryFeedback.includes(diagnostic.diagnostic.message));
   const receipt = JSON.parse(await readFile(path.join(f.rootDir, 'receipts', row.id + '.json')));
   assert.deepEqual(JSON.parse(receipt.content), browser);
   const forged = structuredClone(row.proposal);
