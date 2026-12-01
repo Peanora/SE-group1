@@ -59,7 +59,7 @@
 
 仍在当前版本且止于验收清单的自动运行，可返回 `retryVerification:{mode:"generate"}`，需要修复时附 `agentRole:"verification_repair"`。如可直接使用已保存清单则返回 `{mode:"saved"}`。`POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-verification` 接收 `{modelUsageConfirmed:true,planRevision,updatedAt}`，绑定当前已确认计划与失败快照。可在原运行继续，历史和累计用量保留。从已保存清单继续时还固定该清单的 ID 和修订。当前计划已有开发尝试时拒绝从清单重复派发。存在结构化工程页面诊断、确认回执已结算、尚无开发并有剩余工程预算时，可返回 `{mode:"plan"}`。此时 POST 须明确提交 `mode:"plan"`，按原规格重开工程阶段并重新确认新版计划，已有用量和时限继续计算。
 
-若已中断的模型请求是清单修复，且已确认本地处理结束、原规格与计划未变、原校验回执可完整核对，可返回 `{mode:"replace_interrupted",agentRole:"verification_repair"}`。负责人在该 POST 同时提交 `mode:"replace_interrupted"` 及上述当前版本和用量确认。系统在同一事务里释放原本地活动位并写入一次替代请求，原记录仍保持 `reconciliation_required`，用量仍未知。替代请求的 `supersedesUnconfirmed` 关联旧请求，`repairOf` 关联已核对的校验回执。替代请求再次中断时保留全部证据并停止替代派发。独立验收门禁沿用当前规格和计划。
+若清单修复请求传输中断、模型超时或因服务中断待核对，且本地处理已结束、原规格与计划未变、原校验回执可完整核对，可返回 `{mode:"replace_interrupted",agentRole:"verification_repair"}`。负责人在该 POST 同时提交 `mode:"replace_interrupted"` 及上述当前版本和用量确认。系统在同一事务里释放原本地活动位并写入一次替代请求，原记录仍保持 `reconciliation_required`，用量仍未知。替代请求的 `supersedesUnconfirmed` 关联旧请求，`repairOf` 关联已核对的校验回执。替代请求再次中断时保留全部证据并停止替代派发。独立验收门禁沿用当前规格和计划。
 
 若已结束的失败研发绑定旧计划，当前计划已重新确认且规格、来源及任务图相同，继续验收时可从原冻结清单核对已存在的 HTTP 测试数据依赖。平台仅补齐确定缺失的依赖边，保存新计划的联合草案并执行当前审批；原请求、断言及浏览器动作全部保留。该修复本身不调用模型，后续研发仍使用当前授权。
 

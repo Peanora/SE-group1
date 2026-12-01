@@ -644,6 +644,7 @@ for (const interruption of ['cancel', 'timeout']) test(`actual HTTP adapter ${in
   assert.equal(stopped.errorCode, interruption === 'cancel' ? 'cancelled' : 'model_timeout');
   await assert.rejects(f.service.withProjectCheckpoint(ids.projectId, () => true), code('project_busy'));
   assert.equal((await f.service.list(ids)).capabilities.canPropose, false);
+  assert.equal((await f.service.list(ids)).capabilities.interruptedRepair, undefined);
   await f.service.shutdown(); const reopened = await f.open();
   const persisted = (await reopened.list(ids)).proposals[0];
   assert.equal(persisted.status, 'reconciliation_required');

@@ -1388,9 +1388,9 @@ function showAutomaticConsent(retry = null) {
   const budget = $('#automatic-budget');
   automaticRetryConsent = retry;
   const checklist = retry?.mode === 'stage-checklist';
-  $('#automatic-delivery-title').textContent = checklist ? '复验阶段清单' : retry ? '从验收清单继续' : '启动自动交付';
   const repairPlan = retry?.mode === 'plan';
   const replacing = retry?.mode === 'replace_interrupted';
+  $('#automatic-delivery-title').textContent = checklist ? '复验阶段清单' : replacing ? '继续清单修复' : retry ? '从验收清单继续' : '启动自动交付';
   $('#automatic-delivery-form .dialog-body > p').textContent = checklist ? '从当前规格评审轮次继续，保留原规格和已通过节点。阶段清单复验通过后继续自动开发。' : repairPlan
     ? '沿用已确认的规格，修复工程计划后按新计划重新准备验收。原计划、提案和用量记录可查阅。' : replacing
     ? '清单修复 Agent 会依据已核验的问题继续返工，沿用当前规格和计划。修复后自动复验。' : retry
@@ -1398,7 +1398,7 @@ function showAutomaticConsent(retry = null) {
     : '系统会整理需求，评审并修订设计规格，再准备计划与验收清单，完成编码、测试、审查和返工。需要业务裁决时，工作台会列出问题。验收通过后可下载本版源码。';
   budget.textContent = checklist ? '复验及后续阶段按原冻结预算推进，模型用量记入本次运行。' : repairPlan
     ? '工程修复使用本次运行剩余的调用次数与时间，后续验收和开发用量仍记入本次运行。' : replacing
-    ? '原请求可能已产生用量，现仍待核对。系统会为这次中断发起一次独立记录的替代请求。' : retry
+    ? '确认后将发起一次新的清单模型请求，按实际用量单独计量。原请求可能已产生用量，仍待核对。' : retry
     ? retry.mode === 'generate' ? '验收清单会沿用当前计划继续生成或修复，产生的模型用量记入本次运行。' : '将使用已保存的合格清单继续，本轮只产生开发和审查的模型用量。'
     : `规格整理最多 ${specificationMaxCalls} 次。规格评审和返工合计最多 ${specificationReviewMaxCalls} 次模型请求，其中自动修订最多 ${specificationRepairMaxAttempts} 次。工程设计最多 ${engineeringMaxCalls} 次。验收清单生成和修复的模型用量按实际记录。`;
   if (retry?.agentRole === 'verification_repair') budget.textContent += '清单修复 Agent 会按上一轮的校验问题继续处理。';

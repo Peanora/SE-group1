@@ -233,7 +233,8 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
   const failed = row => ['failed', 'timed_out', 'reconciliation_required'].includes(row?.status);
   const jointDraft = () => currentRows().findLast(row => currentRow(row) && row.status === 'draft' && row.proposal?.browser?.steps?.length && row.actions?.canApprove === true && !counterReviewPending(row));
   function failureReason(row) {
-    if (row?.status === 'reconciliation_required') return RECONCILIATION_NOTE;
+    if (row?.status === 'reconciliation_required') return row.errorCode === 'model_timeout'
+      ? '上一次清单请求已超时，回执待核对，模型用量可能未知。' : RECONCILIATION_NOTE;
     if (row?.errorCode === 'not_configured' && isRepairAttempt(row)) return '清单修复使用的模型服务尚未配置。';
     return diagnosticFor(row)?.message || PROPOSAL_ERRORS[row?.errorCode] || row?.error || '本次生成尚未形成可审阅的验收清单。';
   }
@@ -480,7 +481,7 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
   }
   function failureNextStep(row, retry, diagnostic) {
     if (row.status === 'reconciliation_required') return retry?.mode === 'replace_interrupted'
-      ? '可由清单修复 Agent 继续处理已核验的问题。新请求独立计量，原请求的用量仍待核对。'
+      ? '确认用量后，清单修复 Agent 会沿用本次规格和计划继续修复。新请求独立计量，原请求的用量仍待核对。'
       : row.active === false ? '此历史请求的回执和用量仍待核对。' : '可刷新测试提案，核对请求处理状态。';
     if (!row.current || row.binding?.specRevision !== context.specRevision || row.binding?.planRevision !== context.planRevision) {
       return '这份记录仅供查看。可选中当前版本的提案处理。';
@@ -513,7 +514,7 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
       : unsuccessful ? `${STAGE_NAMES[row.generationStage] || '验收清单'}${isRepairAttempt(row) ? '修复' : '生成'}未完成`
         : quick ? '验收清单需补齐' : '已保存可继续的联合清单';
     refs.failureText.textContent = incomplete || retry?.mode === 'replace_interrupted'
-      ? retry.message || '已保存草案仍需补齐并重新核对。' : unsuccessful ? failureReason(row)
+      ? retry.message || (incomplete ? '已保存草案仍需补齐并重新核对。' : failureReason(row)) : unsuccessful ? failureReason(row)
       : quick ? diagnostic?.message || '' : '继续后会核对已保存清单，再启动本版开发。';
     refs.failureText.hidden = !refs.failureText.textContent;
     refs.missing.hidden = !diagnostic?.missing?.length;

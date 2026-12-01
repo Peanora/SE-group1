@@ -49,7 +49,7 @@ async function waitFor(read, matches, label) {
 
 async function fixture(t, { clarify = false, verificationDefinition = definition, allowDevelopment = true, teamEnabled = false, slowPlanningIntent,
   specFixture = spec, engineeringFixture = engineeringDraft, pauseAfterFirstVerificationStage = false, specificationGate, verificationGate, verificationFetch,
-  meeting, engineeringRepairDiagnostic, engineeringMaxCalls, allowDevelopmentReplacement = false, allowSameDevelopmentRetry = false } = {}) {
+  verificationTimeoutMs, meeting, engineeringRepairDiagnostic, engineeringMaxCalls, allowDevelopmentReplacement = false, allowSameDevelopmentRetry = false } = {}) {
   const temporaryRoot = await realpath(os.tmpdir());
   const directory = await mkdtemp(path.join(temporaryRoot, 'automatic-delivery-http-'));
   let store;
@@ -69,7 +69,7 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
   const getPlanning = (...args) => store.getPersistedRun(...args);
   async function openVerification() {
     const service = await createVerificationPlanningService({ rootDir: path.join(directory, 'verification-planning'),
-      getPlanning, getPlanningSync: getPlanning, config,
+      getPlanning, getPlanningSync: getPlanning, config, timeoutMs: verificationTimeoutMs,
       dependencies: { createModel: ({ config: modelConfig }) => async input => {
         calls.verification++;
         assert.equal(input.binding.specRevision.length, 64);
@@ -1391,7 +1391,7 @@ test('a replacement repair that also disconnects parks both unknown receipts wit
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 3, start: 0 });
 });
 
-test('an explicitly authorized replacement preserves the unknown receipt and delivers the original staged plan', async t => {
+for (const interruption of ['transport_error', 'model_timeout']) test(`an authorized replacement after ${interruption} preserves the unknown receipt and continues the original staged plan`, async t => {
   const { requirementIds, specFixture, engineeringFixture, httpStage } = stagedVerificationFixture();
   const [owned] = requirementIds, missing = requirementIds.at(-1);
   const entry = engineeringFixture.tasks[0];
@@ -1412,10 +1412,14 @@ test('an explicitly authorized replacement preserves the unknown receipt and del
   const browser = { ...definition.browser, steps: definition.browser.steps.map(step => ({ ...step, requirementIds })) };
   const sent = [];
   const outputs = [httpStage, supplement, null, corrected, browser];
-  const f = await fixture(t, { specFixture, engineeringFixture, verificationFetch(attempt, _url, { body }) {
+  const f = await fixture(t, { specFixture, engineeringFixture, verificationTimeoutMs: interruption === 'model_timeout' ? 500 : undefined,
+    verificationFetch(attempt, _url, { body, signal }) {
     sent.push(JSON.parse(JSON.parse(body).messages[1].content));
     assert.ok(attempt <= outputs.length, 'complete same-version evidence must stop verification dispatch');
-    if (attempt === 3) throw new Error('synthetic provider disconnect after dispatch');
+    if (attempt === 3) {
+      if (interruption === 'transport_error') throw new Error('synthetic provider disconnect after dispatch');
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    }
     return modelResponse(outputs[attempt - 1]);
   } });
   const delivery = await f.start();
@@ -1429,6 +1433,7 @@ test('an explicitly authorized replacement preserves the unknown receipt and del
   ]);
   assert.equal(original[2].id, proposalId);
   assert.equal(original[2].repairOf, original[1].id);
+  assert.equal(original[2].errorCode, interruption);
   assert.deepEqual(f.verificationActivity(delivery.id), original.map((row, index) => [row.id, Number(index === 2)]));
 
   await f.restart();
@@ -1437,6 +1442,7 @@ test('an explicitly authorized replacement preserves the unknown receipt and del
   assert.equal(waiting.retryVerification?.mode, 'replace_interrupted');
   assert.equal(waiting.retryVerification?.agentRole, 'verification_repair');
   assert.match(waiting.message, /DELETE \/api\/resources\/:parameter/u);
+  assert.match(waiting.message, interruption === 'model_timeout' ? /达到模型时限/u : /传输中断/u);
   const input = { mode: 'replace_interrupted', modelUsageConfirmed: true, planRevision: frozen.planRevision, updatedAt: waiting.updatedAt };
   assert.equal((await f.request(action, { ...input, modelUsageConfirmed: false })).status, 400);
   assert.equal((await f.request(action, { ...input, planRevision: '0'.repeat(64) })).status, 409);

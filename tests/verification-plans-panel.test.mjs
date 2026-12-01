@@ -514,6 +514,37 @@ test('an unknown request shows reconciliation and exposes neither paid retry nor
   assert.deepEqual(await page.evaluate(() => window.requests.filter(r => r.method === 'POST' || r.url.includes('/repair-draft'))), []);
 });
 
+test('a server-admitted timeout offers consent only for the bound interrupted repair', async t => {
+  const page = await pageFor(t, { width: 390, height: 844 });
+  const intent = await page.evaluate(() => {
+    const { capabilities, proposals } = window.states.a;
+    Object.assign(capabilities, { canImportDefinition: false, canPropose: false });
+    const [earlier] = proposals;
+    Object.assign(earlier, { origin: 'model', current: false, status: 'reconciliation_required',
+      generationStage: 'http', errorCode: 'model_timeout', receiptState: 'not_received', proposal: null, revision: null, active: false });
+    const interrupted = { ...earlier, id: 'proposal-2', attempt: 2, active: true,
+      agentRole: 'verification_repair', actions: {} };
+    proposals.push(interrupted);
+    window.mode.automaticRetry = { ...window.ctx, mode: 'replace_interrupted', proposalId: interrupted.id,
+      updatedAt: '2026-12-01T04:00:00Z', agentRole: 'verification_repair' };
+    return window.mode.automaticRetry;
+  });
+  await refresh(page);
+  const resume = button(page, '继续清单修复');
+  assert.equal(await resume.isVisible(), false);
+  await select(page).selectOption(intent.proposalId);
+  await page.locator('.vp-failure').getByText(/清单请求已超时/u).waitFor();
+  await page.locator('.vp-failure').getByText(/新请求独立计量，原请求的用量仍待核对/u).waitFor();
+  assert.equal(await consent(page).isDisabled(), true);
+  await resume.click();
+  assert.deepEqual(await page.evaluate(() => window.automaticRetries), [intent]);
+  assert.deepEqual(await page.evaluate(() => window.requests.filter(r => r.method === 'POST')), []);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+
+  await page.evaluate(() => { window.mode.canEdit = false; window.panel.syncStatus(); });
+  assert.equal(await resume.isVisible(), false);
+});
+
 test('dedicated repair shows actual handoff, outcome, and linked failure while ordinary retries keep their labels', async t => {
   const page = await pageFor(t, { width: 390, height: 844 });
   await page.evaluate(() => {
