@@ -205,6 +205,52 @@ test('staged browser guards selectors on the actual page and uses the declared c
   raw.steps[4].testId = 'results';
   assert.deepEqual((await model(request)).proposal, raw);
 });
+test('native browser repair saves the raw bounded patch before expanding against the fixed baseline', async () => {
+  const original = input();
+  original.engineeringContract.views = [
+    { path: '/board', requirementIds: ['REQ1'], selectors: [{ testId: 'cards', role: 'list' }] },
+    { path: '/filters', requirementIds: ['REQ2'], selectors: [{ testId: 'results', role: 'list' }] },
+  ];
+  const [board, cards, filters, results] = [
+    { id: 'board', session: 'main', requirementIds: ['REQ1'], op: 'goto', path: '/board' },
+    { id: 'cards', session: 'main', requirementIds: ['REQ1'], op: 'text', testId: 'cards', value: 'Original fixture' },
+    { id: 'filters', session: 'main', requirementIds: ['REQ2'], op: 'goto', path: '/filters' },
+    { id: 'results', session: 'main', requirementIds: ['REQ2'], op: 'count', testId: 'results', value: 1 },
+  ];
+  const baseline = { version: 1, sessions: ['main'], steps: [board, cards, filters, results] };
+  const replacement = { id: cards.id, changes: { value: 'Corrected fixture' } };
+  const patch = { replacements: [replacement], order: ['board', 'cards', 'filters', 'results'] };
+  let raw = JSON.stringify(patch, null, 2), receipt, dispatched = 0;
+  const request = { ...original, generationStage: 'browser', retryFeedback: '修正示例文本。',
+    repair: { fromProposalId: 'earlier-failed', proposal: null }, browserRepairBaseline: baseline, onReceipt: value => { receipt = value; } };
+  const model = createVerificationModel({ config, fetchImpl: async (_url, options) => {
+    dispatched++;
+    const [system, user] = JSON.parse(options.body).messages;
+    assert.match(system.content, /\{replacements:\[\{id,changes\}\],order\?:/u);
+    assert.doesNotMatch(system.content, /只输出一个裸 JSON 对象 \{version:1/u);
+    assert.deepEqual(JSON.parse(user.content).browserRepairBaseline, baseline);
+    return envelope(raw);
+  } });
+  const result = await model(request);
+  assert.deepEqual(result.proposal.steps, [board, { ...cards, value: replacement.changes.value }, filters, results]);
+  assert.equal(result.coverage, 'structural_only');
+  assert.equal(receipt.content, raw);
+  assert.equal(baseline.steps[1].value, 'Original fixture');
+  assert.throws(() => assertCompiledManifest(result.proposal, binding));
+
+  for (const invalidPatch of [{ replacements: [{ id: 'cards', changes: { testId: 'results' } }] },
+    { ...patch, order: ['board', 'filters', 'cards', 'results'] }]) {
+    raw = JSON.stringify(invalidPatch);
+    receipt = null;
+    await assert.rejects(model(request), { code: 'invalid_model_response' });
+    assert.equal(receipt.content, raw, 'the exact rejected patch is also in the receipt');
+  }
+  await assert.rejects(model({ ...request, generationStage: 'http' }), { code: 'invalid_input' });
+  await assert.rejects(model({ ...request, onReceipt: undefined }), { code: 'invalid_input' });
+  await assert.rejects(model({ ...request, browserRepairBaseline: { ...baseline, steps: [cards, filters, results] } }), { code: 'invalid_input' });
+  await assert.rejects(model({ ...request, browserRepairBaseline: { ...baseline, steps: [board, { ...cards, value: config.apiKey }, filters, results] } }), { code: 'invalid_input' });
+  assert.equal(dispatched, 3, 'invalid internal bindings never go to the provider');
+});
 test('native proposal adapter can return a frozen-before-coding delayed-load regression as data, never an execution verdict', async () => {
   const raw = proposal(); raw.browser = { version: 1, sessions: ['race'], steps: [{ id: 'retained-create', session: 'race', requirementIds: ['REQ1', 'REQ2'], op: 'createWithDelayedLoad', path: '/objects.html', loadPath: '/objects', inputTestId: 'object-name', submitTestId: 'object-create', listTestId: 'object-list', countTestId: 'object-count', value: 'Created object', expectedCount: 1 }] };
   let calls = 0; const result = await createVerificationModel({ config, fetchImpl: async (_url, options) => { calls++; const prompt = JSON.parse(options.body).messages[0].content;

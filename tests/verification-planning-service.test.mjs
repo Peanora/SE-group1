@@ -10,7 +10,7 @@ import { createVerificationPlanningService, DEPENDENCY_SCOPE_COVERAGE_ERROR, ver
 import { strictHttpTool, strictHttpWire } from '../lib/strict-http-wire.mjs';
 import { createVerificationModel, verificationModelPolicy } from '../lib/verification-model.mjs';
 import { createVerificationRepairRoutingModel } from '../lib/verification-model-repair-routing.mjs';
-import { canonicalJSON, compileManifest, inspectVerificationProposal, verificationPolicyHash } from '../lib/verification-contract.mjs';
+import { canonicalJSON, compileManifest, compileTaskManifest, inspectVerificationProposal, verificationPolicyHash } from '../lib/verification-contract.mjs';
 import { contentRevision, planningRevision } from '../lib/planning-review.mjs';
 import { validateEngineeringPlan } from '../lib/engineering-plan.mjs';
 import { engineeringTasks } from '../lib/engineering-planner.mjs';
@@ -220,11 +220,25 @@ test('durable Worker grant carries the complete approved requirement text and re
   current = f.data;
   const requested = await propose(f.service), draft = await wait(f.service, requested.id, 'draft');
   await f.service.approve(edit(draft));
-  const grant = f.service.workerExecution({ ...ids, proposalId: draft.id, revision: draft.revision, jobId: 'worker-requirements', executionId: 'execution-requirements' });
+  const input = { ...ids, proposalId: draft.id, revision: draft.revision, jobId: 'worker-requirements', executionId: 'execution-requirements' };
+  assert.throws(() => f.service.workerExecution(input, { historical: true }), code('worker_authorization_changed'));
+  const grant = f.service.workerExecution(input);
+  assert.throws(() => f.service.workerExecution(input, { historical: true }), code('worker_authorization_changed'));
   assert.deepEqual(grant.task.requirements, current.run.spec.requirements.map(r => ({ id: r.id, text: `${r.title}\n${r.description}\n${r.acceptance.join('\n')}` })));
   assert.equal(grant.assertCurrent(), true);
+  const db = new DatabaseSync(path.join(f.rootDir, 'verification.sqlite'));
+  try {
+    db.prepare("UPDATE worker_executions SET phase='completed' WHERE job_id=?").run(input.jobId);
+    db.prepare('UPDATE proposals SET active=0 WHERE id=?').run(draft.id);
+  } finally { db.close(); }
+  const historical = f.service.workerExecution(input, { historical: true });
+  assert.equal(historical.manifest.manifestHash, grant.manifest.manifestHash);
+  assert.equal(historical.assertCurrent(), true);
+  await assert.rejects(f.service.completeWorkerExecution(historical, {}), code('worker_authorization_required'));
+  await assert.rejects(f.service.stopWorkerExecution(historical, {}), code('worker_authorization_required'));
   current.run.spec.requirements[0].description = '未经新版本批准的替换需求';
   assert.throws(() => grant.assertCurrent(), error => error.status === 409);
+  assert.throws(() => historical.assertCurrent(), error => error.status === 409);
   assert.ok(!grant.task.requirements[0].text.includes('未经新版本'));
 });
 
@@ -534,6 +548,66 @@ for (const mode of ['reset', 'truncated', 'rejected-stream', 'invalid-json', 'ht
   else assert.equal(await f.service.withProjectCheckpoint(ids.projectId, () => true), true);
   await f.service.shutdown(); const reopened = await f.open();
   assert.equal((await reopened.list(ids)).capabilities.canPropose, !unfinished);
+});
+
+for (const replacementDisconnects of [false, true]) test(`an explicitly replaced repair preserves the original unknown request (${replacementDisconnects ? 'replacement interrupted' : 'replacement accepted'})`, async t => {
+  const invalid = proposal(); invalid.steps[0].request.method = 'CONNECT';
+  const browser = { version: 1, sessions: ['visitor'], steps: [
+    { id: 'open', op: 'goto', path: '/', session: 'visitor', requirementIds: ['R1'] },
+    { id: 'see', op: 'visible', testId: 'resources', value: true, session: 'visitor', requirementIds: ['R1'] },
+  ] };
+  const requests = [];
+  const f = await fixture(t, { dependencies: { createModel: options => createVerificationModel({ ...options, fetchImpl: async (_url, request) => {
+    requests.push(JSON.parse(JSON.parse(request.body).messages.at(-1).content));
+    const attempt = requests.length;
+    if (attempt === 2 || attempt === 3 && replacementDisconnects) throw new Error('transport disconnected');
+    const body = attempt === 1 ? invalid : { ...proposal(), browser };
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(body) } }],
+      usage: { prompt_tokens: 7, completion_tokens: 11 } });
+  } }) } });
+  const original = await wait(f.service, (await propose(f.service)).id, 'failed');
+  assert.equal(original.errorCode, 'invalid_model_response');
+  assert.equal(original.receiptState, 'saved');
+  const unknown = await wait(f.service, (await propose(f.service)).id, 'reconciliation_required');
+  assert.equal(unknown.repairOf, original.id);
+  assert.equal(unknown.active, true);
+  await f.service.shutdown();
+  const service = await f.open();
+  const { capabilities, proposals: before } = await service.list(ids);
+  assert.equal(capabilities.canPropose, false);
+  assert.equal(capabilities.canImportDefinition, false);
+  assert.deepEqual(capabilities.interruptedRepair, { proposalId: unknown.id, repairOf: original.id });
+  assert.equal(requests.length, 2);
+  await assert.rejects(propose(service), code('project_busy'));
+  const input = { ...ids, contractRevision: capabilities.contractRevision };
+  await assert.rejects(service.propose(input, { supersedeProposalId: unknown.id, previousProposalId: unknown.id }), code('stale_retry_source'));
+  const receiptPath = path.join(f.rootDir, 'receipts', `${original.id}.json`);
+  const savedReceipt = await readFile(receiptPath);
+  await writeFile(receiptPath, '{}');
+  assert.equal((await service.list(ids)).capabilities.interruptedRepair, undefined);
+  await assert.rejects(service.propose(input, { supersedeProposalId: unknown.id, previousProposalId: original.id }), code('invalid_retry_receipt'));
+  assert.equal(requests.length, 2);
+  await writeFile(receiptPath, savedReceipt);
+  const options = { supersedeProposalId: unknown.id, previousProposalId: original.id };
+  const concurrent = await Promise.allSettled([service.propose(input, options), service.propose(input, options)]);
+  const [winner] = concurrent.filter(item => item.status === 'fulfilled');
+  assert.equal(concurrent.filter(item => item.status === 'fulfilled').length, 1);
+  assert.equal(concurrent.find(item => item.status === 'rejected').reason.code, 'stale_retry_source');
+  const replacement = await wait(service, winner.value.proposal.id, replacementDisconnects ? 'reconciliation_required' : 'draft');
+  assert.equal(replacement.repairOf, original.id);
+  assert.equal(replacement.supersedesUnconfirmed, unknown.id);
+  assert.equal(requests.length, 3);
+  assert.deepEqual(requests[2].repair, { fromProposalId: original.id, proposal: invalid });
+  const latest = await service.list(ids);
+  assert.deepEqual(latest.proposals.find(row => row.id === unknown.id), { ...before.at(-1), active: false, current: !replacementDisconnects });
+  assert.deepEqual(latest.proposals.find(row => row.id === unknown.id).usage, { inputTokens: null, outputTokens: null });
+  assert.equal(latest.capabilities.interruptedRepair, undefined);
+  if (replacementDisconnects) {
+    await assert.rejects(service.propose(input, { supersedeProposalId: replacement.id, previousProposalId: original.id }), code('stale_retry_source'));
+    assert.equal((await service.list(ids)).capabilities.canPropose, false);
+  } else {
+    assert.equal((await service.approve(edit(replacement))).proposal.approved, true);
+  }
 });
 
 test('unbranded provider error fields cannot forge native response completion', async t => {
@@ -1479,6 +1553,7 @@ test('staged executable plans freeze real repository checks and post-drag task e
   Object.assign(run.spec.requirements[0], { title: '拖拽状态', description: '拖拽卡片切换状态', acceptance: ['目标列出现已拖拽的卡片'] });
   Object.assign(run.spec.requirements[1], { title: '截止日期排序', description: '按截止日期排序', acceptance: ['切换排序后卡片顺序变化'] });
   Object.assign(run.spec.requirements[2], { title: '边界情况', description: '同列拖放保留卡片', acceptance: ['真正在原列拖放后保留同一卡片和原有数量'] });
+  Object.assign(run.spec.requirements[3], { title: '屏幕适配', description: '不同窗口尺寸下保持布局', acceptance: ['内容不越出可见区域'] });
   const constraints = [
     ['目录结构与模块划分', ['源代码按职责分离', 'README 与实际目录结构一致']],
     ['测试与运行验证', ['自动化测试可以执行并全部通过']],
@@ -1513,19 +1588,31 @@ test('staged executable plans freeze real repository checks and post-drag task e
     { id: 'after', op: 'containsItem', testId: 'resources', itemTestId: 'task-card', value: '测试任务', requirementIds: ['R1'], session: 'visitor' },
     { id: 'stay-in-column', op: 'drag', testId: 'task-card', targetTestId: 'resources', sourceText: '测试任务', expect: 'stay', requirementIds: ['R3'], session: 'visitor' },
     { id: 'unchanged-count', op: 'count', testId: 'task-card', value: 4, requirementIds: ['R3'], session: 'visitor' },
+    { id: 'layout-fit', op: 'fitsViewport', testId: 'resources', requirementIds: ['R4'], session: 'visitor' },
   ] };
   const invalid = structuredClone(browser);
   delete invalid.steps.find(step => step.id === 'move').sourceText;
   const inferredMove = structuredClone(browser);
   delete inferredMove.steps.find(step => step.id === 'stay-in-column').expect;
+  const oversized = structuredClone(browser);
+  oversized.steps = oversized.steps.filter(step => step.id !== 'unchanged-count');
+  oversized.steps.push(...Array.from({ length: 61 - oversized.steps.length }, (_, index) => ({
+    id: `redundant-${index + 1}`, op: 'visible', testId: 'resources', value: true, requirementIds: ['R1'], session: 'visitor',
+  })));
+  const missingLayout = { ...browser, steps: browser.steps.filter(step => step.id !== 'layout-fit') };
+  const historicalBrowser = structuredClone(browser);
+  historicalBrowser.steps.find(step => step.id === 'order-before').values = ['未定', '先到期', '后到期'];
+  const patch = { replacements: [{ id: 'order-before', changes: { values: browser.steps.find(step => step.id === 'order-before').values } }] };
   const sent = [];
-  const f = await fixture(t, { getPlanning: () => data, getPlanningSync: () => data, dependencies: { createModel: options => createVerificationRepairRoutingModel({
+  const f = await fixture(t, { getPlanning: () => data, getPlanningSync: () => data, dependencies: {
+    readPriorBrowser: async () => sent.length === 5 ? historicalBrowser : null,
+    createModel: options => createVerificationRepairRoutingModel({
     ...options, fetchImpl: async (_url, request) => {
       const payload = JSON.parse(request.body);
       sent.push({ payload, data: JSON.parse(payload.messages[1].content) });
-      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify([http, invalid, inferredMove, browser][sent.length - 1]) } }] });
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify([http, invalid, inferredMove, oversized, missingLayout, patch][sent.length - 1]) } }] });
     },
-  }) } });
+  }, async () => sent.length === 4 ? browser : null) } });
   const prior = await wait(f.service, (await propose(f.service)).id, 'draft');
   assert.equal(prior.nextGenerationStage, 'browser');
   const failed = await wait(f.service, (await propose(f.service)).id, 'failed');
@@ -1552,18 +1639,27 @@ test('staged executable plans freeze real repository checks and post-drag task e
   const { diagnostic } = await recovery.read({ ...ids, proposalId: inferred.id });
   assert.equal(diagnostic.field, 'taskScopes');
   assert.match(diagnostic.message, /stay-in-column（R3）.*明确要求同列拖放保留卡片.*expect:"stay".*保留真实拖拽/u);
+  const exceeded = await wait(f.service, (await propose(f.service)).id, 'failed');
+  assert.equal(exceeded.errorCode, 'invalid_model_response');
+  assert.equal(exceeded.repairOf, inferred.id);
+  assert.equal(exceeded.receiptState, 'saved');
+  const layoutFailure = await wait(f.service, (await propose(f.service)).id, item => ['draft', 'failed'].includes(item?.status));
+  assert.equal(layoutFailure.status, 'failed', 'ordinary visible/text coverage does not prove confirmed screen adaptation');
+  assert.equal(layoutFailure.repairOf, exceeded.id);
   const row = await wait(f.service, (await propose(f.service)).id, item => ['draft', 'failed'].includes(item?.status));
   assert.equal(row.status, 'draft', row.errorCode);
-  assert.equal(row.repairOf, inferred.id);
+  assert.equal(row.repairOf, layoutFailure.id);
   assert.equal(row.actions.canApprove, true);
   assert.deepEqual(row.proposal.steps.slice(0, 1), prior.proposal.steps);
   assert.deepEqual(row.proposal.browser.steps, browser.steps);
   assert.deepEqual(row.proposal.steps.slice(1).map(step => [step.type, step.requirementIds[0], step.artifact.kind]),
     [['artifact', 'R14', 'layout'], ['artifact', 'R15', 'node-tests'], ['artifact', 'R16', 'readme']]);
-  assert.ok(row.proposal.taskScopes.find(scope => scope.taskId === 'BASE').browserStepIds.includes('after'));
-  assert.ok(row.proposal.taskScopes.find(scope => scope.taskId === 'BASE').browserStepIds.includes('order-after'));
+  const upstream = row.proposal.taskScopes.find(scope => scope.taskId === 'BASE').browserStepIds;
+  assert.ok(upstream.includes('after'));
+  assert.ok(upstream.includes('order-after'));
+  assert.ok(upstream.includes('layout-fit'));
   assert.equal(row.proposal.taskScopes.find(scope => scope.taskId === 'FINAL').httpStepIds.length, 4);
-  assert.equal(sent.length, 4);
+  assert.equal(sent.length, 6);
   assert.equal(sent[0].payload.max_tokens, verificationModelPolicy.largePlanMaxTokens);
   assert.equal(sent[0].data.remainingHttpSteps, 37);
   assert.ok(sent[0].data.requirements.every(item => !artifactIds.includes(item.id)));
@@ -1574,10 +1670,24 @@ test('staged executable plans freeze real repository checks and post-drag task e
   assert.match(sent[2].data.retryFeedback, /move.*sourceText/u);
   assert.deepEqual(sent[3].data.repair, { fromProposalId: inferred.id, proposal: inferredMove });
   assert.ok(sent[3].data.retryFeedback.endsWith(diagnostic.message));
+  assert.deepEqual(sent[4].data.repair, { fromProposalId: exceeded.id, proposal: oversized });
+  assert.equal(verificationModelPolicy.browserStepLimit, 60);
+  assert.match(sent[4].payload.messages[0].content, /最多4会话、60步/u);
+  assert.match(sent[4].data.retryFeedback, /上一稿有 61 步。.*不超过 60 步.*可观察结果断言：R3/u);
+  assert.match(sent[4].data.retryFeedback, /同一会话复用.*真实业务数据.*两次 itemOrder 和中间真实操作.*后续任务专属检查放在上游结果之后或独立会话/u);
+  assert.ok(sent[4].data.retryFeedback.endsWith(JSON.stringify(browser)));
+  assert.match(sent[4].data.retryFeedback, /同需求、同任务图的旧冻结浏览器定义/u);
+  assert.deepEqual(sent[4].data.browserTaskTargets, sent[1].data.browserTaskTargets);
+  assert.deepEqual(sent[5].data.browserRepairBaseline.steps, historicalBrowser.steps);
+  assert.match(sent[5].payload.messages[0].content, /replacements/u);
   const receipt = JSON.parse(await readFile(path.join(f.rootDir, 'receipts', row.id + '.json')));
-  assert.deepEqual(JSON.parse(receipt.content), browser);
+  assert.deepEqual(JSON.parse(receipt.content), patch);
   const forged = structuredClone(row.proposal);
   forged.steps.at(-1).requirementIds = ['R13'];
   await assert.rejects(importManual(f.service, forged), code('invalid_proposal'));
   assert.equal((await f.service.approve(edit(row))).proposal.approved, true);
+  const grant = f.service.workerExecution({ ...ids, proposalId: row.id, revision: row.revision, jobId: 'browser-repair', executionId: 'browser-repair-execution' });
+  const scoped = compileTaskManifest({ manifest: grant.manifest, taskId: 'BASE', tasks: grant.task.tasks });
+  const ordering = ['open', 'order-before', 'sort', 'order-after', 'layout-fit'];
+  assert.deepEqual(scoped.browser.steps.map(step => step.id).filter(id => ordering.includes(id)), ordering);
 });

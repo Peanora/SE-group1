@@ -49,7 +49,7 @@
 
 阶段校验失败且回执已结算时，平台用原回执诊断发起修复，提案 DTO 记录 `agentRole:"verification_repair"` 和 `repairOf`。修复或后续阶段取得进展时可继续派发。原问题未解决、服务故障或回执待核对时暂停，保留历史证据。旧授权的运行在派发新的清单请求前须按当前规则确认用量。
 
-逐任务分组能从同版浏览器回执定位到可修正的拖放断言时，由清单修复 Agent 接收原回执和具体步骤，再按原门禁核对。真实换列和同列保持分别验收。若修复请求发生传输错误并缺少完整回执，自动状态显示被修复的提案、具体诊断和中断尝试。服务重启保留回执状态、用量与待核对记录，仍等待原请求的完成证据。
+逐任务分组能从同版浏览器回执定位到可修正的拖放断言时，由清单修复 Agent 接收原回执和具体步骤，再按原门禁核对。真实换列和同列保持分别验收。若修复请求发生传输错误并缺少完整回执，自动状态显示被修复的提案、具体诊断和中断尝试。服务重启保留回执状态、用量与待核对记录。
 
 `GET /api/projects/:projectId/runs/:runId/automatic-delivery` 返回 `enabled`，启用时还返回 `status`、`stage`、`message`、`updatedAt` 和 `downloadAvailable`。阶段使用首页节点 ID，状态为 `queued`、`running`、`needs_clarification`、`failed`、`interrupted` 或 `completed`。已启动的清单和开发分别返回 `proposalId`、`executionId`。业务澄清使用原有规划动作，提交后继续当前运行。下载仍走原研发下载接口，并核对当前执行的交付授权。
 
@@ -58,6 +58,8 @@
 自动状态还返回 `usageByStage`，依次记录 `specification`、`engineering`、`verification`、`development` 的确认调用、未知调用、总 token 和已知小计。配置报价时，可核对的回执按当次快照估算。币种分别显示，缺失回执或报价的总金额为未知。金额估算与供应商账单独立。
 
 仍在当前版本且止于验收清单的自动运行，可返回 `retryVerification:{mode:"generate"}`，需要修复时附 `agentRole:"verification_repair"`。如可直接使用已保存清单则返回 `{mode:"saved"}`。`POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-verification` 接收 `{modelUsageConfirmed:true,planRevision,updatedAt}`，绑定当前已确认计划与失败快照。可在原运行继续，历史和累计用量保留。从已保存清单继续时还固定该清单的 ID 和修订。当前计划已有开发尝试时拒绝从清单重复派发。存在结构化工程页面诊断、确认回执已结算、尚无开发并有剩余工程预算时，可返回 `{mode:"plan"}`。此时 POST 须明确提交 `mode:"plan"`，按原规格重开工程阶段并重新确认新版计划，已有用量和时限继续计算。
+
+若已中断的模型请求是清单修复，且已确认本地处理结束、原规格与计划未变、原校验回执可完整核对，可返回 `{mode:"replace_interrupted",agentRole:"verification_repair"}`。负责人在该 POST 同时提交 `mode:"replace_interrupted"` 及上述当前版本和用量确认。系统在同一事务里释放原本地活动位并写入一次替代请求，原记录仍保持 `reconciliation_required`，用量仍未知。替代请求的 `supersedesUnconfirmed` 关联旧请求，`repairOf` 关联已核对的校验回执。替代请求再次中断时保留全部证据并停止替代派发。独立验收门禁沿用当前规格和计划。
 
 规格评审因结构化阶段清单意见暂停后，可在原规格和轮次复核实际发生且尚未评审的平台定义字段修订。GET 返回 `retryStageChecklist`。负责人可向 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-stage-checklist` 提交 `{modelUsageConfirmed:true,specRevision,roundId,updatedAt}`。系统检查剩余预算和已结算回执，保留已通过节点和旧意见，要求原评审席位复核，复验通过后继续同一自动运行。
 
@@ -580,7 +582,7 @@ repair用于当前失败候选具有有效、完整、同代码版本的阻塞Re
 
 `renew-policy` 仅接受负责人对旧冻结联合清单提出的同范围续认。服务器从原正常停止候选和保存的批准派生内容，核对需求、工程、任务和原文版本，仅在规则指纹变化且规范化清单内容完全相同时生成新草案。独立批准后，`repairOnlyProposalIds` 中的草案只可用于绑定原候选的保留源码修复。付费前重新核查原报告、Git 状态、模型回执和完整历史阻塞。新执行仍须实际修改代码并完整复验。旧定义、旧候选和旧核验结果保留原版本。
 
-定义与私有回执分别存于`data/verification-planning/verification.sqlite`及`receipts/`。记录的回执字段仅提供hash/字节数，原始模型回包和路径保留在服务端；规划JSON、文档和ZIP不嵌入提案或私有回执。恢复时活动或未知请求保留`reconciliation_required`，不推断远端结束。请求已派发且未收到完整回执时，取消/超时即使使本地HTTP Promise结束，也保留待协调活动槽；未派发的取消可以确认。当前没有自动核对远端或强行清除未知状态的接口。规划、代码执行、测试提案检查点共同保护需求发布；模拟活动沿用规划检查点拦截。项目删除也须通过提案检查点。保存待应用需求不受在途提案阻止。
+定义与私有回执分别存于`data/verification-planning/verification.sqlite`及`receipts/`。记录的回执字段仅提供hash/字节数，原始模型回包和路径保留在服务端；规划JSON、文档和ZIP不嵌入提案或私有回执。恢复时活动或未知请求保留`reconciliation_required`，不推断远端结束。请求已派发且未收到完整回执时，取消或超时后继续保留待协调活动槽。仅符合自动交付的中断修复条件并取得新授权时，可在保留未知用量的同时启动一次独立计量的替代请求。未派发的取消可以确认。规划、代码执行、测试提案检查点共同保护需求发布；模拟活动沿用规划检查点拦截。项目删除也须通过提案检查点。保存待应用需求不受在途提案阻止。
 
 `GET /api/health`新增`verificationPlanning:{available,phase:'definition_only'}`。前端只在服务明确声明支持后挂载并轮询提案；声明缺失或禁用时保留其他工作区，显示当前未开放，而不请求旧后端没有的接口。
 

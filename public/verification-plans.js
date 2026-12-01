@@ -269,9 +269,11 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
   const canImport = () => !automated() && canEdit() && fresh && confirmed() && data?.coverage === 'structural_only' && data.capabilities?.canImportDefinition === true && HASH.test(data.capabilities.contractRevision || '');
   function automaticRetryFor(row) {
     const retry = getAutomaticRetry();
-    if (!row || !['generate', 'saved'].includes(retry?.mode) || !fresh || !confirmed() || !canEdit() || automated() || row.status === 'reconciliation_required'
+    if (!row || !['generate', 'saved', 'replace_interrupted'].includes(retry?.mode) || !fresh || !confirmed() || !canEdit() || automated()
       || retry.projectId !== context.projectId || retry.runId !== context.runId || retry.planRevision !== context.planRevision
       || row.binding?.specRevision !== context.specRevision || row.binding?.planRevision !== context.planRevision) return null;
+    if (row.status === 'reconciliation_required') return retry.mode === 'replace_interrupted' && row.id === retry.proposalId ? retry : null;
+    if (retry.mode === 'replace_interrupted') return null;
     if (row.id === retry.proposalId && row.current && (failed(row) || row.status === 'draft')) return retry;
     if (retry.mode === 'saved' && currentRow(row) && row.proposal?.browser?.steps?.length && (row.approved || row.actions?.canApprove)) return retry;
     return null;
@@ -477,7 +479,9 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     }
   }
   function failureNextStep(row, retry, diagnostic) {
-    if (row.status === 'reconciliation_required') return '可刷新测试提案，核对请求处理状态。';
+    if (row.status === 'reconciliation_required') return retry?.mode === 'replace_interrupted'
+      ? '可由清单修复 Agent 继续处理已核验的问题。新请求独立计量，原请求的用量仍待核对。'
+      : row.active === false ? '此历史请求的回执和用量仍待核对。' : '可刷新测试提案，核对请求处理状态。';
     if (!row.current || row.binding?.specRevision !== context.specRevision || row.binding?.planRevision !== context.planRevision) {
       return '这份记录仅供查看。可选中当前版本的提案处理。';
     }
@@ -508,7 +512,8 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     refs.failureTitle.textContent = uncertain ? '验收清单状态待核对'
       : unsuccessful ? `${STAGE_NAMES[row.generationStage] || '验收清单'}${isRepairAttempt(row) ? '修复' : '生成'}未完成`
         : quick ? '验收清单需补齐' : '已保存可继续的联合清单';
-    refs.failureText.textContent = incomplete ? retry.message || '已保存草案仍需补齐并重新核对。' : unsuccessful ? failureReason(row)
+    refs.failureText.textContent = incomplete || retry?.mode === 'replace_interrupted'
+      ? retry.message || '已保存草案仍需补齐并重新核对。' : unsuccessful ? failureReason(row)
       : quick ? diagnostic?.message || '' : '继续后会核对已保存清单，再启动本版开发。';
     refs.failureText.hidden = !refs.failureText.textContent;
     refs.missing.hidden = !diagnostic?.missing?.length;
@@ -520,7 +525,7 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     refs.failureAdvice.hidden = !refs.failureAdvice.textContent;
     refs.retry.hidden = !retry;
     refs.retry.disabled = !!action || openingDraft;
-    refs.retry.textContent = retry?.mode === 'generate' ? '重试验收清单' : '使用已保存清单继续';
+    refs.retry.textContent = retry?.mode === 'replace_interrupted' ? '继续清单修复' : retry?.mode === 'generate' ? '重试验收清单' : '使用已保存清单继续';
     refs.importChecked.hidden = !unsuccessful || uncertain || !row.current || !canImport();
     refs.importChecked.disabled = !!action || openingDraft;
     refs.quickHint.textContent = quick ? `${quick}保存草案无需调用模型。` : '';

@@ -69,12 +69,14 @@ function automaticOwnsRun() {
   return ['queued', 'running', 'needs_clarification', 'stop_requested'].includes(automaticStatus()?.status);
 }
 function automaticClarifying() { return automaticStatus()?.status === 'needs_clarification'; }
+const verificationRetryLabels = { generate: '重试验收清单', saved: '使用已保存清单继续', plan: '修复工程计划', replace_interrupted: '继续清单修复' };
 function verificationRetryContext() {
   const run = state.run, status = automaticStatus(), retry = status?.retryVerification;
   const mode = retry?.mode ?? (Number.isSafeInteger(retry?.maxAttempts) && retry.maxAttempts >= 0
     ? retry.maxAttempts === 0 ? 'saved' : 'generate' : null);
-  if (status?.status !== 'failed' || !run.planRevision || typeof status.updatedAt !== 'string' || !status.updatedAt
-    || !['generate', 'saved', 'plan'].includes(mode)
+  const resumableStatus = mode === 'replace_interrupted' ? status?.status === 'interrupted' : ['failed', 'stopped'].includes(status?.status);
+  if (!resumableStatus || !run.planRevision || typeof status.updatedAt !== 'string' || !status.updatedAt
+    || !Object.hasOwn(verificationRetryLabels, mode)
     || state.health?.teamAccess?.enabled && state.actorRole !== 'owner') return null;
   return { projectId: state.project.id, runId: run.id, planRevision: run.planRevision, updatedAt: status.updatedAt, proposalId: status.proposalId, mode,
     agentRole: retry.agentRole, message: status.message };
@@ -566,7 +568,7 @@ function renderWorkspaceContext(steps = workflowSteps()) {
         : usePanelDetail ? preparation.detail : automatic.message || current.detail || current.text;
       kind = automatic.status === 'needs_clarification' ? 'clarify' : `delivery:${current.id}`;
       const retry = verificationRetryContext();
-      if (retry) { action = retry.mode === 'plan' ? '修复工程计划' : retry.mode === 'generate' ? '重试验收清单' : '使用已保存清单继续'; kind = 'retry-verification'; }
+      if (retry) { action = verificationRetryLabels[retry.mode]; kind = 'retry-verification'; }
       if (stageChecklistRetryContext()) { action = '复验阶段清单'; kind = 'retry-stage-checklist'; }
       $('#run-status').textContent = label;
       $('#run-status').className = `status-tag status-${status}`;
@@ -1175,7 +1177,7 @@ function schedulePoll() {
     state.pollTimer = setTimeout(pollRun, automaticClarifying() ? 1600 : 650);
   } else {
     const automatic = automaticStatus();
-    if (automatic?.status === 'completed' || automatic?.status === 'failed' && automatic.stage === 'verification') state.pollTimer = setTimeout(pollRun, 3000);
+    if (automatic?.status === 'completed' || ['failed', 'interrupted'].includes(automatic?.status) && automatic.stage === 'verification') state.pollTimer = setTimeout(pollRun, 3000);
   }
 }
 async function pollRun() {
@@ -1286,7 +1288,7 @@ async function retryAutomaticStage({ mode, planRevision, specRevision, roundId, 
   setBusy(true); clearError(); clearTimeout(state.pollTimer); const epoch = ++state.epoch;
   try {
     const endpoint = checklist ? 'retry-stage-checklist' : 'retry-verification';
-    const binding = checklist ? { specRevision, roundId } : { planRevision, ...(repairPlan ? { mode: 'plan' } : {}) };
+    const binding = checklist ? { specRevision, roundId } : { planRevision, ...(['plan', 'replace_interrupted'].includes(mode) ? { mode } : {}) };
     await api(basePath() + '/automatic-delivery/' + endpoint, { method: 'POST', body: JSON.stringify({ modelUsageConfirmed: true, ...binding, updatedAt }) });
     if (epoch === state.epoch) toast(checklist ? '已请求在同一轮次复验阶段清单。'
       : repairPlan ? '已请求在当前规格下修复工程计划。' : '已请求在当前计划上继续验收准备。');
@@ -1388,12 +1390,15 @@ function showAutomaticConsent(retry = null) {
   const checklist = retry?.mode === 'stage-checklist';
   $('#automatic-delivery-title').textContent = checklist ? '复验阶段清单' : retry ? '从验收清单继续' : '启动自动交付';
   const repairPlan = retry?.mode === 'plan';
+  const replacing = retry?.mode === 'replace_interrupted';
   $('#automatic-delivery-form .dialog-body > p').textContent = checklist ? '从当前规格评审轮次继续，保留原规格和已通过节点。阶段清单复验通过后继续自动开发。' : repairPlan
-    ? '沿用已确认的规格，修复工程计划后按新计划重新准备验收。原计划、提案和用量记录可查阅。' : retry
+    ? '沿用已确认的规格，修复工程计划后按新计划重新准备验收。原计划、提案和用量记录可查阅。' : replacing
+    ? '清单修复 Agent 会依据已核验的问题继续返工，沿用当前规格和计划。修复后自动复验。' : retry
     ? '沿用本次已确认的规格和开发计划，保留原提案和用量记录。清单校验通过后，系统自动启动一次开发。'
     : '系统会整理需求，评审并修订设计规格，再准备计划与验收清单，完成编码、测试、审查和返工。需要业务裁决时，工作台会列出问题。验收通过后可下载本版源码。';
   budget.textContent = checklist ? '复验及后续阶段按原冻结预算推进，模型用量记入本次运行。' : repairPlan
-    ? '工程修复使用本次运行剩余的调用次数与时间，后续验收和开发用量仍记入本次运行。' : retry
+    ? '工程修复使用本次运行剩余的调用次数与时间，后续验收和开发用量仍记入本次运行。' : replacing
+    ? '原请求可能已产生用量，现仍待核对。系统会为这次中断发起一次独立记录的替代请求。' : retry
     ? retry.mode === 'generate' ? '验收清单会沿用当前计划继续生成或修复，产生的模型用量记入本次运行。' : '将使用已保存的合格清单继续，本轮只产生开发和审查的模型用量。'
     : `规格整理最多 ${specificationMaxCalls} 次。规格评审和返工合计最多 ${specificationReviewMaxCalls} 次模型请求，其中自动修订最多 ${specificationRepairMaxAttempts} 次。工程设计最多 ${engineeringMaxCalls} 次。验收清单生成和修复的模型用量按实际记录。`;
   if (retry?.agentRole === 'verification_repair') budget.textContent += '清单修复 Agent 会按上一轮的校验问题继续处理。';
@@ -1403,8 +1408,7 @@ function showAutomaticConsent(retry = null) {
     budget.textContent += `开发阶段最多 ${duration}，包含测试、审查和返工。`;
   }
   $('#automatic-consent').checked = false;
-  $('#confirm-automatic').textContent = checklist ? '复验阶段清单' : repairPlan ? '修复工程计划'
-    : retry ? retry.mode === 'generate' ? '重试验收清单' : '使用已保存清单继续' : '启动自动交付';
+  $('#confirm-automatic').textContent = checklist ? '复验阶段清单' : retry ? verificationRetryLabels[retry.mode] : '启动自动交付';
   $('#confirm-automatic').disabled = true;
   $('#automatic-delivery-dialog').showModal();
   $('#automatic-consent').focus();

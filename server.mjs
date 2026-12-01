@@ -11,6 +11,9 @@ import { inspectDeliveryManifest } from './lib/delivery-report.mjs';
 import { SimulatedTaskService } from './lib/simulated-tasks.mjs';
 import { createLocalExecutionSubject, restoreLocalExecutionSubject } from './lib/team-access.mjs';
 import { createVerificationRecovery } from './lib/verification-recovery.mjs';
+import { createVerificationRepairRoutingModel } from './lib/verification-model-repair-routing.mjs';
+import { inspectVerificationProposal } from './lib/verification-contract.mjs';
+import { executionWorkflowTask } from './lib/workflow-module.mjs';
 import { loginContinuationDraft, loginRevisionNote, loginRevisionTask, previousLoginPlan } from './lib/verification-login-continuation.mjs';
 import { reconcileEndedPreviews } from './lib/preview-output-recovery.mjs';
 import { AGENT_ROLES, createAgentSettings } from './lib/agent-settings.mjs';
@@ -134,13 +137,35 @@ export async function createApp(options = {}) {
     return role === 'verification' && verificationWire ? { ...config, wireFormat: verificationWire } : config;
   }
   let sourceChangeService, verificationPlanningService, plannedExecutionService, teamAccess, localReleasesService, plannedDatasetService, evolutionService, automaticDelivery;
+  async function readPriorVerificationBrowser(binding) {
+    try {
+      const { run } = store.getPersistedRun(binding.projectId, binding.runId);
+      if (run.specRevision !== binding.specRevision || run.planRevision !== binding.planRevision || !run.revisionHistory?.plan?.length) return null;
+      const graph = tasks => contentRevision(tasks.map(({ id, dependsOn, requirementIds, writePaths }) => ({ id, dependsOn, requirementIds, writePaths })));
+      const prior = run.revisionHistory.plan.findLast(entry => entry.specRevision === run.specRevision
+        && entry.approvals?.plan?.revision === entry.revision && graph(entry.tasks) === graph(run.tasks));
+      if (!prior) return null;
+      const identity = { projectId: binding.projectId, runId: binding.runId, specRevision: binding.specRevision, planRevision: prior.revision };
+      const { proposals } = await verificationPlanningService.list({ projectId: binding.projectId, runId: binding.runId });
+      const source = proposals.findLast(row => row.status === 'approved' && row.frozenForCoding && row.approval?.revision === row.revision && row.proposal?.browser
+        && row.binding?.planRevision === prior.revision && row.binding.specRevision === run.specRevision
+        && row.binding.sourceRevision === run.sourceRevision && row.binding.sourceGeneration === (run.sourceGeneration ?? 0));
+      if (!source) return null;
+      const checked = inspectVerificationProposal({ proposal: source.proposal, binding: identity, requirements: run.spec.requirements.map(({ id }) => id),
+        tasks: prior.tasks.map(executionWorkflowTask) });
+      return checked.manifestHash === source.manifestHash ? checked.browser : null;
+    } catch { return null; }
+  }
   try {
     verificationPlanningService = options.verificationPlanningService === null ? null : options.verificationPlanningService ?? await (await import('./lib/verification-planning-service.mjs')).createVerificationPlanningService({
       rootDir: verificationRoot,
       getPlanning: async (projectId, runId) => store.getPersistedRun(projectId, runId),
       getPlanningSync: (projectId, runId) => store.getPersistedRun(projectId, runId),
       getConfig: () => resolveAgent('verification'),
-      dependencies: { createModel: (await import('./lib/verification-model-repair-routing.mjs')).createVerificationRepairRoutingModel },
+      dependencies: {
+        createModel: options => createVerificationRepairRoutingModel(options, readPriorVerificationBrowser),
+        readPriorBrowser: readPriorVerificationBrowser,
+      },
     });
     if (options.plannedExecutionService === undefined) await reconcileEndedPreviews(path.join(plannedRoot, 'previews'));
     plannedExecutionService = options.plannedExecutionService === null ? null : options.plannedExecutionService ?? await (await import('./lib/planned-execution-service.mjs')).createPlannedExecutionService({
@@ -190,8 +215,9 @@ export async function createApp(options = {}) {
       getSettingsFingerprint: authorizationId => createHmac('sha256', authorizationId)
         .update(JSON.stringify(AGENT_ROLES.map(({ id }) => resolveAgent(id)))).digest('hex'),
       restoreSubject: value => teamAccess ? teamAccess.restoreExecutionSubject(value) : restoreLocalExecutionSubject(value),
-      checkProject: projectId => orchestrator.withProjectCheckpoint(projectId, () => {
-        const services = [executionService, verificationPlanningService, plannedExecutionService].filter(Boolean);
+      checkProject: (projectId, { replacingVerification = false } = {}) => orchestrator.withProjectCheckpoint(projectId, () => {
+        // The verification service owns the atomic replacement admission and checks its own lock.
+        const services = [executionService, !replacingVerification && verificationPlanningService, plannedExecutionService].filter(Boolean);
         const check = index => index === services.length ? undefined : services[index].withProjectCheckpoint(projectId, () => check(index + 1));
         return check(0);
       }),

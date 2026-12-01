@@ -217,7 +217,13 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
   const created = await request('/api/projects', { name: '资源项目', filename: 'r.md', content: source });
   assert.equal(created.status, 201);
   const runsRoute = `/api/projects/${created.body.project.id}/runs`;
-  return { request, runsRoute, calls, executions, checkpoints, teamOwnerId, useCookie: cookie => { defaultCookie = cookie; }, async restart({ checkpoint, environment, afterClose } = {}) {
+  return { request, runsRoute, calls, executions, checkpoints, teamOwnerId, useCookie: cookie => { defaultCookie = cookie; },
+    verificationActivity(runId) {
+      const db = new DatabaseSync(path.join(directory, 'verification-planning', 'verification.sqlite'), { readOnly: true });
+      try {
+        return db.prepare('SELECT id,active FROM proposals WHERE run_id=? ORDER BY attempt').all(runId).map(row => [row.id, row.active]);
+      } finally { db.close(); }
+    }, async restart({ checkpoint, environment, afterClose } = {}) {
     await app.close();
     app = null;
     if (checkpoint) {
@@ -477,7 +483,7 @@ test('stopping during specification lets its receipt settle and prevents the nex
   }
 });
 
-test('stopping while a verification model runs keeps that proposal and usage, and never launches development', async t => {
+test('a stopped verification keeps its proposal and usage and resumes only when explicitly reauthorized', async t => {
   let releaseVerification;
   const verificationGate = new Promise(resolve => { releaseVerification = resolve; });
   const f = await fixture(t, { verificationGate });
@@ -502,6 +508,14 @@ test('stopping while a verification model runs keeps that proposal and usage, an
     assert.ok(proposal);
     assert.equal(proposal.approved, false);
     assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 0 });
+    assert.equal(stopped.retryVerification?.mode, 'saved');
+    const resumed = await f.request(`${delivery.route}/automatic-delivery/retry-verification`, {
+      modelUsageConfirmed: true, planRevision: proposal.binding.planRevision, updatedAt: stopped.updatedAt,
+    });
+    assert.equal(resumed.status, 202);
+    const development = await waitFor(delivery.status, state => state.executionId, '继续同版清单后的开发');
+    assert.equal(development.proposalId, proposal.id);
+    assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 1 });
   } finally {
     releaseVerification();
   }
@@ -1334,7 +1348,7 @@ test('distinct checklist diagnostics can require more than five model calls befo
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 7, start: 1 });
 });
 
-test('a dispatched checklist repair with no receipt stops automatic delivery without a paid resend', async t => {
+test('a replacement repair that also disconnects parks both unknown receipts without a paid resend', async t => {
   const { specFixture, engineeringFixture, httpStage } = stagedVerificationFixture();
   const f = await fixture(t, { specFixture, engineeringFixture, verificationFetch(attempt) {
     if (attempt === 1) return modelResponse({ ...httpStage, limits: { ...HTTP_LIMITS } });
@@ -1344,7 +1358,8 @@ test('a dispatched checklist repair with no receipt stops automatic delivery wit
   const state = await waitFor(delivery.status, item => item.status === 'interrupted', '修复 Agent 回执待核对');
   const { body: { proposals: rows } } = await f.request(`${delivery.route}/verification-plans`);
   assert.equal(state.usageUncertain, true);
-  assert.equal(state.retryVerification, undefined);
+  assert.equal(state.retryVerification?.mode, 'replace_interrupted');
+  assert.equal(state.retryVerification?.agentRole, 'verification_repair');
   assert.match(state.message, /第 1 次/u);
   assert.match(state.message, /第 2 次/u);
   assert.match(state.message, /传输中断/u);
@@ -1356,6 +1371,116 @@ test('a dispatched checklist repair with no receipt stops automatic delivery wit
   assert.deepEqual(rows[1].usage, { inputTokens: null, outputTokens: null });
   await delay(350);
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 2, start: 0 });
+
+  const action = `${delivery.route}/automatic-delivery/retry-verification`;
+  const input = { mode: 'replace_interrupted', modelUsageConfirmed: true, planRevision: rows[1].binding.planRevision, updatedAt: state.updatedAt };
+  const replacement = await f.request(action, input);
+  assert.equal(replacement.status, 202, JSON.stringify(replacement.body));
+  const parked = await waitFor(delivery.status, next => next.status === 'interrupted' && next.proposalId !== rows[1].id, '新修复请求回执待核对');
+  const { body: { proposals: continued } } = await f.request(`${delivery.route}/verification-plans`);
+  assert.deepEqual(continued.map(row => row.status), ['failed', 'reconciliation_required', 'reconciliation_required']);
+  assert.equal(continued[2].repairOf, rows[0].id);
+  assert.equal(continued[2].supersedesUnconfirmed, rows[1].id);
+  assert.deepEqual(f.verificationActivity(delivery.id), continued.map((row, index) => [row.id, Number(index === 2)]));
+  assert.ok(continued.slice(1).every(row => row.dispatched && row.receiptState === 'not_received'
+    && row.usage.inputTokens === null && row.usage.outputTokens === null));
+  assert.equal(parked.usageByStage.verification.uncertainRequests, 2);
+  assert.equal(parked.usageByStage.verification.totalModelCalls, null);
+  assert.equal((await f.request(action, input)).status, 409);
+  await delay(350);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 3, start: 0 });
+});
+
+test('an explicitly authorized replacement preserves the unknown receipt and delivers the original staged plan', async t => {
+  const { requirementIds, specFixture, engineeringFixture, httpStage } = stagedVerificationFixture();
+  const [owned] = requirementIds, missing = requirementIds.at(-1);
+  const entry = engineeringFixture.tasks[0];
+  entry.writePaths.push('public/index.html');
+  entry.outputs = ['src/app.mjs provides GET /api/resources and DELETE /api/resources/:id'];
+  entry.workflowModule = { group: '资源管理', name: '资源入口' };
+  engineeringFixture.tasks.push({ ...structuredClone(entry), id: 'task-delivery', title: '资源验收',
+    workflowModule: { group: '交付验收', name: '资源验收' }, dependsOn: [entry.id], requirementIds: [missing],
+    writePaths: ['README.md'], inputs: ['资源接口和页面'], outputs: ['资源项目运行说明'], acceptance: ['可查看资源列表'] });
+  engineeringFixture.routes.push({ id: 'route-remove', method: 'DELETE', path: '/api/resources/:id',
+    roles: ['ROLE-001'], request: '指定资源编号', response: '返回删除结果', errors: [], requirementIds: [owned] });
+  const supplement = { sessions: [], steps: [{ ...structuredClone(httpStage.steps[0]), id: 'extra', requirementIds: [missing],
+    request: { id: 'extra-read', method: 'GET', path: '/api/resources', assertions: [{ id: 'extra-status', op: 'status', value: 200 }] } }] };
+  const corrected = { ...httpStage, steps: [...httpStage.steps, ...supplement.steps,
+    { id: 'remove', type: 'request', dependsOn: [], requirementIds: [owned], request: {
+      id: 'delete-resource', method: 'DELETE', path: '/api/resources/1', assertions: [{ id: 'delete-status', op: 'status', value: 204 }],
+    } }] };
+  const browser = { ...definition.browser, steps: definition.browser.steps.map(step => ({ ...step, requirementIds })) };
+  const sent = [];
+  const outputs = [httpStage, supplement, null, corrected, browser];
+  const f = await fixture(t, { specFixture, engineeringFixture, verificationFetch(attempt, _url, { body }) {
+    sent.push(JSON.parse(JSON.parse(body).messages[1].content));
+    assert.ok(attempt <= outputs.length, 'complete same-version evidence must stop verification dispatch');
+    if (attempt === 3) throw new Error('synthetic provider disconnect after dispatch');
+    return modelResponse(outputs[attempt - 1]);
+  } });
+  const delivery = await f.start();
+  const list = `${delivery.route}/verification-plans`;
+  const action = `${delivery.route}/automatic-delivery/retry-verification`;
+  const { proposalId } = await waitFor(delivery.status, state => state.status === 'interrupted', '原修复请求回执待核对');
+  const { body: { proposals: original } } = await f.request(list);
+  const { body: { run: frozen } } = await f.request(delivery.route);
+  assert.deepEqual(original.map(row => [row.generationStage, row.status]), [
+    ['http', 'draft'], ['http-supplement', 'failed'], ['http', 'reconciliation_required'],
+  ]);
+  assert.equal(original[2].id, proposalId);
+  assert.equal(original[2].repairOf, original[1].id);
+  assert.deepEqual(f.verificationActivity(delivery.id), original.map((row, index) => [row.id, Number(index === 2)]));
+
+  await f.restart();
+  const waiting = await delivery.status();
+  assert.equal(waiting.status, 'interrupted');
+  assert.equal(waiting.retryVerification?.mode, 'replace_interrupted');
+  assert.equal(waiting.retryVerification?.agentRole, 'verification_repair');
+  assert.match(waiting.message, /DELETE \/api\/resources\/:parameter/u);
+  const input = { mode: 'replace_interrupted', modelUsageConfirmed: true, planRevision: frozen.planRevision, updatedAt: waiting.updatedAt };
+  assert.equal((await f.request(action, { ...input, modelUsageConfirmed: false })).status, 400);
+  assert.equal((await f.request(action, { ...input, planRevision: '0'.repeat(64) })).status, 409);
+  assert.equal((await f.request(action, { ...input, updatedAt: new Date(0).toISOString() })).status, 409);
+  await delay(350);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 3, start: 0 });
+
+  const concurrent = await Promise.all([f.request(action, input), f.request(action, input)]);
+  assert.deepEqual(concurrent.map(result => result.status).sort((a, b) => a - b), [202, 409], JSON.stringify(concurrent));
+  const development = await waitFor(delivery.status, state => state.stage === 'coding' && state.executionId, '同版清单修复后进入开发');
+  const { body: { proposals: continued } } = await f.request(list);
+  const { body: { run: resumed } } = await f.request(delivery.route);
+  assert.equal(resumed.id, frozen.id);
+  assert.equal(resumed.sourceRevision, frozen.sourceRevision);
+  assert.equal(resumed.specRevision, frozen.specRevision);
+  assert.equal(resumed.planRevision, frozen.planRevision);
+  assert.deepEqual(resumed.approvals, frozen.approvals);
+  assert.deepEqual(continued.map(row => [row.generationStage, row.status, row.receiptState]), [
+    ['http', 'draft', 'saved'], ['http-supplement', 'failed', 'saved'], ['http', 'reconciliation_required', 'not_received'],
+    ['http', 'draft', 'saved'], ['browser', 'approved', 'saved'],
+  ]);
+  assert.deepEqual(continued.slice(0, 2).map(row => row.receipt), original.slice(0, 2).map(row => row.receipt));
+  assert.ok(continued.slice(0, 2).every(row => row.receipt?.sha256));
+  assert.deepEqual(continued[2].usage, original[2].usage);
+  assert.equal(continued[2].dispatched, true);
+  assert.equal(continued[2].receipt, null);
+  assert.deepEqual(f.verificationActivity(delivery.id), continued.map(row => [row.id, 0]));
+  assert.equal(continued[3].supersedesUnconfirmed, original[2].id);
+  assert.equal(continued[3].agentRole, 'verification_repair');
+  assert.equal(continued[3].repairOf, original[1].id);
+  assert.equal(sent[3].repair?.fromProposalId, original[1].id);
+  assert.match(sent[3].retryFeedback, /DELETE \/api\/resources\/:parameter/u);
+  assert.deepEqual(continued[4].proposal.taskScopes.map(scope => scope.taskId), frozen.tasks.map(task => task.id));
+  assert.equal(development.proposalId, continued[4].id);
+  assert.equal(development.downloadAvailable, false);
+  const execution = f.executions.get(delivery.id);
+  assert.equal(execution.revision, continued[4].revision);
+  Object.assign(execution, { status: 'accepted', active: false, accepted: true, candidateCommit: 'a'.repeat(40), actions: { canDownload: true } });
+  const delivered = await waitFor(delivery.status, state => state.status === 'completed', '原计划同版模拟交付');
+  assert.equal(delivered.downloadAvailable, true);
+  assert.equal(delivered.usageByStage.verification.uncertainRequests, 1);
+  assert.equal(delivered.usageByStage.verification.totalModelCalls, null);
+  assert.deepEqual(delivered.usageByStage.verification.observedUsage, { inputTokens: usage.inputTokens * 4, outputTokens: usage.outputTokens * 4 });
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 5, start: 1 });
 });
 
 test('automatic checklist repair stops at the same substantive error even when the response text changes', async t => {

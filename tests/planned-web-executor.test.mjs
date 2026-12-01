@@ -84,6 +84,30 @@ function loginProposal() {
 function manifest(definition = proposal()) { const control = createVerificationControl(), input = { proposal: definition, requirements: ['R1'], binding: base }, approval = control.approve({ ...input, feedback: '固定联合定义' }), compiled = compileManifest({ ...input, approval }); control.beginCoding(approval); return { compiled, control, approval }; }
 const task = { title: '确认资源项目', requirements: ['读取资源'], tasks: [{ id: 'implement', dependsOn: [], title: '实现资源列表', description: '实现接口与页面', requirementIds: ['R1'], writePaths: ['src/app.mjs'], inputs: ['确认规格'], outputs: ['资源接口'], acceptance: ['返回资源'] }] };
 
+test('numbered order repair evidence distinguishes default display from the sort result without exposing labels', async () => {
+  const { browserItemOrderMismatch } = await import('../lib/planned-web-executor.mjs');
+  const step = { op: 'itemOrder', session: 'visitor', testId: 'list', itemTestId: 'card', requirementIds: ['R1'] };
+  const names = ['private-title-first', 'private-title-second'];
+  const reversed = [...names].reverse();
+  const before = { ...step, id: 'before', values: names }, after = { ...step, id: 'after', values: reversed };
+  const sort = { id: 'sort', op: 'click', session: 'visitor', testId: 'ordering', requirementIds: ['R1'] };
+  const definition = { steps: [before, sort, after] };
+  const observation = (expected, values = [...expected].reverse()) => ({ operation: 'itemOrder', testId: 'list', currentGuardSatisfied: true,
+    expected: { container: 'list', item: 'card', values: expected }, observed: { count: 2, targetCount: 1, targetVisible: true, values } });
+  const first = browserItemOrderMismatch(definition, before, observation(names));
+  const second = browserItemOrderMismatch(definition, after, observation(reversed));
+  assert.deepEqual([first.phase, first.expectedOrder, first.observedOrder], ['before_sort', [1, 2], [2, 1]]);
+  assert.deepEqual([second.phase, second.expectedOrder, second.observedOrder], ['after_sort', [1, 2], [2, 1]]);
+  assert.match(first.hint, /默认界面顺序/u);
+  assert.match(second.hint, /请求参数/u);
+  assert.doesNotMatch(JSON.stringify([first, second]), /private-title/u);
+  assert.equal(browserItemOrderMismatch(definition, before, observation(names, names)), null);
+  assert.equal(browserItemOrderMismatch(definition, before, observation(names, ['foreign-label', names[0]])), null);
+  assert.equal(browserItemOrderMismatch(definition, before, { ...observation(names), currentGuardSatisfied: false }), null);
+  assert.equal(browserItemOrderMismatch(definition, before, observation(reversed)), null);
+  assert.equal(browserItemOrderMismatch({ steps: [before, { ...sort, op: 'fill' }, after] }, before, observation(names)).phase, 'order_assertion');
+});
+
 if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
   test('planned execution independent probes keep real Git and branded manifests while mocking external verification infrastructure', () => {
     const env = { ...process.env, TASKFLOW_PLANNED_CORE_CHILD: '1' }; delete env.NODE_TEST_CONTEXT;
@@ -164,6 +188,17 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       report.status = 'failed'; report.checks[0].passed = false; report.checks[0].actual = '不同提交的失败结果';
     }
     if (active.mode === 'duplicate-browser-check') report.checks[1] = { ...report.checks[0] };
+    if (active.mode === 'browser-item-order-before' && active.browser === 1) {
+      report.status = 'failed';
+      const { values } = input.manifest.browser.steps.find(step => step.id === 'initial_order');
+      for (const view of ['DESKTOP', 'MOBILE']) {
+        const check = report.checks.find(item => item.id === `BROWSER-${view}-initial_order`);
+        check.passed = false;
+        check.actual = JSON.stringify({ operation: 'itemOrder', testId: 'column-todo', currentGuardSatisfied: true,
+          expected: { container: 'column-todo', item: 'task-card', values },
+          observed: { count: 2, targetCount: 1, targetVisible: true, values: [...values].reverse() } });
+      }
+    }
     const loginIssue = active.mode.startsWith('missing-browser-login');
     if (loginIssue && active.browser === 1 || ['repeated-browser-failure', 'changed-browser-failure'].includes(active.mode) && active.browser <= 2) {
       report.status = 'failed';
@@ -266,6 +301,13 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     if (mode === 'browser-completion-unit') Object.assign(definition.browser.steps[1], { op: 'text', testId: 'stats-completion', value: '0%' });
     if (mode === 'browser-query-delayed-clear-order') definition.browser.steps.splice(1, 0,
       { id: 'clear_search', session: 'visitor', requirementIds: ['R1'], op: 'fill', testId: 'search-input', value: '' });
+    if (mode === 'browser-item-order-before') {
+      const row = { op: 'itemOrder', session: 'visitor', requirementIds: ['R1'], testId: 'column-todo', itemTestId: 'task-card' };
+      const values = ['private-order-first', 'private-order-second'];
+      definition.browser.steps.splice(1, 1, { ...row, id: 'initial_order', values },
+        { id: 'activate_sort', op: 'click', session: 'visitor', requirementIds: ['R1'], testId: 'sort-tasks' },
+        { ...row, id: 'result_order', values: [...values].reverse() });
+    }
     if (mode === 'artifact-feedback-readme-tech') definition.steps.push({ id: 'readme', type: 'artifact', requirementIds: ['R1'], dependsOn: [],
       artifact: { kind: 'readme', path: 'README.md' } });
     if (editBinding) definition.browser.steps.push(
@@ -624,6 +666,15 @@ export async function load() {
     assert.doesNotMatch(f.seen.feedbacks[1], /private-current-value/u);
     assert.equal(f.record.versions[0].acceptance.browser.status, 'failed');
     assert.equal(f.seen.review, 1);
+    assert.equal(f.record.status, 'accepted');
+  });
+  test('the coding repair Agent receives measured numbered order evidence before the sort control', async t => {
+    const f = await execute(t, 'browser-item-order-before', { maxCalls: 2, maxReviewCalls: 1 });
+    const feedback = JSON.parse(f.seen.feedbacks[1]);
+    assert.deepEqual(feedback.browser.map(({ itemOrder }) => [itemOrder.phase, itemOrder.expectedOrder, itemOrder.observedOrder]),
+      Array(2).fill(['before_sort', [1, 2], [2, 1]]));
+    assert.doesNotMatch(f.seen.feedbacks[1], /private-order/u);
+    assert.equal(f.record.versions[0].acceptance.browser.status, 'failed');
     assert.equal(f.record.status, 'accepted');
   });
   test('drag feedback separates missing post-drop observation from observed incorrect placement', async t => {
