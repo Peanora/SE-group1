@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { createPlannedExecutionService } from '../lib/planned-execution-service.mjs';
+import { createPlannedExecutionService, homepageStaticRouteHint } from '../lib/planned-execution-service.mjs';
 import { plannedFailureHelp } from '../lib/planned-failure-help.mjs';
 import { createVerificationPlanningService } from '../lib/verification-planning-service.mjs';
 import { verificationModelPolicy } from '../lib/verification-model.mjs';
@@ -226,6 +226,20 @@ test('task graph quotes preserve the 48-call ceiling and dispatch a twenty-task 
       }
     });
   }
+});
+
+test('homepage exit diagnosis matches a literal root dispatch with its imported static table', () => {
+  const app = { path: 'src/app.mjs', content: "import { page } from './static.mjs';\nif (path === '/' && method === 'GET') {\n return await page('landing.html');\n}" };
+  const helper = { path: 'src/static.mjs', content: "const pages = {\n '/landing.html': 'internal page text'\n};\nexport function page(key) { return pages[key] ?? null; }" };
+  const file = { path: 'public/landing.html', content: 'private user data' };
+  const hint = homepageStaticRouteHint([app, helper, file]);
+  assert.match(hint, /page\('landing\.html'\).*src\/static\.mjs.*'\/landing\.html'/u);
+  assert.doesNotMatch(hint, /internal page text|private user data/u);
+  assert.equal(homepageStaticRouteHint([{ ...app, content: app.content.replace("'GET'", "'POST'") }, helper, file]), '');
+  assert.equal(homepageStaticRouteHint([app, { ...helper, content: helper.content.replace('const pages = {', "const pages = {\n'landing.html': 'also available',") }, file]), '');
+  assert.equal(homepageStaticRouteHint([{ ...app, content: app.content.replace('page(\'landing.html\')', "page('/landing.html')") }, helper, file]), '');
+  assert.equal(homepageStaticRouteHint([app, { ...helper, path: 'src/other.mjs' }, file]), '');
+  assert.equal(homepageStaticRouteHint([app, helper]), '');
 });
 
 test('same-plan retries take per-task failure diagnostics from settled attempts and discard a task’s superseded failures', async t => {
