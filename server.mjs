@@ -600,6 +600,11 @@ export async function createApp(options = {}) {
           if (!plannedExecutionService) throw new HttpError(404, '当前服务尚未开放按规划研发。');
           const identity = { projectId, runId };
           if (segments.length === 6 && method === 'GET') return respond(response, 200, await plannedExecutionService.list(identity));
+          if (segments.length === 8 && segments[7] === 'retry-evidence' && method === 'GET') {
+            const assertAccess = () => { requestChecks.get(request)?.(); return true; };
+            assertAccess();
+            return respond(response, 200, await plannedExecutionService.inspectRetryEvidence({ ...identity, executionId: segments[6] }, { assertAccess }));
+          }
           if (segments.length === 7 && segments[6] === 'start' && method === 'POST') {
             const body = await readJson(request);
             const fields = ['proposalId', 'revision', 'contractRevision'];

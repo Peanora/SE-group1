@@ -303,7 +303,14 @@ test('same-plan retries take per-task failure diagnostics from settled attempts 
     return execution.id;
   };
   const first = await start(null, 1);
+  const before = f.query('SELECT attempts,reserved_calls FROM budgets');
+  const preview = await f.service.inspectRetryEvidence({ ...ids, executionId: first });
+  assert.equal(preview.executionId, first);
+  assert.ok(preview.tasks.every(item => item.fileCount === 0 && !Object.hasOwn(item, 'files') && !Object.hasOwn(item, 'message')));
+  assert.deepEqual(f.query('SELECT attempts,reserved_calls FROM budgets'), before);
+  assert.equal(f.coreCalls(), 1);
   const second = await start(first, 2);
+  await assert.rejects(f.service.inspectRetryEvidence({ ...ids, executionId: first }), { code: 'stale_development_retry' });
   assert.deepEqual(f.coreDiagnostics[1].map(item => item.taskId), ['module-1']);
   assert.match(f.coreDiagnostics[1][0].message, /Deleting the item must request confirmation first/u);
   await assert.rejects(f.service.start(await f.input({ revision: revised.revision }), { retryOf: first }), { code: 'stale_development_retry' });
