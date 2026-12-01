@@ -8,9 +8,10 @@ test('task source preference and diagnostic recency are independent', () => {
     { id: 'stable', task_id: 'board', task_status: 'completed', candidate_commit: 'green' },
     { id: 'other', task_id: 'stats', task_status: 'completed', candidate_commit: 'foreign-task' },
     { id: 'older', task_id: 'board', task_status: 'completed', candidate_commit: 'older-green' },
+    { id: 'early-candidate', task_id: 'board', task_status: 'failed', candidate_commit: null, has_earlier_candidate: 1 },
     { id: 'before', task_id: 'board', task_status: 'failed', candidate_commit: null },
   ];
   const { history, sources } = retryTaskHistory(rows, 'board');
-  assert.deepEqual(sources.map(row => row.id), ['stable', 'older', 'latest']);
-  assert.deepEqual(history.map(row => row.id), ['latest', 'stable', 'older', 'before']);
+  assert.deepEqual(sources.map(row => row.id), ['stable', 'older', 'latest', 'early-candidate']);
+  assert.deepEqual(history.map(row => row.id), ['latest', 'stable', 'older', 'early-candidate', 'before']);
 });
