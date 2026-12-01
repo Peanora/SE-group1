@@ -356,6 +356,7 @@ test('same-plan retries take per-task failure diagnostics from settled attempts 
   const before = f.query('SELECT attempts,reserved_calls FROM budgets');
   const preview = await f.service.inspectRetryEvidence({ ...ids, executionId: first });
   assert.equal(preview.executionId, first);
+  assert.deepEqual(preview.integrationReviewBlockers, []);
   assert.ok(preview.tasks.every(item => item.fileCount === 0 && !Object.hasOwn(item, 'files') && !Object.hasOwn(item, 'message')));
   assert.deepEqual(f.query('SELECT attempts,reserved_calls FROM budgets'), before);
   assert.equal(f.coreCalls(), 1);
@@ -366,7 +367,8 @@ test('same-plan retries take per-task failure diagnostics from settled attempts 
     manifestHash: preview.manifestHash, planRevision: f.data.run.planRevision, updatedAt, repairAdvice };
   for (const invalid of [{ ...repairAdvice, command: 'run' }, { ...repairAdvice, message: 'x'.repeat(361) },
     { ...repairAdvice, message: 'line\nbreak' }]) assert.throws(() => f.service.prepareTaskRepairAdvice({ ...scope, repairAdvice: invalid }), { code: 'invalid_task_advice' });
-  for (const invalid of [{ ...repairAdvice, candidateCommit: '2'.repeat(40) }, { ...repairAdvice, taskId: 'implement' }]) {
+  for (const invalid of [{ ...repairAdvice, candidateCommit: '2'.repeat(40) }, { ...repairAdvice, taskId: 'implement' },
+    { ...repairAdvice, reviewIssueId: 'ISSUE-' + 'a'.repeat(20), reviewCandidateCommit: commit }]) {
     assert.throws(() => f.service.prepareTaskRepairAdvice({ ...scope, repairAdvice: invalid }), { code: 'stale_task_advice' });
   }
   assert.throws(() => f.service.prepareTaskRepairAdvice({ ...scope, repairAdvice: { ...repairAdvice, message: config.apiKey } }), { code: 'credential_input' });

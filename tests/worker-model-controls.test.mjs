@@ -105,6 +105,8 @@ test('a settled signed graph failure supplies bounded diagnostics to a new immut
   diagnostic.repairAdvice = { taskId: diagnostic.taskId, message: 'Check the saved item before rendering.', candidateCommit: 'a'.repeat(40),
     executionId: 'first-execution', manifestHash: manifest.manifestHash, planRevision: binding.planRevision, updatedAt: new Date().toISOString() };
   const nextInput = { ...common, jobId: 'second-worker', executionId: 'second-execution' };
+  const scoped = { ...diagnostic, repairAdvice: { ...diagnostic.repairAdvice,
+    reviewIssueId: 'ISSUE-' + 'c'.repeat(20), reviewCandidateCommit: 'b'.repeat(40) } };
   for (const invalid of [[diagnostic, diagnostic], [{ ...diagnostic, taskId: 'unknown-task' }],
     [{ ...diagnostic, message: 'x'.repeat(501) }], [{ ...diagnostic, message: 'not\nallowed' }]]) {
     assert.throws(() => createApprovedWorkerJob({ ...nextInput, retryDiagnostics: invalid }), { code: 'worker_retry_diagnostics_invalid' });
@@ -118,11 +120,11 @@ test('a settled signed graph failure supplies bounded diagnostics to a new immut
     [{ ...reference, approved: true }], [{ ...reference, files: [{ ...file, content: 'x'.repeat(512 * 1024) }] }]]) {
     assert.throws(() => createApprovedWorkerJob({ ...nextInput, retrySources: invalid }), { code: 'worker_retry_sources_invalid' });
   }
-  const next = createApprovedWorkerJob({ ...nextInput, retryDiagnostics: [diagnostic], retrySources: [reference] });
+  const next = createApprovedWorkerJob({ ...nextInput, retryDiagnostics: [scoped], retrySources: [reference] });
   const envelope = store.signAuthorization(next);
   store.reserve(next, envelope);
   const grant = verifyWorkerAuthorization({ store, jobId: next.id });
-  assert.deepEqual(inspectWorkerAuthorization(grant).retryDiagnostics, [diagnostic]);
+  assert.deepEqual(inspectWorkerAuthorization(grant).retryDiagnostics, [scoped]);
   assert.deepEqual(inspectWorkerAuthorization(grant).retrySources, [reference]);
   assert.ok(Object.isFrozen(grant.retrySources[0].files[0]));
   assert.ok(Object.isFrozen(grant.retryDiagnostics[0]));
