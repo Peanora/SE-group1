@@ -14,6 +14,7 @@ import { createVerificationRecovery } from './lib/verification-recovery.mjs';
 import { createVerificationRepairRoutingModel } from './lib/verification-model-repair-routing.mjs';
 import { inspectVerificationProposal } from './lib/verification-contract.mjs';
 import { executionWorkflowTask } from './lib/workflow-module.mjs';
+import { missingHttpCountDependencies } from './lib/verification-http-count-dependencies.mjs';
 import { loginContinuationDraft, loginRevisionNote, loginRevisionTask, previousLoginPlan } from './lib/verification-login-continuation.mjs';
 import { reconcileEndedPreviews } from './lib/preview-output-recovery.mjs';
 import { AGENT_ROLES, createAgentSettings } from './lib/agent-settings.mjs';
@@ -137,7 +138,7 @@ export async function createApp(options = {}) {
     return role === 'verification' && verificationWire ? { ...config, wireFormat: verificationWire } : config;
   }
   let sourceChangeService, verificationPlanningService, plannedExecutionService, teamAccess, localReleasesService, plannedDatasetService, evolutionService, automaticDelivery;
-  async function readPriorVerificationBrowser(binding) {
+  async function readPriorVerificationDefinition(binding, sourceProposalId) {
     try {
       const { run } = store.getPersistedRun(binding.projectId, binding.runId);
       if (run.specRevision !== binding.specRevision || run.planRevision !== binding.planRevision || !run.revisionHistory?.plan?.length) return null;
@@ -147,15 +148,17 @@ export async function createApp(options = {}) {
       if (!prior) return null;
       const identity = { projectId: binding.projectId, runId: binding.runId, specRevision: binding.specRevision, planRevision: prior.revision };
       const { proposals } = await verificationPlanningService.list({ projectId: binding.projectId, runId: binding.runId });
-      const source = proposals.findLast(row => row.status === 'approved' && row.frozenForCoding && row.approval?.revision === row.revision && row.proposal?.browser
+      const source = proposals.findLast(row => (!sourceProposalId || row.id === sourceProposalId)
+        && row.status === 'approved' && row.frozenForCoding && row.approval?.revision === row.revision && row.proposal?.browser
         && row.binding?.planRevision === prior.revision && row.binding.specRevision === run.specRevision
         && row.binding.sourceRevision === run.sourceRevision && row.binding.sourceGeneration === (run.sourceGeneration ?? 0));
       if (!source) return null;
       const checked = inspectVerificationProposal({ proposal: source.proposal, binding: identity, requirements: run.spec.requirements.map(({ id }) => id),
         tasks: prior.tasks.map(executionWorkflowTask) });
-      return checked.manifestHash === source.manifestHash ? checked.browser : null;
+      return checked.manifestHash === source.manifestHash ? { definition: source.proposal, browser: checked.browser } : null;
     } catch { return null; }
   }
+  const readPriorVerificationBrowser = async binding => (await readPriorVerificationDefinition(binding))?.browser ?? null;
   try {
     verificationPlanningService = options.verificationPlanningService === null ? null : options.verificationPlanningService ?? await (await import('./lib/verification-planning-service.mjs')).createVerificationPlanningService({
       rootDir: verificationRoot,
@@ -211,6 +214,22 @@ export async function createApp(options = {}) {
     if (options.teamEnabled ?? process.env.TASKFLOW_TEAM_MODE === '1') teamAccess = await (await import('./lib/team-access.mjs')).createTeamAccess({ rootDir: path.resolve(options.teamRootDir ?? path.join(store.directory, 'team-access')) });
     automaticDelivery = createAutomaticDelivery({
       store, orchestrator, verification: verificationPlanningService, planned: plannedExecutionService, recovery: verificationRecovery,
+      async repairHttpDependencies(binding, sourceProposalId) {
+        const checked = await readPriorVerificationDefinition(binding, sourceProposalId);
+        if (!checked) return null;
+        const { run } = store.getPersistedRun(binding.projectId, binding.runId);
+        const proposal = structuredClone(checked.definition);
+        const contract = run.engineeringPlan?.proposal;
+        const missing = missingHttpCountDependencies(proposal.steps, contract);
+        if (!missing.length) return null;
+        for (const issue of missing) {
+          const consumer = proposal.steps.find(step => step.id === issue.dependencyStepId);
+          consumer.dependsOn = [...new Set([...consumer.dependsOn, ...issue.missingDependencyIds])];
+        }
+        if (missingHttpCountDependencies(proposal.steps, contract).length) return null;
+        const feedback = `核对原清单 ${sourceProposalId} 后补齐已创建数据的必要依赖。${missing.map(item => `${item.readerId} 通过 ${item.dependencyStepId} 等待 ${item.missingDependencyIds.join('、')}。`).join('')}`;
+        return { proposal, feedback };
+      },
       getSettingsRevision: () => agentSettings.view().revision,
       getSettingsFingerprint: authorizationId => createHmac('sha256', authorizationId)
         .update(JSON.stringify(AGENT_ROLES.map(({ id }) => resolveAgent(id)))).digest('hex'),
