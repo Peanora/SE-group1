@@ -98,6 +98,20 @@ test('an exact fixed prior edit-id mismatch precedes other implementation guidan
   await model({ task: JSON.stringify({ ...task, editIdentityBinding: { id: 'task-edit-id' } }), files });
 });
 
+test('the approved card root opens edit and the scoped direct delete completes in one action', async () => {
+  const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
+    const { messages } = JSON.parse(options.body);
+    assert.match(messages[0].content, /^批准清单点击的是.*data-testid="task-item"/u);
+    assert.match(messages[0].content, /保存时使用原记录 ID 发出 PUT/u);
+    assert.match(messages[0].content, /该次点击应立即发出一次实际 DELETE/u);
+    return responseFor();
+  } });
+  await model({ task: JSON.stringify({ ...task, browserCardActions: {
+    edit: { itemTestId: 'task-item' },
+    remove: { testId: 'task-delete-button' },
+  } }), files });
+});
+
 test('the approved same-control delete is the first instruction for its coding task', async () => {
   const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
     const { messages } = JSON.parse(options.body);

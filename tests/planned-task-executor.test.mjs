@@ -17,7 +17,7 @@ const tasks = [
   { id: 'feature', title: '新增功能', description: '实现独立功能', dependsOn: ['base'], requirementIds: ['R2'], inputs: ['已验收基础'], outputs: ['功能模块'], acceptance: ['功能正常'], writePaths: ['src/feature.mjs'] },
   { id: 'integration', title: '集成与说明', description: '完整集成与交付说明', dependsOn: ['feature'], requirementIds: ['R1', 'R2'], inputs: ['全部已验收模块'], outputs: ['集成说明与完整验证'], acceptance: ['整体验收通过'], writePaths: ['docs/README.md'] },
 ];
-function approved(executionTasks = tasks, selectReset, deletion) {
+function approved(executionTasks = tasks, selectReset, deletion, cardActions) {
   const proposal = { version: 1, id: 'leased-joint', name: '逐任务批准定义', sessions: [],
     steps: ['base', 'feature'].map((id, index) => ({ id, type: 'request', dependsOn: [], requirementIds: [`R${index + 1}`], request: { id: `${id}_request`, method: 'GET', path: `/${id}`, assertions: [{ id: `${id}_status`, op: 'status', value: 200 }] } })),
     browser: { version: 1, sessions: ['base_session', 'feature_session'], steps: ['base', 'feature'].flatMap((id, index) => [
@@ -50,6 +50,37 @@ function approved(executionTasks = tasks, selectReset, deletion) {
       step('after_delete', 'count', { testId: 'task-card', value: 1 }),
     );
   }
+  if (cardActions) {
+    const taskScope = proposal.taskScopes.find(item => item.taskId === 'feature');
+    proposal.steps.find(step => step.id === 'feature').request.method = 'PUT';
+    proposal.steps.push({ id: 'delete', type: 'request', dependsOn: [], requirementIds: ['R2'], request: {
+      id: 'delete_request', method: 'DELETE', path: '/tasks/1', assertions: [{ id: 'delete_status', op: 'status', value: 200 }],
+    } });
+    const step = (id, op, fields) => ({ id, op, session: 'feature_session', requirementIds: ['R2'], ...fields });
+    const result = value => ({ testId: 'column-todo', itemTestId: 'task-item', value });
+    const action = { testId: 'task-delete-button', itemTestId: 'task-item', sourceText: 'Beta' };
+    proposal.browser.steps.push(
+      step('initial_count', 'count', { testId: 'task-item', value: cardActions === 'unprepared' ? 1 : 0 }),
+      step('write_alpha', 'fill', { testId: 'task-title-input', value: 'Alpha' }),
+      step('save_alpha', 'click', { testId: 'task-save-button' }),
+      step('found_alpha', 'containsItem', result('Alpha')),
+      step('reopen_board', 'goto', { path: '/' }),
+      step('open_unique_card', 'click', { testId: 'task-item' }),
+      step('edit_alpha', 'fill', { testId: 'task-title-input', value: 'Edited Alpha' }),
+      step('save_edit', 'click', { testId: 'task-save-button' }),
+      step('found_edited_alpha', 'containsItem', result('Edited Alpha')),
+      step('write_beta', 'fill', { testId: 'task-title-input', value: 'Beta' }),
+      step('save_beta', 'click', { testId: 'task-save-button' }),
+      step('delete_beta', 'click', action),
+      ...(cardActions === 'two-step' ? [step('beta_retained', 'containsItem', result('Beta')),
+        step('confirm_beta', 'click', { ...action, testId: 'delete-confirm' })] : []),
+      step('reload_after_delete', 'goto', { path: '/' }),
+      step('edited_alpha_survives', 'containsItem', result('Edited Alpha')),
+      step('deleted_card_stays_gone', 'count', { testId: 'task-item', value: 1 }),
+    );
+    taskScope.httpStepIds.push('delete');
+    taskScope.browserStepIds.push('found_edited_alpha', 'deleted_card_stays_gone');
+  }
   const control = createVerificationControl(), input = { proposal, requirements: ['R1', 'R2'], binding: plainBinding, tasks: executionTasks };
   const approval = control.approve(input), manifest = compileManifest({ ...input, approval }); control.beginCoding(approval); return { control, approval, manifest };
 }
@@ -77,13 +108,14 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
   const { isPlannedWebDeliveryAccepted, isPlannedWebTaskAccepted } = await import('../lib/planned-web-executor.mjs');
   const { runModelRequestWithEvidence } = await import('../lib/model-request-evidence.mjs');
 
-  async function execute(t, mode = 'normal', { executionTasks = tasks, dependencyExecution = false, retryDiagnostics, selectReset, deletion } = {}) {
+  async function execute(t, mode = 'normal', { executionTasks = tasks, dependencyExecution = false, retryDiagnostics, selectReset, deletion, cardActions } = {}) {
     const outputDir = await mkdtemp(path.join(os.tmpdir(), 'planned-leased-'));
     t.after(async () => { assert.equal(path.dirname(outputDir), path.resolve(os.tmpdir())); assert.ok(path.basename(outputDir).startsWith('planned-leased-')); await rm(outputDir, { recursive: true, force: true }); });
-    const accepted = approved(executionTasks, selectReset, deletion); seen = { code: [], review: [], http: [], readonly: [], sharedIngress: [], priorDiagnostics: [], reviewPriorDiagnostics: [], selectContext: [], deleteContext: [], reviewScopes: [] };
+    const accepted = approved(executionTasks, selectReset, deletion, cardActions); seen = { code: [], review: [], http: [], readonly: [], sharedIngress: [], priorDiagnostics: [], reviewPriorDiagnostics: [], selectContext: [], deleteContext: [], cardContext: [], reviewScopes: [] };
     function captureDelete(role, context) {
       if (deletion) seen.deleteContext.push({ role, taskId: context.activeTask.id, contract: context.browserDeleteConfirmation,
         clicks: context.acceptedVerification.browser.steps.filter(step => step.op === 'click').map(step => step.id) });
+      if (cardActions) seen.cardContext.push({ role, taskId: context.activeTask.id, actions: context.browserCardActions });
     }
     const provider = async input => {
       const context = JSON.parse(input.task), id = context.activeTask.id; seen.code.push(id); seen.readonly.push({ id, paths: context.readonlyPaths });
@@ -116,6 +148,9 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
       reviewScope: { laterTaskIds: ['untrusted'] },
       ...(selectReset === undefined ? {} : { browserSelectOptions: [{ testId: 'untrusted', values: ['spoof'] }] }),
       ...(deletion ? { browserDeleteConfirmation: { testId: 'untrusted' } } : {}),
+      ...(cardActions ? { browserCardActions: { edit: { itemTestId: 'untrusted' } }, engineeringContract: { views: [{
+        path: '/', selectors: [{ testId: 'task-item', role: 'listitem' }],
+      }] } } : {}),
       ...(dependencyExecution ? { dependencyExecution: true } : {}) }, manifest: accepted.manifest, provider, reviewer, maxCalls: mode === 'retry-diagnostic' ? 2 : 1, maxReviewCalls: 1, timeoutMs: 60000, assertCurrent: () => true, retryDiagnostics });
     const record = await execution.done; return { ...accepted, execution, record, outputDir, seen };
   }
@@ -165,6 +200,28 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
       ]);
     }
   });
+  test('only the task owning the approved root edit and direct delete receives those contracts', async t => {
+    const { seen, record } = await execute(t, 'normal', { cardActions: 'one-step' });
+    assert.equal(record.status, 'accepted', JSON.stringify({ error: record.error, tasks: record.tasks.map(t => ({ status: t.status, error: t.record?.error, code: t.record?.errorCode })) }));
+    for (const role of ['coding', 'review']) assert.deepEqual(seen.cardContext.filter(item => item.role === role), [
+      { role, taskId: 'base', actions: undefined },
+      { role, taskId: 'feature', actions: {
+        edit: { path: '/', itemTestId: 'task-item', openStepId: 'open_unique_card', submitStepId: 'save_edit', resultStepId: 'found_edited_alpha' },
+        remove: { path: '/', itemTestId: 'task-item', testId: 'task-delete-button', deleteStepId: 'delete_beta', resultStepId: 'deleted_card_stays_gone' },
+      } },
+      { role, taskId: 'integration', actions: undefined },
+    ]);
+  });
+
+  test('an unprepared root click or separate delete confirmation cannot be inferred as direct card actions', async t => {
+    const unprepared = await execute(t, 'normal', { cardActions: 'unprepared' });
+    assert.ok(unprepared.seen.cardContext.every(item => item.actions === undefined));
+    const twoSteps = await execute(t, 'normal', { cardActions: 'two-step' });
+    const relevant = twoSteps.seen.cardContext.filter(item => item.taskId === 'feature');
+    assert.equal(relevant.length, 2);
+    assert.ok(relevant.every(item => item.actions?.edit?.openStepId === 'open_unique_card' && !item.actions.remove));
+  });
+
   test('a distinct confirmation control is never rewritten as same-control deletion', async t => {
     const { record, seen } = await execute(t, 'normal', { deletion: 'different-control' });
     assert.equal(record.status, 'accepted');
