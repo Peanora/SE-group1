@@ -4,7 +4,7 @@ import { preflightPlannedTasks } from '../scripts/check-planned-tasks.mjs';
 import { createVerificationControl, compileManifest, compileTaskManifest } from '../lib/verification-contract.mjs';
 import { browserScenarioChecks } from '../lib/browser-scenario-contract.mjs';
 import { integrationReviewRepairTargets } from '../lib/planned-execution-service.mjs';
-import { validTaskRepairAdvice } from '../lib/planned-retry-sources.mjs';
+import { unconsumedReviewAdvice, validTaskRepairAdvice } from '../lib/planned-retry-sources.mjs';
 import { reconcilePlannedReviewIssues } from '../lib/planned-review-issues.mjs';
 
 // Controller records are explicit fixtures. These tests never issue a grant or run candidate code.
@@ -81,4 +81,36 @@ test('a later completed review, changed receipt, wrong candidate, changed scope 
   altered.tasks[0].record.versions[0].acceptance.test.status = 'failed';
   const [remaining] = integrationReviewRepairTargets(altered, grant);
   assert.deepEqual(remaining.eligibleAncestors.map(target => target.taskId), [altered.tasks[1].id]);
+});
+
+test('a settled graph carries only an authorized integration review instruction whose target and integration never started', async () => {
+  const { graph, grant } = await fixture(), [upstream, target] = graph.tasks, integration = graph.tasks.at(-1);
+  const [blocker] = integrationReviewRepairTargets(graph, grant);
+  const advice = { taskId: target.id, candidateCommit: target.candidateCommit, message: 'Check the entry imports.',
+    reviewIssueId: blocker.reviewIssueId, reviewCandidateCommit: blocker.reviewCandidateCommit,
+    executionId: 'original', planRevision: graph.planRevision, manifestHash: graph.manifestHash, updatedAt: '2026-12-01T00:00:00.000Z' };
+  const authorization = { mode: 'graph', executionId: 'retry', definition: { manifestHash: graph.manifestHash }, binding: grant.manifest.binding,
+    retryDiagnostics: [{ taskId: target.id, repairAdvice: advice }] };
+  const pending = { status: 'pending', history: [], record: null };
+  graph.tasks = [{ ...upstream, status: 'failed' }, { id: target.id, ...pending }, { id: integration.id, ...pending }];
+  Object.assign(graph, { attempts: [{ taskId: upstream.id }], modelCalls: [{ taskId: upstream.id }], batches: [{ taskIds: [upstream.id] }],
+    events: [{ taskId: upstream.id, type: 'task_started' }], transactionEvents: [{ taskId: upstream.id }] });
+  assert.deepEqual(unconsumedReviewAdvice(graph, authorization, 'retry'), [advice]);
+  const legacy = { ...advice }; delete legacy.reviewIssueId; delete legacy.reviewCandidateCommit;
+  for (const different of [{ ...authorization, executionId: 'other' }, { ...authorization, mode: 'whole' },
+    { ...authorization, binding: { ...authorization.binding, projectId: 'other' } },
+    { ...authorization, retryDiagnostics: [{ taskId: target.id, repairAdvice: legacy }] },
+    { ...authorization, retryDiagnostics: [{ taskId: upstream.id, repairAdvice: advice }] }]) {
+    assert.deepEqual(unconsumedReviewAdvice(graph, different, 'retry'), []);
+  }
+  for (const mutate of [
+    g => { g.tasks[1].record = {}; }, g => { g.tasks[1].history.push({}); }, g => { g.tasks[1].attemptId = 'leased'; },
+    g => { g.tasks[1].status = 'completed'; }, g => { g.attempts.push({ taskId: target.id }); }, g => { g.events.push({ taskId: target.id }); },
+    g => { g.transactionEvents.push({ taskId: target.id }); }, g => { g.modelCalls.push({ taskId: target.id }); },
+    g => { g.batches.push({ taskIds: [target.id] }); }, g => { g.attempts = undefined; },
+    g => { g.events.push({ taskId: integration.id }); }, g => { g.terminationConfirmed = false; },
+  ]) {
+    const changed = structuredClone(graph); mutate(changed);
+    assert.deepEqual(unconsumedReviewAdvice(changed, authorization, 'retry'), []);
+  }
 });

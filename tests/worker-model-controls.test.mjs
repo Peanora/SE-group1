@@ -107,6 +107,8 @@ test('a settled signed graph failure supplies bounded diagnostics to a new immut
   const nextInput = { ...common, jobId: 'second-worker', executionId: 'second-execution' };
   const scoped = { ...diagnostic, repairAdvice: { ...diagnostic.repairAdvice,
     reviewIssueId: 'ISSUE-' + 'c'.repeat(20), reviewCandidateCommit: 'b'.repeat(40) } };
+  const fresh = { taskId: task.tasks[1].id, message: 'The preceding task failed a different check.', repairAdvice: {
+    ...diagnostic.repairAdvice, taskId: task.tasks[1].id, candidateCommit: 'd'.repeat(40), executionId: 'more-recent-execution' } };
   for (const invalid of [[diagnostic, diagnostic], [{ ...diagnostic, taskId: 'unknown-task' }],
     [{ ...diagnostic, message: 'x'.repeat(501) }], [{ ...diagnostic, message: 'not\nallowed' }]]) {
     assert.throws(() => createApprovedWorkerJob({ ...nextInput, retryDiagnostics: invalid }), { code: 'worker_retry_diagnostics_invalid' });
@@ -120,11 +122,11 @@ test('a settled signed graph failure supplies bounded diagnostics to a new immut
     [{ ...reference, approved: true }], [{ ...reference, files: [{ ...file, content: 'x'.repeat(512 * 1024) }] }]]) {
     assert.throws(() => createApprovedWorkerJob({ ...nextInput, retrySources: invalid }), { code: 'worker_retry_sources_invalid' });
   }
-  const next = createApprovedWorkerJob({ ...nextInput, retryDiagnostics: [scoped], retrySources: [reference] });
+  const next = createApprovedWorkerJob({ ...nextInput, retryDiagnostics: [scoped, fresh], retrySources: [reference] });
   const envelope = store.signAuthorization(next);
   store.reserve(next, envelope);
   const grant = verifyWorkerAuthorization({ store, jobId: next.id });
-  assert.deepEqual(inspectWorkerAuthorization(grant).retryDiagnostics, [scoped]);
+  assert.deepEqual(inspectWorkerAuthorization(grant).retryDiagnostics, [scoped, fresh]);
   assert.deepEqual(inspectWorkerAuthorization(grant).retrySources, [reference]);
   assert.ok(Object.isFrozen(grant.retrySources[0].files[0]));
   assert.ok(Object.isFrozen(grant.retryDiagnostics[0]));
