@@ -55,6 +55,7 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
   let store;
   const calls = { spec: 0, engineering: 0, verification: 0, start: 0 };
   const executions = new Map();
+  const retryAdvice = [];
   const checkpoints = new Map();
   let app, verification, pauseVerification = pauseAfterFirstVerificationStage;
   t.after(async () => {
@@ -98,6 +99,9 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
   const retryBudget = { timeoutMs: 60_000, maxCalls: 3, maxReviewCalls: 3, taskLimit: 20, attemptModelCalls: 3, maxIntegrationReworks: 1 };
   const retryRecipe = { id: 'serial', maxConcurrency: 1 };
   const plannedExecutionService = {
+    prepareTaskRepairAdvice({ executionId, planRevision, manifestHash, updatedAt, repairAdvice }) {
+      return { ...repairAdvice, executionId, planRevision, manifestHash, updatedAt };
+    },
     list: async identity => {
       const { proposals } = await verification.list(identity);
       const supportedProposalIds = proposals.filter(item => item.current && item.approved && item.proposal.browser).map(item => item.id);
@@ -111,7 +115,8 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
         ...(allowSameDevelopmentRetry ? { budget: { ...retryBudget }, executionRecipes: [retryRecipe] } : {}) },
         executions: structuredClone(rows) };
     },
-    start: async ({ projectId, runId, proposalId, revision, contractRevision: selected, executionRecipeId }, { subject }) => {
+    start: async ({ projectId, runId, proposalId, revision, contractRevision: selected, executionRecipeId }, { subject, repairAdvice }) => {
+      if (repairAdvice) retryAdvice.push(repairAdvice);
       assert.equal(selected, contractRevision);
       assert.equal(describeExecutionSubject(subject).kind, teamEnabled ? 'team' : 'local');
       const { run } = getPlanning(projectId, runId);
@@ -217,7 +222,7 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
   const created = await request('/api/projects', { name: '资源项目', filename: 'r.md', content: source });
   assert.equal(created.status, 201);
   const runsRoute = `/api/projects/${created.body.project.id}/runs`;
-  return { request, runsRoute, calls, executions, checkpoints, teamOwnerId, useCookie: cookie => { defaultCookie = cookie; },
+  return { request, runsRoute, calls, executions, checkpoints, retryAdvice, teamOwnerId, useCookie: cookie => { defaultCookie = cookie; },
     verificationActivity(runId) {
       const db = new DatabaseSync(path.join(directory, 'verification-planning', 'verification.sqlite'), { readOnly: true });
       try {
@@ -928,11 +933,15 @@ test('the owner can retry a settled failed development with the existing manifes
   execution.budget.taskLimit++;
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 1 });
 
-  const response = await f.request(route, input);
+  const advice = { taskId: 'feature', candidateCommit: 'a'.repeat(40), message: '检查更新是否保留关联字段。' };
+  const response = await f.request(route, { ...input, repairAdvice: advice });
   assert.equal(response.status, 202, JSON.stringify(response.body));
   assert.equal((await f.request(route, input)).status, 409);
   const retried = await waitFor(delivery.status, state => state.executionId && state.executionId !== execution.id, '同版新开发开始');
   const [previous, next] = f.executions.get(delivery.id);
+  assert.deepEqual(f.retryAdvice, [{ ...advice, updatedAt: input.updatedAt, planRevision: input.planRevision, executionId: previous.id,
+    manifestHash: f.retryAdvice[0].manifestHash }]);
+  assert.match(f.retryAdvice[0].manifestHash, /^[a-f0-9]{64}$/u);
   assert.deepEqual(previous.modelCalls, [modelCall]);
   assert.equal(previous.status, 'failed');
   assert.equal(previous.id, started.executionId);

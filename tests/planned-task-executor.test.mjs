@@ -112,7 +112,7 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
   async function execute(t, mode = 'normal', { executionTasks = tasks, dependencyExecution = false, retryDiagnostics, retrySources, codingReply, selectReset, deletion, cardActions } = {}) {
     const outputDir = await mkdtemp(path.join(os.tmpdir(), 'planned-leased-'));
     t.after(async () => { assert.equal(path.dirname(outputDir), path.resolve(os.tmpdir())); assert.ok(path.basename(outputDir).startsWith('planned-leased-')); await rm(outputDir, { recursive: true, force: true }); });
-    const accepted = approved(executionTasks, selectReset, deletion, cardActions); seen = { code: [], review: [], http: [], readonly: [], sharedIngress: [], priorDiagnostics: [], reviewPriorDiagnostics: [], selectContext: [], deleteContext: [], cardContext: [], reviewScopes: [] };
+    const accepted = approved(executionTasks, selectReset, deletion, cardActions); seen = { code: [], review: [], http: [], readonly: [], sharedIngress: [], priorDiagnostics: [], operatorDiagnoses: [], reviewPriorDiagnostics: [], selectContext: [], deleteContext: [], cardContext: [], reviewScopes: [] };
     function captureDelete(role, context) {
       if (deletion) seen.deleteContext.push({ role, taskId: context.activeTask.id, contract: context.browserDeleteConfirmation,
         clicks: context.acceptedVerification.browser.steps.filter(step => step.op === 'click').map(step => step.id) });
@@ -126,6 +126,7 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
         checked: context.acceptedVerification.browser.steps.filter(step => step.op === 'select').map(step => step.value) });
       seen.sharedIngress.push({ assets: context.sharedIngressAssets, writable: context.writablePaths });
       seen.priorDiagnostics.push(input.feedback ? JSON.parse(input.feedback).priorDiagnosis : undefined);
+      seen.operatorDiagnoses.push(input.feedback ? JSON.parse(input.feedback).operatorDiagnosis : undefined);
       if (mode === 'not-dispatched') return runModelRequestWithEvidence(async () => { throw new Error('confirmed native pre-dispatch failure'); });
       if (mode === 'pause' && id === 'base') { execution.pause(); setTimeout(() => execution.resume(), 50); }
       const denied = mode === 'readonly' || mode === 'retry-diagnostic' && seen.code.filter(active => active === 'feature').length === 1;
@@ -349,10 +350,18 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
   });
   test('a settled retry diagnosis reaches only the first coding request of its approved task', async t => {
     const message = '前次功能的删除操作缺少页面内确认。';
-    const { record, manifest, seen } = await execute(t, 'retry-diagnostic', { retryDiagnostics: [{ taskId: 'feature', message }] });
+    const repairAdvice = { taskId: 'feature', message: 'Check the delete action against the saved candidate.', candidateCommit: 'a'.repeat(40),
+      executionId: 'first-execution', planRevision: binding.planRevision, manifestHash: approved().manifest.manifestHash, updatedAt: new Date().toISOString() };
+    const { record, manifest, seen } = await execute(t, 'retry-diagnostic', { retryDiagnostics: [{ taskId: 'feature', message, repairAdvice }] });
     assert.equal(isPlannedTaskRunAccepted(record, manifest), true, JSON.stringify(record.error));
     assert.deepEqual(seen.code, ['base', 'feature', 'feature', 'integration']);
     assert.deepEqual(seen.priorDiagnostics, [undefined, message, undefined, undefined]);
+    assert.deepEqual(seen.operatorDiagnoses, [undefined, repairAdvice.message, undefined, undefined]);
+    const feature = record.tasks.find(item => item.id === 'feature').record;
+    const applied = feature.modelCalls.filter(item => item.repairAdviceHash);
+    assert.equal(applied.length, 1);
+    assert.equal(applied[0].repairAdviceHash, hash(repairAdvice));
+    assert.deepEqual(JSON.parse(await readFile(applied[0].receiptPath, 'utf8')).repairAdvice, repairAdvice);
     assert.deepEqual(seen.review, ['base', 'feature', 'integration']);
     assert.deepEqual(seen.reviewPriorDiagnostics, [undefined, undefined, undefined]);
     assert.equal(record.budget.maxModelCalls, 9);

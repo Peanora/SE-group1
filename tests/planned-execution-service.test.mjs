@@ -277,7 +277,7 @@ test('homepage exit diagnosis matches a literal root dispatch with its imported 
 
 test('same-plan retries take per-task failure diagnostics from settled attempts and discard a task’s superseded failures', async t => {
   const complete = id => ({ id, status: 'completed' });
-  const failed = (id, version) => ({ id, status: 'failed', record: { versions: [version] } });
+  const failed = (id, version) => ({ id, status: 'failed', record: { taskId: id, candidateCommit: '9'.repeat(40), versions: [version] } });
   const browser = failed('implement', { acceptance: { browser: { checks: [{
     id: 'BROWSER-DESKTOP-read', passed: false,
     actual: JSON.stringify({ operation: 'containsItem', testId: 'resources', expected: 'Known item', observed: { itemCount: 0, targetCount: 1, text: 'PRIVATE DOM TEXT' } }),
@@ -296,9 +296,9 @@ test('same-plan retries take per-task failure diagnostics from settled attempts 
   const revised = (await f.verification.revise({ ...action, proposal })).proposal;
   await f.verification.approve({ ...action, revision: revised.revision });
 
-  const start = async (retryOf, count) => {
+  const start = async (retryOf, count, repairAdvice) => {
     const input = await f.input({ revision: revised.revision });
-    const { execution } = await f.service.start(input, retryOf ? { retryOf } : {});
+    const { execution } = await f.service.start(input, retryOf ? { retryOf, repairAdvice } : {});
     await until(() => f.query("SELECT id FROM executions WHERE status='failed'").length === count);
     return execution.id;
   };
@@ -309,10 +309,26 @@ test('same-plan retries take per-task failure diagnostics from settled attempts 
   assert.ok(preview.tasks.every(item => item.fileCount === 0 && !Object.hasOwn(item, 'files') && !Object.hasOwn(item, 'message')));
   assert.deepEqual(f.query('SELECT attempts,reserved_calls FROM budgets'), before);
   assert.equal(f.coreCalls(), 1);
-  const second = await start(first, 2);
+  const updatedAt = new Date().toISOString();
+  f.data.run.automaticDelivery = { status: 'failed', executionId: first, updatedAt };
+  const repairAdvice = { taskId: 'module-1', candidateCommit: '9'.repeat(40), message: '核对取消操作后是否仍保留原条目。' };
+  const scope = { ...ids, executionId: first, proposalId: revised.id, revision: revised.revision,
+    manifestHash: preview.manifestHash, planRevision: f.data.run.planRevision, updatedAt, repairAdvice };
+  for (const invalid of [{ ...repairAdvice, command: 'run' }, { ...repairAdvice, message: 'x'.repeat(361) },
+    { ...repairAdvice, message: 'line\nbreak' }]) assert.throws(() => f.service.prepareTaskRepairAdvice({ ...scope, repairAdvice: invalid }), { code: 'invalid_task_advice' });
+  for (const invalid of [{ ...repairAdvice, candidateCommit: '2'.repeat(40) }, { ...repairAdvice, taskId: 'implement' }]) {
+    assert.throws(() => f.service.prepareTaskRepairAdvice({ ...scope, repairAdvice: invalid }), { code: 'stale_task_advice' });
+  }
+  assert.throws(() => f.service.prepareTaskRepairAdvice({ ...scope, repairAdvice: { ...repairAdvice, message: config.apiKey } }), { code: 'credential_input' });
+  assert.throws(() => f.service.prepareTaskRepairAdvice({ ...scope, updatedAt: '2020-01-01T00:00:00.000Z' }), { code: 'stale_task_advice' });
+  assert.throws(() => f.service.prepareTaskRepairAdvice({ ...scope, manifestHash: '0'.repeat(64) }), { code: 'stale_task_advice' });
+  assert.deepEqual(f.query('SELECT attempts,reserved_calls FROM budgets'), before);
+  const bound = f.service.prepareTaskRepairAdvice(scope);
+  const second = await start(first, 2, bound);
   await assert.rejects(f.service.inspectRetryEvidence({ ...ids, executionId: first }), { code: 'stale_development_retry' });
   assert.deepEqual(f.coreDiagnostics[1].map(item => item.taskId), ['module-1']);
   assert.match(f.coreDiagnostics[1][0].message, /Deleting the item must request confirmation first/u);
+  assert.deepEqual(f.coreDiagnostics[1][0].repairAdvice, bound);
   await assert.rejects(f.service.start(await f.input({ revision: revised.revision }), { retryOf: first }), { code: 'stale_development_retry' });
   const third = await start(second, 3);
   const current = f.coreDiagnostics[2];

@@ -102,6 +102,8 @@ test('a settled signed graph failure supplies bounded diagnostics to a new immut
   assert.throws(() => readSettledFailedWorkerGraph({ ...args, revision: 'f'.repeat(64) }), { code: 'worker_retry_source_changed' });
 
   const diagnostic = { taskId: task.tasks[0].id, message: signedGraph.tasks[0].record.problem };
+  diagnostic.repairAdvice = { taskId: diagnostic.taskId, message: 'Check the saved item before rendering.', candidateCommit: 'a'.repeat(40),
+    executionId: 'first-execution', manifestHash: manifest.manifestHash, planRevision: binding.planRevision, updatedAt: new Date().toISOString() };
   const nextInput = { ...common, jobId: 'second-worker', executionId: 'second-execution' };
   for (const invalid of [[diagnostic, diagnostic], [{ ...diagnostic, taskId: 'unknown-task' }],
     [{ ...diagnostic, message: 'x'.repeat(501) }], [{ ...diagnostic, message: 'not\nallowed' }]]) {

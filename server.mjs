@@ -547,7 +547,8 @@ export async function createApp(options = {}) {
         }
         if (segments.length === 7 && segments[5] === 'automatic-delivery' && segments[6] === 'retry-development' && method === 'POST') {
           requireLocalExecutionRequest(request, server);
-          const input = dataFields(await readJson(request), ['modelUsageConfirmed', 'executionId', 'planRevision', 'updatedAt']);
+          const body = await readJson(request);
+          const input = dataFields(body, ['modelUsageConfirmed', 'executionId', 'planRevision', 'updatedAt', ...(Object.hasOwn(body, 'repairAdvice') ? ['repairAdvice'] : [])]);
           const subject = teamAccess ? teamAccess.executionSubject(request.headers.cookie) : createLocalExecutionSubject();
           return respond(response, 202, await automaticDelivery.retryDevelopment(projectId, runId, input, subject));
         }
