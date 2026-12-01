@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { createPlannedExecutionService, homepageStaticRouteHint } from '../lib/planned-execution-service.mjs';
+import { createPlannedExecutionService, graphFailureDiagnosis, homepageStaticRouteHint } from '../lib/planned-execution-service.mjs';
 import { plannedFailureHelp } from '../lib/planned-failure-help.mjs';
 import { createVerificationPlanningService } from '../lib/verification-planning-service.mjs';
 import { verificationModelPolicy } from '../lib/verification-model.mjs';
@@ -19,6 +19,16 @@ import { writeInterruptedWorkerFixture } from './fixtures/planned-worker-interru
 // cannot obtain a real execution-result brand and never proves software accepted.
 const ids = { projectId: 'project', runId: 'run' };
 const config = { baseUrl: 'https://planned-service.synthetic.invalid/v1', model: 'synthetic-planned', apiKey: 'synthetic-private-planned-key' };
+
+test('a failed isolated Node test surfaces its verified direct browser-only import', async () => {
+  const testFile = { path: 'tests/app.test.mjs', content: "async function check() {\n  const board = await import('../public/scripts/board.js');\n}\n" };
+  const sourceFile = { path: 'public/scripts/board.js', content: "document.addEventListener('DOMContentLoaded', () => {});" };
+  const failure = { versions: [{ nodeTestDiagnostics: [{ diagnostics: [{ file: testFile.path, line: 2, reason: 'test_failed' }] }] }] };
+  const diagnose = (testSource, moduleSource) => graphFailureDiagnosis(failure, null, async () => [testSource, moduleSource]);
+  assert.match(await diagnose(testFile, sourceFile), /Node 中直接加载 public\/scripts\/board\.js，模块顶层访问 document/u);
+  assert.doesNotMatch(await diagnose(testFile, { ...sourceFile, content: 'export function start() { document.body.click(); }' }), /模块顶层访问/u);
+  assert.doesNotMatch(await diagnose({ ...testFile, content: testFile.content.replace('const board', '// const board') }, sourceFile), /模块顶层访问/u);
+});
 
 test('coding failure help preserves checked causes and missing receipts without provider content', () => {
   const call = { role: 'coding', dispatched: true, requestState: 'completed', receiptConfirmed: false };
