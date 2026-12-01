@@ -15,7 +15,7 @@ function row(overrides = {}) { return { id: 'proposal-1', projectId: 'project-a'
   revision: a, proposal: definition, manifestHash: b, policyHash: d, approval: null, history: [], model: 'fixture-model', usage: { inputTokens: null, outputTokens: null },
   finishReason: null, dispatched: true, receiptState: 'saved', receipt: { sha256: c, bytes: 123 }, error: null, errorCode: null, startedAt: '2026-11-14T00:00:00Z', finishedAt: '2026-11-14T00:00:01Z',
   actions: { canCancel: false, canRevise: true, canApprove: true, canReject: true }, ...overrides }; }
-function fixture() { return { coverage: 'structural_only', capabilities: { canPropose: true, contractRevision: d, budget: { timeoutMs: 60000 }, model: 'fixture-model', reason: null }, proposals: [row()] }; }
+function fixture() { return { coverage: 'structural_only', capabilities: { canPropose: true, contractRevision: d, budget: { timeoutMs: 600_000 }, model: 'fixture-model', reason: null }, proposals: [row()] }; }
 const harness = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"></head><body><main style="max-width:1100px;margin:auto"><div id="panel"></div></main><script type="module">
 import {createVerificationPlans} from '/verification-plans.js';
 window.ctx=${JSON.stringify(context)};window.initial=${JSON.stringify(fixture())};window.states={a:structuredClone(window.initial),b:structuredClone(window.initial)};
@@ -97,7 +97,7 @@ test('model proposal requires exact current consent without attempt counters and
   const request = await page.evaluate(() => window.requests.find(x => x.method === 'POST'));
   assert.equal(request.url, '/api/projects/project-a/runs/run-a/verification-plans/propose'); assert.deepEqual(request.body, { contractRevision: d });
   assert.match(await page.locator('.verification-plans').innerText(), /尚未运行/); assert.match(await page.locator('.verification-plans').innerText(), /输入 未知 \/ 输出 未知/);
-  assert.match(await page.locator('.vp-budget').innerText(), /模型用量按实际记录。单次请求时限 60 秒/u);
+  assert.match(await page.locator('.vp-budget').innerText(), /模型用量按实际记录。单次请求时限 10 分钟/u);
   assert.doesNotMatch(await page.locator('.vp-budget').innerText(), /剩余|最多/u);
   assert.equal(await page.locator('a').count(), 0); assert.equal(await consent(page).isChecked(), false); assert.equal(await approve(page).isDisabled(), true);
 });
@@ -153,7 +153,7 @@ test('staged generation shows the next request and exposes incomplete HTTP steps
 
 test('invalid quote fields, approval status, contract/model/deadline changes and backend refusal withdraw paid permission', async t => {
   const page = await pageFor(t);
-  for (const change of [cap => cap.canPropose = false, cap => cap.contractRevision = 'bad', cap => cap.model = null, cap => cap.budget = null, cap => cap.budget.timeoutMs = 120001, cap => cap.budget.timeoutMs = 0]) {
+  for (const change of [cap => cap.canPropose = false, cap => cap.contractRevision = 'bad', cap => cap.model = null, cap => cap.budget = null, cap => cap.budget.timeoutMs = 600_001, cap => cap.budget.timeoutMs = 0]) {
     await page.evaluate(change => { window.states.a = structuredClone(window.initial); (0,eval)('('+change+')')(window.states.a.capabilities); }, change.toString()); await refresh(page);
     assert.equal(await consent(page).isDisabled(), true); assert.equal(await propose(page).isDisabled(), true);
   }

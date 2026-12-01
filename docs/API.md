@@ -564,7 +564,7 @@ repair用于当前失败候选具有有效、完整、同代码版本的阻塞Re
 | POST `/:id/reject` | `{revision, feedback}` | 200，保留被驳回版本及依据 |
 | POST `/:id/cancel` | `{}` | 200，请求停止，不代表远端已确认停止 |
 
-`capabilities` 含 `canPropose/contractRevision/model/reason/budget`。`budget` 只包含单次请求的 `timeoutMs`。普通计划为 60 秒，至少 16 项需求的计划为 120 秒。模型配置、当前双确认、有效工程草案和项目活动状态共同决定新提案准入。未知用量为 null。HTTP 请求体提交当前配置和时限对应的 `contractRevision`。
+`capabilities` 含 `canPropose/contractRevision/model/reason/budget`。`budget` 只包含清单生成和修复的单次模型请求时限 `timeoutMs`，默认 600000 毫秒（10 分钟）。模型配置、当前双确认、有效工程草案和项目活动状态共同决定新提案准入。未知用量为 null。HTTP 请求体提交当前配置和时限对应的 `contractRevision`。
 
 有已确认页面且至少 16 项需求或有独立项目证据的计划按接口、缺项补齐和浏览器三个阶段推进。首次接口请求聚焦批准需求的一个子集，后续补齐针对真实缺项。工程契约、依赖和最终全量覆盖仍以完整确认版本为准。接口检查覆盖完整后，使用同一 `/propose` 接口生成浏览器检查，每次只派发一个请求。分阶段记录带 `generationStage`，可接续时带 `nextGenerationStage`，接口草案还会报告缺少覆盖的 `missingHttpRequirementIds`。补齐阶段从核对过的接口记录追加检查，复用已有请求、依赖与断言，重复断言编号可由服务器统一编号。浏览器阶段可本地补齐缺少的唯一编号，并把可唯一转换的 `limits.totalMs` 和 `limits.actionMs` 改为 `timeoutMs` 和 `actionTimeoutMs`，保存前仍执行原结构和覆盖检查。每阶段各自保存私有回执及用量。完整浏览器回执和同版 HTTP 草案均校验后，服务结合任务依赖、页面和选择器推导 `taskScopes`。符合已确认规格的仓库约束指派给最终集成，由服务在原步骤上限内预留并追加相应的受控 `artifact` 步骤。各任务仍须有实际 HTTP 和浏览器断言。目录和 README 校验读取固定源码，Node 测试只运行已确认的 `tests/*.test.mjs` 且须确认停止。缺少证据的定义不能通过批准。重启后可用已结束的阶段接续，正在派发且远端停止未知的阶段继续占据活动槽。
 

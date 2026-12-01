@@ -10,7 +10,7 @@ import { openPlannedWorkerStore } from '../lib/planned-worker-store.mjs';
 import { WORKER_AUTH_PURPOSE, WORKER_RESULT_PURPOSE, workerHash } from '../lib/planned-worker-contract.mjs';
 import { assertVerifiedWorkerResult, assertWorkerGenerationEvidence, verifyHistoricalWorkerResult, verifyWorkerAuthorization, verifyWorkerResult } from '../lib/planned-worker-seals.mjs';
 
-import { previousWorkerDeliveryPolicy } from '../lib/planned-worker-delivery-policy.mjs';
+import { previousWorkerDeliveryPolicies } from '../lib/planned-worker-delivery-policy.mjs';
 
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const signature = (body, key) => sign(null, Buffer.from(workerHash(body)), key).toString('base64');
@@ -41,11 +41,11 @@ test('historical delivery verifies a consumed accepted seal without granting res
   const call = { id: 'model-call', kind: 'model', dispatched: true, requestState: 'completed', terminationConfirmed: true, receiptConfirmed: true,
     receiptHash: 'c'.repeat(64), finishReason: 'stop', usage };
   const registration = { instanceId, generation: 1, publicKey };
-  const record = { ...binding, status: 'accepted', terminationConfirmed: true, manifestHash: manifest.manifestHash, candidateCommit: 'd'.repeat(40),
-    executorPolicyHash: previousWorkerDeliveryPolicy.executor, shellHash: 'e'.repeat(64), versions: [{ sourceHash: 'f'.repeat(64) }], totalModelCalls: 1, modelCalls: [call], usage };
   db.prepare('INSERT INTO calls VALUES(?,?,?,?,?,?)').run(jobId, call.id, '{}', 'receipt_complete', call.receiptHash, JSON.stringify(usage));
 
-  function installSignedHistory(policyHash) {
+  function installSignedHistory({ worker: policyHash, executor: executorPolicyHash }) {
+    const record = { ...binding, status: 'accepted', terminationConfirmed: true, manifestHash: manifest.manifestHash, candidateCommit: 'd'.repeat(40),
+      executorPolicyHash, shellHash: 'e'.repeat(64), versions: [{ sourceHash: 'f'.repeat(64) }], totalModelCalls: 1, modelCalls: [call], usage };
     const authorization = { purpose: WORKER_AUTH_PURPOSE, jobId, executionId, rootIdentity: store.identity, binding, mode: 'whole', policyHash,
       budget: { maxModelCalls: 3 }, subject: { kind: 'local', version: 1 }, deadlineAt };
     const grantHash = workerHash(authorization);
@@ -66,16 +66,27 @@ test('historical delivery verifies a consumed accepted seal without granting res
     return { store, jobId, envelope, record, manifest, assertCurrent: () => true, verifyEvidence: async () => true };
   }
 
-  const original = installSignedHistory(previousWorkerDeliveryPolicy.worker);
-  const proof = await verifyHistoricalWorkerResult(original);
-  assert.equal(proof.envelopeHash, workerHash(original.envelope));
-  assert.equal(assertWorkerGenerationEvidence(original), true);
-  assert.throws(() => verifyWorkerAuthorization({ store, jobId }), { code: 'worker_authorization_signature' });
-  await assert.rejects(verifyWorkerResult(original), { code: 'worker_authorization_signature' });
-  assert.throws(() => assertVerifiedWorkerResult(proof, original), { code: 'worker_result_permit_required' });
+  for (const policy of previousWorkerDeliveryPolicies) {
+    const original = installSignedHistory(policy);
+    const proof = await verifyHistoricalWorkerResult(original);
+    assert.equal(proof.envelopeHash, workerHash(original.envelope));
+    assert.equal(assertWorkerGenerationEvidence(original), true);
+    assert.throws(() => verifyWorkerAuthorization({ store, jobId }), { code: 'worker_authorization_signature' });
+    await assert.rejects(verifyWorkerResult(original), { code: 'worker_authorization_signature' });
+    assert.throws(() => assertVerifiedWorkerResult(proof, original), { code: 'worker_result_permit_required' });
 
-  db.prepare('DELETE FROM consumed WHERE job_id=?').run(jobId);
-  await assert.rejects(verifyHistoricalWorkerResult(original), { code: 'worker_historical_settlement_required' });
-  assert.throws(() => assertWorkerGenerationEvidence(original), { code: 'worker_historical_settlement_required' });
-  await assert.rejects(verifyHistoricalWorkerResult(installSignedHistory('1'.repeat(64))), { code: 'worker_historical_settlement_required' });
+    db.prepare('DELETE FROM consumed WHERE job_id=?').run(jobId);
+    await assert.rejects(verifyHistoricalWorkerResult(original), { code: 'worker_historical_settlement_required' });
+    assert.throws(() => assertWorkerGenerationEvidence(original), { code: 'worker_historical_settlement_required' });
+  }
+
+  for (const [index, policy] of previousWorkerDeliveryPolicies.entries()) {
+    const other = previousWorkerDeliveryPolicies[(index + 1) % previousWorkerDeliveryPolicies.length];
+    const mismatched = installSignedHistory({ ...policy, worker: other.worker });
+    await assert.rejects(verifyHistoricalWorkerResult(mismatched), { code: 'worker_historical_settlement_required' });
+    assert.throws(() => assertWorkerGenerationEvidence(mismatched), { code: 'worker_historical_settlement_required' });
+  }
+  const unknown = installSignedHistory({ ...previousWorkerDeliveryPolicies[0], worker: '1'.repeat(64) });
+  await assert.rejects(verifyHistoricalWorkerResult(unknown), { code: 'worker_historical_settlement_required' });
+  assert.throws(() => assertWorkerGenerationEvidence(unknown), { code: 'worker_historical_settlement_required' });
 });

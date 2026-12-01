@@ -264,7 +264,7 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     return !automated() && fresh && !shouldRecoverLogin() && action?.kind !== 'recover-login' && pending?.kind !== 'recover-login'
       && data?.coverage === 'structural_only' && confirmed() && cap?.canPropose === true && HASH.test(cap.contractRevision || '')
       && typeof cap.model === 'string' && !!cap.model.trim() && cap.model.length <= 200
-      && Number.isInteger(budget?.timeoutMs) && budget.timeoutMs >= 1 && budget.timeoutMs <= 120000;
+      && Number.isInteger(budget?.timeoutMs) && budget.timeoutMs >= 1 && budget.timeoutMs <= 600_000;
   }
   const canImport = () => !automated() && canEdit() && fresh && confirmed() && data?.coverage === 'structural_only' && data.capabilities?.canImportDefinition === true && HASH.test(data.capabilities.contractRevision || '');
   function automaticRetryFor(row) {
@@ -549,7 +549,11 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     const nextStage = currentRows().at(-1)?.nextGenerationStage;
     const signature = JSON.stringify([key, cap?.contractRevision, cap?.budget, cap?.model, nextStage]);
     if (signature !== consentKey) { consentKey = signature; refs.consent.checked = false; }
-    refs.cost.textContent = `模型：${text(cap?.model)}。模型用量按实际记录。单次请求时限 ${Number.isSafeInteger(budget?.timeoutMs) && budget.timeoutMs > 0 ? `${budget.timeoutMs / 1000} 秒` : '未知'}。本次仅生成验收定义。`;
+    const timeout = budget?.timeoutMs;
+    const duration = Number.isSafeInteger(timeout) && timeout > 0
+      ? (timeout % 60_000 === 0 ? `${timeout / 60_000} 分钟` : `${timeout / 1000} 秒`)
+      : '未知';
+    refs.cost.textContent = `模型：${text(cap?.model)}。模型用量按实际记录。单次请求时限 ${duration}。本次仅生成验收定义。`;
     const next = STAGE_LABELS[nextStage];
     refs.consent.disabled = !!action || !validCost(); refs.propose.disabled = !allowed('propose');
     refs.propose.textContent = action?.kind === 'propose' ? '正在请求生成，等待后端…' : next?.call ?? '生成独立测试提案';

@@ -645,7 +645,9 @@ for (const interruption of ['cancel', 'timeout']) test(`actual HTTP adapter ${in
   await assert.rejects(f.service.withProjectCheckpoint(ids.projectId, () => true), code('project_busy'));
   assert.equal((await f.service.list(ids)).capabilities.canPropose, false);
   await f.service.shutdown(); const reopened = await f.open();
-  assert.equal((await reopened.list(ids)).proposals[0].status, 'reconciliation_required');
+  const persisted = (await reopened.list(ids)).proposals[0];
+  assert.equal(persisted.status, 'reconciliation_required');
+  assert.equal(persisted.errorCode, stopped.errorCode);
   assert.equal((await reopened.list(ids)).capabilities.canPropose, false);
 });
 
@@ -982,7 +984,7 @@ test('implementation policy changes cannot clear real persisted rejection across
   const after = new DatabaseSync(path.join(f.rootDir, 'verification.sqlite'), { readOnly: true });
   try { assert.deepEqual(after.prepare('SELECT * FROM rejections').all(), originalRejections); } finally { after.close(); }
 });
-test('large planning admission freezes its longer model deadline and reports exact over-budget diagnostics', async t => {
+test('ordinary and large plans quote ten minutes and large-plan repair uses the quoted deadline', async t => {
   const large = planning(ids.projectId, ids.runId, 16), inputs = [], createTimeouts = [];
   const raw = proposal(), requirementIds = large.run.spec.requirements.map(item => item.id);
   raw.steps[0].requirementIds = requirementIds;
@@ -1003,15 +1005,17 @@ test('large planning admission freezes its longer model deadline and reports exa
         return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify([overflow, raw, browser][inputs.length - 1]) } }] }));
       } });
     } } });
+  const standard = await fixture(t, { timeoutMs: undefined });
+  assert.equal((await standard.service.list(ids)).capabilities.budget.timeoutMs, 600_000);
   const { capabilities } = await f.service.list(ids);
-  assert.equal(capabilities.budget.timeoutMs, 120000);
+  assert.equal(capabilities.budget.timeoutMs, 600_000);
   const first = await wait(f.service, (await propose(f.service)).id, 'failed');
   assert.equal(first.receiptState, 'saved');
   const second = await f.service.propose({ ...ids, contractRevision: capabilities.contractRevision }, { previousProposalId: first.id });
   const acceptedDraft = await wait(f.service, second.proposal.id, 'draft');
   assert.equal(acceptedDraft.proposal.steps.length, 1);
   assert.equal(createTimeouts.length, 2);
-  assert.ok(createTimeouts.every(ms => ms > 60000 && ms <= 120000));
+  assert.ok(createTimeouts.every(ms => ms > 590_000 && ms <= 600_000));
   assert.match(inputs[1].retryFeedback, /51 个 HTTP 步骤，硬上限为 40/u);
   assert.equal(acceptedDraft.generationStage, 'http');
   assert.equal(acceptedDraft.actions.canApprove, false);

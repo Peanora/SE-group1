@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { createVerificationModel, MAX_VERIFICATION_REPAIR_DRAFT_BYTES, verificationModelPolicy, verificationRequestEvidence } from '../lib/verification-model.mjs';
 import { strictHttpTool, strictHttpWire, strictSlotNames } from '../lib/strict-http-wire.mjs';
 import { inspectStagedHttp } from '../lib/staged-http-verification.mjs';
@@ -454,7 +456,7 @@ test('default LLM settings are reused while unknown/invalid token usage stays nu
 
 test('invalid config and injected configured credentials in task/model are rejected without a request', async () => {
   let calls = 0; const fetchImpl = async () => { calls++; return reply(); };
-  for (const change of [{ baseUrl: 'file:///private.invalid' }, { baseUrl: 'bad ' + config.apiKey }, { baseUrl: 'https://user:pass@private.invalid/' }, { baseUrl: 'https://private.invalid/?x=1' }, { baseUrl: 'https://private.invalid/#hash' }, { model: '' }, { model: config.apiKey }, { apiKey: 1 }, { timeoutMs: 0 }, { timeoutMs: null }, { timeoutMs: 120001 }]) await assert.rejects(createVerificationModel({ config: { ...config, ...change }, fetchImpl })(input()), masked);
+  for (const change of [{ baseUrl: 'file:///private.invalid' }, { baseUrl: 'bad ' + config.apiKey }, { baseUrl: 'https://user:pass@private.invalid/' }, { baseUrl: 'https://private.invalid/?x=1' }, { baseUrl: 'https://private.invalid/#hash' }, { model: '' }, { model: config.apiKey }, { apiKey: 1 }, { timeoutMs: 0 }, { timeoutMs: null }, { timeoutMs: 600_001 }]) await assert.rejects(createVerificationModel({ config: { ...config, ...change }, fetchImpl })(input()), masked);
   const value = input(); value.task.secret = config.apiKey; await assert.rejects(createVerificationModel({ config, fetchImpl })(value), masked);
   await withEnv({ LLM_THINKING: config.apiKey }, async () => { await assert.rejects(createVerificationModel({ config, fetchImpl })(input()), masked); });
   assert.equal(calls, 0);
@@ -609,6 +611,42 @@ test('elapsed deadline is checked before publication even before the timer callb
   t.mock.method(Date, 'now', () => now() + offset);
   const model = createVerificationModel({ config: { ...config, timeoutMs: 1000 }, fetchImpl: async () => reply() });
   await assert.rejects(model({ ...input(), onReceipt: () => { offset = 2000; } }), { code: 'model_timeout', name: 'TimeoutError' });
+});
+
+test('the default model deadline includes the full ten minutes', async t => {
+  const now = Date.now.bind(Date);
+  let offset = 0;
+  t.mock.method(Date, 'now', () => now() + offset);
+  const model = createVerificationModel({ config, fetchImpl: async () => reply() });
+  const late = await model({ ...input(), onReceipt: () => { offset = 540_000; } });
+  assert.deepEqual(late.proposal, proposal());
+  offset = 0;
+  await assert.rejects(model({ ...input(), onReceipt: () => { offset = 600_000; } }), { code: 'model_timeout' });
+});
+
+test('native fetch gives checklist response headers and body the full ten-minute transport budget', async t => {
+  const dispatched = [];
+  const server = createServer(async (req, res) => {
+    req.resume();
+    res.end(await reply().text());
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const original = getGlobalDispatcher();
+  setGlobalDispatcher({
+    dispatch(options, handler) {
+      dispatched.push({ headers: options.headersTimeout, body: options.bodyTimeout });
+      return original.dispatch(options, handler);
+    },
+  });
+  try {
+    const baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
+    const result = await createVerificationModel({ config: { ...config, baseUrl } })(input());
+    assert.deepEqual(result.proposal, proposal());
+    assert.deepEqual(dispatched, [{ headers: 600_000, body: 600_000 }]);
+  } finally {
+    setGlobalDispatcher(original);
+  }
 });
 
 test('cancelling a pending receipt never publishes a proposal when the sink later completes', async () => {
