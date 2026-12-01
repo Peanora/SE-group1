@@ -60,6 +60,11 @@ if (!process.env.TASKFLOW_REPLAY_EXECUTOR_CHILD) {
     if (mode === 'base_changed') retrySource.replay.baseSourceHash = 'e'.repeat(64);
     if (mode === 'shell_changed') retrySource.replay.shellHash = 'e'.repeat(64);
     if (mode === 'target_changed') retrySource.replay.sourceHash = 'e'.repeat(64);
+    if (mode === 'scope_changed') {
+      files.push({ path: 'src/outside.mjs', content: 'export const value = 1;\n', baseHash: null, contentHash: digest('export const value = 1;\n') });
+      retrySource.replay.sourceHash = sourceHash(files);
+    }
+    if (mode === 'manifest_changed') retrySource.replay.sourceTaskManifestHash = 'e'.repeat(64);
     seen = { code: [], http: 0, edge: 0, review: 0 }; failSelf = mode === 'self'; failBrowser = mode === 'browser'; failReview = mode === 'review';
     const record = await startPlannedWebExecution({ outputDir, binding: { ...binding, taskId }, task, manifest, parentManifest,
       initialTaskBase: base, taskExecution: { attemptId: 'new-attempt' }, retrySource, verifiedRetryGrant: mode === 'no_authority' ? undefined : authority,
@@ -101,7 +106,7 @@ if (!process.env.TASKFLOW_REPLAY_EXECUTOR_CHILD) {
     assert.equal(record.modelCalls.filter(call => call.role === 'coding')[0].attempt, 1);
     assert.equal(record.versions[1].acceptance.binding.candidateCommit, record.candidateCommit);
   });
-  for (const mode of ['no_authority', 'diagnosis', 'base_changed', 'shell_changed', 'target_changed']) test(mode + ' uses regular coding and new gates', async t => {
+  for (const mode of ['no_authority', 'diagnosis', 'base_changed', 'shell_changed', 'target_changed', 'scope_changed', 'manifest_changed']) test(mode + ' uses regular coding and new gates', async t => {
     const { record } = await exercise(t, mode);
     assert.equal(record.sourceReplay, undefined); assert.deepEqual(record.versions.map(version => version.attempt), [1]);
     assert.equal(seen.code.length, 1); assert.equal(seen.http, 2); assert.equal(seen.edge, 1); assert.equal(seen.review, 1);
