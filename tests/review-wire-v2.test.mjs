@@ -12,6 +12,21 @@ const fails = (raw, reason, field, previous = []) => assert.throws(() => decode(
   assert.equal(error.code, 'invalid_model_response'); assert.deepEqual(getProjectReviewResponseFeedback(error), { version: 1, reason, field }); return true;
 });
 
+test('a conclusively withdrawn new finding rejects the entire wire report while active or quoted findings stay intact', () => {
+  const withdrawn = '排序值可能丢失。经逐行核对，此问题并不成立，原表述有误，不应作为缺陷上报。';
+  const blocker = { ...issue, severity: 'blocking' };
+  const bad = { ...clear, issues: [blocker, { ...issue, message: withdrawn }] };
+  fails(bad, 'retracted_issue', 'issues[1].message');
+  fails({ ...clear, issues: [{ ...blocker, message: 'This finding is a false positive and should not be reported.' }] }, 'retracted_issue', 'issues[0].message');
+  for (const message of ['若调用者提供排序，则此问题不成立，不应作为缺陷上报。', '此问题不成立，不应作为缺陷上报。但另一分支仍会漏排。',
+    '建议不要显示“此问题不成立，不应作为缺陷上报。”', 'This finding is invalid for cached values but still blocks new writes.']) {
+    assert.equal(decode({ ...clear, issues: [{ ...blocker, message }] }).issues[0].message, message);
+  }
+  const legacy = decodeProjectReviewResponseV2(JSON.stringify(bad), { files, allowHistoricalRetractions: true });
+  assert.deepEqual(legacy.issues.map(item => item.message), [blocker.message, withdrawn]);
+  assert.throws(() => normalizeProjectReviewResponseFeedback({ version: 1, reason: 'retracted_issue', field: 'summary' }));
+});
+
 test('wire v2 derives literal evidence from the selected fixed source and keeps the strict normalized validator', () => {
   const result = decode({ ...clear, issues: [issue] });
   assert.deepEqual(result, { ...clear, issues: [{ ...issue, evidence: 'return "quoted\\value";' }], evidenceOrigin: projectReviewEvidenceOrigin });

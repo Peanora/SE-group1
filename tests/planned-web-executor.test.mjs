@@ -633,6 +633,8 @@ export async function load() {
         return createProjectReviewModel({ config: { baseUrl: 'https://review.synthetic.invalid/v1', model: 'synthetic-native-review', apiKey: privateKey, thinking: undefined, jsonMode: mode === 'native-review-local-error' ? 'invalid' : true }, fetchImpl: async () => {
           if (mode === 'native-review-unknown') return new Response(new ReadableStream({ start(controller) { controller.error(new Error('synthetic stream disconnected')); } }));
           const body = { summary: mode === 'native-review-credential' ? privateKey : '完整合成Review', issues: [], resolutions: input.previousIssues.map(item => ({ id: item.id, status: 'resolved', reason: '当前候选复核' })) };
+          if (mode === 'native-review-withdrawal') body.issues.push({ severity: 'blocking', file: 'src/app.mjs', line: 1,
+            message: call === 1 ? '返回可能有误。经逐行核对，此问题并不成立，原表述有误，不应作为缺陷上报。' : '仍有一条独立的阻塞缺陷。' });
           const content = mode === 'format-exhausted' || mode.startsWith('format-') && call === 1 ? '{"summary":' : JSON.stringify(body);
           return new Response(JSON.stringify({ choices: [{ finish_reason: mode === 'native-review-length' ? 'length' : 'stop', message: { content } }], usage: { prompt_tokens: 7, completion_tokens: 11 } }));
         } })(selected);
@@ -1287,6 +1289,23 @@ export async function load() {
     assert.notEqual(calls[0].id, calls[1].id); assert.notEqual(calls[0].receiptPath, calls[1].receiptPath); assert.deepEqual(f.record.usage, { inputTokens: 17, outputTokens: 27 });
     assert.equal(JSON.parse(await readFile(calls[0].receiptPath, 'utf8')).content, '{"summary":');
     await inspectPlannedSource({ rootDir: f.outputDir, reportPath: f.record.reportPath, binding, writablePaths: ['src/app.mjs'], expectedRecord: f.record });
+  });
+  test('a self-withdrawn finding triggers a full same-candidate independent Review and its next real blocker still fails', async t => {
+    const f = await execute(t, 'native-review-withdrawal', { maxCalls: 1, maxReviewCalls: 2 });
+    const [rejected, primary] = f.record.modelCalls.filter(call => call.role === 'review');
+    assert.equal(f.seen.code, 1); assert.equal(f.seen.review, 2); assert.equal(f.record.versions.length, 1);
+    assert.equal(rejected.candidateCommit, primary.candidateCommit); assert.equal(rejected.inputSourceHash, primary.inputSourceHash);
+    assert.deepEqual(primary.responseFeedback, { version: 1, reason: 'retracted_issue', field: 'issues[0].message' });
+    assert.equal(rejected.reviewRejection.reason, primary.responseFeedback.reason);
+    assert.equal(f.record.versions[0].acceptance.review.primaryCallId, primary.id);
+    assert.equal(f.record.versions[0].acceptance.review.openBlockingIssues, 1);
+    assert.equal(isPlannedWebTaskAccepted(f.record, f.compiled), false);
+    assert.deepEqual(f.record.usage, { inputTokens: 17, outputTokens: 27 });
+    await inspectPlannedSource({ rootDir: f.outputDir, reportPath: f.record.reportPath, binding, writablePaths: ['src/app.mjs'], expectedRecord: f.record });
+    const exhausted = await execute(t, 'native-review-withdrawal', { maxCalls: 1, maxReviewCalls: 1 });
+    assert.equal(exhausted.seen.review, 1); assert.equal(exhausted.record.versions[0].acceptance.review.status, 'error');
+    assert.equal(exhausted.record.versions[0].acceptance.review.primaryCallId, undefined);
+    assert.equal(isPlannedWebTaskAccepted(exhausted.record, exhausted.compiled), false);
   });
   test('format retries wait for independent checks, then stop at the original Review call cap without another coding call', async t => {
     let release;
