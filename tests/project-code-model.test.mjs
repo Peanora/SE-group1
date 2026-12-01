@@ -3,6 +3,19 @@ import assert from 'node:assert/strict';
 import { createProjectCodeModel, decodeProjectCodeResponse, getProjectCodeTransportFailure } from '../lib/project-code-model.mjs';
 import { getModelRequestEvidence, runModelRequestWithEvidence } from '../lib/model-request-evidence.mjs';
 
+test('reference reuse is explicit, bound to supplied files and reproducible with literal overrides', () => {
+  const referenceFiles = [{ path: 'src/app.mjs', content: 'original\n' }, { path: 'public/a.js', content: 'keep\n' }];
+  const options = { literalFiles: true, referenceFiles };
+  const use = 'TASKFLOW-FILES/1\nUSE-REFERENCE\nEND-TASKFLOW-FILES';
+  const edit = 'FILE src/app.mjs\nfixed\nEND-TASKFLOW-FILE\n';
+  assert.deepEqual(decodeProjectCodeResponse(use, options).map(f => f.content).sort(), ['keep\n', 'original\n']);
+  assert.throws(() => decodeProjectCodeResponse(use, { literalFiles: true }));
+  const merged = decodeProjectCodeResponse(use.replace('END-TASKFLOW-FILES', edit + 'END-TASKFLOW-FILES'), options);
+  assert.deepEqual(merged.map(f => f.content).sort(), ['fixed\n', 'keep\n']);
+  assert.deepEqual(decodeProjectCodeResponse('TASKFLOW-FILES/1\n' + edit + 'END-TASKFLOW-FILES', options), [{ path: 'src/app.mjs', content: 'fixed\n' }]);
+  assert.throws(() => decodeProjectCodeResponse(use.replace('END-TASKFLOW-FILES', edit + edit + 'END-TASKFLOW-FILES'), options));
+});
+
 const config = { baseUrl: 'https://model.invalid/v1', model: 'project-model', apiKey: 'secret-project-key' };
 const task = { id: 'web-1', specRevision: 'spec-confirmed', planRevision: 'plan-confirmed', requirements: '实现输入中指定的工单管理 Web 应用', design: { frontend: '原生 HTML', database: 'SQLite' } };
 const files = [{ path: 'src/app.mjs', content: 'export async function createApp() { return {handle: async () => ({status: 503, headers: {}, body: "pending"})}; }' }];
