@@ -185,6 +185,18 @@ test('drag coding makes the approved empty list itself a usable drop target', as
     acceptedVerification: { browser: { steps: [{ op: 'drag', targetTestId: 'column-doing' }] } } }), files });
 });
 
+test('initial board coding receives scoped drag wiring even when no dedicated drag file is writable', async () => {
+  const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
+    const { messages } = JSON.parse(options.body);
+    assert.match(messages[0].content, /当前固定源码还没有 Web 应用入口/u);
+    assert.match(messages[0].content, /投放目标是 in-progress.*dragstart.*dragover.*drop.*持久化/u);
+    assert.doesNotMatch(messages[0].content, /用可写的外部 drag\.js/u);
+    return responseFor();
+  } });
+  await model({ task: JSON.stringify({ ...task, writablePaths: ['src/app.mjs', 'public/main.js'],
+    acceptedVerification: { browser: { steps: [{ op: 'drag', targetTestId: 'in-progress' }] } } }), files: [] });
+});
+
 test('query coding immediately clears local state before a subsequent sort', async () => {
   const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
     const { messages } = JSON.parse(options.body);

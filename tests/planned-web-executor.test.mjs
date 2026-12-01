@@ -108,6 +108,23 @@ test('numbered order repair evidence distinguishes default display from the sort
   assert.equal(browserItemOrderMismatch({ steps: [before, { ...sort, op: 'fill' }, after] }, before, observation(names)).phase, 'order_assertion');
 });
 
+test('drag repair diagnoses a confirmed missed placement from bounded public-source markers', async () => {
+  const { browserFailedDragMove } = await import('../lib/planned-web-executor.mjs');
+  const step = { op: 'drag', testId: 'card', targetTestId: 'doing', sourceText: 'private label' };
+  const observation = { operation: 'drag', testId: 'card', currentGuardSatisfied: true,
+    expected: { source: 'card', target: 'doing', sourceText: step.sourceText },
+    observed: { sourceCount: 1, sourceVisible: true, targetCount: 1, targetVisible: true, movedIntoTarget: false } };
+  const files = [{ path: 'public/app.js', content: 'private app data' }];
+  const evidence = browserFailedDragMove(step, observation, files);
+  assert.match(evidence.hint, /未见原生拖放.*dragstart.*dragover.*drop.*持久化/u);
+  assert.doesNotMatch(JSON.stringify(evidence), /private/u);
+  assert.doesNotMatch(browserFailedDragMove(step, observation, [{ ...files[0], content: "item.addEventListener('pointerdown', begin)" }]).hint, /未见/u);
+  assert.doesNotMatch(browserFailedDragMove(step, observation, []).hint, /未见/u);
+  assert.equal(browserFailedDragMove(step, { ...observation, expected: { ...observation.expected, target: 'other' } }, files), null);
+  assert.equal(browserFailedDragMove(step, { ...observation, observed: { ...observation.observed, movedIntoTarget: undefined } }, files), null);
+  assert.equal(browserFailedDragMove({ ...step, expect: 'stay' }, observation, files), null);
+});
+
 test('percentage diagnostics require exact approved text and one visible matching element', async () => {
   const { browserMissingPercentageSuffix } = await import('../lib/planned-web-executor.mjs');
   const step = { op: 'text', testId: 'completion-rate', value: '33%' };
