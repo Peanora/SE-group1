@@ -203,6 +203,93 @@ test('同轮次清单允许再次复核未审阅的新定义，拒绝相同或�
   assertSpecificationMeeting(f.run);
 });
 
+test('同版架构门禁补齐有来源的模块划分与完整项目后由原席复核', async t => {
+  const layout = '保持清晰的项目目录结构，合理划分模块，避免代码过度耦合。';
+  const delivery = '请自主完成从需求分析、架构设计、代码编写到测试验收的完整开发流程，而非仅提供代码片段或开发建议。';
+  const requirements = [
+    { id: 'R-LAYOUT', title: '清晰的项目目录结构与模块划分', sourceQuote: layout, description: layout,
+      acceptance: ['按职责划分目录、模块与文件，界面渲染和数据持久化分别承载。'], kind: 'constraint' },
+    { id: 'R-RUNNABLE', title: '完整项目交付而非代码片段', sourceQuote: delivery, description: delivery,
+      acceptance: ['完整可运行项目包含前端、后端或数据层及配置，按说明可启动和访问。'], kind: 'constraint' },
+    { id: 'R-UI', title: '窄屏可用', sourceQuote: '窄屏布局应保持可用。', description: '窄屏布局应保持可用。',
+      acceptance: ['窄屏可访问主要操作。'], kind: 'functional' },
+  ];
+  const planner = { ...reservationMeetingPlanner, analyzeRequirements: () => ({
+    ...reservationMeetingPlanner.analyzeRequirements(), requirements,
+  }) };
+  const rechecks = [];
+  const f = await meetingFixture(t, { planner, sourceContent: requirements.map(item => item.sourceQuote).join('\n'),
+    agentEnvironment: { LLM_BASE_URL: 'http://127.0.0.1:4321', LLM_MODEL: 'fixture' },
+    async specificationMeetingModelFetch(_url, { body }) {
+      const request = JSON.parse(JSON.parse(body).messages[1].content);
+      if (request.stage === 'checklist') rechecks.push(request);
+      const currentDefinition = request.currentDefinitions?.find(item => item.stageId === 'architecture' && item.definitionField === 'independentReview');
+      const output = request.requirements ? { issues: [], rules: request.requirements.map(item => ({ requirementId: item.id,
+        rule: item.description, exception: '记录失败结果。', observable: item.acceptance })) }
+        : { evidence: '逐项核对当前版本。', findings: [], resolutions: request.requiredResolutionIds.map(id => ({ id,
+          resolved: /目录/u.test(currentDefinition?.currentValue ?? '') && /启动/u.test(currentDefinition?.currentValue ?? ''),
+          evidence: '当前架构检查已明确目录与完整可运行项目的启动边界。' })) };
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(output) } }],
+        usage: { prompt_tokens: 10, completion_tokens: 5 } });
+    },
+  });
+  await f.start('model_review');
+  for (let step = 0; step < 4; step++) await f.advance();
+  const round = currentMeeting(f.run), revision = f.run.specRevision, spec = structuredClone(f.run.spec);
+  const passedNodes = structuredClone(round.nodes.slice(0, 4)), proposals = structuredClone(round.proposals);
+  const finding = { stageId: 'architecture', definitionField: 'independentReview', location: 'architecture.independentReview',
+    impact: '目录职责与完整交付边界未核对。', condition: '按条款复核目录与职责、前端和数据层、配置与启动入口。', blocking: true };
+  const fixture = new OfflineSpecificationRoles();
+  await advanceSpecificationMeeting(f.run, { revision, roundId: round.id }, { executor: {
+    async review(request) {
+      const review = await fixture.review(request);
+      return request.role === 'delivery' ? { ...review, passed: false, findings: [finding] } : review;
+    },
+  } });
+  f.run.automaticDelivery = { status: 'failed', stage: 'spec' };
+  const node = round.nodes.find(item => item.id === 'checklist');
+  assert.equal(round.status, 'blocked');
+  assert.equal(canRecheckStageChecklist(f.run), false);
+
+  // Load the historical architecture definition and its matching sealed review evidence.
+  const previous = node.artifact.checklist.find(stage => stage.id === 'architecture');
+  previous.independentReview = '核对承载模块、接口责任与失败处理。';
+  previous.selfTest = '每条关键需求定位承载模块、接口责任和失败行为';
+  for (const rule of previous.rules) rule.reviewFocus = previous.independentReview;
+  round.checklist = structuredClone(node.artifact.checklist);
+  const formerArtifactRevision = contentRevision(node.artifact);
+  const historical = node.attempts[0];
+  for (const evidence of [node.selfTest, ...node.reviews, historical.selfTest, ...historical.reviewReceipts]) evidence.artifactRevision = formerArtifactRevision;
+  for (const field of ['independentReview', 'selfTest', 'rules']) historical.checklistFieldRevisions.architecture[field] = contentRevision(previous[field]);
+  const formerAttempt = structuredClone(historical);
+  node.blocking.push({ ...finding, stageId: 'tasks' });
+  assert.equal(canRecheckStageChecklist(f.run), false);
+  node.blocking.pop();
+  assert.equal(canRecheckStageChecklist(f.run), true);
+
+  await f.advance();
+  assert.equal(node.status, 'passed');
+  const updated = round.checklist.find(stage => stage.id === 'architecture');
+  assert.match(updated.selfTest, /目录/u);
+  assert.match(updated.selfTest, /启动/u);
+  assert.match(updated.rules.find(rule => rule.requirementId === 'R-LAYOUT').reviewFocus, /目录.*职责|职责.*目录/u);
+  assert.match(updated.rules.find(rule => rule.requirementId === 'R-RUNNABLE').reviewFocus, /启动/u);
+  assert.equal(updated.rules.find(rule => rule.requirementId === 'R-UI').reviewFocus, '核对承载模块、接口责任与失败处理。');
+  assert.ok(updated.rules.every(rule => rule.executed === false));
+  assert.deepEqual(node.attempts[0], formerAttempt);
+  assert.deepEqual(node.attempts[1].definitionChanges, [{ stageId: 'architecture', definitionField: 'independentReview',
+    fromRevision: contentRevision(previous.independentReview), revision: contentRevision(updated.independentReview) }]);
+  assert.equal(rechecks.length, 7);
+  assert.deepEqual(rechecks.filter(request => request.requiredResolutionIds.length).map(request => request.role), ['delivery']);
+  assert.deepEqual(round.nodes.slice(0, 4), passedNodes);
+  assert.deepEqual(round.proposals, proposals);
+  assert.deepEqual(f.run.spec, spec);
+  assert.equal(f.run.specRevision, revision);
+  assert.equal(currentMeeting(f.run).id, round.id);
+  await f.advance();
+  assertSpecificationMeeting(f.run);
+});
+
 test('同一异议保留各席选项和影响，后出现的阻塞不能被首个非阻塞意见掩盖', async t => {
   const roles = new OfflineSpecificationRoles();
   const f = await meetingFixture(t, { specificationMeetingExecutor: {
