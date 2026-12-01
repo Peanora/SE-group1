@@ -19,14 +19,14 @@ async function fixture(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'planned-source-test-'));
   t.after(async () => { assert.equal(path.dirname(root), path.resolve(os.tmpdir())); assert.ok(path.basename(root).startsWith('planned-source-test-')); await rm(root, { recursive: true, force: true }); });
   const records = [];
-  async function create({ initial, blocking = false, suffix = 'first', acceptance = true } = {}) {
-    const directory = path.join(root, `planned-web-${randomUUID()}`), workspace = path.join(directory, 'workspace'); await mkdir(workspace, { recursive: true });
+  async function create({ initial, blocking = false, suffix = 'first', acceptance = true, parent = root, message = 'synthetic candidate' } = {}) {
+    const directory = path.join(parent, `planned-web-${randomUUID()}`), workspace = path.join(directory, 'workspace'); await mkdir(workspace, { recursive: true });
     const shell = await installWebShell({ workspace }); await mkdir(path.join(workspace, '.platform'), { recursive: true }); await writeFile(path.join(workspace, '.platform', 'gitconfig'), '');
     const git = args => execFileSync('git', ['-c', 'core.hooksPath=.platform/no-hooks', '-c', 'core.fsmonitor=false', '-c', 'commit.gpgsign=false', '-c', 'user.name=Source fixture', '-c', 'user.email=fixture@localhost', ...args], { cwd: workspace, encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(workspace, '.platform', 'gitconfig'), GIT_TERMINAL_PROMPT: '0' } }).trim();
     if (initial) await applyProjectFiles({ workspace, files: initial.files });
     git(['init', '--quiet']); git(['add', '--', '.']); git(['commit', '--quiet', '-m', 'protected base']); const baseCommit = git(['rev-parse', 'HEAD']);
     const files = [{ path: 'src/app.mjs', content: `export async function createApp(){return {handle:async()=>({status:200,headers:{},body:'${suffix}'})}}\n` }];
-    await applyProjectFiles({ workspace, files }); git(['add', '--', 'src/app.mjs']); git(['commit', '--quiet', '-m', 'synthetic candidate']); const commit = git(['rev-parse', 'HEAD']);
+    await applyProjectFiles({ workspace, files }); git(['add', '--', 'src/app.mjs']); git(['commit', '--quiet', '-m', message]); const commit = git(['rev-parse', 'HEAD']);
     const identity = { id: randomUUID(), ...binding, runId: `run-${suffix}`, taskId: 'whole', attemptId: randomUUID(), manifestHash: 'e'.repeat(64) }, currentHash = sourceHash(files);
     const modelCalls = [];
     async function receipt(role, content) {
@@ -55,6 +55,45 @@ async function fixture(t) {
 
 test('interrupted reference extraction rejects an arbitrary worker store', async () => {
   await assert.rejects(inspectInterruptedReferenceFiles({ interruptedWorker: { store: { interruptedOutcome() { return {}; } }, jobId: 'untrusted' } }));
+});
+
+test('verified source replay audits the original Git, exact base and coding receipt without inventing a fresh coding call', async t => {
+  const f = await fixture(t), job = randomUUID();
+  const old = await f.create({ parent: path.join(f.root, 'workers', 'jobs', job) });
+  const replayed = await f.create({ message: 'candidate: planned attempt 0' });
+  for (const candidate of [old, replayed]) {
+    const { record } = candidate;
+    record.taskExecution = { integration: false, taskId: record.taskId, attemptId: record.attemptId, taskSetHash: '1'.repeat(64), taskDefinitionHash: '2'.repeat(64) };
+    record.writablePaths = writablePaths;
+  }
+  old.record.status = 'accepted';
+  old.record.versions[0].acceptance.status = 'passed';
+  await old.save();
+  const inspected = await old.inspect(), references = plannedSourceReferenceFiles(inspected, writablePaths);
+  const { record, directory } = replayed;
+  const coding = record.modelCalls.shift();
+  await rm(path.join(directory, 'model-coding-1.json'));
+  record.totalModelCalls = 1;
+  record.versions[0].attempt = 0;
+  record.sourceReplay = { version: 1, taskId: record.taskId, sourceExecutionId: job, sourceReportPath: old.reportPath, candidateCommit: old.record.candidateCommit,
+    baseSourceHash: coding.inputSourceHash, sourceHash: record.versions[0].sourceHash, shellHash: record.shellHash,
+    sourceReportHash: hash(await readFile(old.reportPath)), sourceTaskManifestHash: record.manifestHash, filesHash: hash(canonicalJSON(references)) };
+  await replayed.save();
+  const verified = assertPlannedSource(await replayed.inspect(), binding, writablePaths);
+  assert.deepEqual(verified.files, old.files);
+  assert.equal(verified.provenance.sourceCommit, record.candidateCommit);
+  assert.ok(verified.provenance.sourceModelReceiptHashes.includes(old.record.modelCalls[0].receiptHash));
+  assert.ok(verified.provenance.sourceModelReceiptHashes.includes(record.modelCalls[0].receiptHash));
+  const original = structuredClone(record.sourceReplay);
+  for (const mutation of [{ baseSourceHash: 'd'.repeat(64) }, { filesHash: 'd'.repeat(64) }, { sourceExecutionId: randomUUID() }, { sourceReportPath: replayed.reportPath }]) {
+    record.sourceReplay = { ...original, ...mutation };
+    await replayed.save();
+    await assert.rejects(replayed.inspect());
+  }
+  record.sourceReplay = original;
+  await replayed.save();
+  await writeFile(old.record.modelCalls[0].receiptPath, '{}');
+  await assert.rejects(replayed.inspect());
 });
 
 test('sealed interruption recovers only the preceding receipted candidate as task reference files', async t => {
