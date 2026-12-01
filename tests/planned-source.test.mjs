@@ -60,7 +60,8 @@ test('interrupted reference extraction rejects an arbitrary worker store', async
 test('verified source replay audits the original Git, exact base and coding receipt without inventing a fresh coding call', async t => {
   const f = await fixture(t), job = randomUUID();
   const old = await f.create({ parent: path.join(f.root, 'workers', 'jobs', job) });
-  const replayed = await f.create({ message: 'candidate: planned attempt 0' });
+  const newJob = path.join(f.root, 'workers', 'jobs', randomUUID(), 'task-run-replayed');
+  const replayed = await f.create({ parent: newJob, message: 'candidate: planned attempt 0' });
   for (const candidate of [old, replayed]) {
     const { record } = candidate;
     record.taskExecution = { integration: false, taskId: record.taskId, attemptId: record.attemptId, taskSetHash: '1'.repeat(64), taskDefinitionHash: '2'.repeat(64) };
@@ -80,7 +81,9 @@ test('verified source replay audits the original Git, exact base and coding rece
     sourceReportHash: hash(await readFile(old.reportPath)), sourceTaskManifestHash: record.manifestHash, filesHash: hash(canonicalJSON(references)) };
   await replayed.save();
   const verified = assertPlannedSource(await replayed.inspect(), binding, writablePaths);
+  const workerVerified = assertPlannedSource(await replayed.inspect({ rootDir: newJob }), binding, writablePaths);
   assert.deepEqual(verified.files, old.files);
+  assert.deepEqual(workerVerified.files, verified.files);
   assert.equal(verified.provenance.sourceCommit, record.candidateCommit);
   assert.ok(verified.provenance.sourceModelReceiptHashes.includes(old.record.modelCalls[0].receiptHash));
   assert.ok(verified.provenance.sourceModelReceiptHashes.includes(record.modelCalls[0].receiptHash));
