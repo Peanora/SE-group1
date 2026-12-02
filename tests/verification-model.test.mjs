@@ -102,7 +102,7 @@ test('a full browser draft without order proof receives a grounded four-step rep
   const limit = verificationModelPolicy.browserStepLimit;
   const previous = { version: 1, sessions: ['owner'], steps: [...steps, ...Array.from({ length: limit - steps.length }, (_, index) =>
     step(`visible-${index}`, 'visible', { testId: 'board-todo', value: true }))] };
-  const confirmed = { binding, requirements, generationStage: 'browser',
+  const confirmed = { binding, requirements, generationStage: 'browser', dragRequirements: ['MOVE'],
     task: { dependencyExecution: true, tasks: [
       { id: 'movement', dependsOn: [], requirementIds: ['MOVE'], writePaths: ['public/index.html'], outputs: ['看板'] },
       { id: 'query', dependsOn: ['movement'], requirementIds: ['SORT'], writePaths: ['public/query.js'], outputs: ['列表排序'] },
@@ -114,9 +114,11 @@ test('a full browser draft without order proof receives a grounded four-step rep
     },
     retryFeedback: '排序缺少结果。', repair: { fromProposalId: 'no-order', proposal: previous }, onReceipt: async () => {},
   };
-  let captured;
+  let captured, prompt;
   const submit = createVerificationRepairRoutingModel({ config, fetchImpl: async (_url, { body }) => {
-    captured = JSON.parse(JSON.parse(body).messages[1].content);
+    const { messages } = JSON.parse(body);
+    prompt = messages[0].content;
+    captured = JSON.parse(messages[1].content);
     return reply(previous);
   } });
   await assert.rejects(submit(confirmed), { code: 'invalid_model_response' });
@@ -124,6 +126,11 @@ test('a full browser draft without order proof receives a grounded four-step rep
   assert.doesNotMatch(captured.retryFeedback, /deleted-item/u);
   assert.match(captured.retryFeedback, /放在前置验收之后.*sort-select.*select due_asc.*itemOrder\(board-todo, task-item\).*select due_desc/u);
   assert.match(captured.retryFeedback, /保留其它实际业务断言、异常及持久化结果.*不超过 60 步/u);
+  assert.match(prompt, /先为 browserProofReservations 的每组完整结果链保留步骤/u);
+  assert.deepEqual(captured.browserProofReservations.map(({ requirementIds, steps }) => ({ requirementIds, steps })), [
+    { requirementIds: ['MOVE'], steps: ['drag', 'containsItem', 'goto', 'containsItem'] },
+    { requirementIds: ['SORT'], steps: ['click/select', 'itemOrder', 'click/select', 'itemOrder'] },
+  ]);
   assert.deepEqual(captured.repair.proposal, previous);
   assert.equal(captured.browserRepairBaseline, undefined);
 
