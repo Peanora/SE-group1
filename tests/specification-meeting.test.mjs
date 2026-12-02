@@ -206,11 +206,17 @@ test('同轮次清单允许再次复核未审阅的新定义，拒绝相同或�
 test('同版架构门禁补齐有来源的模块划分与完整项目后由原席复核', async t => {
   const layout = '保持清晰的项目目录结构，合理划分模块，避免代码过度耦合。';
   const delivery = '请自主完成从需求分析、架构设计、代码编写到测试验收的完整开发流程，而非仅提供代码片段或开发建议。';
+  const tests = '编写必要的测试，实际运行项目并检查功能是否正常。';
+  const readme = '提供 README，说明项目结构、技术选型和启动方式。';
   const requirements = [
     { id: 'R-LAYOUT', title: '清晰的项目目录结构与模块划分', sourceQuote: layout, description: layout,
       acceptance: ['按职责划分目录、模块与文件，界面渲染和数据持久化分别承载。'], kind: 'constraint' },
     { id: 'R-RUNNABLE', title: '完整项目交付而非代码片段', sourceQuote: delivery, description: delivery,
       acceptance: ['完整可运行项目包含前端、后端或数据层及配置，按说明可启动和访问。'], kind: 'constraint' },
+    { id: 'R-TESTS', title: '运行必要测试', sourceQuote: tests, description: tests,
+      acceptance: ['用同一版本实际运行项目和必要测试。'], kind: 'constraint' },
+    { id: 'R-README', title: '提供 README', sourceQuote: readme, description: readme,
+      acceptance: ['说明项目结构、技术选型及启动方式。'], kind: 'constraint' },
     { id: 'R-UI', title: '窄屏可用', sourceQuote: '窄屏布局应保持可用。', description: '窄屏布局应保持可用。',
       acceptance: ['窄屏可访问主要操作。'], kind: 'functional' },
   ];
@@ -274,6 +280,12 @@ test('同版架构门禁补齐有来源的模块划分与完整项目后由原�
   assert.match(updated.selfTest, /启动/u);
   assert.match(updated.rules.find(rule => rule.requirementId === 'R-LAYOUT').reviewFocus, /目录.*职责|职责.*目录/u);
   assert.match(updated.rules.find(rule => rule.requirementId === 'R-RUNNABLE').reviewFocus, /启动/u);
+  for (const field of ['condition', 'selfTest', 'independentReview']) {
+    assert.match(updated[field], /R-TESTS .*隔离运行入口/u);
+    assert.match(updated[field], /R-README .*README 的交付位置/u);
+  }
+  assert.match(updated.rules.find(rule => rule.requirementId === 'R-TESTS').reviewFocus, /实际执行证据/u);
+  assert.match(updated.rules.find(rule => rule.requirementId === 'R-README').reviewFocus, /README 的交付位置/u);
   assert.equal(updated.rules.find(rule => rule.requirementId === 'R-UI').reviewFocus, '核对承载模块、接口责任与失败处理。');
   assert.ok(updated.rules.every(rule => rule.executed === false));
   assert.deepEqual(node.attempts[0], formerAttempt);
