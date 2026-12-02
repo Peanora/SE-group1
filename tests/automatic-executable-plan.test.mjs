@@ -205,3 +205,23 @@ test('engineering preflight rejects an empty-only filter and a page delivered af
   value.views.at(-1).selectors.push({ testId: 'result-list', role: 'list' }, { testId: 'filters-region', role: 'region' });
   assert.equal(engineeringBrowserIssue({ requirements }, value), '');
 });
+
+test('each responsive view needs an approved layout selector even if another view has one', () => {
+  const layoutRequirement = 'R-007', themeRequirement = 'R-005';
+  const requirements = [
+    { id: layoutRequirement, title: '简约现代化界面与响应式适配' },
+    { id: themeRequirement, title: '深色与浅色主题切换' },
+  ];
+  const settings = { path: '/settings.html', requirementIds: [themeRequirement, layoutRequirement], selectors: [
+    { testId: 'settings-theme-note', role: 'status' },
+  ] };
+  const value = { ...plan(), views: [{ path: '/', requirementIds: [layoutRequirement], selectors: [
+    { testId: 'task-board', role: 'main' },
+  ] }, settings] };
+  assert.match(engineeringBrowserIssue({ requirements }, value), /^R-007.*\/settings\.html.*布局区域.*main、region/u);
+  settings.selectors.push({ testId: 'settings-layout', role: 'region' });
+  assert.equal(engineeringBrowserIssue({ requirements }, value), '');
+  settings.selectors.pop();
+  settings.requirementIds = [themeRequirement];
+  assert.equal(engineeringBrowserIssue({ requirements }, value), '');
+});
