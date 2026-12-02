@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
-import { analyzeWithModel, renderSpec } from '../lib/planner.mjs';
+import { analyzeWithModel, normalizeSourceQuote, renderSpec } from '../lib/planner.mjs';
 import { modelContentGuardPolicy } from '../lib/model-content-guard.mjs';
 
 const source = '用户可以读取资源。';
@@ -242,6 +242,20 @@ test('usage is exact nonnegative safe-integer or null and malformed output still
   for (const bad of ['{"title":', '', '{}']) { let receipt, calls = 0; await assert.rejects(invoke({ fetchImpl: async () => { calls++; return response(bad, 'stop', { prompt_tokens: 3, completion_tokens: 5 }); }, onReceipt: value => { receipt = value; } })); assert.equal(receipt.content, bad); assert.deepEqual(receipt.usage, { inputTokens: 3, outputTokens: 5 }); assert.equal(calls, 1); }
   const invented = fakeSpec(); invented.requirements[0].sourceQuote = '不存在的引用'; let received = false;
   await assert.rejects(invoke({ fetchImpl: async () => response(invented), onReceipt: () => { received = true; } }), /原文引用/); assert.equal(received, true);
+});
+
+test('a single joined sentence citation restores the exact source and leaves the provider receipt intact', async () => {
+  const document = '合理保留页面留白。适配不同尺寸的屏幕。';
+  const draft = fakeSpec(), quote = document.replace('留白。', '留白，');
+  draft.requirements[0].sourceQuote = quote;
+  let receipt;
+  const spec = await invoke({ fetchImpl: async () => response(draft), onReceipt: value => { receipt = value; } }, document);
+  assert.equal(spec.requirements[0].sourceQuote, document);
+  assert.equal(JSON.parse(receipt.content).requirements[0].sourceQuote, quote);
+  assert.equal(normalizeSourceQuote(quote.replace('不同', '全部'), document), null);
+  const mixed = '支持查看，保留状态，支持刷新。';
+  const ambiguous = '支持查看。保留状态，支持刷新。\n支持查看，保留状态。支持刷新。';
+  assert.equal(normalizeSourceQuote(mixed, ambiguous), null);
 });
 
 test('HTTP/envelope/stream/transport/receipt errors never echo underlying secrets and do not retry', async () => {
