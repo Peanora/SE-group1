@@ -318,6 +318,30 @@ test('same-page result selectors cannot enter an earlier task through a shared r
   assert.ok(raw.browser.steps.includes(result));
 });
 
+test('an ancestor proves its exact browser results before a successor consumes them in a prefix', () => {
+  const raw = proposal();
+  const result = { id: 'u_a_completion', session: 'u', requirementIds: ['R1'], op: 'text', testId: 'a', value: '25' };
+  const next = raw.browser.steps.findIndex(step => step.id === 'u_click');
+  raw.browser.steps.splice(next, 0, result);
+  const snapshot = structuredClone(raw);
+  const old = approved({ raw });
+  const infer = () => planVerificationTaskScopes({ ...input(raw), engineeringContract: stagedEngineering });
+  const inferred = infer();
+  assert.deepEqual(inferred.missing, []);
+  assert.deepEqual(inferred.taskScopes[0].browserStepIds, ['u_a', result.id]);
+  assert.deepEqual(inferred.taskScopes[1].browserStepIds, ['u_b']);
+  assert.deepEqual(raw, snapshot);
+  assert.equal(compile(old, 'A').browser.steps.some(step => step.id === result.id), false, 'an existing approval keeps its recorded scope');
+  const fresh = approved({ raw: { ...raw, taskScopes: inferred.taskScopes } });
+  assert.equal(compile(fresh, 'A').browser.steps.find(step => step.id === result.id).value, '25');
+  assert.equal(compile(fresh, 'B').browser.steps.find(step => step.id === result.id).value, '25');
+
+  raw.browser.steps.splice(next, 2, raw.browser.steps[next + 1], result);
+  const blocked = infer();
+  assert.equal(blocked.taskScopes, null);
+  assert.deepEqual(blocked.blockedPrefixes, [{ taskId: 'A', requirementId: 'R1', checkId: result.id, stepId: 'u_click', requirementIds: ['R2'] }]);
+});
+
 test('staged single-user browser checks preserve shared data across fresh browser contexts', () => {
   const roles = [{ id: 'OWNER', text: '个人用户（单一使用者），无多用户或登录体系。' }];
   const engineeringContract = { roleDefinitions: roles, views: [{
