@@ -1131,6 +1131,65 @@ test('staged browser format repair preserves the receipt and keeps validation in
   });
 });
 
+test('staged drag proof retains the list result and verifies the actual drop target with the original receipt', async t => {
+  for (const mode of ['verified target', 'out of steps', 'different card']) await t.test(mode, async child => {
+    const large = planning(ids.projectId, ids.runId, 16);
+    large.run.spec.requirements[0].title = '拖拽切换状态';
+    const { spec } = large.run;
+    const requirementIds = spec.requirements.map(item => item.id);
+    const engineering = structuredClone(large.run.engineeringPlan.proposal);
+    engineering.views[0].selectors.push({ testId: 'group-next', role: 'region' }, { testId: 'list-next', role: 'list' },
+      { testId: 'resource-row', role: 'listitem' });
+    const specRevision = contentRevision(spec);
+    large.run.specRevision = specRevision;
+    large.run.approvals.spec.revision = specRevision;
+    large.run.engineeringPlan = validateEngineeringPlan({ spec, binding: { ...ids, specRevision }, proposal: engineering });
+    large.run.tasks = engineeringTasks(large.run.engineeringPlan);
+    large.run.planRevision = planningRevision(large.run);
+    large.run.approvals.plan = { revision: large.run.planRevision, specRevision };
+    const http = proposal();
+    http.steps[0].requirementIds = requirementIds;
+    const scope = { session: 'visitor', requirementIds: ['R1'] };
+    const membership = { ...scope, id: 'inside-list', op: 'containsItem', testId: 'list-next', itemTestId: 'resource-row',
+      value: mode === 'different card' ? 'Other card' : 'Move this card' };
+    const browser = { version: 1, sessions: ['visitor'], steps: [
+      { ...scope, id: 'home', op: 'goto', path: '/' },
+      { ...scope, id: 'drag-target-1', op: 'visible', testId: 'resources', value: true, requirementIds },
+      { ...scope, id: 'move', op: 'drag', testId: 'resource-row', targetTestId: 'group-next', sourceText: 'Move this card' },
+      membership,
+      ...(mode === 'out of steps' ? Array.from({ length: 56 }, (_, i) => ({ ...scope, id: `check-${i}`, op: 'visible', testId: 'resources', value: true })) : []),
+    ] };
+    const content = JSON.stringify(browser);
+    let calls = 0;
+    const f = await fixture(child, { getPlanning: () => large, getPlanningSync: () => large,
+      dependencies: { createModel: options => createVerificationModel({ ...options, fetchImpl: async () => Response.json({
+        choices: [{ finish_reason: 'stop', message: { content: ++calls === 1 ? JSON.stringify(http) : content } }],
+      }) }) },
+    });
+    const first = await wait(f.service, (await propose(f.service)).id, 'draft');
+    assert.equal(first.nextGenerationStage, 'browser');
+    const row = await wait(f.service, (await propose(f.service)).id, value => ['draft', 'failed'].includes(value?.status));
+    assert.equal(calls, 2);
+    assert.equal(row.receiptState, 'saved');
+    assert.equal(JSON.parse(await readFile(path.join(f.rootDir, 'receipts', row.id + '.json'), 'utf8')).content, content);
+    if (mode === 'verified target') {
+      assert.equal(row.status, 'draft');
+      assert.equal(row.executed, false);
+      assert.deepEqual(row.proposal.browser.steps, [...browser.steps, { ...membership, id: 'drag-target-2', testId: 'group-next' }]);
+      assert.equal((await f.service.approve(edit(row))).proposal.approved, true);
+    } else {
+      assert.equal(row.status, 'failed');
+      assert.equal(row.errorCode, 'invalid_model_response');
+      assert.equal(row.proposal, null);
+      if (mode === 'out of steps') {
+        const recovery = createVerificationRecovery({ root: f.rootDir, getPlanning: () => large });
+        const result = await recovery.read({ ...ids, proposalId: row.id });
+        assert.match(result.diagnostic.message, /move.*group-next.*inside-list.*list-next/u);
+      }
+    }
+  });
+});
+
 test('predecessor definition keeps its original identity and only authorizes execution under a compatible validation policy', async t => {
   const layouts = [
     { dsl: '1a2f269ca3d663fc90a10273b3cb3c8eeed366f11d0c32d98152d74e560b714c', planning: 'cc771ddf230f6ddccb1d5cc413ea5cd47e5d5e6cec0570064bf6269bd1c2f9a4' },
