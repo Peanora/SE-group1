@@ -62,6 +62,22 @@ test('context/config snapshots and per-call receipt copies survive caller mutati
   const result = await model({ ...original, onReceipt: sink }); assert.equal(result.model, config.model); assert.deepEqual(result.requirements, expected.spec.requirements); assert.deepEqual(result.usage, { inputTokens: 5, outputTokens: 7 });
 });
 
+test('engineering prompt defines exact URL-compatible query examples in the shared request contract', async () => {
+  const draft = proposal();
+  draft.routes[0].request = '可选查询 sort，取值 deadline_asc、deadline_desc，省略时默认 deadline_asc。GET /api/resources?sort=deadline_desc。';
+  const result = await createEngineeringModel({ config, fetchImpl: async (_url, options) => {
+    const [system] = JSON.parse(options.body).messages;
+    assert.match(system.content, /枚举的精确取值及省略时的语义/u);
+    assert.match(system.content, /精确成功请求示例；路由 path 字段仍只写端点路径/u);
+    assert.match(system.content, /sort=deadline_asc.*冒号、百分号编码、空格或片段/u);
+    assert.match(system.content, /规格明确的参数及业务值照原文保留/u);
+    assert.match(system.content, /后续编码与独立测试共同遵守的查询契约/u);
+    return reply(draft);
+  } })(input());
+  assert.deepEqual(result.proposal.routes[0], draft.routes[0]);
+  assert.ok(Object.isFrozen(result.proposal.routes[0]));
+});
+
 test('LLM defaults are reused and unknown or illegal token usage remains null', async () => {
   await withEnv({ LLM_BASE_URL: config.baseUrl, LLM_MODEL: config.model, LLM_API_KEY: config.apiKey, LLM_JSON_MODE: '0', LLM_THINKING: '' }, async () => {
     const result = await createEngineeringModel({ fetchImpl: async (_url, options) => { const body = JSON.parse(options.body); assert.equal('response_format' in body, false); assert.equal('thinking' in body, false); return reply(); } })(input()); assert.deepEqual(result.usage, { inputTokens: null, outputTokens: null });
