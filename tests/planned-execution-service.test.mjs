@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { createPlannedExecutionService, graphFailureDiagnosis, homepageStaticRouteHint } from '../lib/planned-execution-service.mjs';
+import { createPlannedExecutionService, graphFailureDiagnosis, homepageStaticRouteHint, retryableInitialNavigation, serialRetryAncestors } from '../lib/planned-execution-service.mjs';
 import { plannedFailureHelp } from '../lib/planned-failure-help.mjs';
+import { browserScenarioChecks } from '../lib/browser-scenario-contract.mjs';
 import { createVerificationPlanningService } from '../lib/verification-planning-service.mjs';
 import { verificationModelPolicy } from '../lib/verification-model.mjs';
 import { contentRevision, planningRevision } from '../lib/planning-review.mjs';
@@ -19,6 +20,52 @@ import { writeInterruptedWorkerFixture } from './fixtures/planned-worker-interru
 // cannot obtain a real execution-result brand and never proves software accepted.
 const ids = { projectId: 'project', runId: 'run' };
 const config = { baseUrl: 'https://planned-service.synthetic.invalid/v1', model: 'synthetic-planned', apiKey: 'synthetic-private-planned-key' };
+
+test('a retry can select a continuous single-run serial ancestor chain', () => {
+  const tasks = [
+    { id: 'first', status: 'completed', dependsOn: [], candidateCommit: 'a', record: { baseCommit: 'seed', versions: [{ sourceHash: 'first-source' }] } },
+    { id: 'second', status: 'completed', dependsOn: ['first'], candidateCommit: 'b', record: { baseCommit: 'a', initialSource: { sourceHash: 'first-source' }, versions: [{ sourceHash: 'second-source' }] } },
+    { id: 'integration', status: 'failed', dependsOn: ['second'], record: { baseCommit: 'b', initialSource: { sourceHash: 'second-source' } } },
+  ];
+  const batches = tasks.map(task => ({ taskIds: [task.id], baseCommit: task.record.baseCommit, candidateCommit: task.candidateCommit, status: task.status }));
+  const graph = { tasks, batches, merges: [], integrationTaskId: 'integration' };
+  assert.deepEqual(serialRetryAncestors(graph).map(task => task.id), ['first', 'second']);
+  const mixed = structuredClone(graph);
+  mixed.tasks[1].record.initialSource.sourceHash = 'other-source';
+  assert.deepEqual(serialRetryAncestors(mixed), []);
+  assert.deepEqual(serialRetryAncestors({ ...graph, merges: [{}] }), []);
+  assert.deepEqual(serialRetryAncestors({ ...graph, batches: batches.slice(0, -1) }), []);
+});
+
+test('only a bound, unobserved first browser navigation with clean HTTP supports verbatim integration references', () => {
+  const browser = definition().browser;
+  const manifest = { manifestHash: 'f'.repeat(64), browser };
+  const binding = { ...ids, specRevision: 'spec', planRevision: 'plan', taskId: 'integration', attemptId: 'attempt',
+    candidateCommit: 'a'.repeat(40), sourceHash: 'e'.repeat(64), manifestHash: manifest.manifestHash,
+    browserPolicyHash: 'b'.repeat(64), reviewPolicyHash: 'c'.repeat(64) };
+  const cleanProcess = { status: 'stopped', stopAcknowledged: true, sourceUnchanged: true, terminationConfirmed: true, exitCode: 0, signal: null };
+  const { taskId, attemptId, candidateCommit, sourceHash, manifestHash, browserPolicyHash } = binding;
+  const checks = browserScenarioChecks(browser).map(check => ({ ...check, passed: true }));
+  const navigation = checks.find(check => check.id === 'BROWSER-DESKTOP-home');
+  Object.assign(navigation, { passed: false, actual: JSON.stringify({ operation: 'goto', observed: null, currentGuardSatisfied: true, guardFailures: {} }) });
+  Object.assign(checks.find(check => check.id === 'BROWSER-DESKTOP-list'), { passed: false, actual: '未执行，未获得通过结论' });
+  const http = { status: 'passed', binding, sourceHash, terminationConfirmed: true, checks: [{ passed: true }] };
+  const acceptance = { phase: 'testing', test: http, review: null, browser: { status: 'failed', binding, sourceHash, manifestHash,
+    browserPolicyHash, terminationConfirmed: true, checks, browser: { closed: true, version: 'Edge' },
+    processes: [cleanProcess, cleanProcess, { ...cleanProcess, kind: 'browser' }] } };
+  const record = { ...binding, taskId, attemptId, candidateCommit, taskExecution: { integration: true },
+    terminationConfirmed: true, versions: [{ commit: candidateCommit, sourceHash, selfCheck: http, acceptance }] };
+  assert.equal(retryableInitialNavigation(record, manifest), true);
+  assert.equal(retryableInitialNavigation({ ...record, candidateCommit: 'd'.repeat(40) }, manifest), false);
+  http.checks[0].passed = false;
+  assert.equal(retryableInitialNavigation(record, manifest), false);
+  http.checks[0].passed = true;
+  acceptance.review = { status: 'completed', openBlockingIssues: 1 };
+  assert.equal(retryableInitialNavigation(record, manifest), false);
+  acceptance.review = null;
+  navigation.actual = JSON.stringify({ operation: 'goto', observed: null, currentGuardSatisfied: false, guardFailures: { page_error: 1 } });
+  assert.equal(retryableInitialNavigation(record, manifest), false);
+});
 
 test('a failed isolated Node test surfaces its verified direct browser-only import', async () => {
   const testFile = { path: 'tests/app.test.mjs', content: "async function check() {\n  const board = await import('../public/scripts/board.js');\n}\n" };
