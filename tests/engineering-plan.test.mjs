@@ -86,6 +86,33 @@ test('module contracts survive projection and edits while safe write ownership s
   assert.throws(() => draft(raw, original), /串行依赖链/u);
 });
 
+test('deployed module-aware drafts retain their exact approved engineering policy and content', () => {
+  const original = spec(), { hash: _freshHash, ...fresh } = finalizeEngineeringWorkflow(draft(proposal(), original), original);
+  const aligned = policyHash => {
+    const body = { ...fresh, policyHash };
+    const engineeringPlan = { ...body, hash: contentRevision(body) };
+    return { ...body.binding, id: body.binding.runId, spec: original, engineeringPlan, tasks: engineeringTasks(engineeringPlan) };
+  };
+  for (const policyHash of [
+    'd0bb8702f951811d46011422a12c8c57466c3a90cfacfc718d95636a9ca865ac',
+    'c06326fb9e25f468f42ed9c88f61e591b77b6814c20a611d1e340345c62e973b',
+  ]) {
+    const run = aligned(policyHash);
+    assert.ok(run.tasks.every(task => task.workflowModule));
+    assert.deepEqual(assertEngineeringAlignment(run), run.engineeringPlan);
+
+    const changedTask = structuredClone(run);
+    changedTask.tasks[0].workflowModule.name += '修订';
+    assert.throws(() => assertEngineeringAlignment(changedTask), { status: 409 });
+    const changedMetadata = structuredClone(run), { hash: _oldHash, ...body } = changedMetadata.engineeringPlan;
+    body.coverage = 'accepted';
+    changedMetadata.engineeringPlan = { ...body, hash: contentRevision(body) };
+    assert.throws(() => assertEngineeringAlignment(changedMetadata), { status: 409 });
+  }
+  assert.throws(() => assertEngineeringAlignment(aligned('a'.repeat(64))), { status: 409 });
+  assert.throws(() => assertEngineeringAlignment(aligned('fc0b9a42052fb9a50d4b9523337f3527fb53687c600efb44b9328f3c5bf2f3c9')), { status: 409 });
+});
+
 test('old engineering drafts retain original proof hashes and never receive modules through alignment', () => {
   const original = spec(), { hash, ...fresh } = draft(proposal(), original);
   const body = { ...fresh, policyHash: 'fc0b9a42052fb9a50d4b9523337f3527fb53687c600efb44b9328f3c5bf2f3c9' };
