@@ -220,6 +220,50 @@ test('a fresh automatic start releases only a persisted, settled checklist failu
   assert.deepEqual(store.getPersistedRun(project.id, old.id).run, original);
 });
 
+test('a saved unchanged specification repair admits a new automatic run without replacing the old round', async t => {
+  const { store, orchestrator, project } = await setup(t, 10, {
+    ...planner, getModelConfig: () => ({ configured: true, model: 'test-model' }),
+  });
+  const old = await orchestrator.createRun(project.id);
+  await waitFor(() => old.status === 'awaiting_spec');
+  await orchestrator.state(old).driveIdle;
+  const now = new Date().toISOString(), usage = { inputTokens: 1, outputTokens: 1 };
+  const roundId = randomUUID();
+  const finding = { id: 'known-review-finding', kind: 'review_required', status: 'open', blocking: true };
+  const round = { kind: 'model_review', id: roundId, status: 'blocked', confirmation: null,
+    binding: { projectId: project.id, runId: old.id, sourceRevision: old.sourceRevision, sourceGeneration: old.sourceGeneration,
+      specRevision: old.specRevision, answersRevision: contentRevision(old.clarificationHistory) },
+    nodes: [{ id: 'baseline', status: 'passed' }, { id: 'proposals', status: 'rejected', blocking: [finding],
+      attempts: [{ status: 'review_rejected', reviewReceipts: [] }] }],
+    discussion: { routes: [finding] }, modelRequests: { attempts: ['proposals', 'repair'].map(nodeId =>
+      ({ nodeId, used: 1, requests: [{ usage }] })) },
+  };
+  const repair = { roundId, revision: old.specRevision, status: 'no_change', findingIds: [finding.id] };
+  Object.assign(old, { mode: 'model', automaticDelivery: { status: 'failed', stage: 'spec', updatedAt: now },
+    specReview: { required: true, currentRoundId: roundId, rounds: [round], repairAttempts: [repair] },
+    specificationHistory: [{ finishedAt: now, requestState: 'settled', receiptState: 'saved', receipt: { id: 'previous' }, usage }],
+  });
+  const available = async () => (await orchestrator.describeRun(project, old)).canStartAutomaticAfterChecklistFailure === true;
+  round.modelRequests.attempts.at(-1).requests[0].usage = null;
+  await store.save(project);
+  assert.equal(await available(), false);
+  round.modelRequests.attempts.at(-1).requests[0].usage = usage;
+  repair.findingIds = ['unrelated-finding'];
+  await store.save(project);
+  assert.equal(await available(), false);
+  repair.findingIds = [finding.id];
+  await store.save(project);
+  const original = structuredClone(old);
+  assert.equal(await available(), true);
+  orchestrator.schedule = () => {};
+  const created = await orchestrator.createRun(project.id, { mode: 'model', specificationReview: 'required' }, {
+    automaticDelivery: { status: 'queued', stage: 'spec' }, budget: { specificationMaxCalls: 4, engineeringMaxCalls: 4 },
+    saveAuthorization: async () => {},
+  });
+  assert.notEqual(created.id, old.id);
+  assert.deepEqual(store.getPersistedRun(project.id, old.id).run, original);
+});
+
 test('等待人工审阅的运行在服务重启后保持门禁状态', async t => {
   const { directory, orchestrator, project, register } = await setup(t);
   const run = await orchestrator.createRun(project.id);
