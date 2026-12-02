@@ -222,6 +222,52 @@ test('same-page scoped edit and delete require the uniquely declared member rout
   assert.ok(raw.browser.steps.some(step => step.id === 'u_edit') && raw.browser.steps.some(step => step.id === 'u_delete'));
 });
 
+test('same-page result selectors cannot enter an earlier task through a shared requirement tag', () => {
+  const raw = proposal(), current = tasks();
+  current[1].requirementIds.unshift('R1');
+  current[1].writePaths.push('public/js/metrics.js');
+  const engineeringContract = structuredClone(stagedEngineering);
+  const view = engineeringContract.views[0];
+  const route = { method: 'GET', path: '/api/metrics', requirementIds: ['R1', 'R2'] };
+  engineeringContract.routes.push(route);
+  view.selectors.push({ testId: 'metrics-panel', role: 'region' }, { testId: 'metrics-total', role: 'status' },
+    { testId: 'metrics-list', role: 'list' }, { testId: 'metrics-help', role: 'button' });
+  const result = { id: 'u_metrics', session: 'u', requirementIds: ['R1', 'R2'], op: 'text', testId: 'metrics-total', value: '0' };
+  const at = raw.browser.steps.findIndex(step => step.id === 'u_a');
+  raw.browser.steps.splice(at, 0, result);
+  const setup = { ...input(raw, current), engineeringContract };
+  const diagnose = () => browserTaskScopePrefixIssues({ ...setup, browser: raw.browser, taskScopes: raw.taskScopes });
+  const blocked = { taskId: 'A', checkId: 'u_a', stepId: result.id, requirementIds: ['R1', 'R2'], ownerTaskId: 'B', resultTestId: 'metrics-total' };
+  assert.deepEqual(diagnose(), [blocked]);
+  assert.deepEqual(planVerificationTaskScopes(setup).blockedPrefixes, [{ ...blocked, checkId: result.id, requirementId: 'R1' }]);
+  const targets = () => browserTaskTargets({ dependencyExecution: true, tasks: current }, engineeringContract);
+  assert.deepEqual(targets()[0].unavailableResultSelectors?.map(item => [item.testId, item.ownerTaskId]),
+    [['metrics-panel', 'B'], ['metrics-total', 'B'], ['metrics-list', 'B']]);
+  assert.equal(targets()[1].unavailableResultSelectors, undefined);
+  for (const testId of ['metrics-panel', 'metrics-list']) {
+    result.testId = testId;
+    assert.deepEqual(diagnose(), [{ ...blocked, resultTestId: testId }]);
+  }
+  result.testId = 'metrics-help';
+  assert.deepEqual(diagnose(), []);
+  result.testId = 'metrics-total';
+
+  current[0].requirementIds.push('R2');
+  assert.deepEqual(diagnose(), []);
+  current[0].requirementIds.pop();
+  current[2].writePaths.push('public/vendor/metrics.js');
+  assert.deepEqual(diagnose(), []);
+  current[2].writePaths.pop();
+  route.path = '/api/misc';
+  assert.deepEqual(diagnose(), []);
+  route.path = '/api/metrics';
+
+  raw.browser.steps.splice(at, 2, raw.browser.steps[at + 1], result);
+  assert.deepEqual(diagnose(), []);
+  assert.deepEqual(planVerificationTaskScopes(setup).missing, []);
+  assert.ok(raw.browser.steps.includes(result));
+});
+
 test('staged single-user browser checks preserve shared data across fresh browser contexts', () => {
   const roles = [{ id: 'OWNER', text: '个人用户（单一使用者），无多用户或登录体系。' }];
   const engineeringContract = { roleDefinitions: roles, views: [{
