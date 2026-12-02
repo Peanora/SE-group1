@@ -155,7 +155,19 @@ function syncExecutionPanel() {
     evolutionContextKey = evolutionNext; void evolutionPanel.mount($('#project-evolution-host'));
   } else if (evolutionPanel && evolutionNext !== evolutionContextKey) { evolutionContextKey = evolutionNext; void evolutionPanel.refresh(); }
 }
-const sourceChanges = createSourceChanges({ api: sourceApi, getContext: () => ({ projectId: state.selectionPending ? '' : state.project?.id ?? '' }),
+function sourcePlanningStatus() {
+  const generation = state.project?.sourceGeneration ?? 0;
+  const run = sortedRuns().find(item => !historicalRun(item) && (item.sourceGeneration ?? 0) === generation);
+  if (!run) return null;
+  const active = run.status === 'running';
+  const label = active ? '规划进行中' : ({ awaiting_spec: '等待规格确认', awaiting_review: '等待计划确认',
+    paused: '规划已暂停', succeeded: '规划已完成', failed: '规划失败' })[run.status] ?? '已创建规划运行';
+  return { generation, active, label };
+}
+const sourceChanges = createSourceChanges({ api: sourceApi, getContext: () => ({
+  projectId: state.selectionPending ? '' : state.project?.id ?? '',
+  get planning() { return sourcePlanningStatus(); }
+}),
   onReady: ({ projectId }) => {
     if (state.selectionPending || projectId !== state.project?.id) return;
     sourceReadyProject = projectId; workspaceLayout.restore();

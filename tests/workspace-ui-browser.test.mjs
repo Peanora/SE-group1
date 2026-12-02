@@ -199,13 +199,14 @@ for (const size of [{ width: 1440, height: 1000 }, { width: 390, height: 667 }, 
   assert.ok(documentY > 0);
   assert.equal(await pane(page, 'plan').evaluate(element => element.scrollTop), 0);
   await nav(page, 'source').click();
+  await page.locator('.source-changes').getByRole('button', { name: '编辑需求', exact: true }).click();
   const reason = page.locator('.source-changes').getByLabel('变更原因', { exact: true });
   await reason.fill('整页下部操作应该可以移到屏幕中部。');
-  const center = await reason.evaluate(element => { const rect = element.getBoundingClientRect(); return rect.top + rect.height / 2; });
-  const delta = center - size.height / 2;
-  if (Math.abs(delta) > 20) await wheelDocument(page, delta);
-  const finalCenter = await reason.evaluate(element => { const rect = element.getBoundingClientRect(); return rect.top + rect.height / 2; });
-  assert.ok(finalCenter >= size.height * .2 && finalCenter <= size.height * .8, `下部输入可随整页移动到中部：${finalCenter}`);
+  assert.ok(await page.evaluate(() => scrollY) > 0, '打开下部表单后仍使用整页滚动');
+  await wheelDocument(page, -240);
+  await wheelToControl(page, reason);
+  await pointerClick(page, reason);
+  assert.equal(await reason.evaluate(element => document.activeElement === element), true, '下部输入经整页滚轮后可点击');
   assert.equal(await pane(page, 'source').evaluate(element => element.scrollTop), 0);
   assert.equal(modelCalls(), 1, '只有受控模拟请求，无额外模型调用');
   const shots = path.resolve('output/document-scroll'); await mkdir(shots, { recursive: true });
@@ -226,6 +227,7 @@ for (const height of [667, 844]) test(`短屏 390×${height}：长错误可滚�
   await page.locator('#approve-button').waitFor();
   assert.equal(await page.locator('#planning-charge-notice').isVisible(), true);
   await nav(page, 'source').click();
+  await page.locator('.source-changes').getByRole('button', { name: '编辑需求', exact: true }).click();
   const source = page.locator('.source-changes').getByLabel('需求正文', { exact: true }), draft = `${content}\n短屏错误后仍需保留的草稿。`;
   await source.fill(draft); await page.getByLabel('变更原因', { exact: true }).fill('补充短屏错误恢复检查');
   let posts = 0;
@@ -234,6 +236,7 @@ for (const height of [667, 844]) test(`短屏 390×${height}：长错误可滚�
     return route.continue();
   });
   const saveButton = page.getByRole('button', { name: '保存为待应用变更', exact: true });
+  await page.getByRole('button', { name: '核对本次改动', exact: true }).click();
   await saveButton.click();
   await page.locator('#error-banner').waitFor();
   const beforeExpand = await page.evaluate(() => scrollY);
@@ -304,6 +307,7 @@ for (const width of [1440, 390]) test(`统一工作台 ${width}px：共用流程
   await assertOnlyView(page, 'source');
   assert.equal(await pane(page, 'source').evaluate(element => document.activeElement === element), true);
   const source = page.locator('.source-changes').getByLabel('需求正文', { exact: true });
+  await page.locator('.source-changes').getByRole('button', { name: '编辑需求', exact: true }).click();
   await source.waitFor(); await source.fill(`${content}\n用户尚未保存的补充内容。`);
   const sourceDraft = await source.inputValue();
   const scrollPosition = await wheelDocument(page, 300);
@@ -388,6 +392,7 @@ for (const width of [1440, 390]) test(`统一工作台 ${width}px：底部操作
   const run = project.runs.at(-1);
   await nav(page, 'source').click();
   const panel = page.locator('.source-changes'), source = panel.getByLabel('需求正文', { exact: true }), reason = panel.getByLabel('变更原因', { exact: true });
+  await panel.getByRole('button', { name: '编辑需求', exact: true }).click();
   await source.waitFor(); await source.fill(`${content}\n失败期间仍保留的需求草稿。`);
   await reason.fill('用户正在记录下一项变更'); await reason.focus();
   await reason.evaluate(element => element.setSelectionRange(2, 6));
@@ -424,6 +429,7 @@ for (const width of [1440, 390]) test(`统一工作台 ${width}px：底部操作
     if (route.request().method() === 'POST') { failedPosts++; return route.abort('failed'); }
     return route.continue();
   });
+  await panel.getByRole('button', { name: '核对本次改动', exact: true }).click();
   await panel.getByRole('button', { name: '保存为待应用变更', exact: true }).click();
   await page.waitForFunction(() => /fetch|网络|连接/i.test(document.querySelector('#error-text')?.textContent || ''));
   await assertInViewport(notice); await assertOnlyView(page, 'source');
