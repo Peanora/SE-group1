@@ -1,4 +1,50 @@
-# Taskflow 研发工作台
+# Taskflow · 证据门禁驱动的多 Agent 软件交付工作台
+
+> **一句话定位**：把软件需求走完 **「需求澄清 → 多 Agent 规格评审 → 依赖编排画布 → 沙盒隔离编码 → HTTP + Edge 真机验收 → 同 Commit 独立审查 → 6 项门禁 ZIP 交付与 Day-2 演化」** 的受控研发流水线。  
+> 完整四平面架构、模块边界与 104 个后端模块索引见 **[系统架构说明书 (docs/ARCHITECTURE.md)](docs/ARCHITECTURE.md)**。
+
+### 十秒了解：四项核心设计原则
+
+| 原则 | 核心机制 | 代码入口 |
+| :--- | :--- | :--- |
+| **控制流归引擎，不让 AI 瞎猜** | 逐题需求澄清（快捷选项 + 跨运行回答继承）、多 Agent 六节点规格评审与规格/计划双审批门 | `lib/orchestrator.mjs` · `lib/specification-meeting.mjs` · `public/planning-issue.js` |
+| **隔离沙盒编码与不可变封签** | 独立 Worker 子进程 + OS 沙盒隔离，平台密钥绝不进入候选工作区；编码后固定 Git Commit 与 Seal 封签 | `lib/planned-web-executor.mjs` · `lib/planned-worker-seals.mjs` · `lib/windows-sandbox.mjs` |
+| **同 Commit 三方硬证据门禁** | 同一冻结提交独立运行 HTTP 场景、桌面/390px 窄屏 Edge 与 Code Review；阻塞问题按编号跨提交 `checkedCommit` 复核防复发 | `lib/http-scenarios.mjs` · `lib/browser-scenarios.mjs` · `lib/planned-review-issues.mjs` |
+| **6 项交付门禁与 Day-2 演化** | 全部 6 项硬条件通过才开放预览与 ZIP 交付；支持 SHA-256 清单在线验签、冷启动复验、离线报告导出与旧数据副本迁移回滚 | `lib/delivery-gates.mjs` · `lib/delivery-report.mjs` · `lib/planned-evolution.mjs` |
+
+### 系统四平面架构总览
+
+```mermaid
+flowchart LR
+    P1["Plane 1 · 控制与账本面\n澄清追问 · 多Agent规格评审\n工程规划 · 双审批门"]
+    P2["Plane 2 · 隔离构建面\n独立 Worker · Sandbox\n多文件编码 · Commit 封签"]
+    P3["Plane 3 · 独立核验面\nHTTP 实测 · Edge 双视口\n同Commit独立Review与返工"]
+    P4["Plane 4 · 交付与演化面\n6项门禁 · ZIP验签 · 离线报告\n冷启动复验 · 旧数据迁移回滚"]
+    EXT["可选扩展 · Factory v1.0.5\n仅经规格交接协议接入"]
+
+    P1 -- "已确认规格与验收清单" --> P2
+    P2 -- "冻结 Commit + Seal" --> P3
+    P3 -- "阻塞 Issue + 行号返工" --> P2
+    P3 -- "三方硬证据全绿" --> P4
+    P4 -- "Day-2 需求变更" --> P1
+    P1 -. 可选外部执行口 .-> EXT
+```
+
+> **关于自研核心与 Factory v1.0.5 的边界**：Taskflow 的工作流工作台、需求澄清与规格评审、可展开依赖画布、隔离执行器、HTTP/Edge 实测、跨提交 Code Review、6 项交付门禁、ZIP 验签与 Day-2 演化均为第一组自研主干；官方 `Agentic Software Factory v1.0.5`（仅 3 个桥接文件 `lib/factory-*.mjs`）为可选外部扩展与 MCP 工具入口，不安装不影响 Taskflow 任何核心功能。详见 [架构说明书](docs/ARCHITECTURE.md#三自研核心-vs-官方-factory-v105-边界说明)。
+
+### 工作台界面预览
+
+**1. 可展开任务编排画布与右侧检查器**（点击任意模块卡展开同版测试、独立 Review、集成与返工子图）：
+
+![任务编排双栏画布](docs/assets/workbench-task-canvas.png)
+
+**2. 交付质量门禁控制台**（6 项硬门禁实时状态、一键导出 Markdown / 离线 HTML 报告、版本哈希复制与 ZIP SHA-256 验签）：
+
+![交付质量门禁控制台](docs/assets/delivery-gate-console.png)
+
+---
+
+### 功能模块与操作说明
 
 从顶栏选择或新建项目，在项目标题旁切换运行。工作台顶部共用「流程总览」，按需求与规格、工程规划、开发与验收三组展示流程。当前操作区说明运行停在哪里，点击节点可查看对应材料或处理待办。下方默认打开「需求版本」，也可切换其他栏目。
 
