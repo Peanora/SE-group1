@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { canonicalJSON, createVerificationControl, inspectVerificationProposal, compileManifest, compileTaskManifest, assertCompiledManifest, assertTaskCompiledManifest, isTaskCompiledManifest, compiledManifestDefinition } from '../lib/verification-contract.mjs';
 import { browserScenarioChecks } from '../lib/browser-scenario-contract.mjs';
-import { browserEngineeringIssues, browserTaskScopePrefixIssues, browserTaskTargets, httpTaskScopeClosureIssues, missingHttpTaskChecks, planVerificationTaskScopes } from '../lib/verification-task-scope-inference.mjs';
+import { browserEngineeringIssues, browserOrderRepairEvidence, browserTaskScopePrefixIssues, browserTaskTargets, httpTaskScopeClosureIssues, missingHttpTaskChecks, planVerificationTaskScopes } from '../lib/verification-task-scope-inference.mjs';
 import { createVerificationModel, verificationModelPolicy } from '../lib/verification-model.mjs';
 import { createVerificationPlanningService } from '../lib/verification-planning-service.mjs';
 import { contentRevision, planningRevision } from '../lib/planning-review.mjs';
@@ -189,6 +189,18 @@ test('a three-status board ordering check uses a single declared column', () => 
   assert.match(browserEngineeringIssues(browser, contract, [])[0].message, /同一已声明状态列/u);
   browser.steps[1].testId = 'column-todo';
   assert.deepEqual(browserEngineeringIssues(browser, contract, []), []);
+});
+
+test('ordering repair feedback preserves the known good pair and distinguishes missing sides', () => {
+  const context = { requirements: [{ id: 'R1', text: '按截止日期排序' }],
+    engineeringContract: { views: [{ path: '/', requirementIds: ['R1'] }] } };
+  const list = { op: 'itemOrder', session: 'u', requirementIds: ['R1'], testId: 'column-todo', itemTestId: 'task-item' };
+  const before = { ...list, id: 'before', values: ['Beta', 'Alpha'] };
+  const after = { ...list, id: 'after', values: ['Alpha', 'Beta'] };
+  const sort = { id: 'toggle', op: 'click', session: 'u', requirementIds: ['R1'], testId: 'sort' };
+  assert.match(browserOrderRepairEvidence({ steps: [] }, context)[0], /没有任何 itemOrder/u);
+  assert.match(browserOrderRepairEvidence({ steps: [after] }, context)[0], /只有 after 的一次 itemOrder/u);
+  assert.match(browserOrderRepairEvidence({ steps: [before, sort, after] }, context)[0], /保留这组结果/);
 });
 
 test('staged browser scopes exclude same-page prefixes that use a later task', () => {
