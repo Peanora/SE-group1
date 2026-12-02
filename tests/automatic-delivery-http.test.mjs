@@ -13,6 +13,7 @@ import { ProjectStore } from '../lib/store.mjs';
 import { describeExecutionSubject } from '../lib/team-access.mjs';
 import { createVerificationModel, verificationModelPolicy } from '../lib/verification-model.mjs';
 import { HTTP_LIMITS } from '../lib/verification-contract.mjs';
+import { contentRevision } from '../lib/planning-review.mjs';
 import { createVerificationPlanningService } from '../lib/verification-planning-service.mjs';
 import { source, spec, proposal as engineeringDraft } from './helpers/engineering-role-case.mjs';
 
@@ -274,6 +275,39 @@ const baselineFinding = {
   requirementId: 'R-001', location: '资源列表的验收条件', impact: '当前列表验收未写明可观察结果。',
   condition: '在当前条款补充打开列表后可观察的结果。', blocking: true,
 };
+
+test('proposal reviewers receive complete same-version peer acceptance instead of UI previews', async t => {
+  const third = '重复打开列表，既有可观察结果保持不变。' + '没有预期外的状态变化。'.repeat(9);
+  const acceptance = ['成员可查看资源列表', '空列表正常显示。', third];
+  let peerChecks = 0, repairs = 0;
+  const f = await fixture(t, { specFixture: { ...spec, requirements: [{ ...spec.requirements[0], acceptance }] },
+    meeting(input) {
+      if (input.stage === 'repair') { repairs++; return { changes: [], basis: '当前已经有完整条款。' }; }
+      if (!input.stage) return meetingProposal(input);
+      if (input.stage === 'proposals' && input.proposalSeat === 'business:R-001' && input.role === 'independent') {
+        const positions = input.artifact.discussion.topics.find(topic => topic.requirementId === 'R-001').positions;
+        const peers = positions.filter(position => position.seat !== input.proposalSeat);
+        assert.equal(peers.length, 5);
+        for (const position of peers) {
+          assert.equal(Object.hasOwn(position, 'observable'), false);
+          assert.deepEqual(position.observableReference, { requirementId: 'R-001', field: 'acceptance', revision: contentRevision(acceptance) });
+          const authoritative = input.currentRequirements.find(item => item.id === position.observableReference.requirementId);
+          assert.deepEqual(authoritative[position.observableReference.field], acceptance);
+        }
+        peerChecks++;
+      }
+      return reviewPass(input);
+    } });
+  const delivery = await f.start(reviewedConsent);
+  await waitFor(delivery.status, state => state.stage === 'coding' && state.executionId, '完整同版提案审查通过');
+  const { body: { run } } = await f.request(delivery.route);
+  assert.equal(peerChecks, 1);
+  assert.equal(repairs, 0);
+  assert.equal(run.specReview.rounds.length, 1);
+  assert.deepEqual(run.spec.requirements[0].acceptance, acceptance);
+  assert.equal(run.approvals.spec.meetingRevision, run.specReview.rounds[0].bundleRevision);
+  assert.equal(run.specReview.rounds[0].confirmation.kind, 'authorized_automatic_confirmation_of_model_review');
+});
 
 test('reviewed automatic delivery repairs the blocked version, rechecks the original finding and continues to delivery', async t => {
   let repairs = 0, priorObligationChecked = false;
