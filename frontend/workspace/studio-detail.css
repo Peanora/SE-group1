@@ -218,9 +218,7 @@
 .studio-surface .task-orchestration-root .task-detail .task-source-quote {
   color: #394d64; background: var(--surface-canvas); border-inline-start-color: #8ba2bc;
 }
-.studio-surface .sc-process-heading h2, .studio-surface .planned-execution .pe-head h2 { font: 660 18px/1.35 var(--display-type); }
-.studio-surface .source-changes .sc-inspector { padding: 15px; border: 1px solid var(--surface-line); border-top: 3px solid var(--surface-blue); border-radius: 4px; background: var(--surface-canvas); }
-.studio-surface .source-changes :is(.sc-publish-card, .sc-feature, .sc-current-card, .sc-draft-preview, .sc-change-detail, .sc-full-editor),
+.studio-surface .planned-execution .pe-head h2 { font: 660 18px/1.35 var(--display-type); }
 .studio-surface .planned-execution :is(.pe-task-detail, .pe-role-facts) { border-radius: 4px; }
 .studio-delivery-layout { display: grid; grid-template-columns: 142px minmax(0, 1fr); align-items: start; gap: 18px; }
 .tf-workbench .studio-delivery-layout .delivery-station-tabs {
@@ -310,15 +308,6 @@
 .studio-guide li strong { font-size: 15px; }
 .tf-workbench dialog.task-edit-dialog.studio-dialog {
   inset: 0; margin: auto; width: min(900px, calc(100vw - 28px)); height: min(850px, calc(100dvh - 32px));
-}
-@media (min-width: 1150px) {
-  .studio-surface .sc-process-panel .sc-process-body { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 0 20px; align-items: start; }
-  .studio-surface .sc-process-panel .sc-process-body > * { grid-column: 2; }
-  .studio-surface .sc-process-panel .sc-process-body > .sc-process { grid-column: 1; grid-row: 1 / span 4; border: 0; border-radius: 0; }
-  .studio-surface .sc-process-panel .sc-feature-steps { display: block; }
-  .studio-surface .sc-process-panel .sc-feature-steps li + li { border-inline-start: 0; border-top: 1px solid var(--surface-line); }
-  .studio-surface .sc-process-panel .sc-feature-steps button[aria-pressed="true"]::after { inset: 0 auto 0 0; width: 3px; height: auto; }
-  .studio-surface .sc-process-panel .sc-process-context { border: 1px solid var(--surface-line); border-radius: 4px; }
 }
 @media (max-width: 980px) {
   .studio-delivery-layout { display: block; }
