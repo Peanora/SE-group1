@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { createVerificationModel, MAX_VERIFICATION_REPAIR_DRAFT_BYTES, verificationModelPolicy, verificationRequestEvidence } from '../lib/verification-model.mjs';
+import { createVerificationRepairRoutingModel } from '../lib/verification-model-repair-routing.mjs';
 import { strictHttpTool, strictHttpWire, strictSlotNames } from '../lib/strict-http-wire.mjs';
 import { inspectStagedHttp } from '../lib/staged-http-verification.mjs';
 import { assertCompiledManifest, compileManifest, createVerificationControl, inspectVerificationProposal } from '../lib/verification-contract.mjs';
@@ -86,6 +87,54 @@ test('a distinct repair request receives the failed draft and diagnostic and reu
   assert.equal(requests.length, 3);
   assert.equal(requests[2].context.repair.proposal, null);
   assert.equal(receipts.length, 3);
+});
+
+test('a full browser draft without order proof receives a grounded four-step repair after upstream drag', async () => {
+  const requirements = [{ id: 'MOVE', text: '拖拽换列并刷新后保持' }, { id: 'SORT', text: '截止日期排序' }];
+  const requirementIds = requirements.map(item => item.id);
+  const step = (id, op, fields) => ({ id, op, session: 'owner', requirementIds: ['MOVE'], ...fields });
+  const observed = (id, testId, value) => step(id, 'containsItem', { testId, itemTestId: 'task-item', value });
+  const steps = [step('open', 'goto', { path: '/' }), observed('first-item', 'board-todo', 'A'),
+    observed('retained-item', 'board-todo', 'B'), observed('deleted-item', 'board-todo', 'C'),
+    step('delete', 'click', { testId: 'task-delete-button', itemTestId: 'task-item', sourceText: 'C' }),
+    step('move', 'drag', { testId: 'task-item', targetTestId: 'board-doing', sourceText: 'A' }),
+    observed('after-move', 'board-doing', 'A'), step('reload', 'goto', { path: '/' }), observed('persisted-move', 'board-doing', 'A')];
+  const limit = verificationModelPolicy.browserStepLimit;
+  const previous = { version: 1, sessions: ['owner'], steps: [...steps, ...Array.from({ length: limit - steps.length }, (_, index) =>
+    step(`visible-${index}`, 'visible', { testId: 'board-todo', value: true }))] };
+  const confirmed = { binding, requirements, generationStage: 'browser',
+    task: { dependencyExecution: true, tasks: [
+      { id: 'movement', dependsOn: [], requirementIds: ['MOVE'], writePaths: ['public/index.html'], outputs: ['看板'] },
+      { id: 'query', dependsOn: ['movement'], requirementIds: ['SORT'], writePaths: ['public/query.js'], outputs: ['列表排序'] },
+    ] },
+    engineeringContract: {
+      routes: [{ method: 'GET', path: '/api/tasks', request: 'sort 可选 due_asc 或 due_desc。', requirementIds: ['SORT'] }],
+      views: [{ path: '/', requirementIds, selectors: [{ testId: 'board-todo', role: 'list' }, { testId: 'board-doing', role: 'list' },
+        { testId: 'task-item', role: 'listitem' }, { testId: 'task-delete-button', role: 'button' }, { testId: 'sort-select', role: 'combobox' }] }],
+    },
+    retryFeedback: '排序缺少结果。', repair: { fromProposalId: 'no-order', proposal: previous }, onReceipt: async () => {},
+  };
+  let captured;
+  const submit = createVerificationRepairRoutingModel({ config, fetchImpl: async (_url, { body }) => {
+    captured = JSON.parse(JSON.parse(body).messages[1].content);
+    return reply(previous);
+  } });
+  await assert.rejects(submit(confirmed), { code: 'invalid_model_response' });
+  assert.match(captured.retryFeedback, /SORT.*first-item.*retained-item.*board-todo.*move.*persisted-move/u);
+  assert.doesNotMatch(captured.retryFeedback, /deleted-item/u);
+  assert.match(captured.retryFeedback, /放在前置验收之后.*sort-select.*select due_asc.*itemOrder\(board-todo, task-item\).*select due_desc/u);
+  assert.match(captured.retryFeedback, /保留其它实际业务断言、异常及持久化结果.*不超过 60 步/u);
+  assert.deepEqual(captured.repair.proposal, previous);
+  assert.equal(captured.browserRepairBaseline, undefined);
+
+  const missingEnum = structuredClone(confirmed.engineeringContract);
+  missingEnum.routes[0].request = 'sort 可选 due_asc。';
+  await assert.rejects(submit({ ...confirmed, engineeringContract: missingEnum }), { code: 'invalid_model_response' });
+  assert.doesNotMatch(captured.retryFeedback, /预留完整的四步结果链/u);
+  const nonPrerequisite = structuredClone(confirmed.task);
+  nonPrerequisite.tasks[1].dependsOn = [];
+  await assert.rejects(submit({ ...confirmed, task: nonPrerequisite }), { code: 'invalid_model_response' });
+  assert.doesNotMatch(captured.retryFeedback, /预留完整的四步结果链/u);
 });
 
 test('staged HTTP receives exact owned routes and the foundation requirements before selecting dependencies', async () => {
