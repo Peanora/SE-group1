@@ -19,14 +19,14 @@ async function fixture(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'planned-source-test-'));
   t.after(async () => { assert.equal(path.dirname(root), path.resolve(os.tmpdir())); assert.ok(path.basename(root).startsWith('planned-source-test-')); await rm(root, { recursive: true, force: true }); });
   const records = [];
-  async function create({ initial, blocking = false, suffix = 'first', acceptance = true, parent = root, message = 'synthetic candidate' } = {}) {
+  async function create({ initial, blocking = false, suffix = 'first', acceptance = true, parent = root, message = 'synthetic candidate', extraFiles = [] } = {}) {
     const directory = path.join(parent, `planned-web-${randomUUID()}`), workspace = path.join(directory, 'workspace'); await mkdir(workspace, { recursive: true });
     const shell = await installWebShell({ workspace }); await mkdir(path.join(workspace, '.platform'), { recursive: true }); await writeFile(path.join(workspace, '.platform', 'gitconfig'), '');
     const git = args => execFileSync('git', ['-c', 'core.hooksPath=.platform/no-hooks', '-c', 'core.fsmonitor=false', '-c', 'commit.gpgsign=false', '-c', 'user.name=Source fixture', '-c', 'user.email=fixture@localhost', ...args], { cwd: workspace, encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(workspace, '.platform', 'gitconfig'), GIT_TERMINAL_PROMPT: '0' } }).trim();
     if (initial) await applyProjectFiles({ workspace, files: initial.files });
     git(['init', '--quiet']); git(['add', '--', '.']); git(['commit', '--quiet', '-m', 'protected base']); const baseCommit = git(['rev-parse', 'HEAD']);
-    const files = [{ path: 'src/app.mjs', content: `export async function createApp(){return {handle:async()=>({status:200,headers:{},body:'${suffix}'})}}\n` }];
-    await applyProjectFiles({ workspace, files }); git(['add', '--', 'src/app.mjs']); git(['commit', '--quiet', '-m', message]); const commit = git(['rev-parse', 'HEAD']);
+    const files = [{ path: 'src/app.mjs', content: `export async function createApp(){return {handle:async()=>({status:200,headers:{},body:'${suffix}'})}}\n` }, ...extraFiles];
+    await applyProjectFiles({ workspace, files }); git(['add', '--', ...files.map(file => file.path)]); git(['commit', '--quiet', '-m', message]); const commit = git(['rev-parse', 'HEAD']);
     const identity = { id: randomUUID(), ...binding, runId: `run-${suffix}`, taskId: 'whole', attemptId: randomUUID(), manifestHash: 'e'.repeat(64) }, currentHash = sourceHash(files);
     const modelCalls = [];
     async function receipt(role, content) {
@@ -55,6 +55,19 @@ async function fixture(t) {
 
 test('interrupted reference extraction rejects an arbitrary worker store', async () => {
   await assert.rejects(inspectInterruptedReferenceFiles({ interruptedWorker: { store: { interruptedOutcome() { return {}; } }, jobId: 'untrusted' } }));
+});
+
+test('reads a Git source batch by byte length including repeated, empty and multibyte blobs', async t => {
+  const f = await fixture(t);
+  const extraFiles = [
+    { path: 'docs/a.txt', content: '\uFEFF看板 🚀\r\n没有结尾换行' },
+    { path: 'docs/b.txt', content: '\uFEFF看板 🚀\r\n没有结尾换行' },
+    { path: 'docs/empty.txt', content: '' },
+  ];
+  const candidate = await f.create({ extraFiles });
+  const paths = [...writablePaths, ...extraFiles.map(file => file.path)];
+  const checked = await candidate.inspect({ writablePaths: paths });
+  assert.deepEqual(assertPlannedSource(checked, binding, paths).files, validateProjectFiles(candidate.files));
 });
 
 test('verified source replay audits the original Git, exact base and coding receipt without inventing a fresh coding call', async t => {
