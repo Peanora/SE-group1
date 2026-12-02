@@ -78,6 +78,21 @@ test('engineering prompt defines exact URL-compatible query examples in the shar
   assert.ok(Object.isFrozen(result.proposal.routes[0]));
 });
 
+test('engineering documents API metric values and their corresponding rendered text', async () => {
+  const draft = proposal();
+  draft.routes[0].response = 'completion: JSON 数字，比例 0–1。';
+  draft.tasks[0].outputs.push('/resources 的 data-testid=completion 用整数百分比，四舍五入，0.25 显示为 25%。');
+  const result = await createEngineeringModel({ config, fetchImpl: async (_url, options) => {
+    const [system] = JSON.parse(options.body).messages;
+    assert.match(system.content, /routes\[\]\.response 写明 JSON 类型、单位和范围/u);
+    assert.match(system.content, /outputs 写明页面路径、实际 data-testid、该控件的完整可见文本格式/u);
+    assert.match(system.content, /数字 0\.25，已登记的指标控件显示整数百分比 25%/u);
+    return reply(draft);
+  } })(input());
+  assert.deepEqual(result.proposal.tasks[0].outputs, draft.tasks[0].outputs);
+  assert.equal(result.proposal.routes[0].response, draft.routes[0].response);
+});
+
 test('LLM defaults are reused and unknown or illegal token usage remains null', async () => {
   await withEnv({ LLM_BASE_URL: config.baseUrl, LLM_MODEL: config.model, LLM_API_KEY: config.apiKey, LLM_JSON_MODE: '0', LLM_THINKING: '' }, async () => {
     const result = await createEngineeringModel({ fetchImpl: async (_url, options) => { const body = JSON.parse(options.body); assert.equal('response_format' in body, false); assert.equal('thinking' in body, false); return reply(); } })(input()); assert.deepEqual(result.usage, { inputTokens: null, outputTokens: null });

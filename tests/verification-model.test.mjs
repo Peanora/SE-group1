@@ -107,6 +107,8 @@ test('staged HTTP receives exact owned routes and the foundation requirements be
       { taskId: 'foundation', method: 'GET', path: '/objects', expectedStatus: '2xx', requirementIds: ['REQ1', 'REQ5'] },
       { taskId: 'write', method: 'POST', path: '/objects/:parameter', expectedStatus: '2xx', requirementIds: ['REQ2'] },
     ]);
+    assert.match(instructions.content, /接口统计断言按 engineeringContract\.routes.*JSON 类型、单位与范围/u);
+    assert.doesNotMatch(instructions.content, /生成浏览器 text 断言/u);
     assert.match(instructions.content, /restart 仅依赖该基础 POST/u);
     return reply();
   } });
@@ -186,6 +188,31 @@ test('a staged browser request below the large-plan threshold lists view require
   const result = await model(request);
   assert.deepEqual(result.proposal, raw);
 });
+test('browser verification receives the exact rendered metric format alongside the numeric API contract', async () => {
+  const request = { ...input(), generationStage: 'browser' };
+  const rendered = '/objects.html 的 data-testid=completion 用整数百分比，0.25 显示为 25%。';
+  const response = 'completion: JSON 数字，比例 0–1。';
+  request.task.tasks = [{ id: 'objects', outputs: [rendered] }];
+  request.engineeringContract = {
+    routes: [{ method: 'GET', path: '/objects', response, requirementIds: ['REQ1'] }],
+    views: [{ path: '/objects.html', selectors: [{ testId: 'completion', role: 'status' }], requirementIds: ['REQ1', 'REQ2'] }],
+  };
+  const raw = { version: 1, sessions: ['main'], steps: [
+    { id: 'open', session: 'main', requirementIds: ['REQ1'], op: 'goto', path: '/objects.html' },
+    { id: 'result', session: 'main', requirementIds: ['REQ1', 'REQ2'], op: 'text', testId: 'completion', value: '25%' },
+  ] };
+  const model = createVerificationModel({ config, fetchImpl: async (_url, { body }) => {
+    const { messages: [instructions, user] } = JSON.parse(body);
+    const context = JSON.parse(user.content);
+    assert.deepEqual(context.task.tasks[0].outputs, [rendered]);
+    assert.equal(context.engineeringContract.routes[0].response, response);
+    assert.match(instructions.content, /任务 outputs 中对应页面和 data-testid 的完整可见文本格式/u);
+    assert.match(instructions.content, /text\.value 是字符串 25%/u);
+    return reply(raw);
+  } });
+  assert.deepEqual((await model(request)).proposal, raw);
+});
+
 test('staged browser guards selectors on the actual page and uses the declared combobox operation', async () => {
   const original = input();
   original.engineeringContract.views = [
