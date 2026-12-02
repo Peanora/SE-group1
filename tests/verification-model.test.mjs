@@ -208,6 +208,7 @@ test('browser verification receives the exact rendered metric format alongside t
     assert.equal(context.engineeringContract.routes[0].response, response);
     assert.match(instructions.content, /任务 outputs 中对应页面和 data-testid 的完整可见文本格式/u);
     assert.match(instructions.content, /text\.value 是字符串 25%/u);
+    assert.match(instructions.content, /当前主题选择器读取工程 outputs 确认的深浅文字或值.*刷新后的同一读数/u);
     return reply(raw);
   } });
   assert.deepEqual((await model(request)).proposal, raw);

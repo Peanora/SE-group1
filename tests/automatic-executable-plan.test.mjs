@@ -77,6 +77,8 @@ test('automatic engineering retries real entry and integration errors before pub
     ['failed', 'saved', 'settled'], ['failed', 'saved', 'settled'], ['succeeded', 'saved', 'settled'],
   ]);
   assert.match(requests[0].messages[0].content, /唯一无前置任务须负责 src\/app\.mjs/u);
+  assert.match(requests[0].messages[0].content, /sourceText 定位源.*testId.*真实可见条目文字/u);
+  assert.match(requests[0].messages[0].content, /原文明示深浅主题切换.*独立当前状态选择器.*精确可见文字或可读值/u);
   assert.match(requests[1].messages.at(-1).content, /基础入口/u);
   assert.match(requests[2].messages.at(-1).content, /最终集成节点/u);
   assert.deepEqual(JSON.parse(requests[1].messages.at(-2).content.split('\n').at(-1)), extraRoot);
@@ -238,6 +240,38 @@ test('each responsive view needs an approved layout selector even if another vie
   settings.selectors.pop();
   settings.requirementIds = [themeRequirement];
   assert.equal(engineeringBrowserIssue({ requirements }, value), '');
+});
+
+test('an explicit dark/light theme mode needs a control and independently readable current state on an available view', () => {
+  const requirement = { id: 'R-THEME', title: '界面外观', kind: 'functional', sourceQuote: '支持深色与浅色主题切换。' };
+  const main = { path: '/', requirementIds: [requirement.id], selectors: [{ testId: 'theme-toggle', role: 'button' }] };
+  const settings = { path: '/settings', requirementIds: [requirement.id], selectors: [{ testId: 'theme-current', role: 'status' }] };
+  const proposal = plan();
+  proposal.views = [main, settings];
+  proposal.tasks[0].requirementIds.push(requirement.id);
+  proposal.tasks[0].writePaths.push('public/index.html');
+  proposal.tasks[1].writePaths.push('public/settings.html');
+  const decide = () => engineeringBrowserIssue({ requirements: [requirement] }, proposal);
+  assert.match(decide(), /R-THEME.*同一承接页面.*独立可读取.*data-theme/u);
+  settings.selectors.push({ testId: 'appearance-select', role: 'combobox' });
+  assert.match(decide(), /FOUNDATION.*R-THEME.*尚未可用/u);
+  main.selectors.push({ testId: 'currentThemeLabel', role: 'status' });
+  assert.equal(decide(), '');
+  main.selectors.at(-1).role = 'button';
+  assert.match(decide(), /FOUNDATION.*尚未可用/u);
+  main.selectors.at(-1).role = 'status';
+  main.selectors[0].testId = 'save-settings';
+  assert.match(decide(), /FOUNDATION.*尚未可用/u);
+  main.selectors[0] = { testId: 'color-scheme-select', role: 'combobox' };
+  requirement.sourceQuote = 'The operator can switch between dark and light themes.';
+  assert.equal(decide(), '');
+  settings.selectors.pop();
+  main.selectors = [{ testId: 'theme-toggle', role: 'button' }];
+  for (const quote of ['界面采用浅色主题。', '采用明暗布局展示报告，但不用切换主题。', '暂不支持深色与浅色主题切换。',
+    'This release does not support switching between dark and light themes.', '支持主题切换。', '支持切换深色与浅色的图片。']) {
+    requirement.sourceQuote = quote;
+    assert.equal(decide(), '', quote);
+  }
 });
 
 test('explicit browser record edits and deletions require separate approved item controls', () => {
