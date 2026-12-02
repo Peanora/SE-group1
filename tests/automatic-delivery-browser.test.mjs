@@ -65,6 +65,77 @@ async function until(read, message, ms = 40000) {
   assert.fail(message);
 }
 
+test('Edge can start fresh automatic delivery after a settled checklist rejection', { timeout: 30000 }, async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'tf-automatic-fresh-browser-'));
+  let app, browser;
+  const model = createServer(async (request, response) => {
+    const input = JSON.parse(JSON.parse(Buffer.concat(await Array.fromAsync(request))).messages.at(-1).content);
+    let output;
+    if (input.stage === 'checklist') output = { evidence: '本轮未通过阶段定义审查。', findings: [{
+      stageId: 'architecture', definitionField: 'independentReview', location: '架构审查标准',
+      impact: '模块责任没有达到要求。', condition: '补齐模块责任的验证方式并重新审查。', blocking: true,
+    }], resolutions: [] };
+    else if (input.artifact && input.selfTest) output = { evidence: '逐项核对规格。', findings: [], resolutions: [] };
+    else if (input.role && Array.isArray(input.requirements)) output = { issues: [], reservations: [], rules: input.requirements.map(row => ({
+      requirementId: row.id, rule: row.description, exception: '不满足规则时拒绝。', observable: row.acceptance,
+    })) };
+    else output = spec;
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+      choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(output) } }],
+      usage: { prompt_tokens: 3, completion_tokens: 2 },
+    }));
+  });
+  await listen(model);
+  t.after(async () => {
+    await browser?.close();
+    try { await app?.close(); }
+    finally {
+      model.closeAllConnections();
+      await new Promise(resolve => model.close(resolve));
+      const root = await realpath(os.tmpdir()), target = await realpath(directory);
+      assert.equal(path.dirname(target), root);
+      assert.ok(path.basename(target).startsWith('tf-automatic-fresh-browser-'));
+      await rm(target, { recursive: true, force: true });
+    }
+  });
+  app = await createApp({ dataDir: directory, teamEnabled: false, stepDelayMs: 0,
+    agentEnvironment: { LLM_BASE_URL: endpoint(model) + '/v1', LLM_MODEL: 'automatic-fresh-fixture' },
+    plannedExecutionService: { start: () => assert.fail('清单拒绝后不应写入候选'), list: async () => ({ executions: [] }),
+      withProjectCheckpoint: async (_id, work) => work(), shutdown: async () => {} },
+  });
+  const project = await app.store.create({ name: '结算后重新启动', source: { filename: 'notice.md', content: requirement } });
+  await listen(app.server);
+  const origin = endpoint(app.server), runs = `${origin}/api/projects/${project.id}/runs`;
+  const first = await fetch(runs, { method: 'POST', headers: { 'content-type': 'application/json', origin },
+    body: JSON.stringify({ mode: 'model', specificationReview: 'required', automaticDelivery: { modelUsageConfirmed: true } }) });
+  assert.equal(first.status, 201);
+  const { run: original } = await first.json();
+  await until(async () => {
+    const { run } = await (await fetch(`${runs}/${original.id}`)).json();
+    if (stopStates.has(run.automaticDelivery.status)) {
+      assert.equal(run.canStartAutomaticAfterChecklistFailure, true,
+        JSON.stringify({ status: run.status, automatic: run.automaticDelivery, review: run.specReview?.rounds.at(-1)?.status }));
+    }
+    return run.canStartAutomaticAfterChecklistFailure === true;
+  }, '未形成可重新启动的已结算清单拒绝', 18000);
+
+  browser = await chromium.launch({ channel: 'msedge', headless: true });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await page.goto(`${origin}/?project=${project.id}&run=${original.id}`);
+  const start = page.locator('#start-automatic');
+  await start.click();
+  assert.equal(await page.locator('#start-run').isDisabled(), true);
+  assert.equal(await page.locator('#confirm-automatic').isDisabled(), true);
+  await page.locator('#automatic-consent').check();
+  const accepted = page.waitForResponse(reply => reply.url() === runs && reply.request().method() === 'POST');
+  await page.locator('#confirm-automatic').click();
+  const response = await accepted;
+  assert.equal(response.status(), 201);
+  const { run: fresh } = await response.json();
+  assert.notEqual(fresh.id, original.id);
+  assert.equal(app.store.getPersistedRun(project.id, original.id).run.automaticDelivery.status, 'failed');
+});
+
 test('Edge can stop automatic advancement while a specification request is still settling', { timeout: 30000 }, async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'tf-automatic-stop-browser-'));
   let app, browser, releaseSpecification;

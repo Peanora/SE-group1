@@ -68,6 +68,10 @@ function automaticStatus() {
 function automaticOwnsRun() {
   return ['queued', 'running', 'needs_clarification', 'stop_requested'].includes(automaticStatus()?.status);
 }
+function planningStartBlocked(run, automatic = false) {
+  return !historicalRun(run) && (automaticOwnsRun() || ACTIVE.has(run?.status)
+    && (!automatic || run?.canStartAutomaticAfterChecklistFailure !== true));
+}
 function automaticClarifying() { return automaticStatus()?.status === 'needs_clarification'; }
 const verificationRetryLabels = { generate: '重试验收清单', saved: '使用已保存清单继续', plan: '修复工程计划', replace_interrupted: '继续清单修复' };
 const developmentRetryLabel = '按原计划重新开发';
@@ -889,7 +893,7 @@ function renderControls() {
     ? `模型模式会产生用量。${specLimitText}。${engineeringLimitText}。多 Agent 模型评审另行授权。`
     : '本地规则整理规格草案，随后进入多 Agent 规格评审。模型评审需另行授权。';
   const automatic = automaticStatus(), automaticActive = automaticOwnsRun();
-  const historical = historicalRun(run), active = !historical && (ACTIVE.has(run?.status) || automaticActive);
+  const historical = historicalRun(run), active = planningStartBlocked(run);
   const changing = state.busy || state.selectionPending;
   const autoConfig = state.health?.automaticDelivery, autoStart = $('#start-automatic');
   const mayOwn = !state.health?.teamAccess?.enabled || state.actorRole === 'owner';
@@ -897,7 +901,7 @@ function renderControls() {
     'engineeringMaxCalls'].every(key => Number.isSafeInteger(autoConfig?.[key]) && autoConfig[key] > 0);
   autoStart.hidden = !autoConfig || !mayOwn;
   const autoReady = autoConfig?.available === true && autoConfig.ready === true && knownAutoBudget;
-  autoStart.disabled = !state.project || changing || active || planningPending || !autoReady;
+  autoStart.disabled = !state.project || changing || planningStartBlocked(run, true) || planningPending || !autoReady;
   const autoUnavailable = $('#automatic-unavailable');
   autoUnavailable.hidden = autoStart.hidden || autoReady;
   autoUnavailable.textContent = autoConfig?.reason || (autoConfig?.ready === true && !knownAutoBudget
@@ -1271,7 +1275,7 @@ async function selectRun(id) {
   finally { if (epoch === state.epoch) { state.selectionPending = false; renderHeader(); renderControls(); syncExecutionPanel(); renderDeliveryProgress(); schedulePoll(); } }
 }
 async function startRun(expectedSource, { automatic = false } = {}) {
-  if (!state.project || state.busy || state.selectionPending || (!historicalRun() && ACTIVE.has(state.run?.status))) return;
+  if (!state.project || state.busy || state.selectionPending || planningStartBlocked(state.run, automatic)) return;
   if ($(automatic ? '#start-automatic' : '#start-run').disabled) return;
   if (!automatic) workspaceLayout.show('plan');
   clearError(); setBusy(true); clearTimeout(state.pollTimer); const epoch = ++state.epoch;

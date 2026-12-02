@@ -154,6 +154,8 @@ test('a fresh automatic start releases only a persisted, settled checklist failu
   await store.save(project);
 
   let authorizations = 0;
+  const available = async () => (await orchestrator.describeRun(project, old)).canStartAutomaticAfterChecklistFailure === true;
+  assert.equal(await available(), true);
   const start = () => orchestrator.createRun(project.id, { mode: 'model', specificationReview: 'required' }, {
     automaticDelivery: { status: 'queued', stage: 'spec' },
     budget: { specificationMaxCalls: 4, engineeringMaxCalls: 4 },
@@ -177,6 +179,7 @@ test('a fresh automatic start releases only a persisted, settled checklist failu
     const previous = target[field], owned = Object.hasOwn(target, field);
     target[field] = value;
     await store.save(project);
+    assert.equal(await available(), false);
     await assert.rejects(start(), { status: 409 });
     if (owned) target[field] = previous;
     else delete target[field];
@@ -185,6 +188,7 @@ test('a fresh automatic start releases only a persisted, settled checklist failu
   review.status = 'awaiting_confirmation';
   await store.save(project);
   review.status = 'blocked';
+  assert.equal(await available(), false);
   await assert.rejects(start(), { status: 409 });
   await store.save(project);
 
@@ -194,6 +198,7 @@ test('a fresh automatic start releases only a persisted, settled checklist failu
   const created = await start();
   assert.notEqual(created.id, old.id);
   assert.equal(authorizations, 1);
+  assert.equal(await available(), false);
   assert.deepEqual(store.getPersistedRun(project.id, old.id).run, original);
   await assert.rejects(start(), { status: 409 });
   created.status = 'failed';
