@@ -1287,7 +1287,7 @@ test('late accepted development recovers only the exact interrupted delivery in 
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 1 });
 });
 
-test('the owner can repair an older engineering plan using remaining calls and preserve its evidence', async t => {
+function engineeringReturnCase() {
   const priorPlan = structuredClone(engineeringDraft);
   priorPlan.tasks[0].id = 'foundation';
   priorPlan.tasks.push({ ...structuredClone(priorPlan.tasks[0]), id: 'integration', title: '资源集成', dependsOn: ['foundation'], writePaths: ['docs/integration.md'] });
@@ -1300,10 +1300,63 @@ test('the owner can repair an older engineering plan using remaining calls and p
   fixedDefinition.browser.steps[1].testId = 'resource-results';
   fixedDefinition.taskScopes = ['foundation', 'integration'].map(taskId => ({ taskId, httpStepIds: ['read'], browserStepIds: ['see'] }));
   const diagnostic = 'R-001 的资源列表需要真实结果选择器。';
+  return { priorPlan, newPlan, badDefinition, fixedDefinition, diagnostic };
+}
+
+test('a settled checklist failure returns to verified engineering repair under the original authorization', async t => {
+  const { priorPlan, newPlan, badDefinition, fixedDefinition, diagnostic } = engineeringReturnCase();
+  const f = await fixture(t, {
+    engineeringMaxCalls: 3,
+    engineeringRepairDiagnostic: run => run.engineeringPlan?.proposal.title === priorPlan.title ? diagnostic : '',
+    engineeringFixture(attempt, request) {
+      if (attempt === 1) return priorPlan;
+      assert.equal(attempt, 2);
+      assert.match(request.messages.at(-1).content, /资源列表需要真实结果选择器/u);
+      return newPlan;
+    },
+    verificationDefinition: (_attempt, input) => input.engineeringContract.views[0].selectors[0].testId === 'resource-results' ? fixedDefinition : badDefinition,
+  });
+  const delivery = await f.start();
+  await waitFor(delivery.status, state => state.executionId, '原授权自动返工后开发');
+  const old = f.checkpoints.get('verification').runs.at(-1);
+  const current = f.checkpoints.get('development').runs.at(-1);
+  assert.equal(current.id, old.id);
+  assert.equal(current.automaticDelivery.authorizationId, old.automaticDelivery.authorizationId);
+  assert.equal(current.sourceRevision, old.sourceRevision);
+  assert.deepEqual(current.approvals.spec, old.approvals.spec);
+  assert.notEqual(current.planRevision, old.planRevision);
+  assert.equal(current.revisionHistory.plan.at(-1).approvals.plan.revision, old.planRevision);
+  assert.deepEqual(current.engineeringBudget, old.engineeringBudget);
+  assert.equal(current.engineeringStartedAt, old.engineeringStartedAt);
+  const { body: { proposals } } = await f.request(`${delivery.route}/verification-plans`);
+  assert.ok(proposals.some(row => !row.current && row.status === 'failed' && row.receiptState === 'saved'
+    && row.binding.planRevision === old.planRevision));
+  assert.deepEqual(f.calls, { spec: 1, engineering: 2, verification: 2, start: 1 });
+});
+
+test('unchanged verified engineering defect stops automatic rerouting with remaining budget', async t => {
+  const { priorPlan, newPlan, badDefinition, diagnostic } = engineeringReturnCase();
+  const f = await fixture(t, {
+    engineeringMaxCalls: 3, verificationDefinition: badDefinition,
+    engineeringRepairDiagnostic: () => diagnostic,
+    engineeringFixture(attempt) {
+      assert.ok(attempt <= 2, 'no repeated engineering dispatch for the same confirmed defect');
+      return attempt === 1 ? priorPlan : newPlan;
+    },
+  });
+  const delivery = await f.start();
+  const stopped = await waitFor(delivery.status, state => state.status === 'failed', '同一工程问题停止自动返工');
+  assert.match(stopped.message, /仍缺少同一验收条件/u);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 2, verification: 2, start: 0 });
+});
+
+test('the owner can repair an older engineering plan using remaining calls and preserve its evidence', async t => {
+  const { priorPlan, newPlan, badDefinition, fixedDefinition, diagnostic } = engineeringReturnCase();
   const f = await fixture(t, {
     engineeringMaxCalls: 2,
-    // The original plan was approved before the additional selector readiness check.
-    engineeringRepairDiagnostic: run => run.engineeringPlan?.proposal.title === priorPlan.title ? diagnostic : '',
+    // The additional selector readiness check became available after the automatic run stopped.
+    engineeringRepairDiagnostic: run => run.engineeringPlan?.proposal.title === priorPlan.title
+      && (run.automaticDelivery.status === 'failed' || run.automaticDelivery.engineeringRepairFrom) ? diagnostic : '',
     engineeringFixture(attempt, request) {
       if (attempt === 1) return priorPlan;
       assert.equal(attempt, 2);
