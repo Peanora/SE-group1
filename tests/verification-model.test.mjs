@@ -361,6 +361,24 @@ test('staged HTTP preserves raw receipts and decodes only canonical non-ASCII UT
   }
 });
 
+test('staged HTTP locates illegal query syntax before asking for a same-stage repair', () => {
+  const raw = proposal(), requirements = ['REQ1', 'REQ2'];
+  const context = { requirements, binding };
+  raw.steps[0].request.path = '/objects?q=架构&sort=due_date:asc';
+  const before = structuredClone(raw);
+  assert.throws(() => inspectStagedHttp(raw, context), {
+    code: 'invalid_staged_http', field: 'steps[0].request.path',
+    message: /查询参数 sort 含不可用的冒号.*保留排序方向.*实际次序断言/u,
+  });
+  assert.deepEqual(raw, before);
+  raw.steps[0].request.path = '/objects?q=架构&sort=due_date_asc';
+  assert.deepEqual(inspectStagedHttp(raw, context).proposal.steps, raw.steps);
+  raw.steps[0].request.path = '/objects/:id';
+  assert.throws(() => inspectStagedHttp(raw, context), {
+    code: 'invalid_staged_http', field: 'steps[0].request.path', message: /动态路径段用前置步骤捕获的变量/u,
+  });
+});
+
 test('staged coverage requires the associated method and path despite a claimed requirement tag', () => {
   const requirements = ['REQ1', 'REQ2', 'REQ3'];
   const engineeringContract = { routes: [
