@@ -153,6 +153,44 @@ test('mixed board requirement uses initial columns for foundation and real cross
     /拖拽后状态的结果断言/u);
 });
 
+test('a direct statistics result and its shared drag evidence both reach the frozen task scope', () => {
+  const currentTasks = [
+    { id: 'board', title: '看板布局', acceptance: ['展示三个状态列'], requirementIds: ['R1'], dependsOn: [], writePaths: ['public/index.html'] },
+    { id: 'move', title: '拖拽切换', requirementIds: ['R1'], dependsOn: ['board'], writePaths: ['public/drag.js'] },
+    { id: 'stats', title: '指标面板', requirementIds: ['R2'], dependsOn: ['move'], writePaths: ['public/stats.js'] },
+  ];
+  const action = (id, op, requirementIds, options) => ({ id, session: 'board', op, requirementIds, ...options });
+  const raw = { version: 1, id: 'shared-proof', name: 'Board and stats', sessions: [], steps: [
+    http('board', 'R1'), http('summary', 'R2'),
+  ], browser: { version: 1, sessions: ['board'], steps: [
+    action('open', 'goto', ['R1'], { path: '/' }),
+    action('columns', 'visible', ['R1'], { testId: 'column-todo', value: true }),
+    action('drop-one', 'drag', ['R1'], { testId: 'task-item', targetTestId: 'column-doing', sourceText: 'Alpha' }),
+    action('moved-one', 'containsItem', ['R1'], { testId: 'column-doing', itemTestId: 'task-item', value: 'Alpha' }),
+    action('total', 'text', ['R2'], { testId: 'total', value: '2' }),
+    action('drop-two', 'drag', ['R1', 'R2'], { testId: 'task-item', targetTestId: 'column-done', sourceText: 'Beta' }),
+    action('moved-two', 'containsItem', ['R1', 'R2'], { testId: 'column-done', itemTestId: 'task-item', value: 'Beta' }),
+  ] } };
+  const requirements = ['R1', 'R2'], options = { proposal: raw, tasks: currentTasks, requirements, binding };
+  const { taskScopes } = planVerificationTaskScopes({ ...options, dragRequirements: ['R1'] });
+  assert.deepEqual(taskScopes.map(scope => scope.browserStepIds), [['columns'], ['moved-one'], ['total', 'moved-two']]);
+  assert.deepEqual(inspectVerificationProposal({ ...options, proposal: { ...raw, taskScopes } }).taskScopes, taskScopes);
+});
+
+test('a three-status board ordering check uses a single declared column', () => {
+  const { browser } = proposal();
+  browser.sessions = ['u'];
+  browser.steps = [browser.steps[0], { id: 'whole-board-order', op: 'itemOrder', session: 'u', requirementIds: ['R1'],
+    testId: 'task-board', itemTestId: 'task-item', values: ['Alpha', 'Beta'] }];
+  const contract = { views: [{ path: '/', requirementIds: ['R1'], selectors: [
+    { testId: 'task-board', role: 'main' }, { testId: 'task-item', role: 'listitem' },
+    ...['todo', 'in_progress', 'done'].map(status => ({ testId: `column-${status}`, role: 'list' })),
+  ] }] };
+  assert.match(browserEngineeringIssues(browser, contract, [])[0].message, /同一已声明状态列/u);
+  browser.steps[1].testId = 'column-todo';
+  assert.deepEqual(browserEngineeringIssues(browser, contract, []), []);
+});
+
 test('staged browser scopes exclude same-page prefixes that use a later task', () => {
   const raw = proposal(), taskScopes = structuredClone(raw.taskScopes);
   delete raw.taskScopes;
