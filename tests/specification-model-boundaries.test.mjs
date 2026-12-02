@@ -112,6 +112,27 @@ test('specification extraction keeps separate repository promises and excludes i
   assert.deepEqual(result.assumptions, raw.assumptions);
 });
 
+test('standalone delegated stack choice stays with design assumptions and preserves explicit acceptance', async () => {
+  const delegated = '自主选择合适的技术栈。';
+  const readme = '提供 README，说明项目结构、技术选型和启动方式。';
+  const persistence = '刷新或重新打开网页后数据不丢失。';
+  const document = ['- ' + delegated, readme, persistence].join('\r\n');
+  const raw = { ...fakeSpec(), assumptions: ['数据库存储使用 SQLite。'], requirements: [
+    { title: '技术选型', description: '自行选型。', acceptance: ['首页显示技术栈。'], sourceQuote: delegated, kind: 'constraint' },
+    { title: 'README', description: readme, acceptance: ['文档说明实际技术选型。'], sourceQuote: readme, kind: 'constraint' },
+    { title: '持久化', description: persistence, acceptance: ['刷新后可再次读取同一数据。'], sourceQuote: persistence, kind: 'functional' },
+  ] };
+  const draft = await invoke({ fetchImpl: async () => response(raw) }, document);
+  assert.deepEqual(draft.requirements.map(item => [item.id, item.sourceQuote]), [['R-001', readme], ['R-002', persistence]]);
+  assert.deepEqual(draft.assumptions, [...raw.assumptions, delegated]);
+  assert.deepEqual(draft.stack, raw.stack);
+
+  const restriction = '不得' + delegated;
+  const retained = await invoke({ fetchImpl: async () => response(raw) }, [restriction, readme, persistence].join('\n'));
+  assert.equal(retained.requirements[0].sourceQuote, delegated, 'a substring of a restriction cannot be treated as standalone permission');
+  assert.deepEqual(retained.assumptions, raw.assumptions);
+});
+
 test('only stop can pass; all known non-stop, missing and unexpected reasons preserve bounded receipt enums', async () => {
   for (const reason of ['length', 'content_filter', 'tool_calls', 'function_call', 'insufficient_system_resource', 'private.invalid', null, true]) {
     let receipt, calls = 0;
