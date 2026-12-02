@@ -26,13 +26,22 @@ function proposal() { return { version: 1, title: '工单工程设计', summary:
 function draft(raw = proposal(), original = spec()) { return validateEngineeringPlan({ proposal: raw, spec: original, binding: bindingFor(original) }); }
 function rejects(mutate, pattern) { const value = proposal(); mutate(value); assert.throws(() => draft(value), pattern ?? { code: 'invalid_engineering_plan' }); }
 
-test('schema feedback locates missing and unknown fields without echoing untrusted field names', () => {
-  rejects(raw => { raw.reviewNotes = 'extra'; }, /工程草案包含1个未知字段；仅允许：version/u);
+test('schema feedback locates missing and unknown fields and only names safe key tokens', () => {
+  rejects(raw => { raw.reviewNotes = 'extra'; }, /工程草案包含1个未知字段；仅允许：version.*不支持的字段名：reviewNotes/u);
   rejects(raw => { delete raw.entities[1].fields[0].required; }, /实体 ISSUE 的第1个字段缺少必要字段：required/u);
   rejects(raw => { delete raw.tasks[1].outputs; }, /任务 BACKEND缺少必要字段：outputs/u);
   const raw = proposal(); raw.routes[0]['private-field-do-not-echo'] = true;
   assert.throws(() => draft(raw), error => error.code === 'invalid_engineering_plan'
     && error.message.startsWith('接口 CREATE包含1个未知字段；仅允许：') && !error.message.includes('private-field-do-not-echo'));
+  const task = raw.tasks[1];
+  delete raw.routes[0]['private-field-do-not-echo'];
+  task.requirementIdsNote = 'private-value-do-not-echo';
+  task['free text with space'] = true;
+  task['a'.repeat(33)] = false;
+  task.dependsOnNote = true;
+  assert.throws(() => draft(raw), error => error.code === 'invalid_engineering_plan'
+    && /^任务 BACKEND包含4个未知字段；仅允许：.*不支持的字段名：dependsOnNote、requirementIdsNote。$/u.test(error.message)
+    && !/private-value-do-not-echo|free text with space|a{33}/u.test(error.message));
 });
 
 test('duplicate selector feedback identifies the registered page and selector while preserving rejection', () => {

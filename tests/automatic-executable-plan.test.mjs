@@ -102,6 +102,20 @@ test('automatic engineering stops repeated graph failures and publishes no plan'
   assert.ok(run.engineeringHistory.every(attempt => attempt.status === 'failed' && attempt.receiptState === 'saved'));
 });
 
+test('the same number of unknown fields in one task does not hide different repair evidence', async t => {
+  const ready = plan(), first = structuredClone(ready), second = structuredClone(ready);
+  first.tasks[0].requirementIdsNote = '归属说明';
+  second.tasks[0].dependsOnNote = '依赖说明';
+  const { run, requests } = await setup(t, [first, second, ready]);
+  await until(() => run.status === 'awaiting_review');
+  assert.equal(requests.length, 3);
+  assert.deepEqual(run.engineeringHistory.map(attempt => attempt.status), ['failed', 'failed', 'succeeded']);
+  assert.match(requests[1].messages.at(-1).content, /任务 FOUNDATION.*不支持的字段名：requirementIdsNote/u);
+  assert.match(requests[2].messages.at(-1).content, /任务 FOUNDATION.*不支持的字段名：dependsOnNote/u);
+  assert.match(requests[2].messages.at(-1).content, /description.*只写各自的编号.*完整、合法的裸JSON对象/u);
+  assert.deepEqual(run.engineeringPlan.proposal, ready);
+});
+
 function artifactCase() {
   const constraints = [
     ['R-002', '目录结构与模块划分', '界面与业务逻辑按职责分离，README 说明真实目录。'],
