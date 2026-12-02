@@ -41,9 +41,11 @@ test('configured roles use independent requests and persist admission and exact-
     }
     if (context.stage === 'checklist' && context.role === 'architect' && firstChecklistReview) {
       firstChecklistReview = false;
-      reply.findings = [{ kind: 'source_rework', sourceQuote: '同版本架构、模块/需求映射和独立Review',
-        location: 'architecture 输入与证据', impact: '当前没有已执行的架构证据。',
-        condition: '在规格确认前生成同版本架构及独立 Review 记录。', blocking: true }];
+      reply.evidence = 'architecture.rules 中发现额外需求规则。';
+      reply.findings = [{ stageId: 'architecture', definitionField: 'rules',
+        location: 'architecture.rules 中 requirementId 为 "spec_confirmation" 的条目',
+        impact: '该编号不属于规格需求，导致规则包含额外条目。',
+        condition: '仅保留同版需求和对应的 featureReviews。', blocking: true }];
     }
     response.setHeader('Content-Type', 'application/json');
     response.end(JSON.stringify(upstreamEnvelope(reply, leaveUsageUnknown ? {} : { prompt_tokens: 52, completion_tokens: 18 })));
@@ -131,7 +133,13 @@ test('configured roles use independent requests and persist admission and exact-
   assert.ok(calls.every(call => call.reservation > 0));
   const architectReviews = calls.filter(call => call.context.stage === 'checklist' && call.context.role === 'architect');
   assert.equal(architectReviews.length, 2);
-  assert.ok(architectReviews[1].context.retryFeedback);
+  assert.match(architectReviews[1].context.retryFeedback, /findings\[0\]\.location.*spec_confirmation.*architecture\.dependsOn/u);
+  assert.deepEqual(architectReviews[0].context.artifact, architectReviews[1].context.artifact);
+  const identifiers = architectReviews[0].context.checklistIdentifiers;
+  assert.deepEqual(identifiers.stages[0], { stageId: 'architecture', dependencyStageIds: ['spec_confirmation'],
+    ruleRequirementIds: architectReviews[0].context.allowedRequirementIds });
+  assert.deepEqual(identifiers.featureReviewRequirementIds, architectReviews[0].context.allowedRequirementIds);
+  assert.equal(round.nodes.find(node => node.id === 'checklist').attempts[0].retryable, true);
   assert.equal(round.modelRequests.attempts.reduce((sum, attempt) => sum + attempt.used, 0), calls.length);
   assert.equal(round.modelRequests.attempts[0].requests[0].usage.inputTokens, null);
   assert.ok(round.modelRequests.attempts.flatMap(attempt => attempt.requests).some(call => call.usage.outputTokens === 18));
@@ -451,6 +459,45 @@ test('checklist review checks definition fields and requires exact historical re
   assert.equal((await models.review(request)).passed, false);
   reply = { ...valid, findings: [] };
   assert.equal((await models.review(request)).passed, true);
+});
+
+test('checklist identifier guard keeps real rule coverage issues and historical resolutions', async () => {
+  const rules = [{ requirementId: 'R-01', executed: false }, { requirementId: 'R-02', executed: false }];
+  const dependency = 'spec_confirmation';
+  const stage = { id: 'architecture', definitionOnly: true, dependsOn: [dependency], rules };
+  const request = { nodeId: 'checklist', role: 'architect', artifactRevision: 'frozen-checklist',
+    binding: { specRevision: 'known-spec' }, allowedRequirementIds: ['R-01', 'R-02'],
+    artifact: { checklist: [stage], featureReviews: rules }, obligations: [{ id: 'prior-defined-issue' }] };
+  const base = { stageId: stage.id, definitionField: 'rules', blocking: true,
+    impact: '这条规则有待修正。', condition: '对照当前规格的规则和相关历史意见复核。' };
+  let finding = { ...base, location: 'architecture.rules 中 requirementId 为 "spec_confirmation" 的条目' };
+  const resolutions = [{ id: 'prior-defined-issue', resolved: false, evidence: '旧阻塞的核对证据仍缺失。' }];
+  const models = createSpecificationMeetingModels({
+    resolve: () => ({ baseUrl: 'http://127.0.0.1:9999', model: 'checklist-test' }),
+    fetchImpl: async () => new Response(JSON.stringify(upstreamEnvelope({ evidence: '当前字段核对。', findings: [finding], resolutions }))),
+  });
+  const candidate = changes => ({ ...request, artifact: { ...request.artifact, checklist: [{ ...stage, ...changes }] } });
+  for (const changed of [
+    { rules: [...rules, { requirementId: dependency }] },
+    { rules: [rules[0], rules[0]] },
+    { rules: [rules[0]] },
+    { dependsOn: [] },
+  ]) {
+    const blocked = await models.review(candidate(changed));
+    assert.equal(blocked.passed, false);
+    assert.deepEqual(blocked.findings, [finding]);
+    assert.deepEqual(blocked.resolutions, resolutions);
+  }
+  for (const location of [
+    'architecture.rules 第 2 条的验收条件过于笼统。',
+    'architecture.rules 缺少 requirementId 为 "spec_confirmation" 的条目',
+    'architecture.rules 中 requirementId 为 "R-02" 的条目',
+  ]) {
+    finding = { ...base, location };
+    const blocked = await models.review(request);
+    assert.equal(blocked.passed, false);
+    assert.deepEqual(blocked.findings, [finding]);
+  }
 });
 
 test('model messages cannot forge platform binding or smuggle provider credentials into review evidence', async () => {
