@@ -634,7 +634,7 @@ export async function load() {
           if (mode === 'native-review-unknown') return new Response(new ReadableStream({ start(controller) { controller.error(new Error('synthetic stream disconnected')); } }));
           const body = { summary: mode === 'native-review-credential' ? privateKey : '完整合成Review', issues: [], resolutions: input.previousIssues.map(item => ({ id: item.id, status: 'resolved', reason: '当前候选复核' })) };
           if (mode === 'native-review-withdrawal') body.issues.push({ severity: 'blocking', file: 'src/app.mjs', line: 1,
-            message: call === 1 ? '返回可能有误。经逐行核对，此问题并不成立，原表述有误，不应作为缺陷上报。' : '仍有一条独立的阻塞缺陷。' });
+            message: call === 1 ? '核对后确认属于后继任务，故不作为本阶段阻塞。' : '仍有一条独立的阻塞缺陷。' });
           const content = mode === 'format-exhausted' || mode.startsWith('format-') && call === 1 ? '{"summary":' : JSON.stringify(body);
           return new Response(JSON.stringify({ choices: [{ finish_reason: mode === 'native-review-length' ? 'length' : 'stop', message: { content } }], usage: { prompt_tokens: 7, completion_tokens: 11 } }));
         } })(selected);

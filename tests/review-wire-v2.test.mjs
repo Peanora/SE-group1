@@ -27,6 +27,31 @@ test('a conclusively withdrawn new finding rejects the entire wire report while 
   assert.throws(() => normalizeProjectReviewResponseFeedback({ version: 1, reason: 'retracted_issue', field: 'summary' }));
 });
 
+test('an explicit final dismissal conflicts with a fresh blocking severity', () => {
+  const blocker = { ...issue, severity: 'blocking' };
+  const withdrawn = [
+    '现有查询与建表一致。撤回对表名不一致的断言后，本条不作为已证实缺陷。',
+    '保存按钮仍会恢复，且不属本阶段拖拽范围，故不作为本阶段阻塞。',
+    '不作为已证实缺陷。',
+    '故不作为本阶段阻塞。',
+  ];
+  for (const message of withdrawn) {
+    const raw = { ...clear, issues: [blocker, { ...blocker, line: 1, message }] };
+    fails(raw, 'retracted_issue', 'issues[1].message');
+    const historical = decodeProjectReviewResponseV2(JSON.stringify(raw), { files, allowHistoricalBlockingWithdrawals: true });
+    assert.equal(historical.issues[1].severity, 'blocking');
+    assert.equal(historical.issues[1].message, message);
+  }
+  for (const message of [
+    '如果表结构确实一致，本条不作为已证实缺陷。',
+    '只读分支的疑点不作为已证实缺陷。',
+    '日志里有“故不作为本阶段阻塞。”',
+    '只读分支尚无异常，故不作为本阶段阻塞。但是写入分支仍会丢失任务。',
+    '论及旧代码时引用“本条不作为已证实缺陷”，真正的写入错误仍在。',
+  ]) assert.equal(decode({ ...clear, issues: [{ ...blocker, message }] }).issues[0].severity, 'blocking');
+  assert.equal(decode({ ...clear, issues: [{ ...issue, message: withdrawn[1] }] }).issues[0].severity, 'advisory');
+});
+
 test('wire v2 derives literal evidence from the selected fixed source and keeps the strict normalized validator', () => {
   const result = decode({ ...clear, issues: [issue] });
   assert.deepEqual(result, { ...clear, issues: [{ ...issue, evidence: 'return "quoted\\value";' }], evidenceOrigin: projectReviewEvidenceOrigin });

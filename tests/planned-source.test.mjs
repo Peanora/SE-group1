@@ -9,6 +9,8 @@ import { inspectPlannedSource, inspectInterruptedReferenceFiles, assertPlannedSo
 import { canonicalJSON } from '../lib/verification-contract.mjs';
 import { installWebShell } from '../lib/web-delivery.mjs';
 import { applyProjectFiles, validateProjectFiles } from '../lib/project-files.mjs';
+import { reconcilePlannedReviewIssues } from '../lib/planned-review-issues.mjs';
+import { projectReviewEvidenceOrigin, projectReviewPolicy, PROJECT_REVIEW_HISTORY_VERSION } from '../lib/project-review-model.mjs';
 
 // Real local Git objects + synthetic native receipts, never a paid model,
 // generated-business execution or a claim that the fixture software is accepted.
@@ -219,6 +221,48 @@ test('a legacy duplicated blocking finding remains one open obligation when its 
 
   source.record.reviewHistoryVersion = 2;
   await source.save();
+  await assert.rejects(source.inspect());
+});
+
+test('source replay applies the withdrawal checks recorded by the original Review policy', async t => {
+  const f = await fixture(t), source = await f.create({ blocking: true });
+  const { record } = source, version = record.versions[0], call = record.modelCalls.at(-1);
+  record.reviewHistoryVersion = 3;
+  record.reviewPolicyHash = 'f'.repeat(64);
+  call.reviewWireVersion = 2;
+  call.errorCode = null;
+  const receipt = JSON.parse(await readFile(call.receiptPath, 'utf8'));
+  receipt.reviewWireVersion = 2;
+  const evidence = source.issue.evidence, messages = [
+    '现有查询与建表一致。撤回对表名不一致的断言后，本条不作为已证实缺陷。',
+    '保存按钮仍会恢复，且不属本阶段拖拽范围，故不作为本阶段阻塞。',
+  ];
+  const saveReview = async opinions => {
+    const wire = { summary: 'synthetic review', issues: opinions.map(message =>
+      ({ severity: 'blocking', file: 'src/app.mjs', line: 1, message })), resolutions: [] };
+    receipt.content = JSON.stringify(wire);
+    const normalized = { ...wire, issues: wire.issues.map(item => ({ ...item, evidence })) };
+    const gate = reconcilePlannedReviewIssues({ result: normalized, previousIssues: [], commit: version.commit });
+    version.acceptance.issues = gate.issues;
+    version.acceptance.review = { ...normalized, status: 'completed', openBlockingIssues: gate.openBlockingIssues,
+      evidenceOrigin: projectReviewEvidenceOrigin, primaryCallId: call.id };
+    const bytes = JSON.stringify(receipt);
+    await writeFile(call.receiptPath, bytes);
+    call.receiptHash = hash(bytes);
+    await source.save();
+  };
+  await saveReview(messages);
+  const historical = assertPlannedSource(await source.inspect(), binding, writablePaths);
+  assert.deepEqual(historical.previousIssues.map(({ message, status }) => [message, status]), messages.map(message => [message, 'open']));
+  record.reviewHistoryVersion = PROJECT_REVIEW_HISTORY_VERSION;
+  await source.save();
+  await assert.rejects(source.inspect());
+  record.reviewHistoryVersion = 3;
+  record.reviewPolicyHash = projectReviewPolicy.hash;
+  await source.save();
+  await assert.rejects(source.inspect());
+  record.reviewPolicyHash = 'f'.repeat(64);
+  await saveReview(['此问题并不成立，原表述有误，不应作为缺陷上报。']);
   await assert.rejects(source.inspect());
 });
 
