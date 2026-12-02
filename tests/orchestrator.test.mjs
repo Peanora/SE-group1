@@ -127,6 +127,75 @@ test('拒绝未配置模型和越过审阅门禁的操作', async t => {
   await assert.rejects(orchestrator.action(project.id, run.id, { action: 'retry' }), { status: 409 });
 });
 
+test('a fresh automatic start releases only a persisted, settled checklist failure', async t => {
+  const { store, orchestrator, project } = await setup(t, 10, {
+    ...planner, getModelConfig: () => ({ configured: true, model: 'test-model' }),
+  });
+  const old = await orchestrator.createRun(project.id);
+  await waitFor(() => old.status === 'awaiting_spec');
+  await orchestrator.state(old).driveIdle;
+  const now = new Date().toISOString(), usage = { inputTokens: 1, outputTokens: 1 };
+  const roundId = randomUUID();
+  const reviewReceipt = { role: 'architect', passed: false };
+  const review = { kind: 'model_review', id: roundId, status: 'blocked', confirmation: null,
+    binding: { projectId: project.id, runId: old.id, sourceRevision: old.sourceRevision, sourceGeneration: old.sourceGeneration,
+      specRevision: old.specRevision, answersRevision: contentRevision(old.clarificationHistory) },
+    nodes: ['baseline', 'proposals', 'decisions', 'specification'].map(id => ({ id, status: 'passed' })),
+    modelRequests: { attempts: [{ nodeId: 'checklist', used: 1, requests: [{ usage }] }] },
+  };
+  review.nodes.push({ id: 'checklist', status: 'rejected', blocking: [{ role: 'architect', blocking: true }],
+    attempts: [{ status: 'review_rejected', reviewReceipts: [reviewReceipt] }] }, { id: 'confirmation', status: 'pending' });
+  Object.assign(old, {
+    mode: 'model',
+    automaticDelivery: { status: 'failed', stage: 'spec', updatedAt: now },
+    specReview: { required: true, currentRoundId: roundId, rounds: [review], repairAttempts: [] },
+    specificationHistory: [{ finishedAt: now, requestState: 'settled', receiptState: 'saved', receipt: { id: 'previous' }, usage }],
+  });
+  await store.save(project);
+
+  let authorizations = 0;
+  const start = () => orchestrator.createRun(project.id, { mode: 'model', specificationReview: 'required' }, {
+    automaticDelivery: { status: 'queued', stage: 'spec' },
+    budget: { specificationMaxCalls: 4, engineeringMaxCalls: 4 },
+    saveAuthorization: async () => { authorizations++; },
+  });
+  await assert.rejects(orchestrator.createRun(project.id, { mode: 'model' }), { status: 409 });
+  for (const [target, field, value] of [
+    [old.automaticDelivery, 'status', 'running'],
+    [old.automaticDelivery, 'status', 'needs_clarification'],
+    [old.automaticDelivery, 'usageUncertain', true],
+    [old.automaticDelivery, 'pendingDispatch', { kind: 'verification' }],
+    [review, 'status', 'awaiting_confirmation'],
+    [review.binding, 'specRevision', 'stale'],
+    [review.modelRequests.attempts[0].requests[0], 'usage', null],
+    [old.specificationHistory[0], 'receiptState', 'not_received'],
+    [old.specificationHistory[0], 'coordinationRequired', true],
+    [orchestrator.state(old), 'actionBusy', true],
+  ]) {
+    // Durable failures and live work are both checked. Preserve absence of
+    // optional fields when restoring the fixture between refusals.
+    const previous = target[field], owned = Object.hasOwn(target, field);
+    target[field] = value;
+    await store.save(project);
+    await assert.rejects(start(), { status: 409 });
+    if (owned) target[field] = previous;
+    else delete target[field];
+  }
+  assert.equal(authorizations, 0);
+  review.status = 'awaiting_confirmation';
+  await store.save(project);
+  review.status = 'blocked';
+  await assert.rejects(start(), { status: 409 });
+  await store.save(project);
+
+  const original = structuredClone(old);
+  const created = await start();
+  assert.notEqual(created.id, old.id);
+  assert.equal(authorizations, 1);
+  assert.deepEqual(store.getPersistedRun(project.id, old.id).run, original);
+  await assert.rejects(start(), { status: 409 });
+});
+
 test('等待人工审阅的运行在服务重启后保持门禁状态', async t => {
   const { directory, orchestrator, project, register } = await setup(t);
   const run = await orchestrator.createRun(project.id);
