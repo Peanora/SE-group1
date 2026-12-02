@@ -189,11 +189,30 @@ test('a fresh automatic start releases only a persisted, settled checklist failu
   await store.save(project);
 
   const original = structuredClone(old);
+  // Hold the fixture at the stage boundary to test controller-owned retry.
+  orchestrator.schedule = () => {};
   const created = await start();
   assert.notEqual(created.id, old.id);
   assert.equal(authorizations, 1);
   assert.deepEqual(store.getPersistedRun(project.id, old.id).run, original);
   await assert.rejects(start(), { status: 409 });
+  created.status = 'failed';
+  created.automaticDelivery.status = 'running';
+  const failedSpec = created.stages.find(stage => stage.id === 'spec');
+  failedSpec.status = 'failed';
+  await store.save(project);
+  const retry = { action: 'retry', stageId: 'spec' };
+  const controller = { automatic: true };
+  await assert.rejects(orchestrator.action(project.id, created.id, retry), { status: 409 });
+  old.automaticDelivery.usageUncertain = true;
+  await store.save(project);
+  await assert.rejects(orchestrator.action(project.id, created.id, retry, controller), { status: 409 });
+  delete old.automaticDelivery.usageUncertain;
+  await store.save(project);
+  await orchestrator.action(project.id, created.id, retry, controller);
+  assert.equal(created.status, 'running');
+  assert.equal(failedSpec.status, 'pending');
+  assert.deepEqual(store.getPersistedRun(project.id, old.id).run, original);
 });
 
 test('等待人工审阅的运行在服务重启后保持门禁状态', async t => {
