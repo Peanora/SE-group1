@@ -239,3 +239,34 @@ test('each responsive view needs an approved layout selector even if another vie
   settings.requirementIds = [themeRequirement];
   assert.equal(engineeringBrowserIssue({ requirements }, value), '');
 });
+
+test('explicit browser record edits and deletions require separate approved item controls', () => {
+  const requirement = { id: 'R-001', kind: 'functional', title: '管理任务', sourceQuote: '支持任务的创建、编辑、删除。' };
+  const requirementIds = [requirement.id];
+  const view = { path: '/index.html', requirementIds, selectors: [
+    { testId: 'task-card-draggable', role: 'listitem' },
+    { testId: 'btn-save-task', role: 'button' },
+    { testId: 'edit-delete-task', role: 'button' },
+    { testId: 'confirm-delete-button', role: 'button' },
+  ] };
+  const proposal = { tasks: [], views: [view], routes: [
+    { method: 'PUT', path: '/api/tasks/:parameter', requirementIds },
+    { method: 'DELETE', path: '/api/tasks/:parameter', requirementIds },
+  ] };
+  const issue = () => engineeringBrowserIssue({ requirements: [requirement] }, proposal);
+  assert.match(issue(), /R-001.*\/index\.html.*缺少可识别的编辑入口.*R-001.*\/index\.html.*缺少可识别的删除入口/u);
+  view.selectors.push({ testId: 'taskEditLink', role: 'link' });
+  view.selectors.push({ testId: 'task-delete-button', role: 'status' });
+  assert.doesNotMatch(issue(), /编辑入口/u);
+  assert.match(issue(), /删除入口/u);
+  view.selectors.at(-1).role = 'button';
+  assert.equal(issue(), '');
+
+  view.selectors.splice(4);
+  proposal.routes[0].path += '/status';
+  proposal.routes.pop();
+  assert.equal(issue(), '', 'a status subresource by itself does not imply a separate item edit entry');
+  proposal.routes.push({ method: 'DELETE', path: '/api/tasks/:parameter', requirementIds });
+  view.selectors = [{ testId: 'task-form', role: 'form' }];
+  assert.equal(issue(), '', 'backend-only or non-item views do not imply item controls');
+});
