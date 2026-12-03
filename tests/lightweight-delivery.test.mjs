@@ -134,6 +134,36 @@ test('CLI receives original input, executes independent HTTP, repairs failed ass
   assert.deepEqual(JSON.parse(reread.stdout), summary);
 });
 
+test('operator-fixed tests stay outside model context and gate an independently reviewed candidate', native, async t => {
+  const replies = [{ files: [app(), selfTest] }, { issues: [] }, { files: [app(7)] }, { issues: [] }];
+  const seen = [];
+  const model = modelWith(body => {
+    seen.push(JSON.parse(body.messages[1].content));
+    return validBody(replies[seen.length - 1]);
+  });
+  const implementationContract = 'Use the existing protected src/app.mjs entry.';
+  const result = await startLightweightDelivery({ requirements, outputDir: await temporary(t),
+    acceptancePlan: assessment.plan, implementationContract, model });
+  const { record } = result;
+  assert.equal(record.status, 'delivered', JSON.stringify(record.failures));
+  assert.equal(record.planning.acceptance, 'fixed_operator_plan');
+  assert.deepEqual(record.calls.map(item => item.role), ['development', 'review', 'development', 'review']);
+  assert.equal(seen[0].implementationContract, implementationContract);
+  assert.ok(seen[0].files.some(file => file.path === 'src/app.mjs'));
+  assert.equal(seen[0].plan, undefined);
+  assert.equal(seen[1].plan, undefined);
+  assert.equal(seen[2].feedback.key, 'http/stock/read-stock');
+  assert.equal(record.attempts[0].acceptance.status, 'failed');
+  assert.equal(record.attempts[1].acceptance.status, 'passed');
+  assert.ok(record.attempts.every(item => item.acceptance.planHash === record.plan.planHash));
+  assert.equal(record.delivery.planHash, record.plan.planHash);
+});
+
+test('malformed trusted tests fail before workspace setup or model allocation', async () => {
+  await assert.rejects(startLightweightDelivery({ requirements, acceptancePlan: {}, model: () => assert.fail() }),
+    { code: 'invalid_acceptance_plan' });
+});
+
 test('two identical observed business failures stop auto repair and leave both checks', native, async t => {
   let calls = 0;
   const model = modelWith(() => validBody([{ files: [app()] }, assessment, { files: [app()] }][calls++]));

@@ -1,5 +1,7 @@
 # Taskflow 研发工作台
 
+小型 Web 项目可走[需求到代码交付](docs/tasks/rebuilt-delivery.md)主线。使用 npm run delivery 在受控脚手架中生成可运行候选，验收通过后导出源码 ZIP。计算器示例提供原需求、公开实现契约和固定的独立验收。
+
 从顶栏选择或新建项目，在项目标题旁切换运行。工作台顶部共用「流程总览」，按需求与规格、工程规划、开发与验收三组展示流程。当前操作区说明运行停在哪里，点击节点可查看对应材料或处理待办。下方默认打开「需求版本」，也可切换其他栏目。
 
 「Factory 全流程」启动官方 Agentic Software Factory v1.0.5，在新标签页直接打开原版 Agent Graph、Runs 和 Settings。Roles、MCP、配方和运行记录使用原版功能。首次运行 `npm run factory:install`。从 Taskflow 交接已确认的设计规格后，可回到项目查找该次原生运行和集成分支。[使用方式和功能对照](docs/FACTORY_WORKBENCH.md)。

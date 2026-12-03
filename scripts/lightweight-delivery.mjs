@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util';
 import { MAX_DOCX_BYTES, MAX_DOCUMENT_CHARS, parseDocument } from '../lib/documents.mjs';
 import { LIGHTWEIGHT_BUDGET, readLightweightRun, startLightweightDelivery } from '../lib/lightweight-delivery.mjs';
 
-const usage = `轻量开发交付\n  node scripts/lightweight-delivery.mjs start --requirements 原始需求.md --confirm-model-usage [--output 目录] [--env-file .env]\n  node scripts/lightweight-delivery.mjs status --run 运行目录\n  可下调的单次预算 --timeout-ms ${LIGHTWEIGHT_BUDGET.timeoutMs} --max-calls ${LIGHTWEIGHT_BUDGET.maxCalls} --max-input-bytes ${LIGHTWEIGHT_BUDGET.maxInputBytes} --max-output-tokens ${LIGHTWEIGHT_BUDGET.maxOutputTokens}\n`;
+const usage = `轻量开发交付\n  node scripts/lightweight-delivery.mjs start --requirements 原始需求.md --confirm-model-usage [--output 目录] [--env-file .env] [--acceptance-plan 独立验收.json] [--contract 公开实现契约.md]\n  node scripts/lightweight-delivery.mjs status --run 运行目录\n  可下调的单次预算 --timeout-ms ${LIGHTWEIGHT_BUDGET.timeoutMs} --max-calls ${LIGHTWEIGHT_BUDGET.maxCalls} --max-input-bytes ${LIGHTWEIGHT_BUDGET.maxInputBytes} --max-output-tokens ${LIGHTWEIGHT_BUDGET.maxOutputTokens}\n`;
 
 function printSummary(record, directory) {
   const calls = record.calls;
@@ -18,6 +18,14 @@ function printSummary(record, directory) {
     startedAt: record.startedAt, finishedAt: record.finishedAt ?? null,
     failure: record.failures.at(-1)?.code ?? null, record: path.join(directory, 'run.json'),
     archive: record.status === 'delivered' ? path.join(directory, record.delivery.archive) : null }, null, 2));
+}
+
+async function readLimitedText(filename, limit, label) {
+  const file = await stat(filename);
+  if (!file.isFile() || file.size > limit) throw new Error(label + '超出大小限制或不是普通文件。');
+  const bytes = await readFile(filename);
+  if (bytes.length > limit) throw new Error(label + '超出大小限制。');
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 }
 
 async function main() {
@@ -34,6 +42,7 @@ async function main() {
   const budgetFlags = { 'timeout-ms': 'timeoutMs', 'max-calls': 'maxCalls', 'max-input-bytes': 'maxInputBytes', 'max-output-tokens': 'maxOutputTokens' };
   const { values } = parseArgs({ args, options: { requirements: { type: 'string' }, output: { type: 'string' },
     'env-file': { type: 'string' }, 'confirm-model-usage': { type: 'boolean' },
+    'acceptance-plan': { type: 'string' }, contract: { type: 'string' },
     ...Object.fromEntries(Object.keys(budgetFlags).map(flag => [flag, { type: 'string' }])) } });
   if (!values.requirements || !values['confirm-model-usage']) throw new Error('启动需要 --requirements 和 --confirm-model-usage。');
   if (values['env-file']) process.loadEnvFile(path.resolve(values['env-file']));
@@ -46,6 +55,10 @@ async function main() {
     : { content: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }) });
   const input = { filename: source.filename, sha256: createHash('sha256').update(bytes).digest('hex') };
   const budget = Object.fromEntries(Object.entries(budgetFlags).filter(([flag]) => flag in values).map(([flag, key]) => [key, Number(values[flag])]));
+  const acceptancePlan = values['acceptance-plan'] === undefined ? undefined
+    : JSON.parse(await readLimitedText(values['acceptance-plan'], 256 * 1024, '独立验收清单'));
+  const implementationContract = values.contract === undefined ? undefined
+    : await readLimitedText(values.contract, 16 * 1024, '公开实现契约');
   const outputDir = path.resolve(values.output ?? path.join(process.env.DATA_DIR || 'data', 'lightweight'));
   const controller = new AbortController();
   const stop = () => controller.abort();
@@ -53,7 +66,7 @@ async function main() {
   process.on('SIGTERM', stop);
   try {
     const result = await startLightweightDelivery({ requirements: source.content, projectName: name, input, outputDir, budget,
-      signal: controller.signal, onState: state => console.error(`[Taskflow] ${state.phase} ${state.detail} ${state.rootDir}`) });
+      acceptancePlan, implementationContract, signal: controller.signal, onState: state => console.error(`[Taskflow] ${state.phase} ${state.detail} ${state.rootDir}`) });
     printSummary(result.record, result.rootDir);
     if (result.record.status !== 'delivered') process.exitCode = 1;
   } finally {
