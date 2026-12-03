@@ -32,6 +32,8 @@ async function fixture(t, { allowRunConflict = false } = {}) {
   const url = `http://127.0.0.1:${app.server.address().port}`;
   await page.goto(url + '/?view=details'); await page.getByRole('button', { name: '确认规格并继续', exact: true }).waitFor();
   await page.locator('[data-workspace-view="source"]').click();
+  await page.locator('.source-changes .sc-v0-banner').waitFor();
+  await page.getByRole('button', { name: '直接修改需求', exact: true }).click();
   await page.locator('.source-changes').getByLabel('需求正文', { exact: true }).waitFor();
   await page.waitForFunction(() => !document.querySelector('.source-changes textarea.sc-source').disabled);
   const request = async (route, body) => { const response = await fetch(url + route, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); assert.ok(response.ok, await response.clone().text()); return response.json(); };
