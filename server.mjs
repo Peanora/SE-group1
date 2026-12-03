@@ -22,6 +22,8 @@ import { AGENT_ROLES, createAgentSettings } from './lib/agent-settings.mjs';
 import { createAgentPlanner } from './lib/agent-planner.mjs';
 import { createSpecificationMeetingModels, meetingModelReadiness } from './lib/specification-meeting-model.mjs';
 import { AUTOMATIC_BUDGET, createAutomaticDelivery } from './lib/automatic-delivery.mjs';
+import { createCandidateDeliveryWorkbench } from './lib/candidate-delivery-workbench.mjs';
+import { createLightweightModel } from './lib/lightweight-model.mjs';
 import { repeatedCounterSteps } from './public/verification-draft.js';
 import { contentRevision } from './lib/planning-review.mjs';
 import { createFactoryWorkbench } from './lib/factory-workbench.mjs';
@@ -104,6 +106,11 @@ export async function createApp(options = {}) {
   let agentSettings;
   try { agentSettings = await createAgentSettings({ directory: path.join(store.directory, 'agent-settings'), ...(options.agentEnvironment === undefined ? {} : { environment: options.agentEnvironment }) }); }
   catch (cause) { try { await options.executionService?.shutdown(); } catch { cause.executionCleanupFailed = true; } throw cause; }
+  function projectSourceVersion(projectId) {
+    if (options.candidateDeliveryEnabled !== true) return {};
+    const { revision, generation } = store.getSourceVersion(projectId);
+    return { sourceVersion: { revision, generation } };
+  }
   const planner = options.planner ?? createAgentPlanner(await import('./lib/planner.mjs'), agentSettings);
   const orchestrator = new Orchestrator(store, planner, { stepDelayMs: options.stepDelayMs ?? process.env.WORKFLOW_STEP_DELAY_MS ?? 350,
     ...Object.fromEntries(['engineeringMaxCalls', 'engineeringTimeoutMs', 'engineeringTotalTimeoutMs'].filter(key => options[key] !== undefined).map(key => [key, options[key]])),
@@ -138,7 +145,7 @@ export async function createApp(options = {}) {
     const config = agentSettings.resolve(role);
     return role === 'verification' && verificationWire ? { ...config, wireFormat: verificationWire } : config;
   }
-  let sourceChangeService, verificationPlanningService, plannedExecutionService, teamAccess, localReleasesService, plannedDatasetService, evolutionService, automaticDelivery;
+  let sourceChangeService, verificationPlanningService, plannedExecutionService, teamAccess, localReleasesService, plannedDatasetService, evolutionService, automaticDelivery, candidateDelivery;
   async function readPriorVerificationDefinition(binding, sourceProposalId) {
     try {
       const { run } = store.getPersistedRun(binding.projectId, binding.runId);
@@ -252,9 +259,28 @@ export async function createApp(options = {}) {
         if (preparationIssue) throw new HttpError(409, preparationIssue);
       },
     });
+    candidateDelivery = createCandidateDeliveryWorkbench({
+      store,
+      rootDir: path.join(store.directory, 'candidate-delivery'),
+      profilesDir: options.candidateDeliveryProfilesDir ?? process.env.TASKFLOW_DELIVERY_PROFILES_DIR,
+      enabled: options.candidateDeliveryEnabled === true,
+      executable: options.candidateDeliveryExecutable ?? process.env.EXECUTION_SANDBOX_EXE,
+      modelForRole: role => createLightweightModel({
+        config: resolveAgent({ development: 'coding', acceptance: 'verification', review: 'review' }[role]),
+        fetchImpl: options.candidateDeliveryModelFetch,
+      }),
+      runDelivery: options.candidateDeliveryRun,
+      checkProject: (projectId, work) => orchestrator.withProjectCheckpoint(projectId, () => {
+        if (automaticDelivery.ownsProject(projectId)) throw new HttpError(409, '该项目仍有原自动交付运行。');
+        const services = [executionService, verificationPlanningService, plannedExecutionService].filter(Boolean);
+        const check = index => index === services.length ? work() : services[index].withProjectCheckpoint(projectId, () => check(index + 1));
+        return check(0);
+      }),
+    });
     orchestrator.assertAutomaticDispatch = automaticDelivery.assertDispatch;
+    await candidateDelivery.init();
     await automaticDelivery.init();
-  } catch (cause) { await automaticDelivery?.shutdown(); await Promise.allSettled([evolutionService?.shutdown(), localReleasesService?.shutdown(), plannedDatasetService?.close(), simulationService.shutdown(), orchestrator.shutdown(), executionService?.shutdown(), verificationPlanningService?.shutdown(), plannedExecutionService?.shutdown(), teamAccess?.close()]); throw cause; }
+  } catch (cause) { await Promise.allSettled([automaticDelivery?.shutdown(), candidateDelivery?.shutdown()]); await Promise.allSettled([evolutionService?.shutdown(), localReleasesService?.shutdown(), plannedDatasetService?.close(), simulationService.shutdown(), orchestrator.shutdown(), executionService?.shutdown(), verificationPlanningService?.shutdown(), plannedExecutionService?.shutdown(), teamAccess?.close()]); throw cause; }
   const fixedAdmission = (projectId, work) => {
     if (typeof verificationPlanningService?.withProjectCheckpoint !== 'function' || typeof plannedExecutionService?.withProjectCheckpoint !== 'function') throw new HttpError(409, '尚不能核对测试提案和研发执行状态。');
     return verificationPlanningService.withProjectCheckpoint(projectId, () => plannedExecutionService.withProjectCheckpoint(projectId, work));
@@ -334,8 +360,9 @@ export async function createApp(options = {}) {
             planningIssueConversation: { available: true, version: 3 },
             specificationMeeting: { available: true, version: 3, adapter: 'offline_fixture',
               modelReview: { ...meetingModelReadiness(resolveMeetingModel), specificationRepairMaxAttempts: SPECIFICATION_REPAIR_MAX_ATTEMPTS } },
-            automaticDelivery: { available: automaticDelivery.available, ...automaticDelivery.readiness(), ...AUTOMATIC_BUDGET,
-              developmentTimeoutMs: plannedExecutionService?.timeoutMs },
+            automaticDelivery: options.candidateDeliveryEnabled === true ? candidateDelivery.readiness()
+              : { available: automaticDelivery.available, ...automaticDelivery.readiness(), ...AUTOMATIC_BUDGET,
+                developmentTimeoutMs: plannedExecutionService?.timeoutMs },
             modelPlanning: { engineeringMaxCalls: orchestrator.engineeringMaxCalls, engineeringCallLimit: orchestrator.engineeringMaxCalls !== null, engineeringTimeoutMs: orchestrator.engineeringTimeoutMs,
               engineeringTotalTimeoutMs: orchestrator.engineeringTotalTimeoutMs,
               specificationMaxCalls: orchestrator.specificationMaxCalls, specificationCallLimit: orchestrator.specificationMaxCalls !== null, specificationTimeoutMs: orchestrator.specificationTimeoutMs },
@@ -368,10 +395,19 @@ export async function createApp(options = {}) {
         if (segments[1] !== 'projects') throw new HttpError(404, '未找到该接口。');
         if (segments.length === 2) {
           if (method === 'GET') return respond(response, 200, { projects: store.list() });
-          if (method === 'POST') return respond(response, 201, { project: await store.create(parseDocument(await readJson(request))) });
+          if (method === 'POST') {
+            const project = await store.create(parseDocument(await readJson(request)));
+            return respond(response, 201, { project: { ...project, ...projectSourceVersion(project.id) } });
+          }
           throw new HttpError(405, '该接口不支持此请求方法。');
         }
         const projectId = segments[2];
+        if (!['GET', 'HEAD'].includes(method) && candidateDelivery.ownsProject(projectId)) {
+          const savingInput = segments[3] === 'changes' && (segments.length === 4 || segments.length === 5 && segments[4] === 'parse');
+          const stopping = method === 'POST' && segments[3] === 'runs' && segments[5] === 'automatic-delivery'
+            && segments.length === 7 && segments[6] === 'stop';
+          if (!savingInput && !stopping) throw new HttpError(409, '当前项目正在自动交付，操作将在本次运行结束后开放。');
+        }
         if (segments[3] === 'factory') {
           requireLocalExecutionRequest(request, server);
           if (teamAccess) throw new HttpError(403, 'Factory 原生工作台仅支持当前 Windows 或系统用户的本机单人模式。');
@@ -483,7 +519,11 @@ export async function createApp(options = {}) {
             return respond(response, 200, result);
           } finally { factoryDeletionLocks.delete(projectId); }
         }
-        if (segments.length === 3 && method === 'GET') return respond(response, 200, { project: { ...store.get(projectId), runs: await Promise.all(store.get(projectId).runs.map(run => orchestrator.describeRun(store.get(projectId), run))) } });
+        if (segments.length === 3 && method === 'GET') {
+          const project = store.get(projectId);
+          const runs = await Promise.all(project.runs.map(run => run.automaticDelivery?.engine === 'candidate' ? run : orchestrator.describeRun(project, run)));
+          return respond(response, 200, { project: { ...project, ...projectSourceVersion(project.id), runs } });
+        }
         if (segments[3] === 'changes') {
           requireLocalExecutionRequest(request, server); store.get(projectId);
           if (!sourceChangeService) throw new HttpError(404, '当前服务尚未开放需求输入变更。');
@@ -514,10 +554,32 @@ export async function createApp(options = {}) {
           if (!Object.hasOwn(input, 'automaticDelivery')) return respond(response, 201, { run: await orchestrator.createRun(projectId, input) });
           requireLocalExecutionRequest(request, server);
           const subject = teamAccess ? teamAccess.executionSubject(request.headers.cookie) : createLocalExecutionSubject();
-          return respond(response, 201, { run: await automaticDelivery.start(projectId, input, subject) });
+          const workflow = options.candidateDeliveryEnabled === true ? candidateDelivery : automaticDelivery;
+          return respond(response, 201, { run: await workflow.start(projectId, input, subject) });
         }
         const runId = segments[4];
         const { project, run } = store.getRun(projectId, runId);
+        if (run.automaticDelivery?.engine === 'candidate') {
+          if (segments.length === 5 && method === 'GET') return respond(response, 200, { run });
+          if (segments[5] === 'automatic-delivery') {
+            requireLocalExecutionRequest(request, server);
+            if (segments.length === 6 && method === 'GET') {
+              const mayStop = !teamAccess || teamAccess.identity(request.headers.cookie)?.role === 'owner';
+              return respond(response, 200, await candidateDelivery.status(project, run, { mayStop }));
+            }
+            if (segments.length === 7 && segments[6] === 'stop' && method === 'POST') {
+              dataFields(await readJson(request), []);
+              const subject = teamAccess ? teamAccess.executionSubject(request.headers.cookie) : createLocalExecutionSubject();
+              return respond(response, 202, await candidateDelivery.stop(projectId, runId, subject));
+            }
+            if (segments.length === 7 && segments[6] === 'download' && method === 'GET') {
+              const file = await candidateDelivery.download(project, run);
+              return respond(response, 200, file.bytes, 'application/zip', { 'Content-Disposition':
+                "attachment; filename=\"delivery.zip\"; filename*=UTF-8''" + encodeURIComponent(file.filename) });
+            }
+          }
+          throw new HttpError(404, '该自动交付运行只提供进度、停止和正式源码下载。');
+        }
         if (segments.length === 5 && method === 'GET') return respond(response, 200, { run: await orchestrator.describeRun(project, run) });
         if (segments.length === 6 && segments[5] === 'automatic-delivery' && method === 'GET') {
           requireLocalExecutionRequest(request, server);
@@ -859,7 +921,7 @@ export async function createApp(options = {}) {
   server.headersTimeout = 15_000;
   const close = () => {
     if (!closing) closing = (async () => {
-      await automaticDelivery.shutdown();
+      await Promise.all([automaticDelivery.shutdown(), candidateDelivery.shutdown()]);
       const lifecycle = await Promise.allSettled([evolutionService?.shutdown(), localReleasesService?.shutdown(), plannedDatasetService?.close(), factoryWorkbench.close()]);
       const results = [...lifecycle, ...await Promise.allSettled([simulationService.shutdown(), orchestrator.shutdown(), executionService?.shutdown(), sourceChangeService?.shutdown(), verificationPlanningService?.shutdown(), plannedExecutionService?.shutdown()])];
       if (server.listening) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
@@ -884,7 +946,7 @@ export async function startServer(options = {}) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  startServer().then(app => {
+  startServer({ candidateDeliveryEnabled: true }).then(app => {
     console.log(`\n  需求编排工作台  ${app.url}\n  本地数据保存在 data/；按 Ctrl+C 停止。\n`);
     let stopping = false;
     const stop = async () => { if (stopping) return; stopping = true; await app.close(); process.exit(0); };

@@ -85,6 +85,8 @@ export interface DeliveryOverviewProps {
   evidence: Detail[];
   evaluation?: DeliveryGateEvaluation;
   manifestUrl?: string | null;
+  candidate?: boolean;
+  downloadUrl?: string | null;
   busy: boolean;
 }
 
@@ -131,6 +133,8 @@ export function DeliveryOverview({
   evidence,
   evaluation,
   manifestUrl = null,
+  candidate = false,
+  downloadUrl = null,
   busy,
 }: DeliveryOverviewProps) {
   const [copiedKey, setCopiedKey] = useState<string>('');
@@ -230,7 +234,8 @@ export function DeliveryOverview({
               {action.label}<ArrowRight aria-hidden="true" />
             </Button>
           )}
-          <div className="delivery-export-group">
+          {downloadUrl && <Button asChild><a href={downloadUrl}><Download aria-hidden="true" />下载已验收源码</a></Button>}
+          {!candidate && <div className="delivery-export-group">
             <button type="button" className="delivery-export-btn" onClick={() => exportReport('md')} disabled={busy}
               title="导出 Markdown 格式软件交付验收报告">
               <FileText size={14} aria-hidden="true" />导出报告 (.md)
@@ -239,7 +244,7 @@ export function DeliveryOverview({
               title="导出可离线双击查看的 HTML 验收报告">
               <Download size={14} aria-hidden="true" />离线报告 (.html)
             </button>
-          </div>
+          </div>}
         </div>
       </section>
 
@@ -271,14 +276,14 @@ export function DeliveryOverview({
         </section>
       )}
 
-      <div className="studio-delivery-evidence">
-        <section aria-label="检查概览">
+      {(evidence.length > 0 || versions.length > 0) && <div className="studio-delivery-evidence">
+        {evidence.length > 0 && <section aria-label="检查概览">
           <h4><ListChecks aria-hidden="true" />候选验收证据</h4>
           <dl className="studio-checks-list">
             {evidence.map(item => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}
           </dl>
-        </section>
-        <aside aria-label="运行版本链">
+        </section>}
+        {versions.length > 0 && <aside aria-label="运行版本链">
           <h4><GitCommitHorizontal aria-hidden="true" />本次运行的版本</h4>
           <table className="studio-version-table">
             <thead><tr><th scope="col">产物</th><th scope="col">状态</th><th scope="col">版本</th></tr></thead>
@@ -304,10 +309,10 @@ export function DeliveryOverview({
               </tr>
             ))}</tbody>
           </table>
-        </aside>
-      </div>
+        </aside>}
+      </div>}
 
-      <section className="delivery-manifest-card" aria-label="源码交付包验签清单">
+      {!candidate && <section className="delivery-manifest-card" aria-label="源码交付包验签清单">
         <div className="delivery-section-bar">
           <h4><FileArchive size={16} aria-hidden="true" />交付包清单与 SHA-256 验签</h4>
           {manifestUrl ? (
@@ -375,7 +380,7 @@ export function DeliveryOverview({
             {copiedKey === 'verify-cmd' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
           </button>
         </div>
-      </section>
+      </section>}
     </div>
   );
 }

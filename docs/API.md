@@ -45,6 +45,12 @@
 
 ## 自动交付入口
 
+本地服务默认使用候选优先流程。`GET /api/health` 返回 `automaticDelivery:{engine:"candidate",available,ready,maxCalls,timeoutMs}`，未就绪时附带原因。项目导入后，`POST /api/projects/:projectId/runs` 提交 `{mode:"model",expectedSourceRevision,expectedSourceGeneration,automaticDelivery:{modelUsageConfirmed:true}}` 开始本机运行。版本和代数取自项目响应的 `sourceVersion:{revision,generation}`。团队模式限负责人启动。运行记录以 `run.automaticDelivery.engine:"candidate"` 区分，源版本与启动时的来源代数一并保存。手动规划仍提交独立请求。
+
+`GET /api/projects/:projectId/runs/:runId/automatic-delivery` 返回实际运行阶段、状态、用量、停止条件和下载条件。阶段有 `source`、`coding`、`testing`、`delivery`。运行中可向同一路径追加 `/stop` 并 POST 空对象。服务重启后保留中断运行，不自动重新调用模型。只有当前来源及封存证据可核对、同版本验收通过时，追加 `/download` 的 GET 才返回源码 ZIP。
+
+### 历史自动交付运行
+
 `GET /api/health` 的 `automaticDelivery` 提供启动就绪状态与各阶段配置。`POST /api/projects/:projectId/runs` 可在 `mode:"model"` 下携带 `automaticDelivery:{modelUsageConfirmed:true}`。仅接受本机请求，启用团队权限时须由负责人发起。省略该字段会使用人工确认。验收清单的生成和修复按实际请求保存用量。开发仍由同版清单和研发服务准入控制。
 
 阶段校验失败且回执已结算时，平台用原回执诊断发起修复，提案 DTO 记录 `agentRole:"verification_repair"` 和 `repairOf`。修复或后续阶段取得进展时可继续派发。原问题未解决、服务故障或回执待核对时暂停，保留历史证据。旧授权的运行在派发新的清单请求前须按当前规则确认用量。

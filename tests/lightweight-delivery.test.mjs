@@ -204,6 +204,38 @@ test('exhausted request budget preserves candidate and does not dispatch indepen
   assert.equal(record.delivery, null);
 });
 
+test('settled coding truncation retries within the original run and its reserved output budget', native, async t => {
+  const seen = [];
+  const truncated = body => JSON.stringify({ choices: [{ finish_reason: 'length', message: { content: '{"files":[' } }],
+    usage: { prompt_tokens: 5, completion_tokens: body.max_tokens } });
+  const model = modelWith(body => {
+    seen.push({ allowance: body.max_tokens, data: JSON.parse(body.messages[1].content) });
+    if (seen.length === 1) return truncated(body);
+    return validBody(seen.length === 2 ? { files: [app(7), selfTest] } : { issues: [] });
+  });
+  const { record } = await startLightweightDelivery({ requirements, outputDir: await temporary(t),
+    acceptancePlan: assessment.plan, model });
+  assert.equal(record.status, 'delivered', JSON.stringify(record.failures));
+  assert.deepEqual(record.calls.map(call => call.role), ['development', 'development', 'review']);
+  assert.equal(record.calls[0].receipt.finishReason, 'length');
+  assert.equal(record.calls[0].receipt.responseComplete, true);
+  assert.equal(record.attempts[0].candidateCommit, null);
+  assert.equal(record.attempts[1].acceptance.status, 'passed');
+  assert.ok(seen[1].allowance > seen[0].allowance);
+  assert.equal(seen[1].data.feedback.code, 'model_output_limit');
+  assert.deepEqual(seen[1].data.files, seen[0].data.files);
+  assert.ok(record.calls.reduce((sum, call) => sum + call.maxOutputTokens, 0) <= record.budget.maxOutputTokens);
+
+  let dispatches = 0;
+  const noAllowance = await startLightweightDelivery({ requirements, outputDir: await temporary(t),
+    acceptancePlan: assessment.plan, budget: { maxOutputTokens: seen[0].allowance },
+    model: modelWith(body => { dispatches++; return truncated(body); }) });
+  assert.equal(dispatches, 1);
+  assert.equal(noAllowance.record.status, 'budget_exhausted');
+  assert.deepEqual(noAllowance.record.failures.map(item => item.code), ['model_output_limit', 'request_budget']);
+  assert.equal(noAllowance.record.delivery, null);
+});
+
 test('request body and reserved output ceilings reject dispatch before spending', native, async t => {
   const model = modelWith(() => assert.fail('request exceeded its budget'));
   const outputDir = await temporary(t);

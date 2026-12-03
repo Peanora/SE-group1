@@ -2,6 +2,7 @@ import { renderTaskSchedule, wireTaskSchedule } from './task-schedule.js';
 import { renderRunTrace } from './run-trace.tsx';
 import { clearEventEvidence, renderEventEvidence, renderStageEvidence, renderWorkflowEvidence } from './run-evidence.tsx';
 import { showDeliveryOverview, showExecutionTimeline, showProjects, showRunHistory, showRunTimeline } from './projections.tsx';
+import { candidateDeliverySteps, candidateUsage, currentCandidateStep } from './candidate-progress.js';
 import { canEditPlanTasks, createPlanningReview } from '../../public/planning-review.js';
 import { createSpecRepair } from '../../public/spec-repair.js';
 import { createPlanningIssue } from '../../public/planning-issue.js';
@@ -35,7 +36,8 @@ let automaticRetryConsent = null;
 let taskExecutionSignature = '';
 const notices = createWorkspaceNotices({ errorBanner: $('#error-banner'), errorText: $('#error-text'), dismissButton: $('#dismiss-error'), toast: $('#toast'),
   getContext: () => ({ projectId: state.project?.id || '', runId: state.run?.id || '' }), locate: locateWorkspaceProblem });
-const workspaceLayout = createWorkspaceLayout({ getContext: () => ({ projectId: state.selectionPending ? '' : state.project?.id || '', runId: state.run?.id || '', busy: state.busy, runStatus: state.run?.status, historical: historicalRun() }),
+const workspaceLayout = createWorkspaceLayout({ getContext: () => ({ projectId: state.selectionPending ? '' : state.project?.id || '', runId: state.run?.id || '',
+  busy: state.busy, runStatus: state.run?.status, historical: historicalRun(), hiddenViews: candidateRun() ? ['plan', 'tasks'] : [] }),
   isViewReady: view => view !== 'source' || sourceReadyProject === state.project?.id,
   onViewChange: view => {
     if (view === 'tasks') { state.tab = 'tasks'; renderRecords(); }
@@ -46,22 +48,37 @@ const workspaceLayout = createWorkspaceLayout({ getContext: () => ({ projectId: 
 let executionContextKey = '';
 let sourceContextKey = '';
 let simulationContextKey = '';
-const simulatedTasks = createSimulatedTasks({ api, getContext: () => ({ projectId: state.selectionPending ? '' : state.project?.id ?? '',
-  runId: state.selectionPending ? '' : state.run?.id ?? '', planRevision: state.run?.planRevision ?? '', current: !state.selectionPending && !historicalRun() }),
+function simulationContext() {
+  if (state.selectionPending || candidateRun()) return { projectId: '', runId: '', planRevision: '', current: false };
+  return { projectId: state.project?.id ?? '', runId: state.run?.id ?? '', planRevision: state.run?.planRevision ?? '', current: !historicalRun() };
+}
+const simulatedTasks = createSimulatedTasks({ api, getContext: simulationContext,
   onUpdate: () => { if (state.tab === 'tasks') renderRecords(); }, onError: error => showError(error, 'simulation'),
   onFailure: ({ message, context }) => notices.error(message, { source: 'simulation', context }) });
 simulatedTasks.mount(document.querySelector('#simulation-panel-host'));
 function syncSimulatedTasks() {
-  const key = JSON.stringify([state.selectionPending, state.project?.id, state.run?.id, state.run?.planRevision, historicalRun()]);
+  const key = JSON.stringify(simulationContext());
   if (key !== simulationContextKey) { simulationContextKey = key; void simulatedTasks.refresh(); }
 }
-function historicalRun(run = state.run) {
-  return !!run && (run.sourceSuperseded === true || (state.project?.currentSourceRevision !== undefined
-    && (run.sourceRevision !== state.project.currentSourceRevision || (run.sourceGeneration ?? 0) !== state.project.sourceGeneration)));
+function projectSourceVersion(project = state.project) {
+  return project?.sourceVersion ?? { revision: project?.currentSourceRevision, generation: project?.sourceGeneration };
 }
+function historicalRun(run = state.run) {
+  const { revision, generation } = candidateRun(run) ? projectSourceVersion()
+    : { revision: state.project?.currentSourceRevision, generation: state.project?.sourceGeneration };
+  return !!run && (run.sourceSuperseded === true || (revision !== undefined
+    && (run.sourceRevision !== revision || (run.sourceGeneration ?? 0) !== generation)));
+}
+function candidateRun(run = state.run) { return run?.automaticDelivery?.engine === 'candidate'; }
 function automaticStatus() {
-  if (state.selectionPending || !state.run?.automaticDelivery || historicalRun()) return null;
-  return state.automatic?.runId === state.run.id ? state.automatic.result : {
+  const run = state.run;
+  if (state.selectionPending || !run?.automaticDelivery || historicalRun(run)) return null;
+  if (state.automatic?.runId === run.id) return state.automatic.result;
+  if (candidateRun(run)) return {
+    ...run.automaticDelivery, status: run.automaticDelivery.status || 'queued', stage: run.automaticDelivery.stage || 'source',
+    downloadAvailable: false, canRequestStop: false,
+  };
+  return {
     status: 'queued', stage: 'source', message: '正在读取自动交付进度。',
   };
 }
@@ -76,6 +93,7 @@ function automaticClarifying() { return automaticStatus()?.status === 'needs_cla
 const verificationRetryLabels = { generate: '重试验收清单', saved: '使用已保存清单继续', plan: '修复工程计划', replace_interrupted: '继续清单修复' };
 const developmentRetryLabel = '按原计划重新开发';
 function verificationRetryContext() {
+  if (candidateRun()) return null;
   const run = state.run, status = automaticStatus(), retry = status?.retryVerification;
   const mode = retry?.mode ?? (Number.isSafeInteger(retry?.maxAttempts) && retry.maxAttempts >= 0
     ? retry.maxAttempts === 0 ? 'saved' : 'generate' : null);
@@ -87,6 +105,7 @@ function verificationRetryContext() {
     agentRole: retry.agentRole, message: status.message };
 }
 function stageChecklistRetryContext() {
+  if (candidateRun()) return null;
   const run = state.run, status = automaticStatus(), retry = status?.retryStageChecklist;
   if (status?.status !== 'failed' || status.stage !== 'spec' || !retry?.roundId || !retry.specRevision
     || retry.specRevision !== run?.specRevision || !status.updatedAt
@@ -95,6 +114,7 @@ function stageChecklistRetryContext() {
     roundId: retry.roundId, updatedAt: status.updatedAt, message: status.message };
 }
 function developmentRetryContext() {
+  if (candidateRun()) return null;
   const run = state.run, status = automaticStatus(), executionId = status?.retryDevelopment?.executionId;
   if (!['failed', 'interrupted'].includes(status?.status) || !['coding', 'testing'].includes(status.stage)
     || !/^[A-Za-z0-9_-]{1,128}$/u.test(executionId ?? '') || executionId !== status.executionId
@@ -104,7 +124,7 @@ function developmentRetryContext() {
     executionId, updatedAt: status.updatedAt, unknownUsageCalls: status.retryDevelopment.unknownUsageCalls ?? 0 };
 }
 function executionContext() {
-  if (state.selectionPending) return { projectId: '', runId: '', specRevision: '', planRevision: '', planningStatus: 'unconfirmed' };
+  if (state.selectionPending || candidateRun()) return { projectId: '', runId: '', specRevision: '', planRevision: '', planningStatus: 'unconfirmed' };
   const run = state.run;
   const confirmed = !historicalRun(run) && run?.workflowVersion === 2 && run.approvals?.spec?.revision === run.specRevision
     && run.approvals?.plan?.revision === run.planRevision && run.approvals?.plan?.specRevision === run.specRevision
@@ -120,13 +140,16 @@ let plannedPanel = null, plannedContextKey = '';
 let evolutionPanel = null, evolutionContextKey = '';
 const evolutionContext = () => ({ ...executionContext(), sourceRevision: state.run?.sourceRevision ?? '', sourceGeneration: state.run?.sourceGeneration ?? 0 });
 function syncExecutionPanel() {
+  const candidate = candidateRun();
+  $('#delivery-station-tabs').hidden = candidate;
+  if (candidate && $('#delivery-pane-overview').hidden) selectDeliverySurface('overview');
   const next = JSON.stringify(executionContext());
   if (next !== executionContextKey) { executionContextKey = next; void executionPanel.refresh(); }
   // A running older server can serve fresh static files before its next restart.
   // Only request the new routes after the server advertises the capability.
-  const available = state.health?.verificationPlanning?.available === true && state.health.verificationPlanning.phase === 'definition_only';
+  const available = !candidate && state.health?.verificationPlanning?.available === true && state.health.verificationPlanning.phase === 'definition_only';
   $('#verification-plans-section').hidden = !available;
-  $('#verification-plans-unavailable').hidden = !state.health || available;
+  $('#verification-plans-unavailable').hidden = candidate || !state.health || available;
   if (!available && verificationPlans) { verificationPlans.destroy(); verificationPlans = null; verificationContextKey = ''; }
   if (available && !verificationPlans) {
     verificationPlans = createVerificationPlans({ api: verificationApi, getContext: executionContext, onError: error => showError(error, 'verification'),
@@ -139,7 +162,7 @@ function syncExecutionPanel() {
   else verificationPlans?.syncStatus();
   const plannedAvailable = available && state.health?.plannedExecution?.available === true && state.health.plannedExecution.profile === 'planned-web-v1';
   $('#planned-execution-section').hidden = !plannedAvailable;
-  $('#planned-execution-unavailable').hidden = !state.health || plannedAvailable;
+  $('#planned-execution-unavailable').hidden = candidate || !state.health || plannedAvailable;
   if (!plannedAvailable && plannedPanel) { plannedPanel.destroy(); plannedPanel = null; plannedContextKey = ''; }
   if (plannedAvailable && !plannedPanel) {
     plannedPanel = createPlannedExecutionPanel({ api: plannedApi, getContext: executionContext, onError: error => showError(error, 'planned'),
@@ -151,7 +174,7 @@ function syncExecutionPanel() {
   } else if (plannedPanel && next !== plannedContextKey) { plannedContextKey = next; void plannedPanel.refresh(); }
   const evolutionAvailable = plannedAvailable && state.health?.localEvolution?.available === true;
   $('#project-evolution-section').hidden = !evolutionAvailable;
-  $('#local-delivery-unavailable').hidden = !state.health || evolutionAvailable;
+  $('#local-delivery-unavailable').hidden = candidate || !state.health || evolutionAvailable;
   if (!evolutionAvailable && evolutionPanel) { evolutionPanel.destroy(); evolutionPanel = null; evolutionContextKey = ''; }
   const evolutionNext = JSON.stringify(evolutionContext());
   if (evolutionAvailable && !evolutionPanel) {
@@ -166,7 +189,8 @@ const sourceChanges = createSourceChanges({ api: sourceApi, getContext: () => ({
   },
   onApplied: async change => { if (change.projectId !== state.project?.id || state.selectionPending) return; if (await refreshSourceProject(change.projectId, state.epoch)) toast('新需求已应用，请重新编排并确认规格和计划'); },
   onReplan: ({ projectId, revision, generation }) => {
-    if (state.selectionPending || projectId !== state.project?.id || revision !== state.project.currentSourceRevision || generation !== state.project.sourceGeneration) throw new Error('需求版本已变化，请刷新核对后再重新规划。');
+    const source = projectSourceVersion();
+    if (state.selectionPending || projectId !== state.project?.id || revision !== source.revision || generation !== source.generation) throw new Error('需求版本已变化，请刷新核对后再重新规划。');
     if ($('#start-run').disabled) throw new Error('当前不能启动规划，请先核对已有运行状态、规划模式和预算提示。');
     workspaceLayout.show('plan');
     return startRun({ revision, generation });
@@ -181,7 +205,8 @@ function syncSourceChanges() {
 async function refreshSourceProject(projectId, epoch, expected) {
   const { project } = await api(`/api/projects/${encodeURIComponent(projectId)}`);
   if (epoch !== state.epoch || state.selectionPending || state.project?.id !== projectId) return false;
-  if (expected && ((project.sourceGeneration ?? 0) < expected.generation || (project.sourceGeneration === expected.generation && project.currentSourceRevision !== expected.revision))) throw new Error('项目输入版本尚未核对一致，请刷新后继续。');
+  const { revision, generation } = projectSourceVersion(project);
+  if (expected && ((generation ?? 0) < expected.generation || (generation === expected.generation && revision !== expected.revision))) throw new Error('项目输入版本尚未核对一致，请刷新后继续。');
   const runId = state.run?.id;
   const updatedEpoch = ++state.epoch; clearTimeout(state.pollTimer);
   state.project = { ...project, runs: project.runs || [] };
@@ -198,7 +223,7 @@ async function sourceApi(url, options) {
   // Re-read persisted project facts before displaying actions for its old runs.
   if ((!options?.method || options.method === 'GET') && projectId && !state.selectionPending && epoch === state.epoch && state.project?.id === projectId
     && url === `/api/projects/${encodeURIComponent(projectId)}/changes` && Number.isSafeInteger(result?.current?.generation)
-    && result.current.generation !== (state.project.sourceGeneration ?? 0)) await refreshSourceProject(projectId, epoch, result.current);
+    && result.current.generation !== (projectSourceVersion().generation ?? 0)) await refreshSourceProject(projectId, epoch, result.current);
   return result;
 }
 async function executionApi(url, options) {
@@ -337,11 +362,15 @@ function runStatusLabel(run = state.run) {
   return automatic || (specClarificationPending(run) ? '等待补充需求' : STATUS[run.status] || run.status);
 }
 function workflowSteps() {
+  if (candidateRun() && !state.selectionPending) return candidateDeliverySteps({
+    run: state.run, automatic: automaticStatus() ?? state.run.automaticDelivery, historical: historicalRun(),
+  });
   return deliverySteps({ project: state.project, run: state.selectionPending ? null : state.run, historical: historicalRun(),
     verification: verificationPlans?.workflowProgress(), development: plannedPanel?.workflowProgress(), automatic: automaticStatus() });
 }
 function renderDeliveryProgress() {
   const steps = workflowSteps();
+  const candidate = candidateRun() && !state.selectionPending;
   const applicable = steps.filter(step => step.state !== 'unavailable');
   const legacy = applicable.length !== steps.length;
   const automatic = automaticStatus();
@@ -355,7 +384,7 @@ function renderDeliveryProgress() {
   $('#delivery-current-state').dataset.state = current.state;
   $('#delivery-done-count').textContent = `${applicable.filter(step => step.state === 'done').length} / ${applicable.length} 完成`;
   if (automatic && expandedAutomaticRun !== state.run.id) { expandedAutomaticRun = state.run.id; $('#delivery-workflow').open = true; }
-  showRunTimeline($('#delivery-steps'), steps, upcoming?.id, state.selectionPending, Boolean(state.project));
+  showRunTimeline($('#delivery-steps'), steps, upcoming?.id, state.selectionPending, Boolean(state.project), candidate);
   renderExecutionFlow(steps);
   renderWorkspaceContext(steps);
   if (workspaceLayout.view() === 'trace') renderTrace();
@@ -376,6 +405,7 @@ function nextExecutionStep(steps) {
     : ['working', 'failed', 'waiting'].includes(testing.state) ? testing : coding;
 }
 function selectDeliverySurface(surface, focus = false) {
+  if (candidateRun() && surface !== 'overview') return;
   const tabs = $$('[data-delivery-surface]');
   if (!tabs.some(tab => tab.dataset.deliverySurface === surface)) return;
   for (const tab of tabs) {
@@ -472,7 +502,38 @@ function currentDeliveryOverview(steps, next, hint) {
 }
 
 function renderExecutionFlow(steps) {
+  if (candidateRun() && !state.selectionPending) {
+    const historical = historicalRun();
+    const automatic = automaticStatus() ?? state.run.automaticDelivery;
+    const next = currentCandidateStep(steps, automatic);
+    const downloadUrl = automaticDownloadUrl(automatic);
+    const note = historical ? '此运行属于历史需求版本，可回查已保存的执行状态。'
+      : automatic.status === 'completed' && !downloadUrl ? '源码暂不可下载。' : automatic.message || next.detail || next.text;
+    const sourceRevision = state.run.sourceRevision;
+    const delivery = automatic.delivery;
+    const versions = [
+      ['需求快照', sourceRevision], ['源码候选', delivery?.candidateCommit], ['验收计划', delivery?.planHash], ['源码 ZIP', delivery?.sha256],
+    ].filter(([, reference]) => reference).map(([kind, reference]) => ({ kind, reference, status: '已记录' }));
+    const checks = automatic.checks;
+    const checkCount = counts => Number.isSafeInteger(counts?.total) && counts.total > 0
+      ? `${counts.passed} / ${counts.total} 项通过` : '';
+    const evidence = [
+      ['HTTP 接口', checkCount(checks?.http)], ['Edge 浏览器', checkCount(checks?.browser)],
+      ['项目检查', checkCount(checks?.artifact)], ['独立代码审查', ({ passed: '审查通过', failed: '发现阻塞意见' })[checks?.review]],
+      ['开发模型用量', candidateUsage(automatic.usageByStage?.development)],
+      ['验收模型用量', candidateUsage(automatic.usageByStage?.verification)],
+    ].filter(([, value]) => value).map(([label, value]) => ({ label, value }));
+    showDeliveryOverview($('#delivery-overview-host'), { candidate: true, downloadUrl, title: next.title,
+      state: next.state, status: historical ? '历史版本' : next.text, note, action: null, versions, evidence,
+      busy: state.busy || state.selectionPending });
+    $('#execution-workspace-steps').hidden = false;
+    $('.execution-workspace-flow').setAttribute('aria-label', '候选开发与交付');
+    showExecutionTimeline($('#execution-workspace-steps'), steps, next.id, state.selectionPending);
+    $('#execution-next-hint').hidden = true;
+    return;
+  }
   const next = nextExecutionStep(steps);
+  $('.execution-workspace-flow').setAttribute('aria-label', '从验收清单到交付');
   const executionSteps = $('#execution-workspace-steps');
   const legacy = next.state === 'unavailable';
   executionSteps.hidden = legacy;
@@ -487,6 +548,11 @@ function renderExecutionFlow(steps) {
   if (hintLine.textContent !== hint) hintLine.textContent = hint;
   hintLine.hidden = !hint;
 }
+function automaticDownloadUrl(automatic) {
+  if (state.selectionPending || historicalRun() || automatic?.status !== 'completed' || automatic.downloadAvailable !== true) return null;
+  if (candidateRun()) return `${basePath()}/automatic-delivery/download`;
+  return automatic.executionId ? `${basePath()}/development-executions/${encodeURIComponent(automatic.executionId)}/download` : null;
+}
 function renderWorkspaceContext(steps = workflowSteps()) {
   const run = state.run, historical = historicalRun(), context = $('#workspace-context');
   const automatic = automaticStatus(), download = $('#automatic-download');
@@ -496,9 +562,10 @@ function renderWorkspaceContext(steps = workflowSteps()) {
   stop.hidden = !mayStop || (automatic?.canRequestStop !== true && !stopping);
   stop.disabled = state.busy || stopping || automatic?.canRequestStop !== true;
   stop.textContent = stopping ? '等待停止自动推进' : '停止自动推进';
-  const downloadReady = automatic?.status === 'completed' && automatic.downloadAvailable === true && Boolean(automatic.executionId);
+  const downloadUrl = automaticDownloadUrl(automatic);
+  const downloadReady = Boolean(downloadUrl);
   download.hidden = !downloadReady;
-  if (downloadReady) download.href = `${basePath()}/development-executions/${encodeURIComponent(automatic.executionId)}/download`;
+  if (downloadReady) download.href = downloadUrl;
   else download.removeAttribute('href');
   let title = '开始整理项目需求', note = '先选择规划模式，再开始编排。模型模式会按显示的预算产生用量。', action = '查看规划控制', kind = 'start';
   if (!$('#start-automatic').hidden && !$('#start-automatic').disabled) {
@@ -569,6 +636,7 @@ function renderWorkspaceContext(steps = workflowSteps()) {
       needs_clarification: ['等待补充需求', '需要回答', 'awaiting_spec', '查看问题'],
       failed: ['自动交付未通过', '未通过', 'failed', '查看失败阶段'],
       interrupted: ['自动交付已中断', '已中断', 'failed', '查看中断阶段'],
+      reconciliation_required: ['自动交付状态待核对', '待核对', 'paused', '查看当前阶段'],
       stop_requested: ['正在等待安全停止', '停止已请求', 'paused', '查看当前阶段'],
       stopped: ['已停止自动推进', '已停止', 'paused', '查看已保存结果'],
       completed: [downloadReady ? '已通过验收，可下载源码' : '自动验收已通过', '已验收', 'succeeded', '查看交付'],
@@ -578,7 +646,7 @@ function renderWorkspaceContext(steps = workflowSteps()) {
       title = caption; action = nextAction; visualStatus = status;
       const preparation = current.id === 'verification' && ['failed', 'interrupted'].includes(automatic.status) ? verificationPlans?.workflowProgress() : null;
       const usePanelDetail = preparation?.state === 'failed' && (preparation.hasDiagnostic || !automatic.message || automatic.message === '验收清单未通过校验。');
-      note = automatic.status === 'completed' && !downloadReady ? '源码暂不可下载。打开交付核对当前版本和预览状态。'
+      note = automatic.status === 'completed' && !downloadReady ? (candidateRun() ? '源码暂不可下载。' : '源码暂不可下载。打开交付核对当前版本和预览状态。')
         : usePanelDetail ? preparation.detail : automatic.message || current.detail || current.text;
       kind = automatic.status === 'needs_clarification' ? 'clarify' : `delivery:${current.id}`;
       const retry = verificationRetryContext();
@@ -627,6 +695,11 @@ function openDeliveryStage(stage) {
   if (stage === 'source') {
     if (historicalRun()) $('#source-button').click();
     else workspaceLayout.show('source', { focus: true });
+    return;
+  }
+  if (candidateRun()) {
+    workspaceLayout.show('execution');
+    focusWorkspaceTarget($('#delivery-now-title'));
     return;
   }
   if (stage === 'spec') {
@@ -713,7 +786,7 @@ function handleWorkspaceNext() {
   if (kind?.startsWith('delivery:')) { openDeliveryStage(kind.slice('delivery:'.length)); return; }
   if (kind === 'source') { workspaceLayout.show('source'); return; }
   if (kind === 'artifacts') { showArtifact('task.md'); return; }
-  if (kind === 'failure') { locateWorkspaceProblem({ source: 'planning', stageId: state.run?.stages.find(stage => stage.status === 'failed')?.id }); return; }
+  if (kind === 'failure') { locateWorkspaceProblem({ source: 'planning', stageId: state.run?.stages?.find(stage => stage.status === 'failed')?.id }); return; }
   if (kind === 'start') {
     focusWorkspaceTarget($('#start-automatic').hidden || $('#start-automatic').disabled ? $('#start-run') : $('#start-automatic'));
     return;
@@ -831,7 +904,7 @@ function renderHeader() {
   const factoryLink = $('#factory-workbench-link');
   const mcpLink = $('#workspace-mcp-settings');
   mcpLink.hidden = state.health?.factoryWorkbench?.available !== true;
-  factoryLink.hidden = !state.project || mcpLink.hidden;
+  factoryLink.hidden = !state.project || mcpLink.hidden || candidateRun();
   const query = new URLSearchParams();
   if (state.project) {
     query.set('project', state.project.id);
@@ -846,7 +919,7 @@ function renderHeader() {
   $('#onboarding').hidden = !!state.project;
   const runs = sortedRuns();
   const select = $('#run-select');
-  select.innerHTML = runs.length ? runs.map((run, i) => `<option value="${escape(run.id)}" ${run.id === state.run?.id ? 'selected' : ''}>运行 ${String(runs.length - i).padStart(2, '0')}　${escape(formatTime(run.createdAt, true))}　${escape(runStatusLabel(run))}${run.workflowVersion === 2 ? '' : '（旧版记录）'}</option>`).join('') : '<option>尚无运行记录</option>';
+  select.innerHTML = runs.length ? runs.map((run, i) => `<option value="${escape(run.id)}" ${run.id === state.run?.id ? 'selected' : ''}>运行 ${String(runs.length - i).padStart(2, '0')}　${escape(formatTime(run.createdAt, true))}　${escape(runStatusLabel(run))}${run.workflowVersion === 2 || candidateRun(run) ? '' : '（旧版记录）'}</option>`).join('') : '<option>尚无运行记录</option>';
   select.disabled = !runs.length || state.busy || state.selectionPending;
   $('#run-history').hidden = !runs.length;
   showRunHistory($('#run-history-list'), runs.map((run, index) => ({
@@ -893,19 +966,32 @@ function renderControls() {
     ? `模型模式会产生用量。${specLimitText}。${engineeringLimitText}。多 Agent 模型评审另行授权。`
     : '本地规则整理规格草案，随后进入多 Agent 规格评审。模型评审需另行授权。';
   const automatic = automaticStatus(), automaticActive = automaticOwnsRun();
+  const candidate = candidateRun(run);
+  if (candidate) {
+    const usage = automatic?.usageByStage ?? run.automaticDelivery.usageByStage;
+    const summary = [['开发', usage?.development], ['验收', usage?.verification]]
+      .filter(([, stage]) => stage).map(([label, stage]) => `${label}：${candidateUsage(stage)}`).join('。');
+    modelNotice.textContent = summary;
+    modelNotice.hidden = !summary;
+    $('.workspace-budget').hidden = !summary;
+    charge.hidden = automaticActive;
+  }
   const historical = historicalRun(run), active = planningStartBlocked(run);
   const changing = state.busy || state.selectionPending;
   const autoConfig = state.health?.automaticDelivery, autoStart = $('#start-automatic');
   const mayOwn = !state.health?.teamAccess?.enabled || state.actorRole === 'owner';
-  const knownAutoBudget = ['specificationMaxCalls', 'specificationReviewMaxCalls', 'specificationRepairMaxAttempts',
-    'engineeringMaxCalls'].every(key => Number.isSafeInteger(autoConfig?.[key]) && autoConfig[key] > 0);
+  const candidateDefault = autoConfig?.engine === 'candidate';
+  const budgetFields = candidateDefault ? ['maxCalls', 'timeoutMs'] : [
+    'specificationMaxCalls', 'specificationReviewMaxCalls', 'specificationRepairMaxAttempts', 'engineeringMaxCalls',
+  ];
+  const knownAutoBudget = budgetFields.every(key => Number.isSafeInteger(autoConfig?.[key]) && autoConfig[key] > 0);
   autoStart.hidden = !autoConfig || !mayOwn;
-  const autoReady = autoConfig?.available === true && autoConfig.ready === true && knownAutoBudget;
+  const autoReady = autoConfig?.ready === true && (candidateDefault ? autoConfig.available !== false : autoConfig.available === true) && knownAutoBudget;
   autoStart.disabled = !state.project || changing || planningStartBlocked(run, true) || planningPending || !autoReady;
   const autoUnavailable = $('#automatic-unavailable');
   autoUnavailable.hidden = autoStart.hidden || autoReady;
   autoUnavailable.textContent = autoConfig?.reason || (autoConfig?.ready === true && !knownAutoBudget
-    ? '当前服务未提供自动规格评审的用量上限。请更新本地服务后启动。'
+    ? '当前服务未提供自动交付的用量上限。请更新本地服务后启动。'
     : '自动交付暂不可用。请核对 Agent 角色的模型服务配置。');
   $$('[data-delete-project]').forEach(button => { button.disabled = changing || planningPending && button.dataset.deleteProject === state.project?.id; });
   $('#start-run').disabled = !state.project || changing || active || planningPending || ($('#mode-select').value === 'model' && (!knownSpecBudget || !knownBudget));
@@ -917,17 +1003,18 @@ function renderControls() {
   $('#pause-button').disabled = changing;
   $('#refresh-button').disabled = state.busy;
   $('#run-select').disabled = !state.project?.runs?.length || state.busy || state.selectionPending;
-  $('#download-bundle').hidden = run?.status !== 'succeeded';
-  if (run?.status === 'succeeded') $('#download-bundle').href = `${basePath()}/download`;
+  $('#download-bundle').hidden = candidate || run?.status !== 'succeeded';
+  if (!$('#download-bundle').hidden) $('#download-bundle').href = `${basePath()}/download`;
+  else $('#download-bundle').removeAttribute('href');
   const status = run?.status || 'idle';
-  $('#run-status').textContent = `${runStatusLabel(run)}${historical ? ' / 历史输入，只读' : run && run.workflowVersion !== 2 ? ' / 旧版记录' : ''}`;
+  $('#run-status').textContent = `${runStatusLabel(run)}${historical ? ' / 历史输入，只读' : run && !candidate && run.workflowVersion !== 2 ? ' / 旧版记录' : ''}`;
   $('#run-status').className = `status-tag status-${status}`;
   const clarificationPending = specClarificationPending(run);
   const meetingPending = !historical && run?.status === 'awaiting_spec' && run.specReview?.required && !specificationMeetingBundle(run);
   const count = run?.stages?.filter((stage) => stage.status === 'succeeded' && !((clarificationPending || meetingPending) && stage.id === 'spec')).length || 0;
-  $('#run-progress').textContent = run ? `${count} / ${run.stages.length} 个规划阶段已完成${clarificationPending ? '，整理设计规格等待补充' : run.status === 'paused' ? '，当前任务完成后暂停' : ''}` : '导入需求后开始';
+  $('#run-progress').textContent = candidate ? '' : run ? `${count} / ${run.stages?.length ?? 0} 个规划阶段已完成${clarificationPending ? '，整理设计规格等待补充' : run.status === 'paused' ? '，当前任务完成后暂停' : ''}` : '导入需求后开始';
   $('#workflow-subtitle').textContent = run ? `${run.automaticDelivery ? '自动交付' : run.mode === 'model' ? '模型规划' : '本地规则规划'}　运行 ${run.id.slice(-8)}${run.automaticDelivery ? '' : run.workflowVersion === 2 ? '　两次人工确认' : '　旧版流程'}` : '六个阶段，保留每版依据';
-  $('#workflow-confirmation-legend').textContent = run?.automaticDelivery ? '自动校验规格与计划' : run && run.workflowVersion !== 2 ? '旧版流程：导出前确认'
+  $('#workflow-confirmation-legend').textContent = candidate ? '' : run?.automaticDelivery ? '自动校验规格与计划' : run && run.workflowVersion !== 2 ? '旧版流程：导出前确认'
     : run?.specReview?.required ? '多 Agent 评审后联合确认规格，再确认计划' : '先确认规格，再确认计划';
   $('#source-history-notice').hidden = !historical;
   planningReview.render(); specRepair.render(); specificationMeeting.render();
@@ -1159,7 +1246,11 @@ function renderRecords() {
     }
   }
 }
-function renderRun() { renderControls(); renderWorkflow(); renderInspector(); renderRecords(); syncExecutionPanel(); syncSimulatedTasks(); workspaceLayout.sync(); renderDeliveryProgress(); notices.syncContext(); notices.failure(state.run); }
+function renderRun() {
+  renderControls(); renderWorkflow(); renderInspector(); renderRecords(); syncExecutionPanel();
+  syncSimulatedTasks(); workspaceLayout.sync(); renderDeliveryProgress(); notices.syncContext();
+  if (!candidateRun()) notices.failure(state.run);
+}
 function renderAll() { renderProjects(); renderHeader(); renderRun(); }
 
 function setBusy(value) { state.busy = value; renderControls(); workspaceLayout.sync(); renderWorkspaceContext(); $('#create-project-button').disabled = value; $('#create-project-button').textContent = value ? '正在创建…' : '创建项目'; $$('[data-close-dialog]', $('#project-dialog')).forEach((button) => { button.disabled = value; }); }
@@ -1182,13 +1273,17 @@ function updateRun(run) {
   state.run = run;
   if (state.project) { const i = state.project.runs.findIndex((item) => item.id === run.id); if (i === -1) state.project.runs.push(run); else state.project.runs[i] = run; }
   rememberSelection();
-  if (run.status === 'failed' && previousStatus !== 'failed') state.stageId = run.stages.find((stage) => stage.status === 'failed')?.id || state.stageId;
+  if (run.status === 'failed' && previousStatus !== 'failed') state.stageId = run.stages?.find((stage) => stage.status === 'failed')?.id || state.stageId;
   if (previousStatus !== run.status || previousAutomaticStatus !== run.automaticDelivery?.status) renderHeader();
   renderRun();
   if (previousStatus !== run.status || previousAutomaticStatus !== run.automaticDelivery?.status) refreshProjects().catch(() => {});
 }
 function schedulePoll() {
   clearTimeout(state.pollTimer);
+  if (candidateRun() && !historicalRun()) {
+    if (state.automatic?.runId !== state.run.id || automaticOwnsRun()) state.pollTimer = setTimeout(pollRun, 650);
+    return;
+  }
   if (state.run && (automaticOwnsRun() || state.run.status === 'running' || state.run.stages?.some((stage) => stage.status === 'running'))) {
     state.pollTimer = setTimeout(pollRun, automaticClarifying() ? 1600 : 650);
   } else {
@@ -1253,7 +1348,7 @@ async function selectProject(id, { runId, selection } = {}) {
     const sameRun = previous.projectId === id && previous.runId === state.run?.id;
     state.taskId = sameRun && state.run?.tasks?.some(task => task.id === previous.taskId) ? previous.taskId : null;
     rememberSelection();
-    state.stageId = state.run?.status === 'failed' ? state.run.stages.find((stage) => stage.status === 'failed')?.id || 'spec' : 'spec';
+    state.stageId = state.run?.status === 'failed' ? state.run.stages?.find((stage) => stage.status === 'failed')?.id || 'spec' : 'spec';
     state.artifactName = 'task.md'; clearError(); renderAll(); schedulePoll();
   } catch (error) { if (epoch === state.epoch) showError(error); }
   finally { if (epoch === state.epoch) { state.selectionPending = false; renderHeader(); renderControls(); syncExecutionPanel(); renderDeliveryProgress(); schedulePoll(); } }
@@ -1281,7 +1376,7 @@ async function startRun(expectedSource, { automatic = false } = {}) {
   clearError(); setBusy(true); clearTimeout(state.pollTimer); const epoch = ++state.epoch;
   state.selectionPending = true; syncExecutionPanel();
   try {
-    const source = expectedSource || { revision: state.project.currentSourceRevision, generation: state.project.sourceGeneration };
+    const source = expectedSource ?? projectSourceVersion();
     const options = { mode: automatic ? 'model' : $('#mode-select').value, expectedSourceRevision: source.revision,
       expectedSourceGeneration: source.generation, specificationReview: 'required' };
     if (automatic) options.automaticDelivery = { modelUsageConfirmed: true };
@@ -1411,8 +1506,9 @@ $('#file-input').addEventListener('change', (event) => importFile(event.target.f
 $('#clear-file').addEventListener('click', resetFile);
 $('#start-run').addEventListener('click', () => { void startRun(); });
 function showAutomaticConsent(retry = null) {
-  const { specificationMaxCalls, specificationReviewMaxCalls, specificationRepairMaxAttempts,
+  const { engine, maxCalls, timeoutMs, specificationMaxCalls, specificationReviewMaxCalls, specificationRepairMaxAttempts,
     engineeringMaxCalls, developmentTimeoutMs } = state.health.automaticDelivery;
+  const candidate = engine === 'candidate' && !retry;
   const budget = $('#automatic-budget');
   automaticRetryConsent = retry;
   const checklist = retry?.mode === 'stage-checklist';
@@ -1426,19 +1522,21 @@ function showAutomaticConsent(retry = null) {
     ? '清单修复 Agent 会依据已核验的问题继续返工，沿用当前规格和计划。修复后自动复验。' : development
     ? '开发 Agent 将沿用本次规格、计划和验收清单，参考已核验的失败记录重新开发并验收。' : retry
     ? '沿用本次已确认的规格和开发计划，保留原提案和用量记录。清单校验通过后，系统自动启动一次开发。'
-    : '系统会整理需求，评审并修订设计规格，再准备计划与验收清单，完成编码、测试、审查和返工。需要业务裁决时，工作台会列出问题。验收通过后可下载本版源码。';
+    : candidate ? '系统根据本次需求编写代码，再对固定候选执行独立验收。可修复的问题会返回开发。通过后可下载本版源码。'
+      : '系统会整理需求，评审并修订设计规格，再准备计划与验收清单，完成编码、测试、审查和返工。需要业务裁决时，工作台会列出问题。验收通过后可下载本版源码。';
   budget.textContent = checklist ? '复验及后续阶段按原冻结预算推进，模型用量记入本次运行。' : repairPlan
     ? '工程修复使用本次运行剩余的调用次数与时间，后续验收和开发用量仍记入本次运行。' : replacing
     ? '确认后将发起一次新的清单模型请求，按实际用量单独计量。原请求可能已产生用量，仍待核对。' : development
     ? '本次使用原计划已确认的执行预算。新增编码、返工和独立审查按实际模型用量计入本次运行。' : retry
     ? retry.mode === 'generate' ? '验收清单会沿用当前计划继续生成或修复，产生的模型用量记入本次运行。' : '将使用已保存的合格清单继续，本轮只产生开发和审查的模型用量。'
-    : `规格整理最多 ${specificationMaxCalls} 次。规格评审和返工合计最多 ${specificationReviewMaxCalls} 次模型请求，其中自动修订最多 ${specificationRepairMaxAttempts} 次。工程设计最多 ${engineeringMaxCalls} 次。验收清单生成和修复的模型用量按实际记录。`;
+    : candidate ? `本次最多 ${maxCalls} 次模型请求，运行时限 ${timeoutMs % 60000 === 0 ? `${timeoutMs / 60000} 分钟` : `${timeoutMs / 1000} 秒`}。包含开发、独立验收和返工。`
+      : `规格整理最多 ${specificationMaxCalls} 次。规格评审和返工合计最多 ${specificationReviewMaxCalls} 次模型请求，其中自动修订最多 ${specificationRepairMaxAttempts} 次。工程设计最多 ${engineeringMaxCalls} 次。验收清单生成和修复的模型用量按实际记录。`;
   if (retry?.agentRole === 'verification_repair') budget.textContent += '清单修复 Agent 会按上一轮的校验问题继续处理。';
   if (development && Number.isSafeInteger(retry.unknownUsageCalls) && retry.unknownUsageCalls > 0) {
     budget.textContent += `原开发进程已退出，有 ${retry.unknownUsageCalls} 次模型请求的用量仍未知。本次重新开发将单独记录用量。`;
   }
-  if (!development) budget.textContent += '整体验收的编码及审查合计最多 6 次，按任务开发时合计最多 48 次。';
-  if (!development && Number.isSafeInteger(developmentTimeoutMs) && developmentTimeoutMs > 0) {
+  if (!development && !candidate) budget.textContent += '整体验收的编码及审查合计最多 6 次，按任务开发时合计最多 48 次。';
+  if (!development && !candidate && Number.isSafeInteger(developmentTimeoutMs) && developmentTimeoutMs > 0) {
     const duration = developmentTimeoutMs % 60000 === 0 ? `${developmentTimeoutMs / 60000} 分钟` : `${developmentTimeoutMs / 1000} 秒`;
     budget.textContent += `开发阶段最多 ${duration}，包含测试、审查和返工。`;
   }

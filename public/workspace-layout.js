@@ -18,6 +18,7 @@ export function createWorkspaceLayout({ getContext, onViewChange = () => {}, isV
   let key = '', view = DEFAULT_VIEW, previous = null, saved = {}, editorReturn = null, restoreEditorFocus = true;
   let editorStatus = '';
   let persistFrame = null, pendingScroll = false, keepTabsInView = false;
+  const available = (target, context = getContext()) => WORKSPACE_VIEWS.includes(target) && !context.hiddenViews?.includes(target);
   const storageKey = () => `taskflow.workspace:${key}`;
   const summaryEnd = () => runSummary.getBoundingClientRect().bottom + window.scrollY;
 
@@ -55,7 +56,7 @@ export function createWorkspaceLayout({ getContext, onViewChange = () => {}, isV
     restoreScroll();
   }
   function show(next, { focus = false, tabNavigation = false } = {}) {
-    if (!WORKSPACE_VIEWS.includes(next) || !getContext().projectId) return false;
+    if (!available(next) || !getContext().projectId) return false;
     if (dialog.open) closeEditor({ restoreFocus: false });
     if (next !== view) {
       persist(); previous = view; view = next; pendingScroll = !focus;
@@ -76,7 +77,8 @@ export function createWorkspaceLayout({ getContext, onViewChange = () => {}, isV
     const context = getContext(), nextKey = context.projectId ? `${context.projectId}:${context.runId || 'new'}` : '';
     if (nextKey !== key) {
       persist(); closeEditor({ restoreFocus: false }); key = nextKey; saved = read();
-      view = saved.view || DEFAULT_VIEW; previous = null; pendingScroll = true; keepTabsInView = false;
+      view = available(saved.view, context) ? saved.view : DEFAULT_VIEW;
+      previous = null; pendingScroll = true; keepTabsInView = false;
       document.querySelector('#workflow-details').open = true;
       paint(); onViewChange(view); restoreScroll();
     }
@@ -85,7 +87,10 @@ export function createWorkspaceLayout({ getContext, onViewChange = () => {}, isV
     workAreas.hidden = !visible;
     document.body.dataset.studioView = view;
     document.body.dataset.studioProject = visible ? 'selected' : 'empty';
-    for (const tab of tabs) tab.disabled = !visible || context.busy === true;
+    for (const tab of tabs) {
+      tab.hidden = !available(tab.dataset.workspaceView, context);
+      tab.disabled = tab.hidden || !visible || context.busy === true;
+    }
     if (dialog.open && (context.runStatus === 'awaiting_spec' || context.runStatus === 'succeeded' && editorStatus !== 'succeeded' || context.historical)) {
       closeEditor({ restoreFocus: false });
       if (context.runStatus === 'awaiting_spec') show('plan');
@@ -115,14 +120,15 @@ export function createWorkspaceLayout({ getContext, onViewChange = () => {}, isV
     if (tab && !tab.disabled) show(tab.dataset.workspaceView, { tabNavigation: true });
   });
   nav.addEventListener('keydown', event => {
-    const index = tabs.indexOf(document.activeElement); if (index < 0) return;
+    const visibleTabs = tabs.filter(tab => !tab.hidden);
+    const index = visibleTabs.indexOf(document.activeElement); if (index < 0) return;
     let next;
-    if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
-    else if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
+    if (event.key === 'ArrowRight') next = (index + 1) % visibleTabs.length;
+    else if (event.key === 'ArrowLeft') next = (index + visibleTabs.length - 1) % visibleTabs.length;
     else if (event.key === 'Home') next = 0;
-    else if (event.key === 'End') next = tabs.length - 1;
+    else if (event.key === 'End') next = visibleTabs.length - 1;
     else return;
-    event.preventDefault(); show(tabs[next].dataset.workspaceView, { tabNavigation: true }); tabs[next].focus({ preventScroll: true });
+    event.preventDefault(); show(visibleTabs[next].dataset.workspaceView, { tabNavigation: true }); visibleTabs[next].focus({ preventScroll: true });
   });
   dialog.addEventListener('close', () => { if (!dialog.open) returnReview(); });
   dialog.querySelectorAll('[data-close-task-editor]').forEach(button => button.addEventListener('click', () => closeEditor()));

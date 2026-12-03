@@ -75,9 +75,11 @@ const phaseIcons = {
 };
 
 export function showRunTimeline(container: Element, steps: Phase[], currentId: string | undefined,
-  pending: boolean, hasProject: boolean) {
+  pending: boolean, hasProject: boolean, candidate = false) {
   const byId = new Map(steps.filter(step => step.state !== 'unavailable').map(step => [step.id, step]));
-  render(container, workflowPhases.map(phase => (
+  const phases = candidate ? [{ id: 'delivery', title: '自动开发与交付', steps: ['source', 'coding', 'testing', 'delivery'] }] as const
+    : workflowPhases;
+  render(container, phases.map(phase => (
     phase.steps.some(id => byId.has(id)) && <li key={phase.id} className="studio-lane" data-phase={phase.id}>
       <h2 id={'studio-lane-' + phase.id}>{phase.title}</h2>
       <ol className="studio-lane-steps" aria-labelledby={'studio-lane-' + phase.id}>
