@@ -148,7 +148,7 @@ export async function createApp(options = {}) {
   let sourceChangeService, verificationPlanningService, plannedExecutionService, teamAccess, localReleasesService, plannedDatasetService, evolutionService, automaticDelivery, candidateDelivery;
   async function readPriorVerificationDefinition(binding, sourceProposalId) {
     try {
-      const { run } = store.getPersistedRun(binding.projectId, binding.runId);
+      const run = store.getPersistedRunSnapshot(binding.projectId, binding.runId);
       if (run.specRevision !== binding.specRevision || run.planRevision !== binding.planRevision || !run.revisionHistory?.plan?.length) return null;
       const graph = tasks => contentRevision(tasks.map(({ id, dependsOn, requirementIds, writePaths }) => ({ id, dependsOn, requirementIds, writePaths })));
       const prior = run.revisionHistory.plan.findLast(entry => entry.specRevision === run.specRevision
@@ -225,7 +225,7 @@ export async function createApp(options = {}) {
       async repairHttpDependencies(binding, sourceProposalId) {
         const checked = await readPriorVerificationDefinition(binding, sourceProposalId);
         if (!checked) return null;
-        const { run } = store.getPersistedRun(binding.projectId, binding.runId);
+        const run = store.getPersistedRunSnapshot(binding.projectId, binding.runId);
         const proposal = structuredClone(checked.definition);
         const contract = run.engineeringPlan?.proposal;
         const dependencies = () => [...missingHttpCountDependencies(proposal.steps, contract), ...missingHttpStateDependencies(proposal.steps, contract)];
@@ -301,7 +301,7 @@ export async function createApp(options = {}) {
   function factoryHandoff(project, run) {
     if (!run || run.workflowVersion !== 2 || orchestrator.sourceSuperseded(project, run) || !run.spec || !run.specRevision
       || run.approvals?.spec?.revision !== run.specRevision || contentRevision(run.spec) !== run.specRevision) return { available: false };
-    const persisted = store.getPersistedRun(project.id, run.id).run;
+    const persisted = store.getPersistedRunSnapshot(project.id, run.id);
     if (persisted.specRevision !== run.specRevision || persisted.approvals?.spec?.revision !== run.specRevision) return { available: false };
     return { available: true, runId: run.id, specRevision: run.specRevision, title: run.spec.title || project.name };
   }

@@ -56,6 +56,11 @@ test('persisted planning reads are isolated from live and returned references an
   const returned = store.getPersistedRun(project.id, 'run1'); returned.project.name = 'external'; returned.run.approvals.plan = { revision: 'external' };
   assert.equal(store.getPersistedRun(project.id, 'run1').project.name, '保存读取');
   assert.equal(store.getPersistedRun(project.id, 'run1').run.approvals.plan, null);
+  const selected = store.getPersistedRunSnapshot(project.id, 'run1');
+  assert.deepEqual(selected, store.getPersistedRun(project.id, 'run1').run);
+  selected.approvals.plan = { revision: 'external-run-snapshot' };
+  assert.equal(store.getPersistedRunSnapshot(project.id, 'run1').approvals.plan, null);
+  assert.throws(() => store.getPersistedRunSnapshot(project.id, 'unpublished'), { status: 409 });
   await store.save(project);
   assert.equal(store.getPersistedRun(project.id, 'run1').run.approvals.plan.revision, 'not-committed');
   const restored = await new ProjectStore(directory).init();
