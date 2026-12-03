@@ -55,7 +55,7 @@
 
 ### 工作台默认自动交付
 
-`GET /api/health` 的 `automaticDelivery` 提供启动就绪状态与各阶段配置。`POST /api/projects/:projectId/runs` 可在 `mode:"model"` 下携带 `automaticDelivery:{modelUsageConfirmed:true}`。仅接受本机请求，启用团队权限时须由负责人发起。省略该字段会使用人工确认。验收清单的生成和修复按实际请求保存用量。开发仍由同版清单和研发服务准入控制。
+`GET /api/health` 的 `automaticDelivery` 提供启动就绪状态与各阶段配置。`POST /api/projects/:projectId/runs` 的工作台请求包含 `{mode:"model",expectedSourceRevision,expectedSourceGeneration,specificationReview:"required",automaticDelivery:{modelUsageConfirmed:true}}`。预期版本和代次取自用户确认时所见项目的 `sourceVersion:{revision,generation}`。服务器在防止并发发布的同一准入区内核对双版本并冻结 `run.sourceSnapshot`、`run.sourceRevision` 和 `run.sourceGeneration`。双版本成对提供，格式错误返回 400，任一过期返回 409，均不创建运行或派发模型。仅接受本机请求，启用团队权限时须由负责人发起。旧客户端可省略双版本，省略 `automaticDelivery` 时走人工确认流程。验收清单的生成和修复按实际请求保存用量。开发仍由同版清单和研发服务准入控制。
 
 阶段校验失败且回执已结算时，平台用原回执诊断发起修复，提案 DTO 记录 `agentRole:"verification_repair"` 和 `repairOf`。修复或后续阶段取得进展时可继续派发。原问题未解决、服务故障或回执待核对时暂停，保留历史证据。旧授权的运行在派发新的清单请求前须按当前规则确认用量。
 
@@ -73,6 +73,8 @@
 
 仍在当前版本且止于验收清单的自动运行，可返回 `retryVerification:{mode:"generate"}`，需要修复时附 `agentRole:"verification_repair"`。如可直接使用已保存清单则返回 `{mode:"saved"}`。`POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-verification` 接收 `{modelUsageConfirmed:true,planRevision,updatedAt}`，绑定当前已确认计划与失败快照。可在原运行继续，历史和累计用量保留。从已保存清单继续时还固定该清单的 ID 和修订。当前计划已有开发尝试时拒绝从清单重复派发。存在结构化工程页面诊断、确认回执已结算、尚无开发并有剩余工程预算时，可返回 `{mode:"plan"}`。此时 POST 须明确提交 `mode:"plan"`，按原规格重开工程阶段并重新确认新版计划，已有用量和时限继续计算。
 
+当前失败仍指向本计划最新、未批准且未修订的模型联合草案，草案缺少 `taskScopes` 且保存了确认结束原因是 `stop` 的完整模型回执时，状态可返回 `retryVerification:{mode:"compile"}`。专用 POST 同时提交 `mode:"compile"`、当前计划和失败快照，也可使用绑定该检查点的通用重试。服务重放原回执并核对定义、修订和清单摘要，再按当前已确认工程契约编译逐任务范围。成功后保留原定义及原摘要历史，写入新修订并继续正常批准和开发。编译复用原清单回执，不发生新的清单模型请求，后续研发仍使用本次用量确认。来源、草案或冻结状态变化时返回 409。
+
 若清单修复请求传输中断、模型超时或因服务中断待核对，且本地处理已结束、原规格与计划未变、原校验回执可完整核对，可返回 `{mode:"replace_interrupted",agentRole:"verification_repair"}`。负责人在该 POST 同时提交 `mode:"replace_interrupted"` 及上述当前版本和用量确认。系统在同一事务里释放原本地活动位并写入一次替代请求，原记录仍保持 `reconciliation_required`，用量仍未知。替代请求的 `supersedesUnconfirmed` 关联旧请求，`repairOf` 关联已核对的校验回执。替代请求再次中断时保留全部证据并停止替代派发。独立验收门禁沿用当前规格和计划。
 
 若已结束的失败研发绑定旧计划，当前计划已重新确认且规格、来源及任务图相同，继续验收时可从原冻结清单核对已存在的 HTTP 测试数据依赖。平台仅补齐确定缺失的依赖边，保存新计划的联合草案并执行当前审批；原请求、断言及浏览器动作全部保留。该修复本身不调用模型，后续研发仍使用当前授权。
@@ -84,6 +86,8 @@
 自动运行停在工程阶段后，如果负责人用 `revalidate_engineering` 从保存的同版回执恢复计划并重新确认，`retry-verification` 可继续独立验收。当前计划必须绑定该重校结果，且工程回执没有待核对状态。
 
 若已确认计划和清单仍适用，GET 自动交付状态可返回 `retryDevelopment:{executionId}`。负责人可从「当前进度」确认用量并按原计划重新开发。页面向 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-development` 提交 `{modelUsageConfirmed:true,executionId,planRevision,updatedAt}`。只有同一已批准定义的最新开发已失败、已结算且没有阻塞活动时才可派发新执行。原定义、预算和并发配方沿用，旧执行完整保留。Worker 可以从同一清单已签名结算的历史记录提取仍未解决的任务诊断。浏览器已找到容器但未找到预期条目时，可结合已核对的失败源码定位 HTML 与脚本的容器标识差异。诊断只提供给对应任务的首次编码请求。新候选接受独立 Review 和完整验收。
+
+自动运行中若仅一项逐任务浏览器验收失败，并有直接依赖它的待执行任务，可按原授权继续。控制器核对检查编号、任务范围、批准期望值、已结算用量以及失败候选和诊断提交的归属，同一任务只自动恢复一次，仍受原返工预算约束。HTTP 返工反馈包含有界的已批准失败断言。浏览器结果断言之前已有实际控件操作且出现控制台错误时，返工反馈标明该控件和值的等待状态。
 
 诊断 Agent 已定位具体候选的问题时，负责人可在上述请求中附带 `repairAdvice:{taskId,candidateCommit,message}`。任务须在本次记录中失败，提交号须与该任务最后一个候选的 40 位完整 Git 哈希一致，建议为 1 至 360 字的单行文字。服务在接受重试和派发时核对失败执行、计划和清单。Worker 在签名任务授权及首次编码的私有回执中保留建议的来源。编码 Agent 同时获得原自动诊断和本次建议，修订后的代码仍须通过原验收与独立审查。
 
@@ -600,7 +604,9 @@ repair用于当前失败候选具有有效、完整、同代码版本的阻塞Re
 
 `capabilities` 含 `canPropose/contractRevision/model/reason/budget`。`budget` 只包含清单生成和修复的单次模型请求时限 `timeoutMs`，默认 600000 毫秒（10 分钟）。模型配置、当前双确认、有效工程草案和项目活动状态共同决定新提案准入。未知用量为 null。HTTP 请求体提交当前配置和时限对应的 `contractRevision`。
 
-有已确认页面且至少 16 项需求或有独立项目证据的计划按接口、缺项补齐和浏览器三个阶段推进。首次接口请求聚焦批准需求的一个子集，后续补齐针对真实缺项。工程契约、依赖和最终全量覆盖仍以完整确认版本为准。接口检查覆盖完整后，使用同一 `/propose` 接口生成浏览器检查，每次只派发一个请求。分阶段记录带 `generationStage`，可接续时带 `nextGenerationStage`，接口草案还会报告缺少覆盖的 `missingHttpRequirementIds`。补齐阶段从核对过的接口记录追加检查，复用已有请求、依赖与断言，重复断言编号可由服务器统一编号。浏览器阶段可本地补齐缺少的唯一编号，并把可唯一转换的 `limits.totalMs` 和 `limits.actionMs` 改为 `timeoutMs` 和 `actionTimeoutMs`，保存前仍执行原结构和覆盖检查。每阶段各自保存私有回执及用量。完整浏览器回执和同版 HTTP 草案均校验后，服务结合任务依赖、页面和选择器推导 `taskScopes`。符合已确认规格的仓库约束指派给最终集成，由服务在原步骤上限内预留并追加相应的受控 `artifact` 步骤。各任务仍须有实际 HTTP 和浏览器断言。目录和 README 校验读取固定源码，Node 测试只运行已确认的 `tests/*.test.mjs` 且须确认停止。缺少证据的定义不能通过批准。重启后可用已结束的阶段接续，正在派发且远端停止未知的阶段继续占据活动槽。
+已确认页面的计划若至少有 16 项需求或包含独立仓库证据，先生成接口检查，按需补齐缺项，最后生成浏览器检查。其他计划通常从联合清单开始。首次接口请求聚焦批准需求的一个子集，后续补齐针对真实缺项。工程契约、依赖和最终全量覆盖仍以完整确认版本为准。接口检查覆盖完整后，使用同一 `/propose` 接口生成浏览器检查，每次只派发一个请求。分阶段记录带 `generationStage`，可接续时带 `nextGenerationStage`，接口草案还会报告缺少覆盖的 `missingHttpRequirementIds`。补齐阶段从核对过的接口记录追加检查，复用已有请求、依赖与断言，重复断言编号可由服务器统一编号。浏览器阶段可本地补齐缺少的唯一编号，并把可唯一转换的 `limits.totalMs` 和 `limits.actionMs` 改为 `timeoutMs` 和 `actionTimeoutMs`，保存前仍执行原结构和覆盖检查。每阶段各自保存私有回执及用量。联合回包与分阶段合并后的完整定义进入同一套服务端编译和校验。对启用 `dependencyExecution` 的计划，服务根据当前任务依赖、直接 HTTP 断言、页面和选择器推导 `taskScopes`。模型提交的分组不参与批准。完整定义校验核对需求覆盖、请求依赖和浏览器同会话前序。符合已确认规格的仓库约束指派给最终集成，由服务在原步骤上限内预留并追加相应的受控 `artifact` 步骤。各任务仍须有实际 HTTP 和浏览器断言。目录和 README 校验读取固定源码，Node 测试只运行已确认的 `tests/*.test.mjs` 且须确认停止。缺少证据的定义不能通过批准。重启后可用已结束的阶段接续，正在派发且远端停止未知的阶段继续占据活动槽。
+
+完整定义的 `jsonEquals` 若在工程契约的同方法、同路径响应字段中使用与 `datetime` 字段同名的整值标记 `${field}`，服务只在可证明来源时将它编译为 `{"$var":"field"}`。可复用同一 GET 路径、同一会话、同一 JSON 路径且有依赖关系的成功前序捕获。自动新增捕获仅限跨已声明依赖的应用重启，对比重启前后相同的成功读取，期间仅允许只读请求或契约声明的 400、422 校验拒绝。来源不明时返回 `compilationFailure.kind:"http_value_reference"`，原断言仍可在回执中核对。该转换只应用于新生成或受准入检查的旧草案，已批准或已冻结的清单继续使用原定义和摘要。
 
 手动和自动生成统一从当前版本最近一条有效记录推导下一阶段。可修复的失败记录继续交给清单修复 Agent。当前清单、计划或模型配置变化时，服务端重新核对绑定和准入。
 

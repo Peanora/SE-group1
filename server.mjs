@@ -109,7 +109,6 @@ export async function createApp(options = {}) {
   try { agentSettings = await createAgentSettings({ directory: path.join(store.directory, 'agent-settings'), ...(options.agentEnvironment === undefined ? {} : { environment: options.agentEnvironment }) }); }
   catch (cause) { try { await options.executionService?.shutdown(); } catch { cause.executionCleanupFailed = true; } throw cause; }
   function projectSourceVersion(projectId) {
-    if (options.candidateDeliveryEnabled !== true) return {};
     const { revision, generation } = store.getSourceVersion(projectId);
     return { sourceVersion: { revision, generation } };
   }

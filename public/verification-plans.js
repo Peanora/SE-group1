@@ -270,7 +270,7 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
   const canImport = () => !automated() && canEdit() && fresh && confirmed() && data?.coverage === 'structural_only' && data.capabilities?.canImportDefinition === true && HASH.test(data.capabilities.contractRevision || '');
   function automaticRetryFor(row) {
     const retry = getAutomaticRetry();
-    if (!row || !['generate', 'saved', 'replace_interrupted'].includes(retry?.mode) || !fresh || !confirmed() || !canEdit() || automated()
+    if (!row || !['generate', 'saved', 'compile', 'replace_interrupted'].includes(retry?.mode) || !fresh || !confirmed() || !canEdit() || automated()
       || retry.projectId !== context.projectId || retry.runId !== context.runId || retry.planRevision !== context.planRevision
       || row.binding?.specRevision !== context.specRevision || row.binding?.planRevision !== context.planRevision) return null;
     if (row.status === 'reconciliation_required') return retry.mode === 'replace_interrupted' && row.id === retry.proposalId ? retry : null;
@@ -526,7 +526,8 @@ export function createVerificationPlans({ api, getContext, onError = () => {}, o
     refs.failureAdvice.hidden = !refs.failureAdvice.textContent;
     refs.retry.hidden = !retry;
     refs.retry.disabled = !!action || openingDraft;
-    refs.retry.textContent = retry?.mode === 'replace_interrupted' ? '继续清单修复' : retry?.mode === 'generate' ? '重试验收清单' : '使用已保存清单继续';
+    refs.retry.textContent = retry?.mode === 'replace_interrupted' ? '继续清单修复' : retry?.mode === 'generate' ? '重试验收清单'
+      : retry?.mode === 'compile' ? '核对原清单继续' : '使用已保存清单继续';
     refs.importChecked.hidden = !unsuccessful || uncertain || !row.current || !canImport();
     refs.importChecked.disabled = !!action || openingDraft;
     refs.quickHint.textContent = quick ? `${quick}保存草案无需调用模型。` : '';

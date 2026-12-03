@@ -32,6 +32,7 @@ const state = { health: null, projects: [], project: null, run: null, automatic:
 wireTaskSchedule($('#records-body'));
 let sourceReadyProject = '';
 let expandedAutomaticRun = '';
+let automaticSourceConsent = null;
 let automaticRetryConsent = null;
 let automaticReuseConsent = null;
 let taskExecutionSignature = '';
@@ -104,7 +105,7 @@ function planningStartBlocked(run, automatic = false) {
     && (!automatic || run?.canStartAutomaticAfterChecklistFailure !== true));
 }
 function automaticClarifying() { return automaticStatus()?.status === 'needs_clarification'; }
-const verificationRetryLabels = { generate: '重试验收清单', saved: '使用已保存清单继续', plan: '修复工程计划', replace_interrupted: '继续清单修复' };
+const verificationRetryLabels = { generate: '重试验收清单', saved: '使用已保存清单继续', compile: '核对原清单继续', plan: '修复工程计划', replace_interrupted: '继续清单修复' };
 const developmentRetryLabel = '按原计划重新开发';
 function verificationRetryContext() {
   if (candidateRun()) return null;
@@ -1478,7 +1479,7 @@ async function retryAutomaticStage({ mode, revision, requiresModelApproval, plan
     }
     const endpoint = checklist ? 'retry-stage-checklist' : development ? 'retry-development' : 'retry-verification';
     const binding = checklist ? { specRevision, roundId } : development ? { planRevision, executionId }
-      : { planRevision, ...(['plan', 'replace_interrupted'].includes(mode) ? { mode } : {}) };
+      : { planRevision, ...(['plan', 'compile', 'replace_interrupted'].includes(mode) ? { mode } : {}) };
     await api(`${base}/automatic-delivery/${endpoint}`, { method: 'POST', body: JSON.stringify({ modelUsageConfirmed: true, ...binding, updatedAt }) });
     if (epoch === state.epoch) toast(checklist ? '已请求在同一轮次复验阶段清单。'
       : repairPlan ? '已请求在当前规格下修复工程计划。' : development ? '已请求按原计划重新开发并验收。' : '已请求在当前计划上继续验收准备。');
@@ -1573,10 +1574,17 @@ $('#file-input').addEventListener('change', (event) => importFile(event.target.f
 $('#clear-file').addEventListener('click', resetFile);
 $('#start-run').addEventListener('click', () => { void startRun(); });
 function showAutomaticConsent(retry = null) {
+  const { revision, generation } = projectSourceVersion();
+  if (!retry && (!state.project || state.selectionPending || !/^[0-9a-f]{64}$/u.test(revision ?? '')
+    || !Number.isSafeInteger(generation) || generation < 0)) {
+    showError(new Error('无法核对当前需求版本，请刷新项目后重新确认。'));
+    return;
+  }
   const { engine, protocol, maxCalls, timeoutMs, specificationMaxCalls, specificationReviewMaxCalls, specificationRepairMaxAttempts,
     engineeringMaxCalls, developmentTimeoutMs } = state.health.automaticDelivery;
   const candidate = engine === 'candidate' && !retry;
   const budget = $('#automatic-budget');
+  automaticSourceConsent = retry ? null : { projectId: state.project.id, revision, generation };
   automaticRetryConsent = retry;
   automaticReuseConsent = candidate ? reusableCandidateContext() : null;
   $('#automatic-reuse-option').hidden = !automaticReuseConsent;
@@ -1587,13 +1595,15 @@ function showAutomaticConsent(retry = null) {
   const checklist = retry?.mode === 'stage-checklist';
   const repairPlan = retry?.mode === 'plan';
   const replacing = retry?.mode === 'replace_interrupted';
+  const compiling = retry?.mode === 'compile';
   const development = retry?.mode === 'development';
   const planning = retry?.mode === 'planning';
   $('#automatic-delivery-title').textContent = checklist ? '复验阶段清单' : replacing ? '继续清单修复'
-    : development ? developmentRetryLabel : planning ? '从规划检查点继续' : retry ? '从验收清单继续' : '启动自动交付';
+    : compiling ? '核对原清单继续' : development ? developmentRetryLabel : planning ? '从规划检查点继续' : retry ? '从验收清单继续' : '启动自动交付';
   $('#automatic-delivery-form .dialog-body > p').textContent = checklist ? '从当前规格评审轮次继续，保留原规格和已通过节点。阶段清单复验通过后继续自动开发。' : repairPlan
     ? '沿用已确认的规格，修复工程计划后按新计划重新准备验收。原计划、提案和用量记录可查阅。' : replacing
-    ? '清单修复 Agent 会依据已核验的问题继续返工，沿用当前规格和计划。修复后自动复验。' : development
+    ? '清单修复 Agent 会依据已核验的问题继续返工，沿用当前规格和计划。修复后自动复验。' : compiling
+    ? '平台会核对原模型回执，编译各任务可执行的验收步骤，并在校验通过后继续开发。' : development
     ? '开发 Agent 将沿用本次规格、计划和验收清单，参考已核验的失败记录重新开发并验收。' : retry
     ? planning ? '保留当前需求和已经通过的规划阶段。已保存的合格响应会直接重新校验，后续阶段按本次授权继续。'
       : '沿用本次已确认的规格和开发计划，保留原提案和用量记录。清单校验通过后，系统自动启动一次开发。'
@@ -1603,7 +1613,8 @@ function showAutomaticConsent(retry = null) {
       : '系统会整理需求，评审并修订设计规格，再准备计划与验收清单，完成编码、测试、审查和返工。需要业务裁决时，工作台会列出问题。验收通过后可下载本版源码。';
   budget.textContent = checklist ? '复验及后续阶段按原冻结预算推进，模型用量记入本次运行。' : repairPlan
     ? '工程修复使用本次运行剩余的调用次数与时间，后续验收和开发用量仍记入本次运行。' : replacing
-    ? '确认后将发起一次新的清单模型请求，按实际用量单独计量。原请求可能已产生用量，仍待核对。' : development
+    ? '确认后将发起一次新的清单模型请求，按实际用量单独计量。原请求可能已产生用量，仍待核对。' : compiling
+    ? '原清单编译使用本地规则。后续开发和审查的模型用量计入本次运行。' : development
     ? '本次使用原计划已确认的执行预算。新增编码、返工和独立审查按实际模型用量计入本次运行。' : retry
     ? planning ? '沿用原规划预算，新增请求按实际用量计入本次运行。'
       : retry.mode === 'generate' ? '验收清单会沿用当前计划继续生成或修复，产生的模型用量记入本次运行。' : '将使用已保存的合格清单继续，本轮只产生开发和审查的模型用量。'
@@ -1665,8 +1676,14 @@ $('#automatic-delivery-form').addEventListener('submit', event => {
     return;
   }
   const reuse = automaticReuseConsent;
+  const source = automaticSourceConsent;
+  const { revision, generation } = projectSourceVersion();
+  if (!source || state.project?.id !== source.projectId || revision !== source.revision || generation !== source.generation) {
+    showError(new Error('需求版本已变化，请刷新核对后再重新规划。'));
+    return;
+  }
   if (!reuse || !$('#automatic-reuse-candidate').checked) {
-    void startRun(undefined, { automatic: true });
+    void startRun(source, { automatic: true });
     return;
   }
   const latest = reusableCandidateContext();
@@ -1674,7 +1691,7 @@ $('#automatic-delivery-form').addEventListener('submit', event => {
     showError(new Error('候选或需求版本已变化，请重新核对后再继续。'));
     return;
   }
-  void startRun(reuse, { automatic: true, reuseCandidateRunId: reuse.runId });
+  void startRun(source, { automatic: true, reuseCandidateRunId: reuse.runId });
 });
 $('[data-workspace-next]').addEventListener('click', handleWorkspaceNext);
 $('#studio-trace-host').addEventListener('click', event => {

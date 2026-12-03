@@ -67,8 +67,9 @@ async function until(read, message, ms = 40000) {
 
 test('Edge can start fresh automatic delivery after a settled checklist rejection', { timeout: 30000 }, async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'tf-automatic-fresh-browser-'));
-  let app, browser;
+  let app, browser, modelCalls = 0;
   const model = createServer(async (request, response) => {
+    modelCalls++;
     const input = JSON.parse(JSON.parse(Buffer.concat(await Array.fromAsync(request))).messages.at(-1).content);
     let output;
     if (input.stage === 'checklist') output = { evidence: '本轮未通过阶段定义审查。', findings: [{
@@ -126,13 +127,36 @@ test('Edge can start fresh automatic delivery after a settled checklist rejectio
   await start.click();
   assert.equal(await page.locator('#start-run').isDisabled(), true);
   assert.equal(await page.locator('#confirm-automatic').isDisabled(), true);
+  const oldSource = app.store.getSourceVersion(project.id);
+  assert.equal(project.currentSourceRevision, undefined);
+  assert.equal(oldSource.generation, 0);
+  const callsBeforeChange = modelCalls;
+  const change = app.sourceChangeService.request({ projectId: project.id, baseRevision: oldSource.revision,
+    source: { ...oldSource.source, content: `${requirement}\n首页标题为小组公告。` }, reason: '核验授权打开后的输入换版', kind: 'other', requestKey: 'automatic-source-binding' });
+  await app.sourceChangeService.apply({ projectId: project.id, changeId: change.id, baseRevision: change.baseRevision, generation: change.generation });
+  await page.locator('#automatic-consent').check();
+  const stale = page.waitForResponse(reply => reply.url() === runs && reply.request().method() === 'POST');
+  await page.locator('#confirm-automatic').click();
+  const rejected = await stale;
+  assert.equal(rejected.status(), 409);
+  assert.deepEqual(rejected.request().postDataJSON(), { mode: 'model', specificationReview: 'required', automaticDelivery: { modelUsageConfirmed: true },
+    expectedSourceRevision: oldSource.revision, expectedSourceGeneration: oldSource.generation });
+  assert.equal(project.runs.length, 1);
+  assert.equal(modelCalls, callsBeforeChange);
+
+  await page.goto(`${origin}/?project=${project.id}`);
+  await start.click();
   await page.locator('#automatic-consent').check();
   const accepted = page.waitForResponse(reply => reply.url() === runs && reply.request().method() === 'POST');
   await page.locator('#confirm-automatic').click();
   const response = await accepted;
   assert.equal(response.status(), 201);
+  const currentSource = app.store.getSourceVersion(project.id);
+  assert.deepEqual(response.request().postDataJSON(), { mode: 'model', specificationReview: 'required', automaticDelivery: { modelUsageConfirmed: true },
+    expectedSourceRevision: currentSource.revision, expectedSourceGeneration: currentSource.generation });
   const { run: fresh } = await response.json();
   assert.notEqual(fresh.id, original.id);
+  assert.deepEqual(fresh.sourceSnapshot, currentSource.source);
   assert.equal(app.store.getPersistedRun(project.id, original.id).run.automaticDelivery.status, 'failed');
 });
 

@@ -53,7 +53,7 @@ async function waitFor(read, matches, label) {
 async function fixture(t, { clarify = false, verificationDefinition = definition, allowDevelopment = true, teamEnabled = false, slowPlanningIntent,
   specFixture = spec, engineeringFixture = engineeringDraft, pauseAfterFirstVerificationStage = false, specificationGate, verificationGate, verificationFetch,
   verificationTimeoutMs, meeting, engineeringRepairDiagnostic, engineeringMaxCalls, allowDevelopmentReplacement = false, allowSameDevelopmentRetry = false,
-  getRetryEvidence, downloadArchive } = {}) {
+  integrationRetryLimit = 1, getRetryEvidence, downloadArchive } = {}) {
   const temporaryRoot = await realpath(os.tmpdir());
   const directory = await mkdtemp(path.join(temporaryRoot, 'automatic-delivery-http-'));
   let store;
@@ -100,7 +100,7 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
     };
   }
   const contractRevision = 'c'.repeat(64);
-  const retryBudget = { timeoutMs: 60_000, maxCalls: 3, maxReviewCalls: 3, taskLimit: 20, attemptModelCalls: 3, maxIntegrationReworks: 1 };
+  const retryBudget = { timeoutMs: 60_000, maxCalls: 3, maxReviewCalls: 3, taskLimit: 20, attemptModelCalls: 3, maxIntegrationReworks: integrationRetryLimit };
   const retryRecipe = { id: 'serial', maxConcurrency: 1 };
   const plannedExecutionService = {
     ...(downloadArchive ? { async download(identity) {
@@ -901,6 +901,36 @@ test('automatic delivery completes only after the bound execution exposes its so
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 1 });
 });
 
+function smallDependencyEngineering() {
+  const engineering = structuredClone(engineeringDraft);
+  const primary = engineering.tasks[0];
+  primary.workflowModule = { group: '资源', name: '资源列表' };
+  primary.writePaths.push('public/index.html');
+  primary.outputs.push('GET /api/resources 和首页资源列表由资源模块交付');
+  engineering.tasks.push({ id: 'delivery-notes', workflowModule: { group: '资源', name: '项目交付' }, title: '项目交付',
+    description: '补齐整体验收记录', requirementIds: ['R-001'], dependsOn: [primary.id], writePaths: ['README.md'],
+    inputs: ['已通过资源模块'], outputs: ['README.md'], acceptance: ['列表可读取'] });
+  return engineering;
+}
+
+test('a small real dependency plan compiles the joint model response and dispatches from the same authorization', async t => {
+  const f = await fixture(t, { engineeringFixture: smallDependencyEngineering() });
+  const delivery = await f.start();
+  const state = await waitFor(delivery.status, item => item.executionId, '未分组联合草案经程序编译后启动本次开发');
+  const { body: { run } } = await f.request(delivery.route);
+  const { body: { proposals } } = await f.request(`${delivery.route}/verification-plans`);
+  assert.equal(run.dependencyExecution, true);
+  assert.equal(proposals.length, 1);
+  const checked = proposals[0];
+  assert.equal(checked.status, 'approved');
+  assert.equal(checked.origin, 'model');
+  assert.equal(checked.receiptState, 'saved');
+  assert.equal(checked.id, state.proposalId);
+  assert.deepEqual(checked.proposal.taskScopes.map(scope => scope.taskId), run.tasks.map(task => task.id));
+  assert.ok(checked.proposal.taskScopes.every(scope => scope.httpStepIds.includes('read') && scope.browserStepIds.includes('see')));
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 1 });
+});
+
 test('automatic delivery stops when a repeated incomplete definition does not make progress', async t => {
   const { browser, ...httpOnly } = definition;
   const f = await fixture(t, { verificationDefinition: httpOnly });
@@ -1242,6 +1272,75 @@ test('single-start delivery routes one attested integration blocker to its owner
   const { body: { run: final } } = await f.request(delivery.route);
   assert.deepEqual(final.approvals, initial.approvals);
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 2 });
+});
+
+function settleBrowserFailure(execution, { candidateCommit = recoveryOwnerCommit, view = 'DESKTOP' } = {}) {
+  const checkId = `BROWSER-${view}-see`;
+  settleReviewFailure(execution, { workflow: { stage: 'testing' }, reviewHistory: [],
+    failureHelp: { action: 'retry', detail: '资源列表未显示。', taskId: 'task-list', checkId },
+    tasks: [{ id: 'task-list', status: 'failed', errorCode: 'verification_failed', candidateCommit,
+      checks: { browser: [{ id: checkId, passed: false, expected: true }] } }, { id: 'delivery-notes', status: 'pending' }],
+  });
+  execution.modelCalls[0].role = 'coding';
+}
+
+function browserRetryEvidence({ row, manifestHash }) {
+  const [task] = row.tasks;
+  return { executionId: row.id, manifestHash, tasks: [{ taskId: task.id, reason: 'verified', sourceExecutionId: row.id,
+    candidateCommit: task.candidateCommit, diagnosisCommit: task.candidateCommit, historicalTaskStatus: 'failed',
+    fileCount: 2, replayAvailable: false }], integrationReviewBlockers: [], carriedTaskRepairAdvice: [] };
+}
+
+test('delivery retries one current owner on a verified browser failure and never retries it twice', async t => {
+  let inspected = 0;
+  const f = await fixture(t, { engineeringFixture: smallDependencyEngineering(), allowSameDevelopmentRetry: true,
+    integrationRetryLimit: 2, getRetryEvidence(identity) { inspected++; return browserRetryEvidence(identity); } });
+  const delivery = await f.start();
+  const started = await waitFor(delivery.status, state => state.executionId, '开发开始');
+  const { body: { run: before } } = await f.request(delivery.route);
+  settleBrowserFailure(f.executions.get(delivery.id));
+  const next = await waitFor(delivery.status, state => state.executionId && state.executionId !== started.executionId, '自动重试浏览器失败的任务');
+  assert.equal(next.status, 'running');
+  assert.equal(next.downloadAvailable, false);
+  const [original, retry] = f.executions.get(delivery.id);
+  assert.equal(original.id, started.executionId);
+  assert.equal(retry.proposalId, original.proposalId);
+  assert.equal(retry.revision, original.revision);
+  assert.deepEqual(retry.budget, original.budget);
+  assert.deepEqual(f.retryAdvice, []);
+  assert.equal(f.checkpoints.get('development-retry').runs.at(-1).automaticDelivery.authorizationId,
+    f.checkpoints.get('development').runs.at(-1).automaticDelivery.authorizationId);
+
+  await f.restart({ checkpoint: 'development-retry' });
+  await waitFor(delivery.status, state => state.executionId === retry.id, '恢复原重试记录');
+  settleBrowserFailure(retry, { candidateCommit: recoveryIntegrationCommit, view: 'MOBILE' });
+  const failed = await waitFor(delivery.status, state => state.status === 'failed', '仍失败的任务停止自动重试');
+  assert.equal(failed.executionId, retry.id);
+  assert.deepEqual(failed.retryDevelopment, { executionId: retry.id });
+  const { body: { run: after } } = await f.request(delivery.route);
+  assert.deepEqual(after.approvals, before.approvals);
+  assert.equal(inspected, 2);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 2 });
+});
+
+test('automatic browser retry requires current candidate evidence, current assertion and a pending dependent', async t => {
+  for (const [name, { changeRow, changeEvidence }] of [
+    ['different diagnosis candidate', { changeEvidence: evidence => { evidence.tasks[0].diagnosisCommit = recoveryIntegrationCommit; } }],
+    ['different approved expectation', { changeRow: row => { row.tasks[0].checks.browser[0].expected = false; } }],
+    ['no pending dependent', { changeRow: row => { row.tasks[1].status = 'completed'; } }],
+    ['multiple failed owners', { changeRow: row => { row.tasks.push({ id: 'other', status: 'failed' }); } }],
+  ]) await t.test(name, async t => {
+    const f = await fixture(t, { engineeringFixture: smallDependencyEngineering(), allowSameDevelopmentRetry: true,
+      getRetryEvidence(identity) { const evidence = browserRetryEvidence(identity); changeEvidence?.(evidence); return evidence; } });
+    const delivery = await f.start();
+    const started = await waitFor(delivery.status, state => state.executionId, '开发开始');
+    const row = f.executions.get(delivery.id);
+    settleBrowserFailure(row);
+    changeRow?.(row);
+    const failed = await waitFor(delivery.status, state => state.status === 'failed', '保持未经证实的失败');
+    assert.equal(failed.executionId, started.executionId);
+    assert.equal(f.calls.start, 1);
+  });
 });
 
 test('delivery does not dispatch an unverified owner or evidence from a different execution', async t => {

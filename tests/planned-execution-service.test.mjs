@@ -174,11 +174,8 @@ async function fixture(t, options = {}) {
 }
 
 test('restart reconciles an exited registered worker across the approval, dispatch and budget stores once', async t => {
-  const f = await fixture(t, { dependencyExecution: true, taskCount: 2, approved: false });
-  const proposal = { ...f.row.proposal, taskScopes: f.data.run.tasks.map(task => ({ taskId: task.id, httpStepIds: ['read'], browserStepIds: ['list'] })) };
-  const action = { ...ids, proposalId: f.row.id, revision: f.row.revision, feedback: '核对完整验收' };
-  const { revision } = (await f.verification.revise({ ...action, proposal })).proposal;
-  await f.verification.approve({ ...action, revision });
+  const f = await fixture(t, { dependencyExecution: true, taskCount: 2 });
+  const { revision } = f.row;
   const gate = deferred(), holdDispatch = { dependencies: {}, withCheckpoint: async (_id, work) => { await gate.promise; return work(); } };
   await f.reopen(holdDispatch);
   const { execution: { id } } = await f.service.start(await f.input({ revision }));
@@ -288,26 +285,27 @@ test('native admission receives each confirmed requirement body and acceptance, 
 test('explicit graph execution receives the trusted plan only after approval of both classes of checks for every task', async t => {
   const f = await fixture(t, { dependencyExecution: true, approved: false });
   const { id: proposalId, revision, proposal, actions, notice } = f.row;
-  assert.equal(actions.canApprove, false);
+  assert.equal(f.row.approved, false);
+  assert.equal(actions.canApprove, true);
   assert.equal(actions.canRevise, true);
-  assert.match(notice, /人工导入 JSON/u);
+  assert.match(notice, /尚未执行测试/u);
+  assert.deepEqual(proposal.taskScopes, f.data.run.tasks.map(task => ({ taskId: task.id, httpStepIds: ['read'], browserStepIds: ['list'] })));
   const before = (await f.service.list(ids)).capabilities;
   assert.equal(before.canStart, false);
   assert.deepEqual(before.supportedProposalIds, []);
-  assert.match(before.reason, /taskScopes/u);
   const approval = { ...ids, proposalId, revision, feedback: '核对联合验收定义' };
-  await assert.rejects(f.verification.approve(approval), { code: 'dependency_execution_definition_required' });
+  for (const modality of ['httpStepIds', 'browserStepIds']) {
+    const incomplete = structuredClone(proposal);
+    incomplete.taskScopes[0][modality] = [];
+    await assert.rejects(f.verification.revise({ ...approval, proposal: incomplete }), { code: 'invalid_proposal' });
+  }
   await assert.rejects(f.service.start(await f.input()), { code: 'dependency_execution_definition_required' });
   assert.deepEqual(f.query('SELECT * FROM budgets'), []);
   assert.deepEqual(f.query('SELECT * FROM executions'), []);
   assert.deepEqual(f.providerSettings, []);
 
-  const grouped = { ...proposal, taskScopes: f.data.run.tasks.map(task => ({ taskId: task.id, httpStepIds: ['read'], browserStepIds: ['list'] })) };
-  const revised = (await f.verification.revise({ ...approval, proposal: grouped })).proposal;
-  assert.equal(revised.actions.canApprove, true);
-  await assert.rejects(f.service.start(await f.input({ revision: revised.revision })), { code: 'dependency_execution_definition_required' });
-  assert.deepEqual(f.query('SELECT * FROM budgets'), []);
-  const approved = (await f.verification.approve({ ...approval, revision: revised.revision })).proposal;
+  const approved = (await f.verification.approve(approval)).proposal;
+  assert.equal(approved.revision, revision);
   const after = (await f.service.list(ids)).capabilities;
   assert.equal(after.canStart, true);
   assert.deepEqual(after.supportedProposalIds, [proposalId]);
@@ -322,12 +320,9 @@ test('explicit graph execution receives the trusted plan only after approval of 
 test('task graph quotes preserve the 48-call ceiling and dispatch a twenty-task plan', async t => {
   for (const [taskCount, perRole, total] of [[8, 3, 48], [9, 2, 36], [12, 2, 48], [13, 1, 26], [20, 1, 40], [21, 0, 0]]) {
     await t.test(taskCount + ' tasks', async child => {
-      const f = await fixture(child, { dependencyExecution: true, taskCount, approved: false, expectedGraphReservation: total });
-      const approval = { ...ids, proposalId: f.row.id, revision: f.row.revision, feedback: '核对每项任务的接口与页面检查' };
-      const grouped = { ...f.row.proposal, taskScopes: f.data.run.tasks.map(task => ({ taskId: task.id, httpStepIds: ['read'], browserStepIds: ['list'] })) };
-      const revised = (await f.verification.revise({ ...approval, proposal: grouped })).proposal;
-      await f.verification.approve({ ...approval, revision: revised.revision });
-      const capabilities = (await f.service.list(ids)).capabilities, input = await f.input({ revision: revised.revision });
+      const f = await fixture(child, { dependencyExecution: true, taskCount, expectedGraphReservation: total });
+      assert.equal(f.row.proposal.taskScopes.length, taskCount);
+      const capabilities = (await f.service.list(ids)).capabilities, input = await f.input();
       if (!perRole) {
         assert.equal(capabilities.canStart, false);
         assert.match(capabilities.reason, /2 至 20 项任务/u);
@@ -386,15 +381,11 @@ test('same-plan retries take per-task failure diagnostics from settled attempts 
   const review = failed('module-1', { commit, acceptance: { review: { status: 'completed', openBlockingIssues: 1, binding: { candidateCommit: commit } },
     issues: [{ severity: 'blocking', status: 'open', message: 'Deleting the item must request confirmation first.' }] } });
   const integration = failed('integrate', { selfCheck: { checks: [{ id: 'SYS_START', passed: false, actual: 'The app did not start.' }] } });
-  const f = await fixture(t, { dependencyExecution: true, taskCount: 3, approved: false, expectedGraphReservation: 18,
+  const f = await fixture(t, { dependencyExecution: true, taskCount: 3, expectedGraphReservation: 18,
     graphResults: [[complete('implement'), review], [browser], [complete('implement'), complete('module-1'), integration]] });
-  const proposal = { ...f.row.proposal, taskScopes: f.data.run.tasks.map(task => ({ taskId: task.id, httpStepIds: ['read'], browserStepIds: ['list'] })) };
-  const action = { ...ids, proposalId: f.row.id, revision: f.row.revision, feedback: '核对完整验收' };
-  const revised = (await f.verification.revise({ ...action, proposal })).proposal;
-  await f.verification.approve({ ...action, revision: revised.revision });
 
   const start = async (retryOf, count, repairAdvice) => {
-    const input = await f.input({ revision: revised.revision });
+    const input = await f.input();
     const { execution } = await f.service.start(input, retryOf ? { retryOf, repairAdvice } : {});
     await until(() => f.query("SELECT id FROM executions WHERE status='failed'").length === count);
     return execution.id;
@@ -410,7 +401,7 @@ test('same-plan retries take per-task failure diagnostics from settled attempts 
   const updatedAt = new Date().toISOString();
   f.data.run.automaticDelivery = { status: 'failed', executionId: first, updatedAt };
   const repairAdvice = { taskId: 'module-1', candidateCommit: '9'.repeat(40), message: '核对取消操作后是否仍保留原条目。' };
-  const scope = { ...ids, executionId: first, proposalId: revised.id, revision: revised.revision,
+  const scope = { ...ids, executionId: first, proposalId: f.row.id, revision: f.row.revision,
     manifestHash: preview.manifestHash, planRevision: f.data.run.planRevision, updatedAt, repairAdvice };
   for (const invalid of [{ ...repairAdvice, command: 'run' }, { ...repairAdvice, message: 'x'.repeat(361) },
     { ...repairAdvice, message: 'line\nbreak' }]) assert.throws(() => f.service.prepareTaskRepairAdvice({ ...scope, repairAdvice: invalid }), { code: 'invalid_task_advice' });
@@ -428,7 +419,7 @@ test('same-plan retries take per-task failure diagnostics from settled attempts 
   assert.deepEqual(f.coreDiagnostics[1].map(item => item.taskId), ['module-1']);
   assert.match(f.coreDiagnostics[1][0].message, /Deleting the item must request confirmation first/u);
   assert.deepEqual(f.coreDiagnostics[1][0].repairAdvice, bound);
-  await assert.rejects(f.service.start(await f.input({ revision: revised.revision }), { retryOf: first }), { code: 'stale_development_retry' });
+  await assert.rejects(f.service.start(await f.input(), { retryOf: first }), { code: 'stale_development_retry' });
   const third = await start(second, 3);
   const current = f.coreDiagnostics[2];
   assert.deepEqual(current.map(item => item.taskId), ['implement', 'module-1']);
@@ -444,19 +435,15 @@ test('same-plan retries take per-task failure diagnostics from settled attempts 
 test('a retry awaiting browser preflight cannot reserve after another same-plan attempt has settled', async t => {
   const preflightEntered = deferred(), releasePreflight = deferred();
   let holdPreflight = false;
-  const f = await fixture(t, { dependencyExecution: true, approved: false, expectedGraphReservation: 12, graphResults: [],
+  const f = await fixture(t, { dependencyExecution: true, expectedGraphReservation: 12, graphResults: [],
     loadBrowserDriver: async () => {
       if (holdPreflight) { holdPreflight = false; preflightEntered.resolve(); await releasePreflight.promise; }
       return { chromium: { launchServer() {}, connect() {} } };
     } });
-  const proposal = { ...f.row.proposal, taskScopes: f.data.run.tasks.map(task => ({ taskId: task.id, httpStepIds: ['read'], browserStepIds: ['list'] })) };
-  const action = { ...ids, proposalId: f.row.id, revision: f.row.revision, feedback: '核对完整验收' };
-  const revised = (await f.verification.revise({ ...action, proposal })).proposal;
-  await f.verification.approve({ ...action, revision: revised.revision });
   const waitForFailure = id => until(async () => (await f.service.list(ids)).executions.find(row => row.id === id && row.status === 'failed'));
-  const first = (await f.service.start(await f.input({ revision: revised.revision }))).execution;
+  const first = (await f.service.start(await f.input())).execution;
   await waitForFailure(first.id);
-  const payload = await f.input({ revision: revised.revision });
+  const payload = await f.input();
   holdPreflight = true;
   const delayed = f.service.start(payload, { retryOf: first.id });
   await Promise.race([preflightEntered.promise, delayed.then(() => assert.fail('the delayed retry must await browser preflight'))]);

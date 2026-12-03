@@ -18,6 +18,8 @@ test('existing stage routes preserve only evidence safe for their continuation',
       'verification', 'plan', specification],
     [{ stage: 'verification', status: 'stopped', retryVerification: { mode: 'saved' } },
       'verification', 'verification', plan],
+    [{ stage: 'verification', retryVerification: { mode: 'compile' } },
+      'verification', 'verification', plan],
     [{ stage: 'testing', retryDevelopment: { executionId: 'execution' } },
       'development', 'testing', [...plan, 'verification']],
   ];

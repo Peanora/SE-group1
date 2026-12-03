@@ -137,7 +137,8 @@ test('configured roles use independent requests and persist admission and exact-
   assert.deepEqual(architectReviews[0].context.artifact, architectReviews[1].context.artifact);
   const identifiers = architectReviews[0].context.checklistIdentifiers;
   assert.deepEqual(identifiers.stages[0], { stageId: 'architecture', dependencyStageIds: ['spec_confirmation'],
-    ruleRequirementIds: architectReviews[0].context.allowedRequirementIds });
+    ruleRequirementIds: architectReviews[0].context.allowedRequirementIds,
+    checkDefinitionIds: architectReviews[0].context.artifact.checklist[0].rules.flatMap(rule => rule.checkDefinitionIds) });
   assert.deepEqual(identifiers.featureReviewRequirementIds, architectReviews[0].context.allowedRequirementIds);
   assert.equal(round.nodes.find(node => node.id === 'checklist').attempts[0].retryable, true);
   assert.equal(round.modelRequests.attempts.reduce((sum, attempt) => sum + attempt.used, 0), calls.length);
@@ -498,6 +499,59 @@ test('checklist identifier guard keeps real rule coverage issues and historical 
     assert.equal(blocked.passed, false);
     assert.deepEqual(blocked.findings, [finding]);
   }
+});
+
+test('checklist review rechecks an unreferenced pending format claim and still blocks real references', async () => {
+  const featureReviews = ['R-001', 'R-002'].map(requirementId => ({ requirementId, checks: [
+    { id: `${requirementId}-B1`, kind: 'behavior' }, { id: `${requirementId}-F1`, kind: 'format', definitionStatus: 'pending' },
+  ] }));
+  const stageIds = ['architecture', 'tasks', 'acceptance', 'development', 'integration', 'delivery'];
+  const checklist = stageIds.map((id, index) => ({ id, dependsOn: [stageIds[index - 1] ?? 'spec_confirmation'],
+    rules: featureReviews.map(({ requirementId }) => ({ requirementId, checkDefinitionIds: [`${requirementId}-B1`] })) }));
+  const request = { role: 'architect', nodeId: 'checklist', artifactRevision: 'frozen-checklist', binding: { runId: 'run' },
+    artifact: { checklist, featureReviews }, obligations: [], allowedRequirementIds: ['R-001', 'R-002'] };
+  const finding = { stageId: 'acceptance', definitionField: 'deliverables',
+    location: 'architecture、tasks、acceptance、development、integration、delivery 六阶段 rules[].checkDefinitionIds',
+    impact: 'featureReviews 中 R-001-F1、R-002-F1 的 definitionStatus 为 pending，但各阶段均把它们列为适用检查定义，下游将无确定断言可核对。',
+    condition: '在 acceptance 阶段的 deliverables 中明确格式断言或标记为不适用。', blocking: true };
+  let reply = { evidence: '已逐阶段核对门禁定义。', findings: [finding], resolutions: [] };
+  const observed = [];
+  const models = createSpecificationMeetingModels({
+    resolve: role => ({ baseUrl: 'http://127.0.0.1:9999', model: `checklist-test-${role}` }),
+    async fetchImpl(_url, { body }) {
+      const { model, messages } = JSON.parse(body);
+      observed.push({ model, context: JSON.parse(messages[1].content) });
+      return new Response(JSON.stringify(upstreamEnvelope(reply)));
+    },
+  });
+  let retryFeedback;
+  await assert.rejects(models.review(request), error => {
+    assert.equal(error.code, 'meeting_model_invalid_output');
+    assert.match(error.message, /findings\[0\]\.impact.*R-001-F1、R-002-F1.*没有任何阶段引用/u);
+    retryFeedback = error.message;
+    return true;
+  });
+  reply = { evidence: '只引用已确认的行为检查，待确认格式留待验收设计。', findings: [], resolutions: [] };
+  const corrected = await models.review({ ...request, retryFeedback });
+  assert.equal(corrected.passed, true);
+  assert.equal(corrected.role, request.role);
+  assert.equal(corrected.artifactRevision, request.artifactRevision);
+  assert.deepEqual(corrected.binding, request.binding);
+  assert.equal(observed[1].model, observed[0].model);
+  assert.deepEqual(observed[1].context, { ...observed[0].context, retryFeedback });
+  assert.deepEqual(observed[1].context.checklistIdentifiers.pendingFormatCheckIds, ['R-001-F1', 'R-002-F1']);
+  for (const stage of observed[1].context.checklistIdentifiers.stages) {
+    assert.deepEqual(stage.checkDefinitionIds, ['R-001-B1', 'R-002-B1']);
+  }
+
+  const inconsistent = structuredClone(request);
+  inconsistent.artifact.checklist[2].rules[0].checkDefinitionIds.push('R-001-F1');
+  const realIssue = { ...finding, location: 'acceptance.rules[].checkDefinitionIds',
+    impact: 'acceptance 引用了仍为 pending 的格式定义 R-001-F1。' };
+  reply = { evidence: '验收阶段确实包含未定义的格式检查。', findings: [realIssue], resolutions: [] };
+  const blocked = await models.review(inconsistent);
+  assert.equal(blocked.passed, false);
+  assert.deepEqual(blocked.findings, [realIssue]);
 });
 
 test('model messages cannot forge platform binding or smuggle provider credentials into review evidence', async () => {

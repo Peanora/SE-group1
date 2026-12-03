@@ -103,6 +103,116 @@ test('staged scope inference selects direct assertions and preserves parent step
   assert.ok(f.manifest.browser.steps.some(step => step.id === 'u_a_again' && step.value === false));
 });
 
+function calculatorScopeFixture() {
+  const shared = { requirementIds: ['R-001'], session: 'visitor' };
+  const app = { id: 'calculator-core', writePaths: ['src/app.mjs', 'public/app.js', 'public/index.html', 'public/style.css'],
+    dependsOn: [], requirementIds: ['R-001'], outputs: ['POST /api/calc'] };
+  const integration = { id: 'integration', writePaths: ['README.md', 'tests/calc.test.mjs'], dependsOn: ['calculator-core'], requirementIds: ['R-001'] };
+  const engineeringContract = {
+    routes: [{ method: 'POST', path: '/api/calc', requirementIds: ['R-001'], response: '200' }],
+    views: [{ path: '/', requirementIds: ['R-001'], selectors: [
+      { testId: 'calc-form', role: 'form' }, { testId: 'left-input', role: 'textbox' }, { testId: 'right-input', role: 'textbox' },
+      { testId: 'operator-select', role: 'combobox' }, { testId: 'compute-button', role: 'button' }, { testId: 'result-display', role: 'status' },
+    ] }],
+  };
+  const calcHttp = (id, op, right, responseStatus) => http(id, 'R-001', [], { method: 'POST', path: '/api/calc', body: { left: 2.5, right, op },
+    assertions: [{ id: `${id}_status`, op: 'status', value: responseStatus },
+      ...(responseStatus === 200 ? [{ id: `${id}_value`, op: 'jsonEquals', path: '$.result', value: 10 }] : [])] });
+  const raw = { version: 1, id: 'calculator', name: 'Approved calculator checks', sessions: [],
+    steps: [calcHttp('calc-multiply', '*', 4, 200), calcHttp('calc-divide-by-zero', '/', 0, 400)],
+    browser: { version: 1, sessions: ['visitor'], steps: [
+      { ...shared, id: 'visit', op: 'goto', path: '/' },
+      { ...shared, id: 'ui-form-visible', op: 'visible', testId: 'calc-form', value: true },
+      { ...shared, id: 'enter-left', op: 'fill', testId: 'left-input', value: '2.5' },
+      { ...shared, id: 'enter-right', op: 'fill', testId: 'right-input', value: '4' },
+      { ...shared, id: 'select-multiply', op: 'select', testId: 'operator-select', value: '*' },
+      { ...shared, id: 'calculate', op: 'click', testId: 'compute-button' },
+      { ...shared, id: 'ui-multiply-result', op: 'text', testId: 'result-display', value: '10' },
+      { ...shared, id: 'enter-zero', op: 'fill', testId: 'right-input', value: '0' },
+      { ...shared, id: 'select-divide', op: 'select', testId: 'operator-select', value: '/' },
+      { ...shared, id: 'calculate-zero', op: 'click', testId: 'compute-button' },
+      { ...shared, id: 'ui-division-error', op: 'text', testId: 'result-display', value: '除数不能为零' },
+    ] } };
+  return { app, integration, engineeringContract, raw };
+}
+
+test('a declared form can prove its layout without accepting an individual input as a layout container', () => {
+  const { app, integration, engineeringContract, raw } = calculatorScopeFixture();
+  const layout = { id: 'form-fits', session: 'visitor', requirementIds: ['R-001'], op: 'fitsViewport', testId: 'calc-form' };
+  raw.browser.steps.push(layout);
+  const requirements = [{ id: 'R-001', title: '计算器界面' }];
+  assert.deepEqual(browserEngineeringIssues(raw.browser, engineeringContract, requirements, [app, integration]), []);
+  const scope = planVerificationTaskScopes({ proposal: raw, requirements: ['R-001'], tasks: [app, integration], engineeringContract, viewportRequirements: [] });
+  assert.ok(scope.taskScopes[0].browserStepIds.includes('form-fits'));
+  assert.ok(scope.taskScopes[1].browserStepIds.includes('form-fits'));
+  layout.testId = 'left-input';
+  assert.equal(browserEngineeringIssues(raw.browser, engineeringContract, requirements, [app, integration])[0].stepId, 'form-fits');
+});
+
+test('the sole calculator producer verifies approved results before releasing a readme/test integration task', () => {
+  const { app, integration, engineeringContract, raw } = calculatorScopeFixture();
+  const shared = { session: 'visitor' };
+  const before = structuredClone(raw);
+  const input = { requirements: ['R-001'], tasks: [app, integration], engineeringContract, binding };
+  const inferred = planVerificationTaskScopes({ ...input, proposal: raw });
+  assert.deepEqual(inferred, { taskScopes: [
+    { taskId: 'calculator-core', httpStepIds: ['calc-multiply', 'calc-divide-by-zero'], browserStepIds: ['ui-form-visible', 'ui-multiply-result', 'ui-division-error'] },
+    { taskId: 'integration', httpStepIds: ['calc-multiply'], browserStepIds: ['ui-form-visible'] },
+  ], missing: [] });
+  assert.deepEqual(raw, before);
+  const control = createVerificationControl(), approvedInput = { ...input, proposal: { ...raw, taskScopes: inferred.taskScopes } };
+  const approval = control.approve(approvedInput), manifest = compileManifest({ ...approvedInput, approval });
+  control.beginCoding(approval);
+  const child = compileTaskManifest({ manifest, taskId: app.id, tasks: input.tasks });
+  assert.deepEqual(child.browser.steps.map(step => step.id), raw.browser.steps.map(step => step.id));
+  assert.deepEqual(child.steps.map(step => step.id), raw.steps.map(step => step.id));
+
+  const statistics = { id: 'statistics', writePaths: ['src/statistics.mjs'], dependsOn: [app.id], requirementIds: ['R-002'], outputs: ['GET /api/summary'] };
+  const multiModule = structuredClone(raw), approvedEngineering = structuredClone(engineeringContract);
+  multiModule.steps.push(http('summary', 'R-002', [], { path: '/api/summary' }));
+  multiModule.browser.steps.push({ ...shared, requirementIds: ['R-002'], id: 'ui-summary', op: 'visible', testId: 'summary', value: true });
+  approvedEngineering.routes.push({ method: 'GET', path: '/api/summary', requirementIds: ['R-002'], response: '200' });
+  approvedEngineering.views[0].requirementIds.push('R-002');
+  approvedEngineering.views[0].selectors.push({ testId: 'summary', role: 'status' });
+  const graphScopes = planVerificationTaskScopes({ proposal: multiModule, tasks: [app, statistics, { ...integration, dependsOn: [statistics.id] }],
+    requirements: ['R-001', 'R-002'], engineeringContract: approvedEngineering }).taskScopes;
+  assert.deepEqual(graphScopes[0].httpStepIds, ['calc-multiply']);
+  assert.ok(!graphScopes[0].browserStepIds.includes('ui-summary'));
+  assert.deepEqual(graphScopes[1].httpStepIds, ['summary']);
+  assert.deepEqual(graphScopes[1].browserStepIds, ['ui-summary']);
+});
+
+test('the last serial writer of a shared frontend proves browser results before docs-only integration', () => {
+  const { app, integration, engineeringContract, raw } = calculatorScopeFixture();
+  const validation = { id: 'input-validation', writePaths: ['public/app.js', 'tests/calc.test.mjs'], dependsOn: [app.id],
+    requirementIds: ['R-001'], outputs: ['Displays the approved calculation error in result-display'] };
+  const docs = { ...integration, writePaths: ['docs/acceptance.md'], dependsOn: [app.id, validation.id] };
+  const tasks = [app, validation, docs];
+  const minimum = tasks.map(({ id }) => ({ taskId: id, httpStepIds: ['calc-multiply'], browserStepIds: ['ui-form-visible'] }));
+  const proposal = { ...raw, taskScopes: minimum };
+  const savedProposal = structuredClone(proposal);
+  const settings = { proposal, requirements: ['R-001'], tasks, engineeringContract, binding };
+  const control = createVerificationControl();
+  const approval = control.approve(settings);
+  const frozen = compileManifest({ ...settings, approval });
+
+  const inferred = planVerificationTaskScopes(settings);
+  assert.deepEqual(inferred, { taskScopes: [minimum[0], { ...minimum[1],
+    browserStepIds: ['ui-form-visible', 'ui-multiply-result', 'ui-division-error'] }, minimum[2]], missing: [] });
+  assert.deepEqual(proposal, savedProposal);
+  assert.deepEqual(compileManifest({ ...settings, approval }), frozen);
+
+  const next = { ...settings, proposal: { ...proposal, taskScopes: inferred.taskScopes } };
+  const nextApproval = control.approve(next), nextManifest = compileManifest({ ...next, approval: nextApproval });
+  control.beginCoding(nextApproval);
+  const child = compileTaskManifest({ manifest: nextManifest, taskId: validation.id, tasks });
+  assert.deepEqual(child.browser.steps, raw.browser.steps);
+  assert.deepEqual(child.steps.map(step => step.id), minimum[1].httpStepIds);
+
+  const styleOnly = { ...validation, writePaths: ['public/style.css'], outputs: ['Adjusts label spacing'] };
+  assert.deepEqual(planVerificationTaskScopes({ ...settings, tasks: [app, styleOnly, docs] }), { taskScopes: minimum, missing: [] });
+});
+
 test('staged scope inference reports missing modalities per task without synthesizing fallback steps', () => {
   const raw = proposal();
   delete raw.taskScopes;

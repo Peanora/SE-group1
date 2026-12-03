@@ -1036,6 +1036,8 @@ export async function load() {
     const f = await execute(t, `query-ingress-${phase}`, { maxCalls: 2, maxReviewCalls: 1 });
     const warnings = f.record.events.filter(event => event.code === 'query_ingress_loss');
     const feedback = JSON.parse(f.seen.feedbacks[1]);
+    assert.deepEqual(feedback.failedAssertions, [{ stepId: 'query', requestId: 'search_tasks',
+      assertion: { id: 'query_length', op: 'jsonLength', path: '$' } }]);
     if (phase === 'preserved') {
       assert.equal(feedback.queryIngressLoss, undefined);
       assert.deepEqual(warnings, []);

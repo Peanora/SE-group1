@@ -45,6 +45,142 @@ function proposal(name = '资源HTTP测试') { return { version: 1, id: 'resourc
   { id: 'read', type: 'request', dependsOn: [], requirementIds: ['R1'], request: { id: 'get', method: 'GET', path: '/resources', assertions: [{ id: 'read_status', op: 'status', value: 200 }] } },
 ] }; }
 
+function shortDependencyPlan() {
+  const data = planning(), { run } = data;
+  const draft = structuredClone(run.engineeringPlan.proposal);
+  const [base] = draft.tasks;
+  base.writePaths.push('public/index.html');
+  draft.tasks.push({ ...base, id: 'FINAL', title: '集成确认与说明', dependsOn: [base.id], writePaths: ['README.md'] });
+  run.engineeringPlan = validateEngineeringPlan({ proposal: draft, spec: run.spec, binding: { ...ids, specRevision: run.specRevision } });
+  run.tasks = engineeringTasks(run.engineeringPlan);
+  run.dependencyExecution = true;
+  run.planRevision = planningRevision(run);
+  run.approvals.plan.revision = run.planRevision;
+  return data;
+}
+
+function dependencyJointDraft(propertyCount = 3) {
+  const draft = proposal();
+  draft.steps[0].request.assertions.push(
+    { id: 'no_result', op: 'jsonEquals', path: '$.ok', value: false },
+    { id: 'error', op: 'jsonEquals', path: '$.error', value: '当前不可读取' },
+    { id: 'operation', op: 'jsonEquals', path: '$.operation', value: 'read' },
+    { id: 'exact_keys', op: 'jsonLength', path: '$', value: propertyCount },
+  );
+  draft.browser = { version: 1, sessions: ['operator'], steps: [
+    { id: 'open', op: 'goto', path: '/', session: 'operator', requirementIds: ['R1'] },
+    { id: 'notice', op: 'text', testId: 'resources', value: '当前不可读取', session: 'operator', requirementIds: ['R1'] },
+  ] };
+  return draft;
+}
+
+test('short dependency joint model compiles task scopes and exact object evidence before approval', async t => {
+  const data = shortDependencyPlan(), body = dependencyJointDraft();
+  // Provider guesses the wrong scope. Only the platform compiles ownership.
+  body.taskScopes = [{ taskId: 'NOT_APPROVED', httpStepIds: ['fabricated'], browserStepIds: ['fabricated'] }];
+  let sent = 0;
+  const f = await fixture(t, { getPlanning: () => data,
+    dependencies: { createModel: options => createVerificationModel({ ...options, fetchImpl: async (_url, request) => {
+      sent++;
+      assert.match(JSON.parse(request.body).messages[0].content, /不提交 taskScopes/u);
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(body) } }],
+        usage: { prompt_tokens: 7, completion_tokens: 11 } });
+    } }) } });
+  const draft = await wait(f.service, (await propose(f.service)).id, 'draft');
+  assert.equal(draft.generationStage, undefined);
+  assert.equal(draft.approved, false);
+  assert.equal(draft.actions.canApprove, true);
+  assert.deepEqual(draft.proposal.taskScopes.map(scope => scope.taskId), ['DEV', 'FINAL']);
+  assert.deepEqual(draft.proposal.browser.steps, body.browser.steps);
+  assert.deepEqual(draft.proposal.steps[0].request.assertions.at(-1),
+    { id: 'exact_keys', op: 'jsonEquals', path: '$', value: { ok: false, error: '当前不可读取', operation: 'read' } });
+  assert.deepEqual(draft.assertionCorrections, [{ stepId: 'read', requestId: 'get', assertionId: 'exact_keys' }]);
+  assert.deepEqual(JSON.parse(JSON.parse(await readFile(path.join(f.rootDir, 'receipts', `${draft.id}.json`), 'utf8')).content), body);
+  assert.equal((await f.service.approve(edit(draft))).proposal.approved, true);
+  assert.equal(sent, 1);
+});
+
+test('joint model rejects an impossible object assertion when exact fields do not prove its expected count', async t => {
+  const data = shortDependencyPlan(), body = dependencyJointDraft(4);
+  const f = await fixture(t, { getPlanning: () => data, dependencies: { createModel: fakeModel(async input => {
+    await input.onReceipt(receipt(body)); return result(body);
+  }) } });
+  const failed = await wait(f.service, (await propose(f.service)).id, row => ['draft', 'failed'].includes(row?.status));
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.errorCode, 'invalid_model_response');
+  assert.equal(failed.receiptState, 'saved');
+  assert.equal(failed.actions.canApprove, false);
+  assert.equal(failed.compilationFailure.assertionId, 'exact_keys');
+  assert.match(failed.compilationFailure.message, /未精确确定整个对象/u);
+});
+
+test('dependency joint receipts without direct browser proof are blocked with exact task and requirement IDs', async t => {
+  const data = shortDependencyPlan(), body = proposal();
+  body.steps[0].request.assertions.push({ id: 'array_count', op: 'jsonLength', path: '$', value: 1 },
+    { id: 'first_value', op: 'jsonEquals', path: '$[0]', value: '资源' });
+  const requests = [];
+  const f = await fixture(t, { getPlanning: () => data, dependencies: { createModel: fakeModel(async input => {
+    requests.push(input);
+    const reply = requests.length === 1 ? body : { ...body, browser: dependencyJointDraft().browser };
+    await input.onReceipt(receipt(reply)); return result(reply);
+  }) } });
+  const failed = await wait(f.service, (await propose(f.service)).id, 'failed');
+  assert.equal(failed.actions.canApprove, false);
+  assert.equal(failed.compilationFailure.kind, 'task_scope');
+  assert.deepEqual(failed.compilationFailure.missing, [
+    { taskId: 'DEV', requirementId: 'R1', modality: 'browser' },
+    { taskId: 'FINAL', requirementId: 'R1', modality: 'browser' },
+  ]);
+  const repaired = await wait(f.service, (await propose(f.service)).id, 'draft');
+  assert.match(requests[1].retryFeedback, /DEV \/ R1 \/ browser/u);
+  assert.equal(repaired.actions.canApprove, true);
+  assert.equal(repaired.assertionCorrections, undefined);
+  assert.deepEqual(repaired.proposal.steps, body.steps);
+});
+
+test('saved complete joint model draft is compiled in place from its original receipt and replays once', async t => {
+  const data = shortDependencyPlan(), body = dependencyJointDraft();
+  const f = await fixture(t, { getPlanning: () => data, dependencies: { createModel: fakeModel(async input => {
+    await input.onReceipt(receipt(body)); return result(body);
+  }) } });
+  const generated = await wait(f.service, (await propose(f.service)).id, 'draft');
+  // Seed the predecessor as persisted by the earlier joint model path.
+  const db = new DatabaseSync(path.join(f.rootDir, 'verification.sqlite'));
+  const row = db.prepare('SELECT snapshot FROM proposals WHERE id=?').get(generated.id);
+  const snapshot = JSON.parse(row.snapshot);
+  delete snapshot.assertionCorrections;
+  const checked = inspectVerificationProposal({ proposal: body, requirements: ['R1'],
+    binding: snapshot.context.binding, tasks: snapshot.context.task.tasks });
+  const definition = Object.fromEntries(['version', 'id', 'name', 'sessions', 'steps', 'limits', 'browser'].map(key => [key, checked[key]]));
+  const revision = contentRevision({ proposal: definition, binding: snapshot.binding, policyHash: snapshot.binding.policyHash });
+  db.prepare('UPDATE proposals SET proposal=?,revision=?,manifest_hash=?,snapshot=? WHERE id=?')
+    .run(JSON.stringify(definition), revision, checked.manifestHash, JSON.stringify(snapshot), generated.id);
+  db.close();
+  const [legacy] = (await f.service.list(ids)).proposals;
+  assert.equal(legacy.actions.canCompileDependencyDefinition, true);
+  assert.equal(legacy.actions.canApprove, false);
+  const input = { ...ids, proposalId: legacy.id, revision };
+  const receiptPath = path.join(f.rootDir, 'receipts', `${legacy.id}.json`);
+  const bytes = await readFile(receiptPath);
+  await writeFile(receiptPath, '{}');
+  await assert.rejects(f.service.compileSavedDependencyDefinition(input), code('invalid_retry_receipt'));
+  await writeFile(receiptPath, bytes);
+  const { proposal: compiled } = await f.service.compileSavedDependencyDefinition(input);
+  const { proposal: replayed } = await f.service.compileSavedDependencyDefinition(input);
+  assert.deepEqual(replayed, compiled);
+  assert.equal(compiled.id, legacy.id);
+  assert.equal(compiled.compiledFromRevision, revision);
+  assert.notEqual(compiled.revision, revision);
+  assert.equal(compiled.history[0].revision, revision);
+  assert.equal(compiled.history[0].status, 'compiled_dependency_scope');
+  assert.equal(compiled.actions.canApprove, true);
+  assert.equal(compiled.approved, false);
+  assert.deepEqual(compiled.receipt, legacy.receipt);
+  assert.deepEqual(compiled.usage, legacy.usage);
+  assert.deepEqual(await readFile(receiptPath), bytes);
+  assert.equal((await f.service.list(ids)).proposals.length, 1);
+});
+
 test('a malformed browser section keeps the same joint HTTP checks for a browser-only repair', async t => {
   const joint = proposal();
   joint.steps.push({ id: 'entry', type: 'request', dependsOn: [], requirementIds: ['R1'],
