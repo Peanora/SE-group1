@@ -194,6 +194,30 @@ test('workbench presents candidate stages and routes download while preserving o
     assert.equal(body.expectedSourceGeneration, loaded.sourceVersion.generation);
     assert.deepEqual(body.automaticDelivery, shouldReuse ? { modelUsageConfirmed: true, reuseCandidateRunId: run.id } : { modelUsageConfirmed: true });
   }
+  await page.unrouteAll();
+  await page.route(origin + '/api/health', route => route.fulfill({ json: {
+    ...health, automaticDelivery: {
+      available: true, ready: true, specificationMaxCalls: 4, specificationReviewMaxCalls: 24,
+      specificationRepairMaxAttempts: 3, engineeringMaxCalls: 5,
+    },
+  } }));
+  await page.route(origin + projects, async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.project.runs.find(saved => saved.id === run.id).createdAt = '2099-01-01T00:00:00.000Z';
+    await route.fulfill({ response, json: body });
+  });
+  await page.goto(`${origin}/?project=${project.id}`);
+  await page.waitForFunction(id => document.querySelector('#run-select').value === id, legacy.id);
+  await page.locator('#delivery-steps [data-delivery-step=spec-approval]').waitFor();
+  assert.deepEqual(await page.locator('#delivery-steps .studio-lane h2').allTextContents(), ['需求与规格', '工程规划', '开发与验收']);
+  await page.locator('#run-select').selectOption(run.id);
+  await downloadLink.waitFor();
+  assert.equal(await downloadLink.getAttribute('href'), `${candidateRoute}automatic-delivery/download`);
+  assert.equal(await page.locator('#workspace-tab-plan').isVisible(), true);
+  assert.equal(await page.locator('#tab-tasks').isVisible(), true);
+  assert.deepEqual(await page.locator('#delivery-steps .studio-lane h2').allTextContents(), ['需求与规格', '开发与验收']);
+
   assert.deepEqual(requested.filter(url => url.startsWith(candidateRoute)
     && /^(simulations|verification-plans|development-executions|executions)(\/|$)/u.test(url.slice(candidateRoute.length))), []);
   assert.deepEqual(errors, []);

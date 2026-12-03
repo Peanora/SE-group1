@@ -58,8 +58,8 @@ interface Phase {
 
 const workflowPhases = [
   { id: 'requirements', title: '需求与规格', steps: ['source', 'spec', 'spec-approval'] },
-  { id: 'planning', title: '工程规划', steps: ['plan', 'plan-approval'] },
-  { id: 'delivery', title: '开发与验收', steps: ['verification', 'coding', 'testing', 'delivery'] },
+  { id: 'planning', title: '工程规划', steps: ['design', 'plan', 'plan-approval'] },
+  { id: 'delivery', title: '开发与验收', steps: ['verification', 'coding', 'testing', 'review', 'delivery'] },
 ] as const;
 
 const phaseIcons: Record<string, typeof FileText> = {

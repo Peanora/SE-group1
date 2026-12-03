@@ -948,7 +948,7 @@ export async function startServer(options = {}) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  startServer({ candidateDeliveryEnabled: true, candidateDeliveryProtocol: 'workflow' }).then(app => {
+  startServer().then(app => {
     console.log(`\n  需求编排工作台  ${app.url}\n  本地数据保存在 data/；按 Ctrl+C 停止。\n`);
     let stopping = false;
     const stop = async () => { if (stopping) return; stopping = true; await app.close(); process.exit(0); };

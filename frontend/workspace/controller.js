@@ -38,7 +38,7 @@ let taskExecutionSignature = '';
 const notices = createWorkspaceNotices({ errorBanner: $('#error-banner'), errorText: $('#error-text'), dismissButton: $('#dismiss-error'), toast: $('#toast'),
   getContext: () => ({ projectId: state.project?.id || '', runId: state.run?.id || '' }), locate: locateWorkspaceProblem });
 const workspaceLayout = createWorkspaceLayout({ getContext: () => ({ projectId: state.selectionPending ? '' : state.project?.id || '', runId: state.run?.id || '',
-  busy: state.busy, runStatus: state.run?.status, historical: historicalRun(), hiddenViews: candidateRun() ? ['plan', 'tasks'] : [] }),
+  busy: state.busy, runStatus: state.run?.status, historical: historicalRun(), hiddenViews: candidateMode() && candidateRun() ? ['plan', 'tasks'] : [] }),
   isViewReady: view => view !== 'source' || sourceReadyProject === state.project?.id,
   onViewChange: view => {
     if (view === 'tasks') { state.tab = 'tasks'; renderRecords(); }
@@ -70,6 +70,7 @@ function historicalRun(run = state.run) {
   return !!run && (run.sourceSuperseded === true || (revision !== undefined
     && (run.sourceRevision !== revision || (run.sourceGeneration ?? 0) !== generation)));
 }
+function candidateMode() { return state.health?.automaticDelivery?.engine === 'candidate'; }
 function candidateRun(run = state.run) { return run?.automaticDelivery?.engine === 'candidate'; }
 function workflowRun(run = state.run) { return candidateRun(run) && run.automaticDelivery.protocol === 'workflow'; }
 function candidateStatus() {
@@ -223,7 +224,7 @@ async function refreshSourceProject(projectId, epoch, expected) {
   const runId = state.run?.id;
   const updatedEpoch = ++state.epoch; clearTimeout(state.pollTimer);
   state.project = { ...project, runs: project.runs || [] };
-  state.run = state.project.runs.find(run => run.id === runId) || sortedRuns()[0] || null;
+  state.run = preferredRun(runId);
   rememberSelection(); renderAll(); schedulePoll();
   await refreshProjects();
   return updatedEpoch === state.epoch && !state.selectionPending && state.project?.id === projectId;
@@ -360,6 +361,13 @@ function replacePreservingFocus(container, html) {
   if (key) $$('[data-focus-key]', container).find((item) => item.dataset.focusKey === key)?.focus({ preventScroll: true });
 }
 function sortedRuns(project = state.project) { return [...(project?.runs || [])].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)); }
+function preferredRun(runId, fromSession = false) {
+  const runs = sortedRuns();
+  const selected = runs.find(run => run.id === runId);
+  if (candidateMode()) return selected ?? runs[0] ?? null;
+  if (selected && (!fromSession || !candidateRun(selected))) return selected;
+  return runs.find(run => !candidateRun(run)) ?? runs[0] ?? null;
+}
 function stageOf(id) { return state.run?.stages?.find((stage) => stage.id === id); }
 function stageTitle(id) { return stageOf(id)?.title || STAGES.find((stage) => stage.id === id)?.title || '运行'; }
 function specClarificationPending(run = state.run) {
@@ -372,7 +380,8 @@ function issueCoversSpecQuestions(run = state.run) {
 function runStatusLabel(run = state.run) {
   if (!run) return '';
   const automatic = { queued: '自动交付准备中', running: '自动交付中', needs_clarification: '等待补充需求', stop_requested: '等待停止自动推进', stopped: '已停止自动推进', completed: '已通过验收', failed: '自动交付失败', interrupted: '自动交付已中断' }[run.automaticDelivery?.status];
-  return automatic || (specClarificationPending(run) ? '等待补充需求' : STATUS[run.status] || run.status);
+  const label = automatic || (specClarificationPending(run) ? '等待补充需求' : STATUS[run.status] || run.status);
+  return candidateRun(run) && !candidateMode() ? `试验交付 · ${label}` : label;
 }
 function workflowSteps() {
   if (candidateRun() && !state.selectionPending) return candidateDeliverySteps({
@@ -397,7 +406,7 @@ function renderDeliveryProgress() {
   $('#delivery-current-state').dataset.state = current.state;
   $('#delivery-done-count').textContent = `${applicable.filter(step => step.state === 'done').length} / ${applicable.length} 完成`;
   if (automatic && expandedAutomaticRun !== state.run.id) { expandedAutomaticRun = state.run.id; $('#delivery-workflow').open = true; }
-  showRunTimeline($('#delivery-steps'), steps, upcoming?.id, state.selectionPending, Boolean(state.project), candidate);
+  showRunTimeline($('#delivery-steps'), steps, upcoming?.id, state.selectionPending, Boolean(state.project), candidate && candidateMode());
   renderExecutionFlow(steps);
   renderWorkspaceContext(steps);
   if (workspaceLayout.view() === 'trace') renderTrace();
@@ -923,16 +932,23 @@ function renderHeader() {
   const factoryLink = $('#factory-workbench-link');
   const mcpLink = $('#workspace-mcp-settings');
   mcpLink.hidden = state.health?.factoryWorkbench?.available !== true;
-  factoryLink.hidden = !state.project || mcpLink.hidden || candidateRun();
+  factoryLink.hidden = !state.project || mcpLink.hidden || (candidateMode() && candidateRun());
   const query = new URLSearchParams();
   if (state.project) {
     query.set('project', state.project.id);
     if (state.run) query.set('run', state.run.id);
-    factoryLink.href = '/factory.html?' + query;
   }
   const contextQuery = query.size ? `?${query}` : '';
   $('#workspace-agent-settings').href = '/agent-settings.html' + contextQuery;
   $('#workspace-api-settings').href = '/api-settings.html' + contextQuery;
+  if (state.project) {
+    if (!candidateMode() && candidateRun()) {
+      const planningRun = sortedRuns().find(run => !candidateRun(run));
+      if (planningRun) query.set('run', planningRun.id);
+      else query.delete('run');
+    }
+    factoryLink.href = '/factory.html?' + query;
+  }
   query.set('view', 'mcp');
   mcpLink.href = '/factory.html?' + query;
   $('#onboarding').hidden = !!state.project;
@@ -1001,7 +1017,7 @@ function renderControls() {
   const changing = state.busy || state.selectionPending;
   const autoConfig = state.health?.automaticDelivery, autoStart = $('#start-automatic');
   const mayOwn = !state.health?.teamAccess?.enabled || state.actorRole === 'owner';
-  const candidateDefault = autoConfig?.engine === 'candidate';
+  const candidateDefault = candidateMode();
   const budgetFields = candidateDefault ? ['maxCalls', 'timeoutMs'] : [
     'specificationMaxCalls', 'specificationReviewMaxCalls', 'specificationRepairMaxAttempts', 'engineeringMaxCalls',
   ];
@@ -1357,7 +1373,7 @@ async function deleteProject(id) {
   finally {setBusy(false);schedulePoll();}
 }
 
-async function selectProject(id, { runId, selection } = {}) {
+async function selectProject(id, { runId, selection, fromSession = false } = {}) {
   const previous = selection ?? { projectId: state.project?.id, runId: state.run?.id, taskId: state.taskId };
   clearTimeout(state.pollTimer); const epoch = ++state.epoch;
   state.selectionPending = true; renderControls(); syncExecutionPanel();
@@ -1366,7 +1382,7 @@ async function selectProject(id, { runId, selection } = {}) {
     const { project } = await api(`/api/projects/${encodeURIComponent(id)}`);
     if (epoch !== state.epoch) return;
     state.selectionPending = false; state.automatic = null;
-    state.project = { ...project, runs: project.runs || [] }; state.run = state.project.runs.find((run) => run.id === runId) || sortedRuns()[0] || null;
+    state.project = { ...project, runs: project.runs || [] }; state.run = preferredRun(runId, fromSession);
     const sameRun = previous.projectId === id && previous.runId === state.run?.id;
     state.taskId = sameRun && state.run?.tasks?.some(task => task.id === previous.taskId) ? previous.taskId : null;
     rememberSelection();
@@ -1795,7 +1811,7 @@ async function initialize() {
       try { selection = JSON.parse(sessionStorage.getItem('taskflow-selection')); } catch { /* Start with the most recently updated project. */ }
       const addressed = projects.find(item => item.id === destination.projectId);
       const project = addressed || projects.find(item => item.id === selection?.projectId) || projects[0];
-      await selectProject(project.id, { runId: addressed ? destination.runId : selection?.runId, selection });
+      await selectProject(project.id, { runId: addressed ? destination.runId : selection?.runId, selection, fromSession: !addressed });
       if (destination.view && (!destination.projectId || addressed) && state.project?.id === project.id) {
         workspaceLayout.show(destination.view);
         if (destination.view === 'plan' && location.hash === '#specification-meeting-module' &&
