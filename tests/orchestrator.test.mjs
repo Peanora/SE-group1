@@ -127,10 +127,15 @@ test('拒绝未配置模型和越过审阅门禁的操作', async t => {
   await assert.rejects(orchestrator.action(project.id, run.id, { action: 'retry' }), { status: 409 });
 });
 
-test('a fresh automatic start releases only a persisted, settled checklist failure', async t => {
+test('plan revision and a fresh automatic start release only a persisted, settled checklist failure', async t => {
   const { store, orchestrator, project } = await setup(t, 10, {
     ...planner, getModelConfig: () => ({ configured: true, model: 'test-model' }),
   });
+  const completed = await orchestrator.createRun(project.id);
+  await approveSpec(orchestrator, project, completed);
+  await waitFor(() => completed.status === 'awaiting_review');
+  await approvePlan(orchestrator, project, completed);
+  await waitFor(() => completed.status === 'succeeded');
   const old = await orchestrator.createRun(project.id);
   await waitFor(() => old.status === 'awaiting_spec');
   await orchestrator.state(old).driveIdle;
@@ -156,6 +161,22 @@ test('a fresh automatic start releases only a persisted, settled checklist failu
   let authorizations = 0;
   const available = async () => (await orchestrator.describeRun(project, old)).canStartAutomaticAfterChecklistFailure === true;
   assert.equal(await available(), true);
+  const tasks = structuredClone(completed.tasks);
+  tasks[0].description += '，保存后核对结果。';
+  const previousPlan = completed.planRevision;
+  const revise = () => orchestrator.action(project.id, completed.id, { action: 'revise_plan', revision: previousPlan, tasks });
+  old.automaticDelivery.usageUncertain = true;
+  await store.save(project);
+  await assert.rejects(revise(), { status: 409 });
+  delete old.automaticDelivery.usageUncertain;
+  await store.save(project);
+  const stopped = structuredClone(old);
+  await revise();
+  assert.notEqual(completed.planRevision, previousPlan);
+  assert.deepEqual(old, stopped);
+  await waitFor(() => completed.status === 'awaiting_review');
+  await approvePlan(orchestrator, project, completed);
+  await waitFor(() => completed.status === 'succeeded');
   const start = () => orchestrator.createRun(project.id, { mode: 'model', specificationReview: 'required' }, {
     automaticDelivery: { status: 'queued', stage: 'spec' },
     budget: { specificationMaxCalls: 4, engineeringMaxCalls: 4 },

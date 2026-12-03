@@ -183,12 +183,18 @@ test('a three-status board ordering check uses a single declared column', () => 
   browser.steps = [browser.steps[0], { id: 'whole-board-order', op: 'itemOrder', session: 'u', requirementIds: ['R1'],
     testId: 'task-board', itemTestId: 'task-item', values: ['Alpha', 'Beta'] }];
   const contract = { views: [{ path: '/', requirementIds: ['R1'], selectors: [
-    { testId: 'task-board', role: 'main' }, { testId: 'task-item', role: 'listitem' },
-    ...['todo', 'in_progress', 'done'].map(status => ({ testId: `column-${status}`, role: 'list' })),
+    { testId: 'task-board', role: 'main' }, { testId: 'board-region', role: 'region' },
+    { testId: 'search-results', role: 'region' }, { testId: 'task-item', role: 'listitem' },
+    ...['todo', 'in_progress', 'done'].map(status => ({ testId: `column-${status}`, role: 'region' })),
   ] }] };
-  assert.match(browserEngineeringIssues(browser, contract, [])[0].message, /同一已声明状态列/u);
-  browser.steps[1].testId = 'column-todo';
-  assert.deepEqual(browserEngineeringIssues(browser, contract, []), []);
+  for (const testId of ['task-board', 'board-region']) {
+    browser.steps[1].testId = testId;
+    assert.match(browserEngineeringIssues(browser, contract, [])[0].message, /同一已声明状态列/u);
+  }
+  for (const testId of ['column-todo', 'search-results']) {
+    browser.steps[1].testId = testId;
+    assert.deepEqual(browserEngineeringIssues(browser, contract, []), []);
+  }
 });
 
 test('ordering repair feedback preserves the known good pair and distinguishes missing sides', () => {
