@@ -123,7 +123,7 @@ test('staged scope inference reports missing modalities per task without synthes
 test('mixed board requirement uses initial columns for foundation and real cross-column proof for its owner', () => {
   const requirements = ['R1', 'R2'];
   const currentTasks = [
-    { id: 'base', title: '看板基础', acceptance: ['展示待完成、进行中、已完成三列'], requirementIds: ['R1'],
+    { id: 'base', title: '看板基础', acceptance: ['浏览器访问 / 可见三状态列与创建表单'], requirementIds: ['R1'],
       dependsOn: [], writePaths: ['public/index.html'] },
     { id: 'move', title: '拖拽切换', acceptance: ['拖拽任务到其他状态列', '同列拖放保持任务归属'], requirementIds: ['R1', 'R2'],
       dependsOn: ['base'], writePaths: ['public/drag.js'] },
