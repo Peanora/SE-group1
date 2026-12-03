@@ -103,6 +103,8 @@ export async function loadEnv(filename = path.join(ROOT, '.env')) {
 
 export async function createApp(options = {}) {
   const store = options.store ?? await new ProjectStore(options.dataDir ?? process.env.DATA_DIR ?? path.join(ROOT, 'data')).init();
+  const automaticArchives = new Map();
+  const sealAutomaticArchives = options.automaticArchiveSealing ?? (options.plannedExecutionService === undefined);
   let agentSettings;
   try { agentSettings = await createAgentSettings({ directory: path.join(store.directory, 'agent-settings'), ...(options.agentEnvironment === undefined ? {} : { environment: options.agentEnvironment }) }); }
   catch (cause) { try { await options.executionService?.shutdown(); } catch { cause.executionCleanupFailed = true; } throw cause; }
@@ -222,6 +224,21 @@ export async function createApp(options = {}) {
     if (options.teamEnabled ?? process.env.TASKFLOW_TEAM_MODE === '1') teamAccess = await (await import('./lib/team-access.mjs')).createTeamAccess({ rootDir: path.resolve(options.teamRootDir ?? path.join(store.directory, 'team-access')) });
     automaticDelivery = createAutomaticDelivery({
       store, orchestrator, verification: verificationPlanningService, planned: plannedExecutionService, recovery: verificationRecovery,
+      ...(sealAutomaticArchives ? {
+        async sealArchive(binding) {
+          const { projectId, runId, executionId } = binding;
+          return (await downloadPlannedSource({ projectId, runId, executionId }, binding)).archiveHash;
+        },
+      } : {}),
+      archiveRecovery: readArchiveRecovery,
+      async retryArchive({ projectId, runId, executionId, candidateCommit, failureId }) {
+        const identity = { projectId, runId, executionId };
+        const current = readArchiveRecovery(identity);
+        if (current?.failureId !== failureId || current?.candidateCommit !== candidateCommit) {
+          throw new HttpError(409, '源码封包检查点已变化，请刷新后继续。');
+        }
+        await downloadPlannedSource(identity);
+      },
       async repairHttpDependencies(binding, sourceProposalId) {
         const checked = await readPriorVerificationDefinition(binding, sourceProposalId);
         if (!checked) return null;
@@ -297,30 +314,56 @@ export async function createApp(options = {}) {
   const factoryWorkbench = options.factoryWorkbench ?? createFactoryWorkbench({
     dataDir: store.directory, binary: process.env.TASKFLOW_FACTORY_BINARY || factoryBinaryPath(ROOT),
   });
-  const automaticArchives = new Map();
-  function automaticArchiveBinding({ projectId, runId, executionId }) {
-    const run = store.getPersistedRunSnapshot(projectId, runId);
+  function automaticArchiveBinding(run, { projectId, runId, executionId }, expected) {
+    const { specRevision, planRevision } = run;
     const delivery = run.automaticDelivery;
-    if (delivery?.status !== 'completed' || delivery.executionId !== executionId || !delivery.candidateCommit
+    if (!delivery || delivery.executionId !== executionId || !delivery.candidateCommit
       || orchestrator.sourceSuperseded(store.get(projectId), run)) return null;
-    return { projectId, runId, specRevision: run.specRevision, planRevision: run.planRevision, candidateCommit: delivery.candidateCommit };
+    const checkpoint = delivery.archiveCheckpoint;
+    if (expected) {
+      if (delivery.status !== 'running' || checkpoint?.status !== 'sealing'
+        || contentRevision(checkpoint.binding) !== contentRevision(expected)) return null;
+    } else if (delivery.status !== 'completed' || checkpoint && checkpoint.status !== 'sealed') return null;
+    const binding = { projectId, runId, specRevision, planRevision, candidateCommit: delivery.candidateCommit };
+    if (checkpoint && (Object.entries({ ...binding, executionId, sourceRevision: run.sourceRevision, sourceGeneration: run.sourceGeneration ?? 0,
+      proposalId: delivery.proposalId }).some(([name, value]) => checkpoint.binding[name] !== value))) return null;
+    return { manifest: { ...binding, ...(checkpoint ? { manifestHash: checkpoint.binding.manifestHash } : {}) }, checkpoint };
   }
-  async function downloadPlannedSource(identity) {
-    const binding = automaticArchiveBinding(identity);
-    if (!binding) return plannedExecutionService.download(identity);
+  function readArchiveRecovery(identity) {
+    const run = store.getPersistedRunSnapshot(identity.projectId, identity.runId);
+    const binding = automaticArchiveBinding(run, identity)?.manifest;
+    const entry = automaticArchives.get(identity.projectId);
+    return binding && entry?.failureId && entry.key === contentRevision({ ...binding, executionId: identity.executionId })
+      ? { executionId: identity.executionId, candidateCommit: binding.candidateCommit, failureId: entry.failureId } : null;
+  }
+  async function downloadPlannedSource(identity, expected) {
     const { projectId, runId, executionId } = identity;
+    const run = store.getPersistedRunSnapshot(projectId, runId);
+    const archive = automaticArchiveBinding(run, identity, expected);
+    if (!archive) {
+      const automatic = run.automaticDelivery;
+      if (expected || automatic?.executionId === executionId && (automatic.archiveCheckpoint || automatic.archiveRequired
+        || sealAutomaticArchives && automatic.status === 'running')) {
+        throw new HttpError(409, '源码交付包尚未封存或已不属于当前验收版本。');
+      }
+      return plannedExecutionService.download(identity);
+    }
+    const { manifest: binding, checkpoint } = archive;
     const key = contentRevision({ ...binding, executionId });
     const matchesCurrent = () => {
-      const current = automaticArchiveBinding(identity);
-      return current && contentRevision({ ...current, executionId }) === key;
+      const current = automaticArchiveBinding(store.getPersistedRunSnapshot(projectId, runId), identity, expected);
+      return current && contentRevision({ ...current.manifest, executionId }) === key
+        && (!checkpoint || contentRevision(checkpoint.binding) === contentRevision(current.checkpoint?.binding ?? null));
     };
     const cached = automaticArchives.get(projectId);
-    if (cached?.key === key) {
+    if (cached?.key === key && !cached.failureId) {
       const file = await cached.download;
       const { executions } = await plannedExecutionService.list({ projectId, runId });
       const accepted = executions.find(row => row.id === executionId);
       if (!matchesCurrent() || !accepted?.current || !accepted.accepted || accepted.actions?.canDownload !== true
-        || accepted.candidateCommit !== binding.candidateCommit || accepted.binding?.planRevision !== binding.planRevision || accepted.binding?.specRevision !== binding.specRevision) {
+        || accepted.candidateCommit !== binding.candidateCommit || accepted.binding?.planRevision !== binding.planRevision || accepted.binding?.specRevision !== binding.specRevision
+        || checkpoint && (accepted.proposalId !== checkpoint.binding.proposalId || accepted.revision !== checkpoint.binding.definitionRevision
+          || accepted.binding?.sourceRevision !== checkpoint.binding.sourceRevision || accepted.binding?.sourceGeneration !== checkpoint.binding.sourceGeneration)) {
         throw new HttpError(409, '已封存源码不属于当前可下载版本。');
       }
       return file;
@@ -328,10 +371,11 @@ export async function createApp(options = {}) {
 
     const entry = { key, download: plannedExecutionService.download(identity).then(file => {
       const checked = inspectDeliveryManifest(file.buffer, file.filename);
-      if (!matchesCurrent() || Object.entries(binding).some(([name, value]) => checked.binding[name] !== value)) {
+      if (!matchesCurrent() || Object.entries(binding).some(([name, value]) => checked.binding[name] !== value)
+        || checkpoint?.archiveHash && checked.archiveHash !== checkpoint.archiveHash) {
         throw new HttpError(409, '封存源码与当前验收版本不一致。');
       }
-      return file;
+      return { ...file, archiveHash: checked.archiveHash };
     }) };
     // Keep one verified ZIP per project in this service, with a bounded total.
     if (automaticArchives.has(projectId)) automaticArchives.delete(projectId);
@@ -339,7 +383,10 @@ export async function createApp(options = {}) {
     automaticArchives.set(projectId, entry);
     try { return await entry.download; }
     catch (error) {
-      if (automaticArchives.get(projectId) === entry) automaticArchives.delete(projectId);
+      if (automaticArchives.get(projectId) === entry) {
+        if (matchesCurrent()) automaticArchives.set(projectId, { key, failureId: randomUUID() });
+        else automaticArchives.delete(projectId);
+      }
       throw error;
     }
   }
@@ -639,6 +686,12 @@ export async function createApp(options = {}) {
           dataFields(await readJson(request), []);
           const subject = teamAccess ? teamAccess.executionSubject(request.headers.cookie) : createLocalExecutionSubject();
           return respond(response, 202, await automaticDelivery.requestStop(projectId, runId, subject));
+        }
+        if (segments.length === 7 && segments[5] === 'automatic-delivery' && segments[6] === 'retry-from-failure' && method === 'POST') {
+          requireLocalExecutionRequest(request, server);
+          const input = dataFields(await readJson(request), ['revision', 'modelUsageConfirmed']);
+          const subject = teamAccess ? teamAccess.executionSubject(request.headers.cookie) : createLocalExecutionSubject();
+          return respond(response, 202, await automaticDelivery.retryFromFailure(projectId, runId, input, subject));
         }
         if (segments.length === 7 && segments[5] === 'automatic-delivery' && segments[6] === 'retry-stage-checklist' && method === 'POST') {
           requireLocalExecutionRequest(request, server);

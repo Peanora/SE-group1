@@ -286,10 +286,14 @@ test('staged browser guards selectors on the actual page and uses the declared c
   const model = createVerificationModel({ config, fetchImpl: async () => reply(raw) });
   const request = { ...original, generationStage: 'browser' };
   await assert.rejects(model(request), { code: 'invalid_model_response' });
-  raw.steps[3].op = 'select';
-  await assert.rejects(model(request), { code: 'invalid_model_response' });
   raw.steps[4].testId = 'results';
-  assert.deepEqual((await model(request)).proposal, raw);
+  const expected = structuredClone(raw);
+  expected.steps[3].op = 'select';
+  assert.deepEqual((await model(request)).proposal, expected);
+  assert.equal(raw.steps[3].op, 'fill');
+  raw.steps[3].testId = 'results';
+  // The compiler changes only actions on a genuinely approved combobox.
+  assert.equal((await model(request)).proposal.steps[3].op, 'fill');
 });
 test('native browser repair saves the raw bounded patch before expanding against the fixed baseline', async () => {
   const original = input();

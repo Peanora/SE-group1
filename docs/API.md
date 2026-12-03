@@ -63,6 +63,10 @@
 
 `GET /api/projects/:projectId/runs/:runId/automatic-delivery` 返回 `enabled`，启用时还返回 `status`、`stage`、`message`、`updatedAt` 和 `downloadAvailable`。阶段使用首页节点 ID，状态为 `queued`、`running`、`needs_clarification`、`failed`、`interrupted` 或 `completed`。已启动的清单和开发分别返回 `proposalId`、`executionId`。业务澄清使用原有规划动作，提交后继续当前运行。下载仍走原研发下载接口，并核对当前执行的交付授权。
 
+同版失败点可继续时，负责人 GET 得到 `recovery:{action,stage,preserves,requiresModelApproval,revision}`。使用 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-from-failure` 提交 `{revision,modelUsageConfirmed}`。`revision` 绑定运行、需求代次、规格、计划和当前可用的检查点。来源、清单、失败状态或占用变化返回 409。已通过的上游阶段保留在原运行。收费阶段须确认用量。封包重试使用同一验收提交且不调用模型。
+
+新自动交付在独立验收通过后进入 `delivery`，封包和版本校验完成后才可下载。封包失败时 `archiveStatus:"failed"`，保留同版验收，可重试封包。原专用恢复接口仍可调用。
+
 自动流程依次调用同版本规格、计划和验收定义的现有校验门禁，并记录自动确认依据。正在自动推进时，互斥的手工审批、发布和开发启动返回 409。新启动的运行将恢复权限和实际模型配置指纹保存在私有存储。工作台重启后重新检查权限及配置，使用持久规划回执、已保存清单或唯一且版本相同的开发记录继续。派发状态无法确定、结果不唯一或授权变化时保留原历史，显示中断或用量待核对。重启不自动重发证据不足的收费请求。
 
 自动状态还返回 `usageByStage`，依次记录 `specification`、`engineering`、`verification`、`development` 的确认调用、未知调用、总 token 和已知小计。配置报价时，可核对的回执按当次快照估算。币种分别显示，缺失回执或报价的总金额为未知。金额估算与供应商账单独立。

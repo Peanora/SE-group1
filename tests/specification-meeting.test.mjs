@@ -302,6 +302,103 @@ test('同版架构门禁补齐有来源的模块划分与完整项目后由原�
   assertSpecificationMeeting(f.run);
 });
 
+test('六个阶段的旧清单缺口只在同一规格轮次重新审阅，规则绑定未来同版证据', async t => {
+  const locationFields = [
+    ['architecture', 'deliverables'],
+    ['tasks', 'inputs'],
+    ['acceptance', 'condition'],
+    ['development', 'rules'],
+    ['integration', 'condition'],
+    ['delivery', 'deliverables'],
+  ];
+  let reviewedCorrections;
+  const f = await meetingFixture(t, {
+    agentEnvironment: { LLM_BASE_URL: 'http://127.0.0.1:4321', LLM_MODEL: 'fixture' },
+    async specificationMeetingModelFetch(_url, { body }) {
+      const request = JSON.parse(JSON.parse(body).messages[1].content);
+      if (request.stage === 'checklist' && request.requiredResolutionIds.length) reviewedCorrections = request;
+      const output = request.requirements ? { issues: [], rules: request.requirements.map(item => ({ requirementId: item.id,
+        rule: item.description, exception: '记录失败结果。', observable: item.acceptance })) }
+        : { evidence: '逐项核对当前版本。', findings: [], resolutions: request.requiredResolutionIds.map(id => ({ id,
+          resolved: true, evidence: '已核对当前字段中的定义及其同版证据约定。' })) };
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(output) } }],
+        usage: { prompt_tokens: 10, completion_tokens: 5 } });
+    },
+  });
+  await f.start('model_review');
+  for (let step = 0; step < 4; step++) await f.advance();
+  const { run } = f, round = currentMeeting(run), revision = run.specRevision;
+  const passed = structuredClone(round.nodes.slice(0, 4)), roles = new OfflineSpecificationRoles();
+  const findings = locationFields.map(([stageId, definitionField]) => ({ stageId, definitionField, location: `${stageId}.${definitionField}`,
+    impact: '旧定义未完整列出本阶段的同版证据约定。', condition: `具体核对当前 ${stageId} 的 ${definitionField}。`, blocking: true }));
+  await advanceSpecificationMeeting(run, { revision, roundId: round.id }, { executor: {
+    async review(request) {
+      const receipt = await roles.review(request);
+      return request.role === 'pm' ? { ...receipt, passed: false, findings } : receipt;
+    },
+  } });
+  run.automaticDelivery = { status: 'failed', stage: 'spec' };
+  const node = round.nodes.find(item => item.id === 'checklist');
+  const before = structuredClone(round.featureReviews);
+  assert.equal(canRecheckStageChecklist(run), false);
+
+  const oldDefinitions = new Map([
+    ['architecture.deliverables', ['架构及规格条款到承载模块的映射']],
+    ['tasks.inputs', ['当前设计规格', '已审阅的架构及模块映射']],
+    ['acceptance.condition', '关键规则有可执行断言，覆盖适用的正常、异常、权限及边界'],
+    ['integration.condition', '同一集成提交通过跨模块端到端、数据一致性及关键回归'],
+    ['delivery.deliverables', ['可运行交付包和版本证据索引']],
+  ]);
+  for (const stage of node.artifact.checklist) {
+    stage.rules = stage.rules.map(({ evidenceBinding, checkDefinitionIds, ...rule }) => rule);
+    for (const field of ['deliverables', 'inputs', 'condition']) {
+      const value = oldDefinitions.get(`${stage.id}.${field}`);
+      if (value) stage[field] = value;
+    }
+    stage.selfTest = stage.condition;
+  }
+  round.checklist = structuredClone(node.artifact.checklist);
+  const formerRevision = contentRevision(node.artifact), old = node.attempts[0];
+  for (const receipt of [node.selfTest, ...node.reviews, old.selfTest, ...old.reviewReceipts]) receipt.artifactRevision = formerRevision;
+  for (const [stageId, field] of locationFields) {
+    const stage = round.checklist.find(item => item.id === stageId);
+    old.checklistFieldRevisions[stageId][field] = contentRevision(stage[field]);
+  }
+  const preserved = structuredClone(old);
+  assert.equal(canRecheckStageChecklist(run), true);
+  await f.advance();
+  assert.equal(node.status, 'passed');
+  assert.deepEqual(node.attempts[0], preserved);
+  assert.deepEqual(round.nodes.slice(0, 4), passed);
+  assert.deepEqual(round.featureReviews, before);
+  assert.equal(run.specRevision, revision);
+  assert.equal(currentMeeting(run).id, round.id);
+  assert.equal(reviewedCorrections.role, 'pm');
+  assert.equal(reviewedCorrections.requiredResolutionIds.length, 6);
+  assert.deepEqual(reviewedCorrections.currentDefinitions.map(({ stageId, definitionField }) => [stageId, definitionField]), locationFields);
+  assert.deepEqual(node.attempts[1].definitionChanges.map(({ stageId, definitionField }) => [stageId, definitionField]), locationFields);
+  assert.deepEqual(round.checklist.map(stage => stage.rules[0].evidenceBinding),
+    ['specification_revision', 'reviewed_architecture_revision', 'approved_plan_revision', 'candidate_commit', 'integration_commit', 'accepted_integration_commit']);
+  for (const stage of round.checklist) {
+    assert.equal(stage.definitionOnly, true);
+    assert.deepEqual(stage.inputVersion, round.binding);
+    for (const rule of stage.rules) {
+      const definition = round.featureReviews.find(item => item.requirementId === rule.requirementId);
+      assert.equal(rule.featureReviewId, definition.id);
+      assert.deepEqual(rule.checkDefinitionIds, definition.checks.filter(check => check.definitionStatus !== 'pending').map(check => check.id));
+      assert.equal(rule.executed, false);
+    }
+  }
+  assert.match(round.checklist[0].deliverables.join(' '), /同版架构文档.*独立 Review.*架构版本/u);
+  assert.match(round.checklist[1].inputs.join(' '), /架构.*同版.*review:/u);
+  assert.match(round.checklist[2].condition, /批准门禁/u);
+  assert.match(round.checklist[4].condition, /可观察断言.*同一集成提交/u);
+  assert.match(round.checklist[5].deliverables.join(' '), /按需求及 Review 定义关联同版验收证据/u);
+  await f.advance();
+  assertSpecificationMeeting(run);
+  assert.equal(run.stages.find(stage => stage.id === 'architecture').status, 'pending');
+});
+
 test('同一异议保留各席选项和影响，后出现的阻塞不能被首个非阻塞意见掩盖', async t => {
   const roles = new OfflineSpecificationRoles();
   const f = await meetingFixture(t, { specificationMeetingExecutor: {

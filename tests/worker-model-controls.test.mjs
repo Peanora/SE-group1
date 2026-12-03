@@ -9,7 +9,8 @@ import {createProjectCodeModel} from '../lib/project-code-model.mjs';
 import {createProjectReviewModel} from '../lib/project-review-model.mjs';
 import {getModelRequestEvidence} from '../lib/model-request-evidence.mjs';
 import {snapshotModelControls} from '../lib/planner.mjs';
-import {normalizeWorkerModelConfig,workerModelConfigRevision,workerHash,createApprovedWorkerJob,workerBootstrapNonce,inspectWorkerAuthorization} from '../lib/planned-worker-contract.mjs';
+import {normalizeWorkerModelConfig,workerModelConfigRevision,workerHash,createApprovedWorkerJob,describeApprovedWorkerJob,workerBootstrapNonce,inspectWorkerAuthorization} from '../lib/planned-worker-contract.mjs';
+import { compileManifest, createVerificationControl } from '../lib/verification-contract.mjs';
 import {openPlannedWorkerStore} from '../lib/planned-worker-store.mjs';
 import {launchPlannedWorker,launchResumedPlannedWorker} from '../lib/planned-worker-client.mjs';
 import {createWorkerAuthority,signWorkerAuthorization,verifyWorkerAuthorization,createWorkerResultSigner,signStoppedWorkerResult,readSettledFailedWorkerGraph} from '../lib/planned-worker-seals.mjs';
@@ -70,6 +71,43 @@ test('invalid or mismatched first/resume settings reject before reserve, markDis
   store.reserve(job,signWorkerAuthorization({authority:createWorkerAuthority({store}),job}));const before=store.get('control-job');
   for(const invalid of [{...config,jsonMode:'bad'},{...config,thinking:'enabled'},{...config,jsonMode:true}])await assert.rejects(launchResumedPlannedWorker({store,jobId:'control-job',permit:{},manifest:approved.manifest,config:invalid,executable:process.execPath}),error=>error.code==='worker_model_config_revision');
   assert.deepEqual(store.get('control-job'),before);
+});
+
+test('a single scoped task uses the whole Worker and keeps every approved HTTP and browser step', () => {
+  const binding = { projectId: 'calculator', runId: 'first-run', specRevision: 'a'.repeat(64), planRevision: 'b'.repeat(64) };
+  const tasks = [{ id: 'calculator-app', requirementIds: ['R'], dependsOn: [], writePaths: ['src/app.mjs'] }];
+  const proposal = {
+    version: 1, id: 'joint', name: 'Calculator joint acceptance', sessions: [],
+    steps: [{ id: 'sum', type: 'request', requirementIds: ['R'], dependsOn: [], request: { id: 'calculate_sum', method: 'GET', path: '/sum',
+      assertions: [{ id: 'status', op: 'status', value: 200 }] } }],
+    browser: { version: 1, sessions: ['visitor'], steps: [
+      { id: 'home', session: 'visitor', requirementIds: ['R'], op: 'goto', path: '/' },
+      { id: 'result', session: 'visitor', requirementIds: ['R'], op: 'visible', testId: 'result', value: true },
+      { id: 'clear', session: 'visitor', requirementIds: ['R'], op: 'visible', testId: 'clear', value: true },
+    ] },
+    taskScopes: [{ taskId: tasks[0].id, httpStepIds: ['sum'], browserStepIds: ['result'] }],
+  };
+  const control = createVerificationControl();
+  const compileInput = { proposal, binding, requirements: ['R'], tasks };
+  const approval = control.approve(compileInput);
+  const manifest = compileManifest({ ...compileInput, approval });
+  control.beginCoding(approval);
+  const input = { manifest, task: { tasks }, binding, jobId: 'calculator-job', executionId: 'calculator-execution', proposalId: 'calculator-approved',
+    revision: 'c'.repeat(64), contextHash: 'd'.repeat(64), engineeringHash: 'e'.repeat(64), sourceRevision: 'f'.repeat(64),
+    sourceGeneration: 0, rootIdentity: '1'.repeat(64), configRevision: '2'.repeat(64), deadlineAt: Date.now() + 60000, assertCurrent: () => true };
+  const grant = inspectWorkerAuthorization(describeApprovedWorkerJob(createApprovedWorkerJob(input)));
+  assert.equal(grant.mode, 'whole');
+  assert.equal(grant.budget.maxModelCalls, 6);
+  assert.equal(grant.definition.manifestHash, manifest.manifestHash);
+  assert.equal(grant.definition.taskSetHash, manifest.taskSetHash);
+  assert.deepEqual(grant.definition.taskScopes, manifest.taskScopes);
+  assert.deepEqual(grant.definition.steps.map(step => step.id), ['sum']);
+  assert.deepEqual(grant.definition.browser.steps.map(step => step.id), ['home', 'result', 'clear']);
+  assert.throws(() => inspectWorkerAuthorization({ ...grant, mode: 'graph' }), { code: 'invalid_worker_authorization' });
+  assert.throws(() => createApprovedWorkerJob({ ...input, task: { tasks, dependencyExecution: true } }), { code: 'worker_dependency_plan_requires_task_scopes' });
+  const editedTask = { tasks: [{ ...tasks[0], writePaths: ['src/app.mjs', 'src/unapproved.mjs'] }] };
+  assert.throws(() => createApprovedWorkerJob({ ...input, task: editedTask }), { code: 'worker_task_set_changed' });
+  assert.throws(() => inspectWorkerAuthorization({ ...grant, task: editedTask }), { code: 'worker_task_set_changed' });
 });
 
 test('a settled signed graph failure supplies bounded diagnostics to a new immutable task grant', async t => {

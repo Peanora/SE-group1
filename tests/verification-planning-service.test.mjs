@@ -45,6 +45,38 @@ function proposal(name = '资源HTTP测试') { return { version: 1, id: 'resourc
   { id: 'read', type: 'request', dependsOn: [], requirementIds: ['R1'], request: { id: 'get', method: 'GET', path: '/resources', assertions: [{ id: 'read_status', op: 'status', value: 200 }] } },
 ] }; }
 
+test('a malformed browser section keeps the same joint HTTP checks for a browser-only repair', async t => {
+  const joint = proposal();
+  joint.steps.push({ id: 'entry', type: 'request', dependsOn: [], requirementIds: ['R1'],
+    request: { id: 'entry', method: 'GET', path: '/', assertions: [{ id: 'entry_status', op: 'status', value: 200 }] } });
+  const browser = { version: 1, sessions: ['visitor'], steps: [
+    { id: 'open', op: 'goto', path: '/', session: 'visitor', requirementIds: ['R1'] },
+    { id: 'items', op: 'count', testId: 'resources', session: 'visitor', requirementIds: ['R1'], value: 0 },
+  ] };
+  joint.browser = structuredClone(browser);
+  Object.assign(joint.browser.steps[1], { op: 'text', value: '' });
+  const requests = [];
+  const f = await fixture(t, { dependencies: { createModel: fakeModel(async request => {
+    requests.push(request.generationStage ?? 'joint');
+    const body = request.generationStage === 'browser' ? browser : joint;
+    if (request.generationStage === 'browser') {
+      assert.match(request.retryFeedback, /text 断言需要非空/u);
+      assert.deepEqual(request.repair.proposal, joint.browser);
+    }
+    await request.onReceipt(receipt(body));
+    return result(body);
+  }) } });
+  const first = await wait(f.service, (await propose(f.service)).id, 'failed');
+  const savedReceipt = await readFile(path.join(f.rootDir, 'receipts', `${first.id}.json`));
+  const repaired = await wait(f.service, (await propose(f.service)).id, 'draft');
+  assert.deepEqual(requests, ['joint', 'browser']);
+  assert.deepEqual(repaired.proposal.steps, joint.steps);
+  assert.equal(repaired.proposal.browser.steps[1].op, 'count');
+  assert.equal(repaired.approved, false);
+  assert.equal((await f.service.list(ids)).proposals[0].status, 'failed');
+  assert.deepEqual(await readFile(path.join(f.rootDir, 'receipts', `${first.id}.json`)), savedReceipt);
+});
+
 test('a UI-only coverage gap adds an entry-page check and preserves all original assertions', () => {
   const { run } = planning();
   const input = proposal();

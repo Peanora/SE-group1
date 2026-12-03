@@ -136,6 +136,101 @@ test('Edge can start fresh automatic delivery after a settled checklist rejectio
   assert.equal(app.store.getPersistedRun(project.id, original.id).run.automaticDelivery.status, 'failed');
 });
 
+test('Edge uses the server recovery revision to restart only the failed stage after consent', { timeout: 30000 }, async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'tf-automatic-recovery-browser-'));
+  let app, browser, settleRetry;
+  const retryResponse = new Promise(resolve => { settleRetry = resolve; });
+  const providerRequests = [], postRequests = [], pageErrors = [];
+  const model = createServer(async (request, response) => {
+    for await (const _part of request) { /* Hold the second request after accepting its input. */ }
+    providerRequests.push(request.url);
+    if (providerRequests.length === 2) await retryResponse;
+    response.writeHead(502, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { message: 'temporary provider failure' } }));
+  });
+  await listen(model);
+  t.after(async () => {
+    settleRetry();
+    await browser?.close();
+    try { await app?.close(); }
+    finally {
+      model.closeAllConnections();
+      await new Promise(resolve => model.close(resolve));
+      const target = await realpath(directory);
+      assert.equal(path.dirname(target), await realpath(os.tmpdir()));
+      assert.ok(path.basename(target).startsWith('tf-automatic-recovery-browser-'));
+      await rm(target, { recursive: true, force: true });
+    }
+  });
+  app = await createApp({ dataDir: directory, teamEnabled: false, stepDelayMs: 0,
+    agentEnvironment: { LLM_BASE_URL: endpoint(model) + '/v1', LLM_MODEL: 'automatic-recovery-fixture' },
+    plannedExecutionService: { start: () => assert.fail('规格失败时不能派发开发'), list: async () => ({ executions: [] }),
+      withProjectCheckpoint: async (_id, work) => work(), shutdown: async () => {} },
+  });
+  const project = await app.store.create({ name: '规格失败续跑', source: { filename: 'notice.md', content: requirement } });
+  await listen(app.server);
+  const origin = endpoint(app.server), runsUrl = `${origin}/api/projects/${project.id}/runs`;
+  const started = await fetch(runsUrl, { method: 'POST', headers: { 'content-type': 'application/json', origin },
+    body: JSON.stringify({ mode: 'model', specificationReview: 'required', automaticDelivery: { modelUsageConfirmed: true } }) });
+  assert.equal(started.status, 201);
+  const { run: initial } = await started.json(), runUrl = `${runsUrl}/${initial.id}`;
+  const statusUrl = `${runUrl}/automatic-delivery`;
+  const readStatus = async () => (await fetch(statusUrl)).json();
+  const readRun = async () => (await (await fetch(runUrl)).json()).run;
+  const failed = await until(async () => {
+    const status = await readStatus();
+    return status.status === 'failed' && status.recovery?.action === 'planning' ? status : null;
+  }, '未形成原规格失败的可恢复检查点');
+  assert.equal(failed.recovery.stage, 'spec');
+  assert.equal(failed.recovery.requiresModelApproval, true);
+  assert.match(failed.recovery.revision, /^[a-f0-9]{64}$/u);
+  const original = await readRun();
+  const inputStage = original.stages.find(stage => stage.id === 'intake');
+  assert.equal(inputStage.status, 'succeeded');
+  assert.equal(providerRequests.length, 1);
+
+  browser = await chromium.launch({ channel: 'msedge', headless: true });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  page.on('request', request => { if (request.method() === 'POST') postRequests.push(request.url()); });
+  page.on('pageerror', error => pageErrors.push(error.message));
+  await page.goto(`${origin}/?project=${project.id}&run=${initial.id}&view=source`);
+  await page.getByText('流程总览', { exact: true }).waitFor();
+  await page.getByRole('tab', { name: '规格与计划' }).waitFor();
+  await page.getByRole('tab', { name: /任务编排/u }).waitFor();
+  const recover = page.locator('#workspace-next-root').filter({ hasText: '从失败点重跑' });
+  const dialog = page.locator('#automatic-delivery-dialog'), confirm = dialog.locator('#confirm-automatic');
+  await recover.click();
+  await dialog.getByText('从规划检查点继续', { exact: true }).waitFor();
+  await dialog.getByText(/保留当前需求和已经通过的规划阶段/u).waitFor();
+  assert.equal(await confirm.isDisabled(), true);
+  await page.keyboard.press('Escape');
+  assert.equal(await dialog.isVisible(), false);
+  assert.deepEqual(postRequests, []);
+  assert.equal(providerRequests.length, 1);
+
+  await recover.click();
+  await dialog.locator('#automatic-consent').check();
+  const confirmed = page.waitForResponse(reply => reply.url() === `${statusUrl}/retry-from-failure` && reply.request().method() === 'POST');
+  await confirm.click();
+  const accepted = await confirmed;
+  assert.equal(accepted.status(), 202, await accepted.text());
+  assert.deepEqual(accepted.request().postDataJSON(), { revision: failed.recovery.revision, modelUsageConfirmed: true });
+  await until(() => providerRequests.length === 2, '已授权但未发送同阶段重试');
+  const advancing = await readStatus();
+  assert.equal(advancing.status, 'running');
+  assert.equal(advancing.stage, 'spec');
+  const resumed = await readRun();
+  assert.equal(resumed.id, initial.id);
+  assert.equal(resumed.sourceRevision, original.sourceRevision);
+  assert.deepEqual(resumed.stages.find(stage => stage.id === 'intake'), inputStage);
+  assert.equal(resumed.stages.find(stage => stage.id === 'spec').attempt, 2);
+  assert.deepEqual(postRequests, [`${statusUrl}/retry-from-failure`]);
+  assert.deepEqual(providerRequests, ['/v1/chat/completions', '/v1/chat/completions']);
+  assert.deepEqual(pageErrors, []);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  settleRetry();
+  await until(async () => (await readStatus()).status === 'failed', '第二次同阶段请求未安全结束');
+});
+
 test('Edge can stop automatic advancement while a specification request is still settling', { timeout: 30000 }, async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'tf-automatic-stop-browser-'));
   let app, browser, releaseSpecification;
@@ -239,7 +334,7 @@ test('Edge opens the failed checklist retry consent from the affected record wit
   let app, browser, verificationCalls = 0;
   const model = createServer(async (request, response) => {
     const payload = JSON.parse(Buffer.concat(await Array.fromAsync(request)));
-    const input = JSON.parse(payload.messages.at(-1).content);
+    const input = JSON.parse(payload.messages.find(message => message.role === 'user').content);
     let output;
     if (input.artifact && input.selfTest) output = { evidence: '逐项核对本版定义。', findings: [], resolutions: [] };
     else if (input.role && Array.isArray(input.requirements)) output = { issues: [], reservations: [], rules: input.requirements.map(row => ({

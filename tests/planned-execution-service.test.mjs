@@ -544,7 +544,8 @@ test('before any native core admission the run budget and six-call reservation a
   const json = JSON.stringify(state); for (const privateValue of [f.directory, config.apiKey, 'receiptPath', 'private-workspace', 'private-receipt']) assert.equal(json.includes(privateValue), false);
 });
 
-for (const fault of ['before-authorization', 'dispatch-intent', 'existing-worker-job', 'active-verification', 'missing-worker-store', 'ledger-disagrees']) {
+for (const fault of ['before-authorization', 'dispatch-intent', 'existing-worker-job', 'active-verification', 'missing-worker-store', 'ledger-disagrees',
+  'bound-before-grant', 'bound-after-approval-release']) {
   test(`default Worker restart reconciles a reserved attempt without redispatch: ${fault}`, async t => {
     const f = await fixture(t), gate = deferred();
     t.after(() => gate.resolve());
@@ -561,9 +562,13 @@ for (const fault of ['before-authorization', 'dispatch-intent', 'existing-worker
     assert.deepEqual(f.query('SELECT job_id,phase,grant_hash,settled FROM worker_outbox').map(row => ({ ...row })), [{ job_id: id, phase: 'reserved', grant_hash: null, settled: 0 }]);
     const ledger = () => f.query('SELECT attempts,used_calls,reserved_calls FROM budgets').map(row => ({ ...row }));
     assert.deepEqual(ledger(), [{ attempts: 2, used_calls: 2, reserved_calls: 6 }]);
-    if (fault === 'active-verification') {
-      const grant = f.verification.workerExecution({ ...ids, proposalId: f.row.id, revision: f.row.revision, executionId: id, jobId: id });
+    const bound = fault.startsWith('bound-');
+    const workerInput = { ...ids, proposalId: f.row.id, revision: f.row.revision, executionId: id, jobId: id };
+    let binding;
+    if (fault === 'active-verification' || bound) {
+      const grant = f.verification.workerExecution(workerInput);
       assert.equal(grant.assertCurrent(), true);
+      binding = grant.binding;
     }
     await f.service.shutdown();
     if (fault === 'missing-worker-store') await rename(workerDatabase, `${workerDatabase}.saved`);
@@ -581,17 +586,43 @@ for (const fault of ['before-authorization', 'dispatch-intent', 'existing-worker
           .run(id, id, ids.projectId, 'a'.repeat(64), '{}', 'fixture', 'b'.repeat(64), '0'.repeat(64), Date.now() + 2000, 6, new Date().toISOString());
       } finally { db.close(); }
     }
+    if (bound) {
+      const db = new DatabaseSync(path.join(f.directory, 'planned', 'planned.sqlite'));
+      try {
+        db.prepare("UPDATE executions SET status='preparing',binding=? WHERE id=?").run(JSON.stringify(binding), id);
+        if (fault === 'bound-after-approval-release') {
+          db.prepare("UPDATE worker_outbox SET phase='settling_before_dispatch' WHERE execution_id=?").run(id);
+          const store = openPlannedWorkerStore({ rootDir: path.dirname(workerDatabase), create: false });
+          try {
+            assert.equal(await f.verification.cancelReservedWorkerExecution(workerInput, { store, assertReserved() {
+              assert.equal(db.prepare('SELECT phase FROM worker_outbox WHERE execution_id=?').get(id).phase, 'settling_before_dispatch');
+              return true;
+            } }), true);
+          } finally { store.close(); }
+        }
+      } finally { db.close(); }
+    }
     await f.reopen(holdDispatch, true);
-    const expected = fault === 'before-authorization' ? 'stopped' : 'reconciliation_required';
+    const expected = bound ? 'failed' : fault === 'before-authorization' ? 'stopped' : 'reconciliation_required';
     const read = () => f.service.list(ids);
-    const checked = await until(async () => (await read()).executions.find(item => item.id === id && ['stopped', 'reconciliation_required'].includes(item.status)), '复开后的派发状态');
-    const settled = fault === 'before-authorization';
+    const checked = await until(async () => (await read()).executions.find(item => item.id === id && ['failed', 'stopped', 'reconciliation_required'].includes(item.status)), '复开后的派发状态');
+    const settled = bound || fault === 'before-authorization';
     assert.equal(checked.status, expected);
     assert.equal(checked.active, !settled);
     assert.equal(checked.accepted, false);
     assert.equal(checked.actions.canDownload, false);
     assert.deepEqual(checked.usage, settled ? { inputTokens: 0, outputTokens: 0 } : { inputTokens: null, outputTokens: null });
     assert.equal(checked.totalModelCalls, settled ? 0 : null);
+    if (bound) {
+      assert.equal(checked.current, true);
+      assert.deepEqual(checked.recovery, { kind: 'verified_preparation_failure', unknownCallIds: [] });
+      assert.equal(checked.workflow.errorCode, 'worker_preparation_failed');
+      const db = new DatabaseSync(path.join(f.directory, 'verification', 'verification.sqlite'), { readOnly: true });
+      try {
+        assert.equal(db.prepare('SELECT phase FROM worker_executions WHERE job_id=?').get(id).phase, 'cancelled');
+        assert.equal(db.prepare('SELECT active FROM proposals WHERE id=?').get(f.row.id).active, 0);
+      } finally { db.close(); }
+    }
     assert.equal((await read()).capabilities.canStart, settled);
     assert.deepEqual(f.query('SELECT id,status,record FROM executions WHERE id NOT IN (SELECT execution_id FROM worker_outbox)'), previous);
     const budget = [{ attempts: 2, used_calls: 2, reserved_calls: settled ? 0 : fault === 'ledger-disagrees' ? 7 : 6 }];
