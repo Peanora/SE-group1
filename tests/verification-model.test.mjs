@@ -291,6 +291,14 @@ test('staged browser guards selectors on the actual page and uses the declared c
   expected.steps[3].op = 'select';
   assert.deepEqual((await model(request)).proposal, expected);
   assert.equal(raw.steps[3].op, 'fill');
+  const joint = { ...proposal(), browser: raw };
+  let receipt;
+  const jointModel = createVerificationModel({ config, fetchImpl: async (_url, options) => {
+    assert.match(JSON.parse(options.body).messages[0].content, /select（加testId,value为已声明选项/u);
+    return reply(joint);
+  } });
+  assert.deepEqual((await jointModel({ ...original, onReceipt: value => { receipt = value; } })).proposal, { ...joint, browser: expected });
+  assert.equal(JSON.parse(receipt.content).browser.steps[3].op, 'fill');
   raw.steps[3].testId = 'results';
   // The compiler changes only actions on a genuinely approved combobox.
   assert.equal((await model(request)).proposal.steps[3].op, 'fill');
