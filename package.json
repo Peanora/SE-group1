@@ -12,7 +12,7 @@
     "dev": "node --watch server.mjs",
     "delivery": "node scripts/lightweight-delivery.mjs",
     "delivery:verify": "node scripts/verify-lightweight-archive.mjs",
-    "delivery:test": "node --test --test-concurrency=1 tests/delivery-run-journal.test.mjs tests/delivery-workflow.test.mjs tests/delivery-workflow-workbench.test.mjs tests/candidate-delivery-workbench.test.mjs tests/candidate-delivery-http.test.mjs tests/candidate-delivery-browser.test.mjs tests/lightweight-delivery.test.mjs",
+    "delivery:test": "node --test --test-concurrency=1 tests/delivery-run-journal.test.mjs tests/delivery-plan-structure.test.mjs tests/delivery-review-anchor.test.mjs tests/delivery-workflow.test.mjs tests/delivery-workflow-workbench.test.mjs tests/candidate-delivery-workbench.test.mjs tests/candidate-delivery-http.test.mjs tests/candidate-delivery-browser.test.mjs tests/lightweight-delivery.test.mjs",
     "predelivery:test": "npm run ui:build",
     "factory:install": "node scripts/install-factory.mjs",
     "model:check": "node scripts/check-model.mjs",

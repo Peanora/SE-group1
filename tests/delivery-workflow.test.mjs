@@ -4,7 +4,7 @@ import { mkdtemp, readFile, readdir, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { startDeliveryWorkflow } from '../lib/delivery-workflow.mjs';
+import { freezeProfileDesign, startDeliveryWorkflow } from '../lib/delivery-workflow.mjs';
 import { bindDeliveryReview } from '../lib/delivery-workflow-contract.mjs';
 
 const native = { skip: process.platform !== 'win32' || process.env.TASKFLOW_TEST_REAL_SANDBOX !== '1'
@@ -226,6 +226,13 @@ test('runs fixed acceptance before review, repairs each observed blocker and ver
   assert.equal(verified.acceptance.terminationConfirmed, true);
   assert.deepEqual(verified.acceptance.groups.map(group => group.channel), ['http', 'browser', 'artifact']);
   assert.ok(verified.acceptance.groups.every(group => group.report.checks.every(check => check.passed)));
+});
+
+test('a fixed design binds to the configured acceptance requirement IDs, criteria and current source', () => {
+  const fixed = { ...design, requirements: [{ ...design.requirements[0], criterion: acceptancePlan.requirements[0].criterion }] };
+  assert.equal(freezeProfileDesign(fixed, requirements, acceptancePlan).requirements[0].id, requirementId);
+  assert.throws(() => freezeProfileDesign(design, requirements, acceptancePlan), { code: 'profile_design_coverage' });
+  assert.throws(() => freezeProfileDesign(fixed, '不同的需求内容。', acceptancePlan), { code: 'design_invalid' });
 });
 
 test('a preflight rejection with no live process remains a settled failure', async t => {

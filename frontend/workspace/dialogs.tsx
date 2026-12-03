@@ -74,6 +74,10 @@ export function WorkspaceDialogs() {
           <div className="dialog-body studio-dialog-body">
             <p>本次运行将评审并修订设计规格，再推进开发计划、验收清单、编码及独立验收。</p>
             <p id="automatic-budget" className="studio-budget-facts" />
+            <label id="automatic-reuse-option" className="studio-consent" hidden>
+              <input type="checkbox" id="automatic-reuse-candidate" />
+              <span>从上次候选继续修复 <code id="automatic-reuse-commit" /></span>
+            </label>
             <label className="studio-consent">
               <input type="checkbox" id="automatic-consent" required />
               <span>我同意将本次需求和所需材料发送至已配置的模型服务，并按所示上限产生用量。</span>

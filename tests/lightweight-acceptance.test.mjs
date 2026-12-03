@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { runLightweightAcceptance, validateLightweightAcceptancePlan } from '../lib/lightweight-acceptance.mjs';
+import { acceptanceRepairFeedback, runLightweightAcceptance, validateLightweightAcceptancePlan } from '../lib/lightweight-acceptance.mjs';
+import { minimalEnv } from '../lib/managed-process.mjs';
 
 const binding = { projectId: 'fixture', runId: 'fixture', specRevision: 'a'.repeat(64), planRevision: 'b'.repeat(64),
   taskId: 'LIGHTWEIGHT', attemptId: 'attempt', candidateCommit: 'c'.repeat(40) };
@@ -103,6 +105,110 @@ test('已取消时保留全部待执行分组，不启动受控程序', async t 
   assert.equal(report.terminationConfirmed, true);
   assert.equal(report.groups.length, 0);
   assert.deepEqual(report.pendingGroups.map(group => group.id), ['calculate-http', 'part-a', 'part-b']);
+});
+
+test('a later local timeout preserves recorded behavior failures and attaches same-session actions', () => {
+  const sourceHash = 'd'.repeat(64);
+  const definition = plan();
+  const [first, second] = definition.browser;
+  first.steps.splice(2, 0, { id: 'unrelated-open', session: 'other', requirementIds: ['UI'], op: 'goto', path: '/other' });
+  first.sessions.push('other');
+  first.steps[1].value = '';
+  const groups = [first, second].map(group => {
+    const step = group.steps.find(item => item.op === 'text');
+    const check = { id: `BROWSER-DESKTOP-${step.id}`, passed: false, expected: step.value, actual: '实际计算值不同' };
+    return { id: group.id, channel: 'browser',
+      report: { status: 'failed', binding, sourceHash, terminationConfirmed: true, processes: [], checks: [check] },
+      failure: { owner: 'development', code: 'business_assertion_failed', key: `browser/${group.id}/${step.id}`, evidence: check } };
+  });
+  const timeout = { owner: 'budget', code: 'acceptance_group_timeout', key: 'browser/later/timeout' };
+  const acceptance = { status: 'timed_out', terminationConfirmed: true, binding, sourceHash, failure: timeout, groups: [
+    ...groups, { id: 'later', channel: 'browser', failure: timeout },
+  ] };
+  const frozen = validateLightweightAcceptancePlan(definition);
+  const feedback = acceptanceRepairFeedback(acceptance, frozen);
+  assert.equal(feedback.key, groups[0].failure.key);
+  assert.equal(feedback.owner, 'development');
+  assert.deepEqual(feedback.evidence.precedingOperations, [
+    { id: 'part-a-open', op: 'goto' },
+    { id: 'part-a-0-0', op: 'fill', testId: 'left', filledBlank: true },
+    { id: 'part-a-0-1', op: 'fill', testId: 'right', filledBlank: false },
+    { id: 'part-a-0-2', op: 'select', testId: 'operation' },
+    { id: 'part-a-0-3', op: 'click', testId: 'calculate' },
+  ]);
+  assert.equal(feedback.evidence.expected, groups[0].failure.evidence.expected);
+  assert.equal(groups[0].failure.evidence.precedingOperations, undefined);
+  assert.deepEqual(feedback.related.map(item => item.key), [groups[1].failure.key]);
+
+  assert.equal(acceptanceRepairFeedback({ ...acceptance, groups: acceptance.groups.slice(-1) }, frozen), null);
+  assert.equal(acceptanceRepairFeedback({ ...acceptance, failure: { ...timeout, code: 'acceptance_timeout' } }, frozen), null);
+  assert.equal(acceptanceRepairFeedback({ ...acceptance, status: 'cancelled' }, frozen), null);
+  assert.equal(acceptanceRepairFeedback({ ...acceptance, terminationConfirmed: false }, frozen), null);
+  assert.equal(acceptanceRepairFeedback({ ...acceptance, sourceHash: 'e'.repeat(64) }, frozen), null);
+  assert.equal(acceptanceRepairFeedback(acceptance, { ...definition, browser: [] }), null);
+});
+
+test('an old browser failure with null observation cannot supply confirmed repair evidence', () => {
+  const sourceHash = 'd'.repeat(64);
+  const frozen = validateLightweightAcceptancePlan(plan());
+  const group = frozen.plan.browser[0], step = group.steps.find(item => item.op === 'text');
+  const prior = { owner: 'development', code: 'business_assertion_failed', key: `browser/${group.id}/${step.id}` };
+  const acceptance = { status: 'failed', terminationConfirmed: true, sourceHash, binding, failure: prior, groups: [{
+    id: group.id, channel: 'browser', failure: prior,
+    report: { status: 'failed', terminationConfirmed: true, sourceHash, binding, processes: [], checks: [{
+      id: `BROWSER-MOBILE-${step.id}`, passed: false, expected: step.value,
+      actual: JSON.stringify({ operation: step.op, testId: step.testId, observed: null, currentGuardSatisfied: true, guardFailures: {} }),
+    }] },
+  }] };
+  assert.equal(acceptanceRepairFeedback(acceptance, frozen), null);
+});
+
+test('same-origin navigation with no observation gets one fresh frozen-group run only after confirmed stop', () => {
+  const moduleUrl = name => JSON.stringify(new URL(`../lib/${name}.mjs`, import.meta.url).href);
+  const script = `
+    import assert from 'node:assert/strict';
+    import { mock } from 'node:test';
+    import { browserScenarioPolicyHash } from ${moduleUrl('browser-scenario-contract')};
+    let current, calls;
+    mock.module(${moduleUrl('browser-scenarios')}, { namedExports: { browserScenarioPolicyHash, async runBrowserScenarios(options) {
+      calls.push({ binding: options.binding, files: options.files, timeoutMs: options.timeoutMs });
+      const retried = calls.length === 2;
+      const actual = retried ? '/' : JSON.stringify({ operation: 'goto', testId: null, observed: current.observed ?? null,
+        expected: current.expected ?? '/', currentGuardSatisfied: !current.guardFailed, guardFailures: current.guardFailed ? { console_error: 1 } : {} });
+      return { status: retried ? 'passed' : 'failed', binding: options.binding, sourceHash: options.binding.sourceHash,
+        manifestHash: options.binding.manifestHash, processes: [{ terminationConfirmed: !current.stopUnconfirmed }],
+        checks: [{ id: 'BROWSER-DESKTOP-open', passed: retried, expected: '/', actual }] };
+    } } });
+    const { runLightweightAcceptance } = await import(${moduleUrl('lightweight-acceptance')});
+    const plan = { requirements: [{ id: 'R1', criterion: 'Open the page and read the result.', evidence: ['browser'] }], http: [], artifacts: [],
+      browser: [{ id: 'nav', sessions: ['session'], limits: { timeoutMs: 200 }, steps: [
+        { id: 'open', session: 'session', requirementIds: ['R1'], op: 'goto', path: '/' },
+        { id: 'read', session: 'session', requirementIds: ['R1'], op: 'visible', testId: 'result', value: true },
+      ] }] };
+    for (const scenario of [
+      { status: 'passed', attempts: 2 },
+      { status: 'failed', attempts: 1, observed: { sameTarget: false }, code: 'business_assertion_failed' },
+      { status: 'failed', attempts: 1, expected: '/other', code: 'runner_incomplete' },
+      { status: 'failed', attempts: 1, guardFailed: true, code: 'runner_incomplete' },
+      { status: 'reconciliation_required', attempts: 1, stopUnconfirmed: true },
+    ]) {
+      current = scenario; calls = [];
+      const result = await runLightweightAcceptance({ plan, files: [{ path: 'src/app.mjs', content: 'export function createApp() {}' }],
+        rootDir: process.cwd(), binding: ${JSON.stringify(binding)}, timeoutMs: 1000 });
+      assert.equal(result.status, scenario.status);
+      assert.equal(calls.length, scenario.attempts);
+      if (scenario.code) assert.equal(result.failure.code, scenario.code);
+      if (scenario.attempts === 2) {
+        assert.deepEqual(calls[0], calls[1]);
+        assert.equal(result.groups[0].observationRetry.firstFailure.code, 'browser_observation_timeout');
+        assert.equal(result.groups[0].observationRetry.firstReport.checks[0].passed, false);
+        assert.equal(result.groups[0].report.checks[0].passed, true);
+      }
+    }
+  `;
+  const child = spawnSync(process.execPath, ['--experimental-test-module-mocks', '--input-type=module', '-'],
+    { input: script, encoding: 'utf8', env: minimalEnv(), timeout: 10000, windowsHide: true });
+  assert.equal(child.status, 0, child.error?.message ?? child.stderr);
 });
 
 test('同一固定候选的 HTTP 实际运行和 62 步 Edge 场景保留所有桌面和窄屏断言', native, async t => {

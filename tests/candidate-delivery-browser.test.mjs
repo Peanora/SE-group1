@@ -85,6 +85,7 @@ test('workbench presents candidate stages and routes download while preserving o
   const dialog = page.locator('#automatic-delivery-dialog');
   assert.match(await dialog.locator('#automatic-budget').textContent(), /本次最多 \d+ 次模型请求.*运行时限/u);
   assert.doesNotMatch(await dialog.textContent(), /阶段清单|规格评审/u);
+  assert.equal(await dialog.locator('#automatic-reuse-option').isHidden(), true);
   assert.equal(await page.locator('#confirm-automatic').isDisabled(), true);
   await page.locator('#automatic-consent').check();
   const started = page.waitForResponse(response => response.url() === origin + projects + '/runs' && response.request().method() === 'POST');
@@ -144,6 +145,15 @@ test('workbench presents candidate stages and routes download while preserving o
     message: '正在运行固定候选的独立测试。', downloadAvailable: false, canRequestStop: false,
     design: { revision: 'c'.repeat(64), summary: '保留首页和公告查询接口。', tasks: [{ id: 'OPEN', title: '展示共享公告' }] },
     attempts: [{ candidateCommit, self: 'passed', tests: 'running', review: null }] };
+  await page.route(`${origin}/api/health`, route => route.fulfill({ json: {
+    ...health, automaticDelivery: { ...health.automaticDelivery, protocol: 'workflow' },
+  } }));
+  await page.route(`${origin}${candidateRoute.slice(0, -1)}`, async route => {
+    const response = await route.fetch();
+    const { run: saved } = await response.json();
+    await route.fulfill({ response, json: { run: { ...saved, workflowVersion: 4,
+      automaticDelivery: { ...saved.automaticDelivery, protocol: 'workflow' } } } });
+  });
   await page.route(`${origin}${candidateRoute}automatic-delivery`, route => route.fulfill({ json: workflow }));
   await page.reload();
   await page.locator('#delivery-steps [data-delivery-step=testing][data-state=working]').waitFor();
@@ -158,12 +168,32 @@ test('workbench presents candidate stages and routes download while preserving o
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 
   Object.assign(workflow, { stage: 'review', status: 'failed', message: '当前候选存在审查阻塞。',
+    reusableCandidate: { runId: run.id, candidateCommit },
     diagnostics: [{ source: 'review', code: 'missing_empty_state', message: '接口返回空公告时需要展示可理解的空状态。', candidateCommit }],
     attempts: [{ candidateCommit, self: 'passed', tests: 'passed', review: 'blocked' }] });
   await page.locator('#delivery-steps [data-delivery-step=review][data-state=failed]').waitFor();
   await page.locator('#workspace-context-note').filter({ hasText: '接口返回空公告时需要展示可理解的空状态。' }).waitFor();
   await overview.getByText(/测试通过.*审查有阻塞/u).waitFor();
   assert.equal(await downloadLink.isHidden(), true);
+
+  // Capture each intent without dispatching a second development run.
+  await page.route(`${origin}${projects}/runs`, route => route.fulfill({ status: 409, json: { error: 'Browser fixture only' } }));
+  const reuse = dialog.getByRole('checkbox', { name: /从上次候选继续修复/u });
+  for (const shouldReuse of [true, false]) {
+    await page.locator('#start-automatic').click();
+    assert.equal(await reuse.isChecked(), true);
+    assert.equal(await dialog.locator('#automatic-reuse-commit').textContent(), candidateCommit.slice(0, 12));
+    assert.equal(await dialog.locator('#automatic-reuse-commit').getAttribute('title'), candidateCommit);
+    assert.equal(await dialog.locator('#confirm-automatic').isDisabled(), true);
+    if (!shouldReuse) await reuse.uncheck();
+    await dialog.locator('#automatic-consent').check();
+    const post = page.waitForRequest(request => request.url() === `${origin}${projects}/runs` && request.method() === 'POST');
+    await dialog.locator('#confirm-automatic').click();
+    const body = (await post).postDataJSON();
+    assert.equal(body.expectedSourceRevision, loaded.sourceVersion.revision);
+    assert.equal(body.expectedSourceGeneration, loaded.sourceVersion.generation);
+    assert.deepEqual(body.automaticDelivery, shouldReuse ? { modelUsageConfirmed: true, reuseCandidateRunId: run.id } : { modelUsageConfirmed: true });
+  }
   assert.deepEqual(requested.filter(url => url.startsWith(candidateRoute)
     && /^(simulations|verification-plans|development-executions|executions)(\/|$)/u.test(url.slice(candidateRoute.length))), []);
   assert.deepEqual(errors, []);

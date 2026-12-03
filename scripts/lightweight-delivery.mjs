@@ -7,7 +7,7 @@ import { readLightweightRun, startLightweightDelivery } from '../lib/lightweight
 import { readDeliveryJournal } from '../lib/delivery-run-journal.mjs';
 import { WORKFLOW_BUDGET, startDeliveryWorkflow } from '../lib/delivery-workflow.mjs';
 
-const usage = `研发流程交付\n  node scripts/lightweight-delivery.mjs start --requirements 原始需求.md --confirm-model-usage [--output 目录] [--env-file .env] [--acceptance-plan 独立验收.json] [--contract 公开实现契约.md] [--legacy]\n  node scripts/lightweight-delivery.mjs status --run 运行目录\n  可下调的单次预算 --timeout-ms ${WORKFLOW_BUDGET.timeoutMs} --max-calls ${WORKFLOW_BUDGET.maxCalls} --max-input-bytes ${WORKFLOW_BUDGET.maxInputBytes} --max-output-tokens ${WORKFLOW_BUDGET.maxOutputTokens}\n`;
+const usage = `研发流程交付\n  node scripts/lightweight-delivery.mjs start --requirements 原始需求.md --confirm-model-usage [--output 目录] [--env-file .env] [--acceptance-plan 独立验收.json] [--design-plan 固定设计.json] [--contract 公开实现契约.md] [--legacy]\n  node scripts/lightweight-delivery.mjs status --run 运行目录\n  可下调的单次预算 --timeout-ms ${WORKFLOW_BUDGET.timeoutMs} --max-calls ${WORKFLOW_BUDGET.maxCalls} --max-input-bytes ${WORKFLOW_BUDGET.maxInputBytes} --max-output-tokens ${WORKFLOW_BUDGET.maxOutputTokens}\n`;
 
 function printSummary(record, directory) {
   const calls = record.calls;
@@ -44,7 +44,7 @@ async function main() {
   const budgetFlags = { 'timeout-ms': 'timeoutMs', 'max-calls': 'maxCalls', 'max-input-bytes': 'maxInputBytes', 'max-output-tokens': 'maxOutputTokens' };
   const { values } = parseArgs({ args, options: { requirements: { type: 'string' }, output: { type: 'string' },
     'env-file': { type: 'string' }, 'confirm-model-usage': { type: 'boolean' },
-    'acceptance-plan': { type: 'string' }, contract: { type: 'string' }, legacy: { type: 'boolean' },
+    'acceptance-plan': { type: 'string' }, 'design-plan': { type: 'string' }, contract: { type: 'string' }, legacy: { type: 'boolean' },
     ...Object.fromEntries(Object.keys(budgetFlags).map(flag => [flag, { type: 'string' }])) } });
   if (!values.requirements || !values['confirm-model-usage']) throw new Error('启动需要 --requirements 和 --confirm-model-usage。');
   if (values['env-file']) process.loadEnvFile(path.resolve(values['env-file']));
@@ -59,6 +59,9 @@ async function main() {
   const budget = Object.fromEntries(Object.entries(budgetFlags).filter(([flag]) => flag in values).map(([flag, key]) => [key, Number(values[flag])]));
   const acceptancePlan = values['acceptance-plan'] === undefined ? undefined
     : JSON.parse(await readLimitedText(values['acceptance-plan'], 256 * 1024, '独立验收清单'));
+  if (values.legacy && values['design-plan']) throw new Error('固定设计需使用新版交付流程。');
+  const designPlan = values['design-plan'] === undefined ? undefined
+    : JSON.parse(await readLimitedText(values['design-plan'], 96 * 1024, '固定设计'));
   const implementationContract = values.contract === undefined ? undefined
     : await readLimitedText(values.contract, 16 * 1024, '公开实现契约');
   const outputDir = path.resolve(values.output ?? path.join(process.env.DATA_DIR || 'data', 'lightweight'));
@@ -69,7 +72,7 @@ async function main() {
   try {
     const start = values.legacy ? startLightweightDelivery : startDeliveryWorkflow;
     const result = await start({ requirements: source.content, projectName: name, input, outputDir, budget,
-      acceptancePlan, implementationContract, signal: controller.signal, onState: state => console.error(`[Taskflow] ${state.phase} ${state.detail} ${state.rootDir}`) });
+      acceptancePlan, designPlan, implementationContract, signal: controller.signal, onState: state => console.error(`[Taskflow] ${state.phase} ${state.detail} ${state.rootDir}`) });
     printSummary(result.record, result.rootDir);
     if (result.record.status !== 'delivered') process.exitCode = 1;
   } finally {

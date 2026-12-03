@@ -104,6 +104,9 @@ test('a nested tree cannot borrow a basename from another directory, prose, a hi
 
 test('README startup and technology evidence must be present in visible documentation and a concrete entry must exist', async () => {
   assert.equal((await verifyArtifact({ artifact: readme, files })).passed, true);
+  const shorthand = files.map(file => file.path === readme.path
+    ? { ...file, content: file.content.replace('JavaScript', 'JS') } : file);
+  assert.equal((await verifyArtifact({ artifact: readme, files: shorthand })).passed, true);
   const hidden = files.map(file => file.path === 'README.md' ? { ...file, content: '<!--\n' + file.content + '\n-->' } : file);
   const checked = await verifyArtifact({ artifact: readme, files: hidden });
   assert.equal(checked.passed, false);

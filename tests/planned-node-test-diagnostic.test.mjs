@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { diagnosePlannedNodeTests } from '../lib/planned-node-test-diagnostic.mjs';
 import { createWindowsSandbox } from '../lib/windows-sandbox.mjs';
+import { minimalEnv, runProcess } from '../lib/managed-process.mjs';
 
 const artifact = { kind: 'node-tests', paths: ['tests/core.test.mjs', 'tests/missing-report.test.mjs'] };
 const files = [
@@ -55,6 +56,65 @@ test('repair diagnostics expose only approved file identifiers and bounded line 
     { file: 'tests/missing-report.test.mjs', reason: 'test_file_failed', caseLine: 1 },
   ] });
   assert.deepEqual(await readdir(input.workspace), []);
+});
+
+test('native Node test events distinguish missing exceptions and mismatches without leaking values or messages', async t => {
+  const input = await fixture(t);
+  const file = 'tests/core.test.mjs';
+  const content = [
+    "import { test } from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "test('private-title', () => assert.equal(1, 2, 'private-message'));",
+    "test('expected throw', () => assert.throws(() => {}, /private-regexp/));",
+    "test('wrong throw', () => assert.throws(() => { throw undefined; }, /private-regexp/));",
+    "test('wrong string', () => assert.equal('private-actual', 'private-expected'));",
+    "test('wrong value', () => assert.equal(false, null));",
+    "test('expected rejection', () => assert.rejects(Promise.resolve(), /private-regexp/));",
+  ].join('\n');
+  let wireReport;
+  const result = await diagnosePlannedNodeTests({ ...input, artifact: { kind: 'node-tests', paths: [file] }, files: [{ path: file, content }],
+    sandbox: {
+      preflight: async () => {},
+      async run({ workspace, runnerFile, ...options }) {
+        const command = await runProcess(process.execPath, [runnerFile], { ...options, cwd: workspace, env: minimalEnv() });
+        wireReport = command.stdout;
+        return command;
+      },
+    },
+  });
+  assert.deepEqual(result.missingReports, []);
+  assert.deepEqual(result.diagnostics.map(({ file, reason, line, caseLine }) => ({ file, reason, line: line ?? caseLine })), [3, 4, 5, 6, 7, 8]
+    .map(line => ({ file, reason: 'assertion_failed', line })));
+  assert.deepEqual(result.diagnostics.map(item => item.assertion), [
+    { subtype: 'comparison_failed', operator: 'strictEqual', actual: { type: 'number', value: 1 }, expected: { type: 'number', value: 2 } },
+    { subtype: 'missing_expected_exception', operator: 'throws', actual: { type: 'undefined' }, expected: { type: 'regexp' } },
+    { subtype: 'exception_mismatch', operator: 'throws', actual: { type: 'undefined' }, expected: { type: 'regexp' } },
+    { subtype: 'comparison_failed', operator: 'strictEqual', actual: { type: 'string' }, expected: { type: 'string' } },
+    { subtype: 'comparison_failed', operator: 'strictEqual', actual: { type: 'boolean', value: false }, expected: { type: 'null', value: null } },
+    { subtype: 'missing_expected_rejection', operator: 'rejects', actual: { type: 'undefined' }, expected: { type: 'regexp' } },
+  ]);
+  assert.doesNotMatch(wireReport, /private-|node-test-diagnostic-|\\\\/u);
+  assert.doesNotMatch(JSON.stringify(result), /private-|node-test-diagnostic-|\\\\/u);
+});
+
+test('the host independently constrains assertion fields received from the runner', async t => {
+  const input = await fixture(t);
+  const file = 'tests/core.test.mjs';
+  const result = await diagnosePlannedNodeTests({ ...input, sandbox: {
+    preflight: async () => {},
+    run: async () => failedReport({ stdout: JSON.stringify({ success: false, reports: artifact.paths, diagnostics: [
+      { file, reason: 'assertion_failed', line: 4, assertion: { subtype: 'comparison_failed', operator: 'strictEqual',
+        actual: { type: 'string', value: 'private-string' }, expected: { type: 'number', value: { extra: 'private-object' } }, extra: 'private-field' } },
+      { file, reason: 'assertion_failed', line: 2, assertion: { subtype: 'comparison_failed', operator: 'private-operator' } },
+      { file, reason: 'test_file_failed', line: 1, assertion: { subtype: 'comparison_failed', operator: 'strictEqual' } },
+    ] }) }),
+  } });
+  assert.deepEqual(result.diagnostics, [
+    { file, reason: 'assertion_failed', line: 4, assertion: { subtype: 'comparison_failed', operator: 'strictEqual',
+      actual: { type: 'string' }, expected: { type: 'number' } } },
+    { file, reason: 'assertion_failed', line: 2 },
+    { file, reason: 'test_file_failed', line: 1 },
+  ]);
 });
 
 test('diagnostic replay is ignored on cancellation, bad output, incomplete setup or unexpected source changes', async t => {
@@ -112,7 +172,8 @@ test('Windows MXC emits real test failure locations and missing file reports', {
   const input = await fixture(t);
   const result = await diagnosePlannedNodeTests({ ...input, sandbox: createWindowsSandbox() });
   assert.deepEqual(result, { missingReports: ['tests/missing-report.test.mjs'], diagnostics: [
-    { file: 'tests/core.test.mjs', reason: 'assertion_failed', line: 4, caseLine: 3 },
+    { file: 'tests/core.test.mjs', reason: 'assertion_failed', line: 4, caseLine: 3,
+      assertion: { subtype: 'comparison_failed', operator: 'strictEqual', actual: { type: 'number', value: 1 }, expected: { type: 'number', value: 2 } } },
     { file: 'tests/missing-report.test.mjs', reason: 'test_file_failed', caseLine: 1 },
   ] });
   assert.deepEqual(await readdir(input.workspace), []);

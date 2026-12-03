@@ -263,6 +263,7 @@ export async function createApp(options = {}) {
       store,
       rootDir: path.join(store.directory, 'candidate-delivery'),
       profilesDir: options.candidateDeliveryProfilesDir ?? process.env.TASKFLOW_DELIVERY_PROFILES_DIR,
+      verificationRoot: options.candidateDeliveryVerificationRoot ?? process.env.TASKFLOW_DELIVERY_VERIFY_DIR,
       enabled: options.candidateDeliveryEnabled === true,
       protocol: options.candidateDeliveryProtocol,
       executable: options.candidateDeliveryExecutable ?? process.env.EXECUTION_SANDBOX_EXE,

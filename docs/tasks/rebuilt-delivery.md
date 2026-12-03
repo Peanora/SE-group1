@@ -1,6 +1,6 @@
 # 需求到源码的自动交付
 
-工作台「自动开发并交付」和 `npm run delivery` 使用同一执行器。目标为明确需求的小型本地 Web 项目，一次授权内完成设计、真实编码、独立验收、审查返工及可复现交付。当前目标程序使用 Node.js、原生页面和可选 SQLite。更早的计算器实跑与任务看板失败均属于历史版本。
+工作台「自动开发并交付」和 `npm run delivery` 使用同一执行器。目标为明确需求的小型本地 Web 项目，一次授权内完成设计、真实编码、独立验收、审查返工及可复现交付。当前目标程序使用 Node.js、原生页面和可选 SQLite。计算器已完成真实交付。原工作台个人任务管理系统已按固定设计、清单和同源续跑完成正式验收。
 
 | 阶段 | 交接内容及完成条件 |
 | --- | --- |
@@ -13,11 +13,17 @@
 
 工作台把 SQLite 检查点作为新版运行的权威状态。模型请求和受控进程操作先记录意图，阶段完成后保存回执。重启核对已完成的证据，仍有不确定操作的运行进入待核对。本版采用本机单控制器和顺序任务执行。历史规划与旧版候选记录继续读取。
 
-设计交接与不可变执行版本参照同学项目的架构说明。独立业务校验参照 ARC-Bench 的可运行应用与外部 Playwright 套件分离。平台复用本仓库的隔离、Git、HTTP、Edge、归档和模型回执模块。 [同学项目架构](https://github.com/ycwang-April/SE-TeamPrjoect/blob/main/workflow-orchestrator/docs/DESIGN-ALIGNMENT.md) · [ARC-Bench](https://github.com/code-philia/arc-bench#arc-bench)
+设计交接与不可变执行版本参照同学项目的架构说明。独立业务校验参照 ARC-Bench 的可运行应用与外部 Playwright 套件分离。平台复用本仓库的隔离、Git、HTTP、Edge、归档和模型回执模块。 [SE-TeamPrjoect 图验证器](https://github.com/ycwang-April/SE-TeamPrjoect/blob/77f02f4014acca035c8b4397ec0513c27a0caa5f/workflow-orchestrator/src/core/validator.ts#L58-L113) · [ARC-Bench 独立测试入口](https://github.com/code-philia/arc-bench/blob/main/run-tests.cjs#L43-L68) · [app.build 返工分流](https://github.com/neondatabase/appdotbuild-agent/blob/e36261505814fec89d227a8ada4ae38e73639d81/agent/trpc_agent/actors.py#L498-L526)
+
+模型提出的验收计划先由程序规范化内部编号并核对引用，再由原清单校验和执行。请求路径、选择器、覆盖条目和断言保持来源内容。独立审查先核对行号，行号偏移时可按指定文件中唯一的整行原文定位。失败反馈保留可观测断言、操作顺序及其他同版失败，执行组超时和业务失败各有诊断。Edge 缺少观测且进程已正常停止时，平台可以在授权剩余时间内用同一清单复跑一次。
+
+同一需求发生可修复失败时，工作台允许从已确认结算的候选继续。新运行从核对过的 Git 提交和源码摘要开始，沿用独立业务断言，全量重新验收。此前只有环境未得出业务结论时，新运行先复验原源码。单次运行预算和模型用量分别记录。
+
+原工作台正式验收的范围、对应提交和停点见[验证记录](../VERIFICATION.md#2026-12-03-原项目个人任务管理系统正式交付)。
 
 ## 操作
 
-本机需 Node.js 22.21 或以上、Git、Windows MXC 和 Edge。工作台使用本机 Agent 角色配置。命令行需明确确认该次模型调用，可选提供固定独立清单和公开实现契约。
+本机需 Node.js 22.21 或以上、Git、Windows MXC 和 Edge。工作台使用本机 Agent 角色配置。命令行需明确确认该次模型调用，可选提供固定独立清单和公开实现契约。配有固定清单时，可用 `--design-plan` 同时提供已核对原文引用的设计，减少一次设计模型请求。工作台在 `TASKFLOW_DELIVERY_PROFILES_DIR` 下按原文 SHA-256 识别同样的 `design-plan.json`。其编号和验收条件必须与固定清单逐项一致。
 
 ```powershell
 npm run delivery -- start --requirements examples/calculator-delivery/requirements.md --contract examples/calculator-delivery/implementation-contract.md --acceptance-plan examples/calculator-delivery/acceptance-plan.json --env-file .env --confirm-model-usage

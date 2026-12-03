@@ -33,6 +33,7 @@ wireTaskSchedule($('#records-body'));
 let sourceReadyProject = '';
 let expandedAutomaticRun = '';
 let automaticRetryConsent = null;
+let automaticReuseConsent = null;
 let taskExecutionSignature = '';
 const notices = createWorkspaceNotices({ errorBanner: $('#error-banner'), errorText: $('#error-text'), dismissButton: $('#dismiss-error'), toast: $('#toast'),
   getContext: () => ({ projectId: state.project?.id || '', runId: state.run?.id || '' }), locate: locateWorkspaceProblem });
@@ -85,6 +86,14 @@ function automaticStatus() {
   return {
     status: 'queued', stage: 'source', message: '正在读取自动交付进度。',
   };
+}
+function reusableCandidateContext() {
+  if (state.health?.automaticDelivery?.protocol !== 'workflow' || !workflowRun()) return null;
+  const { reusableCandidate } = automaticStatus() ?? {};
+  const { revision, generation } = projectSourceVersion();
+  if (!revision || !Number.isSafeInteger(generation) || reusableCandidate?.runId !== state.run.id
+    || !/^[a-f0-9]{40}$/u.test(reusableCandidate.candidateCommit ?? '')) return null;
+  return { projectId: state.project.id, runId: reusableCandidate.runId, candidateCommit: reusableCandidate.candidateCommit, revision, generation };
 }
 function automaticOwnsRun() {
   return ['queued', 'running', 'needs_clarification', 'stop_requested'].includes(automaticStatus()?.status);
@@ -1382,7 +1391,7 @@ async function selectRun(id) {
   catch (error) { if (epoch === state.epoch) showError(error); }
   finally { if (epoch === state.epoch) { state.selectionPending = false; renderHeader(); renderControls(); syncExecutionPanel(); renderDeliveryProgress(); schedulePoll(); } }
 }
-async function startRun(expectedSource, { automatic = false } = {}) {
+async function startRun(expectedSource, { automatic = false, reuseCandidateRunId } = {}) {
   if (!state.project || state.busy || state.selectionPending || planningStartBlocked(state.run, automatic)) return;
   if ($(automatic ? '#start-automatic' : '#start-run').disabled) return;
   if (!automatic) workspaceLayout.show('plan');
@@ -1392,7 +1401,7 @@ async function startRun(expectedSource, { automatic = false } = {}) {
     const source = expectedSource ?? projectSourceVersion();
     const options = { mode: automatic ? 'model' : $('#mode-select').value, expectedSourceRevision: source.revision,
       expectedSourceGeneration: source.generation, specificationReview: 'required' };
-    if (automatic) options.automaticDelivery = { modelUsageConfirmed: true };
+    if (automatic) options.automaticDelivery = { modelUsageConfirmed: true, ...(reuseCandidateRunId ? { reuseCandidateRunId } : {}) };
     else if ($('#failure-select').value) options.failOnceStage = $('#failure-select').value;
     const { run } = await api(`/api/projects/${encodeURIComponent(state.project.id)}/runs`, { method: 'POST', body: JSON.stringify(options) });
     if (epoch !== state.epoch) return;
@@ -1524,6 +1533,12 @@ function showAutomaticConsent(retry = null) {
   const candidate = engine === 'candidate' && !retry;
   const budget = $('#automatic-budget');
   automaticRetryConsent = retry;
+  automaticReuseConsent = candidate ? reusableCandidateContext() : null;
+  $('#automatic-reuse-option').hidden = !automaticReuseConsent;
+  $('#automatic-reuse-candidate').checked = Boolean(automaticReuseConsent);
+  const commitLabel = $('#automatic-reuse-commit');
+  commitLabel.textContent = automaticReuseConsent?.candidateCommit.slice(0, 12) ?? '';
+  commitLabel.title = automaticReuseConsent?.candidateCommit ?? '';
   const checklist = retry?.mode === 'stage-checklist';
   const repairPlan = retry?.mode === 'plan';
   const replacing = retry?.mode === 'replace_interrupted';
@@ -1601,7 +1616,17 @@ $('#automatic-delivery-form').addEventListener('submit', event => {
     void retryAutomaticStage(retry);
     return;
   }
-  void startRun(undefined, { automatic: true });
+  const reuse = automaticReuseConsent;
+  if (!reuse || !$('#automatic-reuse-candidate').checked) {
+    void startRun(undefined, { automatic: true });
+    return;
+  }
+  const latest = reusableCandidateContext();
+  if (!latest || Object.entries(reuse).some(([key, value]) => latest[key] !== value)) {
+    showError(new Error('候选或需求版本已变化，请重新核对后再继续。'));
+    return;
+  }
+  void startRun(reuse, { automatic: true, reuseCandidateRunId: reuse.runId });
 });
 $('[data-workspace-next]').addEventListener('click', handleWorkspaceNext);
 $('#studio-trace-host').addEventListener('click', event => {

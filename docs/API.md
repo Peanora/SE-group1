@@ -51,6 +51,8 @@
 
 新版工作台在健康检查和运行状态中提供 `engine:"candidate",protocol:"workflow"`，运行的 `workflowVersion` 为 4。六个阶段为 `source`、`design`、`coding`、`testing`、`review`、`delivery`。状态页提供固定设计摘要、任务、同版候选、失败摘要，以及按角色区分的模型用量。下载由平台核对已冻结需求、候选、独立验收、关闭的审查意见及解包复验证据。旧版候选继续使用四阶段协议。
 
+同一需求可从已结算的失败候选续修。状态响应在候选可选时提供 `reusableCandidate:{runId,candidateCommit}`，负责人可在下一次授权的 `automaticDelivery` 中提交 `reuseCandidateRunId`。平台核对当前需求、原 Git 提交、文件摘要、已冻结设计和独立测试内容。HTTP 和浏览器组的外层时间窗口可增大，业务步骤、断言、单次请求和浏览器动作的时限必须保持一致。新运行记录来源候选和旧清单摘要，重新执行同版全部检查。若此前只有执行环境未给出可信结论，先复验原源码再决定是否调用编码模型。
+
 ### 历史自动交付运行
 
 `GET /api/health` 的 `automaticDelivery` 提供启动就绪状态与各阶段配置。`POST /api/projects/:projectId/runs` 可在 `mode:"model"` 下携带 `automaticDelivery:{modelUsageConfirmed:true}`。仅接受本机请求，启用团队权限时须由负责人发起。省略该字段会使用人工确认。验收清单的生成和修复按实际请求保存用量。开发仍由同版清单和研发服务准入控制。
