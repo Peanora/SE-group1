@@ -264,9 +264,10 @@ export async function createApp(options = {}) {
       rootDir: path.join(store.directory, 'candidate-delivery'),
       profilesDir: options.candidateDeliveryProfilesDir ?? process.env.TASKFLOW_DELIVERY_PROFILES_DIR,
       enabled: options.candidateDeliveryEnabled === true,
+      protocol: options.candidateDeliveryProtocol,
       executable: options.candidateDeliveryExecutable ?? process.env.EXECUTION_SANDBOX_EXE,
       modelForRole: role => createLightweightModel({
-        config: resolveAgent({ development: 'coding', acceptance: 'verification', review: 'review' }[role]),
+        config: resolveAgent({ design: 'engineering', development: 'coding', acceptance: 'verification', review: 'review' }[role]),
         fetchImpl: options.candidateDeliveryModelFetch,
       }),
       runDelivery: options.candidateDeliveryRun,
@@ -946,7 +947,7 @@ export async function startServer(options = {}) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  startServer({ candidateDeliveryEnabled: true }).then(app => {
+  startServer({ candidateDeliveryEnabled: true, candidateDeliveryProtocol: 'workflow' }).then(app => {
     console.log(`\n  需求编排工作台  ${app.url}\n  本地数据保存在 data/；按 Ctrl+C 停止。\n`);
     let stopping = false;
     const stop = async () => { if (stopping) return; stopping = true; await app.close(); process.exit(0); };

@@ -49,6 +49,8 @@
 
 `GET /api/projects/:projectId/runs/:runId/automatic-delivery` 返回实际运行阶段、状态、用量、停止条件和下载条件。阶段有 `source`、`coding`、`testing`、`delivery`。运行中可向同一路径追加 `/stop` 并 POST 空对象。服务重启后保留中断运行，不自动重新调用模型。只有当前来源及封存证据可核对、同版本验收通过时，追加 `/download` 的 GET 才返回源码 ZIP。
 
+新版工作台在健康检查和运行状态中提供 `engine:"candidate",protocol:"workflow"`，运行的 `workflowVersion` 为 4。六个阶段为 `source`、`design`、`coding`、`testing`、`review`、`delivery`。状态页提供固定设计摘要、任务、同版候选、失败摘要，以及按角色区分的模型用量。下载由平台核对已冻结需求、候选、独立验收、关闭的审查意见及解包复验证据。旧版候选继续使用四阶段协议。
+
 ### 历史自动交付运行
 
 `GET /api/health` 的 `automaticDelivery` 提供启动就绪状态与各阶段配置。`POST /api/projects/:projectId/runs` 可在 `mode:"model"` 下携带 `automaticDelivery:{modelUsageConfirmed:true}`。仅接受本机请求，启用团队权限时须由负责人发起。省略该字段会使用人工确认。验收清单的生成和修复按实际请求保存用量。开发仍由同版清单和研发服务准入控制。

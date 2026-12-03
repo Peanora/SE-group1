@@ -79,7 +79,7 @@ test('CLI receives original input, executes independent HTTP, repairs failed ass
   t.after(() => { local.closeAllConnections(); return new Promise(resolve => local.close(resolve)); });
   const env = { ...process.env, LLM_BASE_URL: `http://127.0.0.1:${local.address().port}/v1`, LLM_MODEL: 'offline-fixture', LLM_API_KEY: secret, LLM_THINKING: '', LLM_JSON_MODE: '1' };
   const cli = await runProcess(process.execPath, [entry, 'start', '--requirements', input, '--output', outputDir,
-    '--confirm-model-usage'], { env, timeoutMs: 90_000 });
+    '--confirm-model-usage', '--legacy'], { env, timeoutMs: 90_000 });
   assert.equal(cli.exitCode, 0, cli.stderr + cli.stdout);
   const summary = JSON.parse(cli.stdout);
   assert.equal(summary.status, 'delivered');

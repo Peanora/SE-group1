@@ -2,7 +2,7 @@ import { renderTaskSchedule, wireTaskSchedule } from './task-schedule.js';
 import { renderRunTrace } from './run-trace.tsx';
 import { clearEventEvidence, renderEventEvidence, renderStageEvidence, renderWorkflowEvidence } from './run-evidence.tsx';
 import { showDeliveryOverview, showExecutionTimeline, showProjects, showRunHistory, showRunTimeline } from './projections.tsx';
-import { candidateDeliverySteps, candidateUsage, currentCandidateStep } from './candidate-progress.js';
+import { candidateDeliverySteps, candidateDiagnostic, candidateUsage, candidateWorkflowEvidence, currentCandidateStep } from './candidate-progress.js';
 import { canEditPlanTasks, createPlanningReview } from '../../public/planning-review.js';
 import { createSpecRepair } from '../../public/spec-repair.js';
 import { createPlanningIssue } from '../../public/planning-issue.js';
@@ -70,6 +70,10 @@ function historicalRun(run = state.run) {
     && (run.sourceRevision !== revision || (run.sourceGeneration ?? 0) !== generation)));
 }
 function candidateRun(run = state.run) { return run?.automaticDelivery?.engine === 'candidate'; }
+function workflowRun(run = state.run) { return candidateRun(run) && run.automaticDelivery.protocol === 'workflow'; }
+function candidateStatus() {
+  return automaticStatus() ?? (state.automatic?.runId === state.run?.id ? state.automatic?.result : null) ?? state.run?.automaticDelivery;
+}
 function automaticStatus() {
   const run = state.run;
   if (state.selectionPending || !run?.automaticDelivery || historicalRun(run)) return null;
@@ -363,7 +367,7 @@ function runStatusLabel(run = state.run) {
 }
 function workflowSteps() {
   if (candidateRun() && !state.selectionPending) return candidateDeliverySteps({
-    run: state.run, automatic: automaticStatus() ?? state.run.automaticDelivery, historical: historicalRun(),
+    run: state.run, automatic: candidateStatus(), historical: historicalRun(),
   });
   return deliverySteps({ project: state.project, run: state.selectionPending ? null : state.run, historical: historicalRun(),
     verification: verificationPlans?.workflowProgress(), development: plannedPanel?.workflowProgress(), automatic: automaticStatus() });
@@ -504,15 +508,18 @@ function currentDeliveryOverview(steps, next, hint) {
 function renderExecutionFlow(steps) {
   if (candidateRun() && !state.selectionPending) {
     const historical = historicalRun();
-    const automatic = automaticStatus() ?? state.run.automaticDelivery;
+    const automatic = candidateStatus();
     const next = currentCandidateStep(steps, automatic);
     const downloadUrl = automaticDownloadUrl(automatic);
+    const workflow = (automatic.protocol ?? state.run.automaticDelivery.protocol) === 'workflow';
+    const observations = workflow ? candidateWorkflowEvidence(automatic) : null;
     const note = historical ? '此运行属于历史需求版本，可回查已保存的执行状态。'
-      : automatic.status === 'completed' && !downloadUrl ? '源码暂不可下载。' : automatic.message || next.detail || next.text;
+      : automatic.status === 'completed' && !downloadUrl ? '源码暂不可下载。' : candidateDiagnostic(automatic) || automatic.message || next.detail || next.text;
     const sourceRevision = state.run.sourceRevision;
     const delivery = automatic.delivery;
     const versions = [
-      ['需求快照', sourceRevision], ['源码候选', delivery?.candidateCommit], ['验收计划', delivery?.planHash], ['源码 ZIP', delivery?.sha256],
+      ['需求快照', sourceRevision], ['设计与任务', workflow ? automatic.design?.revision : null],
+      ['源码候选', delivery?.candidateCommit ?? observations?.latestCandidate], ['验收计划', delivery?.planHash], ['源码 ZIP', delivery?.sha256],
     ].filter(([, reference]) => reference).map(([kind, reference]) => ({ kind, reference, status: '已记录' }));
     const checks = automatic.checks;
     const checkCount = counts => Number.isSafeInteger(counts?.total) && counts.total > 0
@@ -520,8 +527,11 @@ function renderExecutionFlow(steps) {
     const evidence = [
       ['HTTP 接口', checkCount(checks?.http)], ['Edge 浏览器', checkCount(checks?.browser)],
       ['项目检查', checkCount(checks?.artifact)], ['独立代码审查', ({ passed: '审查通过', failed: '发现阻塞意见' })[checks?.review]],
+      ['设计模型用量', workflow ? candidateUsage(automatic.usageByStage?.design) : ''],
       ['开发模型用量', candidateUsage(automatic.usageByStage?.development)],
-      ['验收模型用量', candidateUsage(automatic.usageByStage?.verification)],
+      [workflow ? '测试模型用量' : '验收模型用量', candidateUsage(automatic.usageByStage?.verification)],
+      ['审查模型用量', workflow ? candidateUsage(automatic.usageByStage?.review) : ''],
+      ...(observations?.evidence ?? []),
     ].filter(([, value]) => value).map(([label, value]) => ({ label, value }));
     showDeliveryOverview($('#delivery-overview-host'), { candidate: true, downloadUrl, title: next.title,
       state: next.state, status: historical ? '历史版本' : next.text, note, action: null, versions, evidence,
@@ -647,7 +657,7 @@ function renderWorkspaceContext(steps = workflowSteps()) {
       const preparation = current.id === 'verification' && ['failed', 'interrupted'].includes(automatic.status) ? verificationPlans?.workflowProgress() : null;
       const usePanelDetail = preparation?.state === 'failed' && (preparation.hasDiagnostic || !automatic.message || automatic.message === '验收清单未通过校验。');
       note = automatic.status === 'completed' && !downloadReady ? (candidateRun() ? '源码暂不可下载。' : '源码暂不可下载。打开交付核对当前版本和预览状态。')
-        : usePanelDetail ? preparation.detail : automatic.message || current.detail || current.text;
+        : usePanelDetail ? preparation.detail : candidateDiagnostic(automatic) || automatic.message || current.detail || current.text;
       kind = automatic.status === 'needs_clarification' ? 'clarify' : `delivery:${current.id}`;
       const retry = verificationRetryContext();
       if (retry) { action = verificationRetryLabels[retry.mode]; kind = 'retry-verification'; }
@@ -969,7 +979,9 @@ function renderControls() {
   const candidate = candidateRun(run);
   if (candidate) {
     const usage = automatic?.usageByStage ?? run.automaticDelivery.usageByStage;
-    const summary = [['开发', usage?.development], ['验收', usage?.verification]]
+    const stageUsage = workflowRun(run) ? [['设计', usage?.design], ['开发', usage?.development],
+      ['测试', usage?.verification], ['审查', usage?.review]] : [['开发', usage?.development], ['验收', usage?.verification]];
+    const summary = stageUsage
       .filter(([, stage]) => stage).map(([label, stage]) => `${label}：${candidateUsage(stage)}`).join('。');
     modelNotice.textContent = summary;
     modelNotice.hidden = !summary;
@@ -1280,7 +1292,7 @@ function updateRun(run) {
 }
 function schedulePoll() {
   clearTimeout(state.pollTimer);
-  if (candidateRun() && !historicalRun()) {
+  if (candidateRun() && (!historicalRun() || workflowRun())) {
     if (state.automatic?.runId !== state.run.id || automaticOwnsRun()) state.pollTimer = setTimeout(pollRun, 650);
     return;
   }
@@ -1296,7 +1308,8 @@ async function pollRun() {
   if (!id || !state.project) return;
   const base = basePath();
   try {
-    const [{ run }, automatic] = await Promise.all([api(base), state.run.automaticDelivery && !historicalRun() ? api(`${base}/automatic-delivery`, { cache: 'no-store' }) : null]);
+    const readAutomatic = state.run.automaticDelivery && (!historicalRun() || workflowRun());
+    const [{ run }, automatic] = await Promise.all([api(base), readAutomatic ? api(`${base}/automatic-delivery`, { cache: 'no-store' }) : null]);
     if (epoch !== state.epoch || id !== state.run?.id) return;
     if (automatic?.enabled === true) state.automatic = { runId: id, result: automatic };
     updateRun(run); schedulePoll();
@@ -1506,7 +1519,7 @@ $('#file-input').addEventListener('change', (event) => importFile(event.target.f
 $('#clear-file').addEventListener('click', resetFile);
 $('#start-run').addEventListener('click', () => { void startRun(); });
 function showAutomaticConsent(retry = null) {
-  const { engine, maxCalls, timeoutMs, specificationMaxCalls, specificationReviewMaxCalls, specificationRepairMaxAttempts,
+  const { engine, protocol, maxCalls, timeoutMs, specificationMaxCalls, specificationReviewMaxCalls, specificationRepairMaxAttempts,
     engineeringMaxCalls, developmentTimeoutMs } = state.health.automaticDelivery;
   const candidate = engine === 'candidate' && !retry;
   const budget = $('#automatic-budget');
@@ -1522,7 +1535,9 @@ function showAutomaticConsent(retry = null) {
     ? '清单修复 Agent 会依据已核验的问题继续返工，沿用当前规格和计划。修复后自动复验。' : development
     ? '开发 Agent 将沿用本次规格、计划和验收清单，参考已核验的失败记录重新开发并验收。' : retry
     ? '沿用本次已确认的规格和开发计划，保留原提案和用量记录。清单校验通过后，系统自动启动一次开发。'
-    : candidate ? '系统根据本次需求编写代码，再对固定候选执行独立验收。可修复的问题会返回开发。通过后可下载本版源码。'
+    : candidate ? protocol === 'workflow'
+      ? '系统先整理设计和任务，再编写代码。固定候选通过独立测试后进入代码审查。可修复的问题会返回开发，复验通过后可下载源码。'
+      : '系统根据本次需求编写代码，再对固定候选执行独立验收。可修复的问题会返回开发。通过后可下载本版源码。'
       : '系统会整理需求，评审并修订设计规格，再准备计划与验收清单，完成编码、测试、审查和返工。需要业务裁决时，工作台会列出问题。验收通过后可下载本版源码。';
   budget.textContent = checklist ? '复验及后续阶段按原冻结预算推进，模型用量记入本次运行。' : repairPlan
     ? '工程修复使用本次运行剩余的调用次数与时间，后续验收和开发用量仍记入本次运行。' : replacing

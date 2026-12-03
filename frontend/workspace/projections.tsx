@@ -62,8 +62,9 @@ const workflowPhases = [
   { id: 'delivery', title: '开发与验收', steps: ['verification', 'coding', 'testing', 'delivery'] },
 ] as const;
 
-const phaseIcons = {
+const phaseIcons: Record<string, typeof FileText> = {
   source: FileText,
+  design: MapIcon,
   spec: ScrollText,
   'spec-approval': BadgeCheck,
   plan: MapIcon,
@@ -71,13 +72,14 @@ const phaseIcons = {
   verification: ListChecks,
   coding: Braces,
   testing: Scan,
+  review: BadgeCheck,
   delivery: Box,
 };
 
 export function showRunTimeline(container: Element, steps: Phase[], currentId: string | undefined,
   pending: boolean, hasProject: boolean, candidate = false) {
   const byId = new Map(steps.filter(step => step.state !== 'unavailable').map(step => [step.id, step]));
-  const phases = candidate ? [{ id: 'delivery', title: '自动开发与交付', steps: ['source', 'coding', 'testing', 'delivery'] }] as const
+  const phases = candidate ? [{ id: 'delivery', title: '自动开发与交付', steps: steps.map(step => step.id) }]
     : workflowPhases;
   render(container, phases.map(phase => (
     phase.steps.some(id => byId.has(id)) && <li key={phase.id} className="studio-lane" data-phase={phase.id}>
@@ -86,7 +88,7 @@ export function showRunTimeline(container: Element, steps: Phase[], currentId: s
         {phase.steps.map(id => {
           const step = byId.get(id);
           if (!step) return null;
-          const Icon = phaseIcons[id];
+          const Icon = phaseIcons[id] ?? FileText;
           return (
             <li key={id} className="studio-route-stop" data-state={step.state}>
               <button type="button" className="studio-step" data-delivery-step={id}

@@ -136,6 +136,34 @@ test('workbench presents candidate stages and routes download while preserving o
   assert.equal(await page.locator('#workspace-tab-source').getAttribute('aria-selected'), 'true');
   assert.equal(await page.locator('#workspace-tab-plan').isHidden(), true);
   const candidateRoute = `${projects}/runs/${run.id}/`;
+
+  // Exercise the workflow status projection independently of model output. The preceding assertions
+  // already covered the older four-stage run, including its actual download endpoint.
+  const candidateCommit = 'b'.repeat(40);
+  const workflow = { enabled: true, engine: 'candidate', protocol: 'workflow', status: 'running', stage: 'testing',
+    message: '正在运行固定候选的独立测试。', downloadAvailable: false, canRequestStop: false,
+    design: { revision: 'c'.repeat(64), summary: '保留首页和公告查询接口。', tasks: [{ id: 'OPEN', title: '展示共享公告' }] },
+    attempts: [{ candidateCommit, self: 'passed', tests: 'running', review: null }] };
+  await page.route(`${origin}${candidateRoute}automatic-delivery`, route => route.fulfill({ json: workflow }));
+  await page.reload();
+  await page.locator('#delivery-steps [data-delivery-step=testing][data-state=working]').waitFor();
+  assert.deepEqual(await steps.evaluateAll(nodes => nodes.map(node => node.dataset.deliveryStep)),
+    ['source', 'design', 'coding', 'testing', 'review', 'delivery']);
+  await page.locator('#delivery-steps [data-delivery-step=review][data-state=idle]').waitFor();
+  assert.equal(await downloadLink.isHidden(), true);
+  await page.locator('#delivery-steps [data-delivery-step=testing]').click();
+  const overview = page.locator('#delivery-overview-host');
+  await overview.getByText('展示共享公告', { exact: true }).waitFor();
+  await overview.getByText(/自检通过.*测试进行中/u).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+  Object.assign(workflow, { stage: 'review', status: 'failed', message: '当前候选存在审查阻塞。',
+    diagnostics: [{ source: 'review', code: 'missing_empty_state', message: '接口返回空公告时需要展示可理解的空状态。', candidateCommit }],
+    attempts: [{ candidateCommit, self: 'passed', tests: 'passed', review: 'blocked' }] });
+  await page.locator('#delivery-steps [data-delivery-step=review][data-state=failed]').waitFor();
+  await page.locator('#workspace-context-note').filter({ hasText: '接口返回空公告时需要展示可理解的空状态。' }).waitFor();
+  await overview.getByText(/测试通过.*审查有阻塞/u).waitFor();
+  assert.equal(await downloadLink.isHidden(), true);
   assert.deepEqual(requested.filter(url => url.startsWith(candidateRoute)
     && /^(simulations|verification-plans|development-executions|executions)(\/|$)/u.test(url.slice(candidateRoute.length))), []);
   assert.deepEqual(errors, []);

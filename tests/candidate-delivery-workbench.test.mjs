@@ -6,6 +6,9 @@ import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createCandidateDeliveryWorkbench } from '../lib/candidate-delivery-workbench.mjs';
+import { freezeDeliveryDesign } from '../lib/delivery-workflow-contract.mjs';
+import { openDeliveryJournal } from '../lib/delivery-run-journal.mjs';
+import { WORKFLOW_BUDGET } from '../lib/delivery-workflow.mjs';
 import { createLightweightArchive, lightweightSourceHash, lightweightStarterFiles } from '../lib/lightweight-candidate.mjs';
 import { validateLightweightAcceptancePlan } from '../lib/lightweight-acceptance.mjs';
 import { ProjectStore } from '../lib/store.mjs';
@@ -102,4 +105,153 @@ test('candidate binds a trusted profile and accepted archive to the exact saved 
   assert.equal((await resumed.status(stored.project, stored.run)).downloadAvailable, false);
   await assert.rejects(resumed.download(stored.project, stored.run), { status: 409 });
   assert.equal(calls, 1);
+});
+
+test('workflow workbench reads stage evidence and a sealed download from SQLite despite a stale JSON projection', async t => {
+  const { dataDir, store, project, source, options } = await fixture(t);
+  const subject = createLocalExecutionSubject();
+  const plan = validateLightweightAcceptancePlan(JSON.parse(await readFile(
+    new URL('../examples/calculator-delivery/acceptance-plan.json', import.meta.url), 'utf8')));
+  const candidateCommit = 'd'.repeat(40);
+  const roles = [];
+  const workbench = createCandidateDeliveryWorkbench({ ...options, protocol: 'workflow', modelForRole(role) {
+    roles.push(role);
+    return () => assert.fail('fixture must not call a model');
+  }, async runDelivery(params) {
+    const files = lightweightStarterFiles();
+    const sourceHash = lightweightSourceHash(files);
+    const shellHash = digest(JSON.stringify(await getWebShellFiles()));
+    const specRevision = digest(params.requirements);
+    const design = freezeDeliveryDesign({ summary: 'Implement a local page.',
+      requirements: [{ id: 'R1', sourceQuote: params.requirements, criterion: 'Page is visible.' }],
+      tasks: [{ id: 'T1', title: 'Build the page', requirementIds: ['R1'], dependsOn: [] }],
+    }, params.requirements);
+    const workflow = { designRevision: design.revision, requirementHash: specRevision, planHash: plan.planHash };
+    const archive = await createLightweightArchive({ files, candidateCommit, sourceHash, shellHash, workflow });
+    const archiveHash = digest(archive);
+    const runId = randomUUID(), attemptId = randomUUID();
+    const binding = { projectId: runId, runId, taskId: 'lightweight', attemptId, specRevision, planRevision: plan.planHash, candidateCommit };
+    const directory = await mkdtemp(path.join(params.outputDir, 'run-'));
+    await writeFile(path.join(directory, 'run.json'), JSON.stringify({ version: 1, status: 'failed' }));
+    await writeFile(path.join(directory, 'delivery.zip'), archive);
+    const journal = openDeliveryJournal(directory);
+    try {
+      journal.checkpoint({ version: 2, protocol: 'workflow', runId, input: params.input, requirements: params.requirements, specRevision,
+        phase: 'delivery', status: 'delivered', plan, events: [],
+        design,
+        calls: ['design', 'development', 'acceptance', 'review'].map(role => ({ role,
+          receipt: { dispatched: true, responseComplete: true, inputTokens: 12, outputTokens: 8 } })),
+        failures: [{ owner: 'tests', code: 'browser_check_failed', message: 'The original button did not work.', candidateCommit }],
+        attempts: [{ attemptId, candidateCommit, sourceHash, shellHash, development: { status: 'passed' },
+          reviews: [{ candidateCommit, sourceHash, issues: [], status: 'passed' }],
+          acceptance: { binding, status: 'passed', planHash: plan.planHash, sourceHash, pendingGroups: [], terminationConfirmed: true } }],
+        releaseVerification: { status: 'checks_passed', archiveHash },
+        delivery: { sha256: archiveHash, candidateCommit, sourceHash, ...workflow, attemptId },
+      });
+    } finally { journal.close(); }
+  } });
+  await workbench.init();
+  t.after(() => workbench.shutdown());
+  assert.deepEqual(workbench.readiness(), { available: true, engine: 'candidate', protocol: 'workflow', ready: true,
+    maxCalls: WORKFLOW_BUDGET.maxCalls, timeoutMs: WORKFLOW_BUDGET.timeoutMs });
+  assert.deepEqual(roles, ['design', 'development', 'acceptance', 'review']);
+  const run = await workbench.start(project.id, consent(source), subject);
+  const deadline = Date.now() + 3000;
+  while (workbench.ownsProject(project.id) && Date.now() < deadline) await delay(15);
+  assert.equal(run.workflowVersion, 4);
+  assert.deepEqual(run.stages.map(stage => stage.id), ['source', 'design', 'coding', 'testing', 'review', 'delivery']);
+  assert.equal(run.automaticDelivery.protocol, 'workflow');
+  await workbench.shutdown();
+
+  const historicalStore = await new ProjectStore(dataDir).init();
+  const historical = createCandidateDeliveryWorkbench({ ...options, store: historicalStore, runDelivery: () => assert.fail('restart must not dispatch') });
+  await historical.init();
+  const saved = historicalStore.getRun(project.id, run.id);
+  const status = await historical.status(saved.project, saved.run);
+  assert.equal(status.status, 'completed');
+  assert.equal(status.protocol, 'workflow');
+  assert.equal(status.downloadAvailable, true);
+  assert.equal(status.design.tasks[0].title, 'Build the page');
+  assert.deepEqual(status.attempts, [{ candidateCommit, self: 'passed', tests: 'passed', review: 'passed' }]);
+  assert.deepEqual(status.diagnostics, [{ source: 'tests', code: 'browser_check_failed', message: 'The original button did not work.', candidateCommit }]);
+  for (const stage of ['design', 'development', 'verification', 'review']) assert.equal(status.usageByStage[stage].confirmedCalls, 1);
+  assert.equal(digest((await historical.download(saved.project, saved.run)).bytes), status.delivery.sha256);
+  await historical.shutdown();
+});
+
+test('restart during workflow sealing blocks download and never dispatches another runner', async t => {
+  const { dataDir, project, source, options } = await fixture(t);
+  const sealing = Promise.withResolvers();
+  const workbench = createCandidateDeliveryWorkbench({ ...options, protocol: 'workflow', async runDelivery(params) {
+    const directory = await mkdtemp(path.join(params.outputDir, 'run-'));
+    const journal = openDeliveryJournal(directory);
+    try {
+      journal.checkpoint({ version: 2, protocol: 'workflow', runId: randomUUID(), input: params.input,
+        requirements: params.requirements, specRevision: digest(params.requirements), phase: 'delivery', status: 'sealing',
+        calls: [], attempts: [], events: [], failures: [], activeOperation: { kind: 'verify_extracted_release' } });
+    } finally { journal.close(); }
+    sealing.resolve();
+    await new Promise(resolve => params.signal.addEventListener('abort', resolve, { once: true }));
+  } });
+  await workbench.init();
+  t.after(() => workbench.shutdown());
+  const run = await workbench.start(project.id, consent(source), createLocalExecutionSubject());
+  await sealing.promise;
+  assert.equal((await workbench.status(project, run)).stage, 'delivery');
+
+  const restartedStore = await new ProjectStore(dataDir).init();
+  const restarted = createCandidateDeliveryWorkbench({ ...options, store: restartedStore, protocol: 'workflow',
+    runDelivery: () => assert.fail('restart must not dispatch') });
+  await restarted.init();
+  const saved = restartedStore.getRun(project.id, run.id);
+  const status = await restarted.status(saved.project, saved.run);
+  assert.equal(status.status, 'interrupted');
+  assert.equal(status.stage, 'delivery');
+  assert.equal(status.downloadAvailable, false);
+  assert.equal(status.usageUncertain, true);
+  assert.equal(restarted.ownsProject(project.id), true);
+  await assert.rejects(restarted.download(saved.project, saved.run), { status: 409 });
+  await workbench.shutdown();
+  await restarted.shutdown();
+});
+
+test('a runner exit with an unresolved SQLite checkpoint keeps the project blocked', async t => {
+  const { dataDir, project, source, options } = await fixture(t);
+  let dispatches = 0;
+  const workbench = createCandidateDeliveryWorkbench({ ...options, protocol: 'workflow', async runDelivery(params) {
+    dispatches++;
+    const directory = await mkdtemp(path.join(params.outputDir, 'run-'));
+    const journal = openDeliveryJournal(directory);
+    try {
+      journal.checkpoint({ version: 2, protocol: 'workflow', runId: randomUUID(), input: params.input,
+        requirements: params.requirements, specRevision: digest(params.requirements), phase: 'development', status: 'running',
+        attempts: [], events: [], failures: [], calls: [{ id: 'reserved', role: 'development', receipt: null }] });
+    } finally { journal.close(); }
+    throw new Error('Fixture checkpoint could not be advanced');
+  } });
+  await workbench.init();
+  t.after(() => workbench.shutdown());
+  const subject = createLocalExecutionSubject();
+  const run = await workbench.start(project.id, consent(source), subject);
+  const deadline = Date.now() + 3000;
+  while (run.automaticDelivery.status === 'queued' && Date.now() < deadline) await delay(15);
+  const status = await workbench.status(project, run);
+  assert.equal(status.status, 'interrupted');
+  assert.equal(status.stage, 'coding');
+  assert.equal(status.usageUncertain, true);
+  assert.equal(status.usageByStage.development.uncertainRequests, 1);
+  assert.equal(status.downloadAvailable, false);
+  assert.equal(workbench.ownsProject(project.id), true);
+  await assert.rejects(workbench.start(project.id, consent(source), subject), { status: 409 });
+  assert.equal(dispatches, 1);
+  await workbench.shutdown();
+
+  const savedStore = await new ProjectStore(dataDir).init();
+  const restarted = createCandidateDeliveryWorkbench({ ...options, store: savedStore, protocol: 'workflow',
+    runDelivery: () => assert.fail('restart must not dispatch') });
+  await restarted.init();
+  const saved = savedStore.getRun(project.id, run.id);
+  assert.equal((await restarted.status(saved.project, saved.run)).usageUncertain, true);
+  assert.equal(restarted.ownsProject(project.id), true);
+  await restarted.shutdown();
 });
