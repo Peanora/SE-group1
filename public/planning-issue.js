@@ -9,7 +9,7 @@ const STYLE = `
 .planning-issue-custom-hint{margin:0;font-size:11.5px;color:#64748b}
 `;
 
-function ensureChoiceStyles() {
+export function ensureChoiceStyles() {
   if (typeof document === 'undefined' || document.getElementById('planning-issue-choices-style')) return;
   const style = document.createElement('style');
   style.id = 'planning-issue-choices-style';
@@ -38,6 +38,20 @@ export function suggestQuestionOptions(question = '', explicitOptions = null) {
   const paren = text.match(/[（(](?:例如|比如|如)?([^）)]{2,48})[）)]/u);
   if (paren) {
     const raw = paren[1].replace(/[等。；;]+$/u, '').trim();
+    // Either/or parenthetical (e.g. "例如关闭浏览器即失效，或固定7天") -> separate mutually-exclusive pills.
+    if (/[，,]?\s*或\s*/u.test(raw)) {
+      const alternatives = raw.split(/[，,]?\s*或\s*/u).map(s => s.trim()).filter(Boolean);
+      if (alternatives.length >= 2 && alternatives.length <= 4) {
+        return [
+          ...alternatives.map((choice, idx) => ({
+            label: choice,
+            value: `采用「${choice}」方案。`,
+            recommended: idx === 0,
+          })),
+          { label: '由平台按常规实践决定', value: '由平台按常见工程实践决定。', recommended: false },
+        ];
+      }
+    }
     const parts = raw.split(/[、,，/／或]/u).map(s => s.trim()).filter(Boolean);
     if (parts.length >= 2 && parts.length <= 6) {
       const joined = parts.join('、');
@@ -47,6 +61,18 @@ export function suggestQuestionOptions(question = '', explicitOptions = null) {
         { label: '首版暂不细化，后续补充', value: '首版仅保留基础文本字段，后续迭代再细化。', recommended: false },
       ];
     }
+  }
+
+  // "是否需要 A，还是 B？" either-or phrasing
+  const eitherOr = text.match(/是否(?:需要|支持|提供|包含)([^，,？?]{2,26})[，,]\s*还是([^？?]{2,28})[？?]?/u);
+  if (eitherOr) {
+    const optA = eitherOr[1].trim();
+    const optB = eitherOr[2].trim();
+    return [
+      { label: optB, value: `${optB}，暂不扩展额外范围。`, recommended: true },
+      { label: `首版需要${optA}`, value: `首版需要${optA}，按简洁可验证方案实现。`, recommended: false },
+      { label: '由平台按常规实践决定', value: '由平台按常见工程实践决定首版范围。', recommended: false },
+    ];
   }
 
   if (/是否允许|能否允许|允许[^？?]{1,24}[吗？?]/u.test(text)) {
