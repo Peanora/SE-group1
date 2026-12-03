@@ -297,6 +297,52 @@ export async function createApp(options = {}) {
   const factoryWorkbench = options.factoryWorkbench ?? createFactoryWorkbench({
     dataDir: store.directory, binary: process.env.TASKFLOW_FACTORY_BINARY || factoryBinaryPath(ROOT),
   });
+  const automaticArchives = new Map();
+  function automaticArchiveBinding({ projectId, runId, executionId }) {
+    const run = store.getPersistedRunSnapshot(projectId, runId);
+    const delivery = run.automaticDelivery;
+    if (delivery?.status !== 'completed' || delivery.executionId !== executionId || !delivery.candidateCommit
+      || orchestrator.sourceSuperseded(store.get(projectId), run)) return null;
+    return { projectId, runId, specRevision: run.specRevision, planRevision: run.planRevision, candidateCommit: delivery.candidateCommit };
+  }
+  async function downloadPlannedSource(identity) {
+    const binding = automaticArchiveBinding(identity);
+    if (!binding) return plannedExecutionService.download(identity);
+    const { projectId, runId, executionId } = identity;
+    const key = contentRevision({ ...binding, executionId });
+    const matchesCurrent = () => {
+      const current = automaticArchiveBinding(identity);
+      return current && contentRevision({ ...current, executionId }) === key;
+    };
+    const cached = automaticArchives.get(projectId);
+    if (cached?.key === key) {
+      const file = await cached.download;
+      const { executions } = await plannedExecutionService.list({ projectId, runId });
+      const accepted = executions.find(row => row.id === executionId);
+      if (!matchesCurrent() || !accepted?.current || !accepted.accepted || accepted.actions?.canDownload !== true
+        || accepted.candidateCommit !== binding.candidateCommit || accepted.binding?.planRevision !== binding.planRevision || accepted.binding?.specRevision !== binding.specRevision) {
+        throw new HttpError(409, '已封存源码不属于当前可下载版本。');
+      }
+      return file;
+    }
+
+    const entry = { key, download: plannedExecutionService.download(identity).then(file => {
+      const checked = inspectDeliveryManifest(file.buffer, file.filename);
+      if (!matchesCurrent() || Object.entries(binding).some(([name, value]) => checked.binding[name] !== value)) {
+        throw new HttpError(409, '封存源码与当前验收版本不一致。');
+      }
+      return file;
+    }) };
+    // Keep one verified ZIP per project in this service, with a bounded total.
+    if (automaticArchives.has(projectId)) automaticArchives.delete(projectId);
+    if (automaticArchives.size >= 4) automaticArchives.delete(automaticArchives.keys().next().value);
+    automaticArchives.set(projectId, entry);
+    try { return await entry.download; }
+    catch (error) {
+      if (automaticArchives.get(projectId) === entry) automaticArchives.delete(projectId);
+      throw error;
+    }
+  }
   const factoryDeletionLocks = new Set();
   function factoryHandoff(project, run) {
     if (!run || run.workflowVersion !== 2 || orchestrator.sourceSuperseded(project, run) || !run.spec || !run.specRevision
@@ -724,11 +770,11 @@ export async function createApp(options = {}) {
             return respond(response, 202, await plannedExecutionService.repair({ ...identity, executionId: segments[6], ...body }, { subject: teamAccess ? teamAccess.executionSubject(request.headers.cookie) : createLocalExecutionSubject() }));
           }
           if (segments.length === 8 && segments[7] === 'download' && method === 'GET') {
-            const file = await plannedExecutionService.download({ ...identity, executionId: segments[6] });
+            const file = await downloadPlannedSource({ ...identity, executionId: segments[6] });
             return respond(response, 200, file.buffer, file.contentType, { 'Content-Disposition': `attachment; filename="${file.filename}"` });
           }
           if (segments.length === 8 && segments[7] === 'delivery-manifest' && method === 'GET') {
-            const file = await plannedExecutionService.download({ ...identity, executionId: segments[6] });
+            const file = await downloadPlannedSource({ ...identity, executionId: segments[6] });
             return respond(response, 200, { filename: file.filename, manifest: inspectDeliveryManifest(file.buffer, file.filename) });
           }
           throw new HttpError(['GET', 'POST'].includes(method) ? 404 : 405, '未找到该研发执行接口或方法不支持。');

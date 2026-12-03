@@ -4,10 +4,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { createApp } from '../server.mjs';
 import { WORKFLOW } from '../lib/orchestrator.mjs';
+import { createZip } from '../lib/zip.mjs';
 import { ProjectStore } from '../lib/store.mjs';
 import { createPlannedExecutionService } from '../lib/planned-execution-service.mjs';
 import { createVerificationPlanningService } from '../lib/verification-planning-service.mjs';
@@ -45,6 +46,49 @@ test('development routes derive identity, accept precise data and never turn a s
   assert.equal((await fetch(`${r.route}/inert-execution/download`)).status, 409);
   assert.deepEqual(f.calls, [['list', r.identity], ['start', { ...r.identity, ...body }], ['start', { ...r.identity, ...withRecipe }],
     ['cancel', { ...r.identity, executionId: 'inert-execution' }], ['download', { ...r.identity, executionId: 'inert-execution' }]]);
+});
+
+test('completed automatic runs share a sealed ZIP and recheck approval before serving it again', async t => {
+  const started = deferred(), release = deferred();
+  let downloadCalls = 0, accepted, file;
+  const service = stub().service;
+  service.list = async () => ({ executions: [accepted] });
+  service.download = async () => {
+    downloadCalls++;
+    started.resolve();
+    await release.promise;
+    return file;
+  };
+  const fixture = await routeFixture(t, service);
+  const executionId = 'verified-execution', candidateCommit = 'a'.repeat(40);
+  fixture.run.specRevision = 'b'.repeat(64);
+  fixture.run.planRevision = 'c'.repeat(64);
+  fixture.run.automaticDelivery = { status: 'completed', executionId, candidateCommit };
+  await fixture.app.store.save(fixture.project);
+  const binding = { ...fixture.identity, candidateCommit, specRevision: fixture.run.specRevision, planRevision: fixture.run.planRevision };
+  accepted = { id: executionId, candidateCommit, binding, current: true, accepted: true, actions: { canDownload: true } };
+  const content = 'Verified artifact test fixture';
+  const meta = { path: 'README.md', bytes: Buffer.byteLength(content), sha256: createHash('sha256').update(content).digest('hex') };
+  file = { filename: 'sealed.zip', contentType: 'application/zip', buffer: createZip([
+    { name: 'README.md', content },
+    { name: 'delivery/manifest.json', content: JSON.stringify({ version: 1, binding, files: [meta] }) },
+  ]) };
+  const url = `${fixture.route}/${executionId}`;
+  const first = fetch(url + '/download');
+  await started.promise;
+  const overview = fetch(url + '/delivery-manifest');
+  release.resolve();
+  const downloaded = await first;
+  assert.equal(downloaded.status, 200);
+  assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), file.buffer);
+  const manifest = await overview;
+  assert.equal(manifest.status, 200, await manifest.clone().text());
+  assert.equal((await manifest.json()).manifest.binding.candidateCommit, candidateCommit);
+  assert.equal((await fetch(url + '/download')).status, 200);
+  assert.equal(downloadCalls, 1);
+  accepted.actions.canDownload = false;
+  assert.equal((await fetch(url + '/download')).status, 409);
+  assert.equal(downloadCalls, 1);
 });
 
 test('extra capabilities, missing fields and wrong route methods never reach the planned controller', async t => {
