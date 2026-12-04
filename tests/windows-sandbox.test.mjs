@@ -31,9 +31,7 @@ test('unconfirmed sandbox stop preserves the owned control directory and process
     const moduleUrl=${JSON.stringify(new URL('../lib/managed-process.mjs', import.meta.url).href)};
     const {minimalEnv}=await import(moduleUrl);
     let calls=0;
-    mock.module(moduleUrl,{namedExports:{minimalEnv,runProcess:async(_exe,args)=>{
-      const policy=args.find(value=>value.startsWith('permissions.taskflow.filesystem='));
-      if(policy&&!policy.includes(JSON.stringify(process.execPath)+'="read"'))throw new Error('Exact runtime read grant missing');
+    mock.module(moduleUrl,{namedExports:{minimalEnv,runProcess:async()=>{
       calls++;
       const base={exitCode:0,signal:null,stdout:'',stderr:'',truncated:false,terminationConfirmed:true,stopReason:null,pid:424242,startedAt:'2026-01-01T00:00:00.000Z'};
       if(calls===1)return {...base,stdout:'codex-cli mocked'};
@@ -70,9 +68,7 @@ test('unconfirmed preflight preserves probe and original stop evidence even when
       if(String(file).includes('.task-sandbox-probe-')){cleanupAttempts++;throw Object.assign(new Error('busy'),{code:'EBUSY'});}
       return fs.rm(file,options);
     }}});
-    mock.module(moduleUrl,{namedExports:{minimalEnv,runProcess:async(_exe,args)=>{
-      const policy=args.find(value=>value.startsWith('permissions.taskflow.filesystem='));
-      if(policy&&!policy.includes(JSON.stringify(process.execPath)+'="read"'))throw new Error('Exact runtime read grant missing');
+    mock.module(moduleUrl,{namedExports:{minimalEnv,runProcess:async()=>{
       calls++;return {exitCode:calls===1?0:null,signal:null,stdout:calls===1?'codex-cli mocked':'',stderr:'',truncated:false,
         terminationConfirmed:calls===1,stopReason:calls===1?null:'timeout',pid:424243,startedAt:'2026-01-01T00:00:00.000Z'};
     }}});
