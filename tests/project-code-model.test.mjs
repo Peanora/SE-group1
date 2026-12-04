@@ -57,6 +57,22 @@ function responseFor(proposal = { files: replacement }, extra = {}) {
   return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(proposal) } }], ...extra }));
 }
 
+test('related state failures give the repair model both evidence-based consistency checks', async () => {
+  let system;
+  const model = createProjectCodeModel({ config, fetchImpl: async (_url, options) => {
+    system = JSON.parse(options.body).messages[0].content;
+    return responseFor();
+  } });
+  await model({ task, files, feedback: JSON.stringify({ previousIssues: [
+    { severity: 'blocking', status: 'open', message: 'POST 创建结果未知，恢复把同字段记录当作成功。' },
+    { severity: 'blocking', status: 'open', message: '转入新查询后，刷新失败时显示的仍是旧列表。' },
+  ] }) });
+  assert.match(system, /同字段、新出现的 ID 或相近时间均不能证明/u);
+  assert.match(system, /窄查询的已有列表无法推导较宽查询的完整结果/u);
+  await model({ task, files, feedback: JSON.stringify({ previousIssues: [{ severity: 'blocking', status: 'resolved', message: 'POST 结果未知。' }] }) });
+  assert.doesNotMatch(system, /同字段、新出现的 ID 或相近时间均不能证明/u);
+});
+
 test('scoped numeric status wiring advice follows applicable source references without treating source as a browser result', async () => {
   const view = { path: 'public/stats.js', content: [
     'export function createStatsView(doc) {',
