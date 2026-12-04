@@ -684,7 +684,7 @@ test('stage checklist repair uses the verification role and binds append-only am
   const source = { content: '编写必要的测试，实际运行项目并检查功能是否正常。界面需要保存拖动结果。' };
   const confirmedAnswers = [{ answer: '刷新后保留拖动结果。' }];
   const requirements = [{ id: 'R-019', sourceQuote: '编写必要的测试，实际运行项目并检查功能是否正常。' },
-    { id: 'R-008', sourceQuote: '界面需要保存拖动结果。' }];
+    { id: 'R-008', sourceQuote: confirmedAnswers[0].answer }];
   const checklist = [
     { id: 'integration', inputs: ['同版规格'], owner: 'architect' },
     { id: 'delivery', rules: [{ requirementId: 'R-008', reviewFocus: '检查运行中的看板' }], owner: 'pm' },
@@ -737,4 +737,37 @@ test('stage checklist repair uses the verification role and binds append-only am
   await assert.rejects(models.repairChecklist({ ...request, findings: [{ ...findings[0], definitionField: 'owner' }] }),
     { code: 'meeting_model_invalid_output' });
   assert.equal(requests, before, 'an ineligible finding must not send a request');
+});
+
+test('stage checklist repair rejects a quote that does not anchor every selected requirement before compilation', async () => {
+  const source = { content: '验证测试覆盖率。提供任务活动日志。' };
+  const confirmedAnswers = [{ answer: '集成记录应可查阅。' }];
+  const requirements = [{ id: 'R-A', sourceQuote: '验证测试覆盖率。' }, { id: 'R-B', sourceQuote: '提供任务活动日志。' }];
+  const findings = [{ id: 'F-stage', stageId: 'integration', definitionField: 'inputs', condition: '明确同版输入。' }];
+  const checklist = [{ id: 'integration', inputs: ['同版规格'] }];
+  const addition = '核对同版已批准的验收定义和转交集成的清单。';
+  let amendment, lastPrompt, feedback;
+  const models = createSpecificationMeetingModels({
+    resolve: () => ({ baseUrl: 'http://127.0.0.1:9999', model: 'checklist-repair-fixture', apiKey: 'fixture-stage-checklist-anchors' }),
+    fetchImpl: async (_url, { body }) => {
+      const { messages } = JSON.parse(body);
+      lastPrompt = messages[0].content;
+      feedback = JSON.parse(messages[1].content).retryFeedback;
+      return new Response(JSON.stringify(upstreamEnvelope({ amendments: [amendment] })));
+    },
+  });
+  const request = { source, confirmedAnswers, spec: { requirements }, findings, checklist };
+  const missing = error => error.code === 'meeting_model_invalid_output' && /sourceQuote.*每个所选条款.*R-B/u.test(error.message);
+  const first = { findingId: 'F-stage', requirementIds: ['R-A', 'R-B'], sourceQuote: requirements[0].sourceQuote, addition };
+  amendment = first;
+  let invalidFeedback;
+  await assert.rejects(models.repairChecklist(request), error => { invalidFeedback = error.message; return missing(error); });
+  assert.match(lastPrompt, /与 requirementIds 中每一条需求的 sourceQuote 互为包含/u);
+  amendment = { ...first, requirementIds: ['R-A'] };
+  assert.deepEqual(await models.repairChecklist({ ...request, retryFeedback: invalidFeedback }), { amendments: [amendment] });
+  assert.equal(feedback, invalidFeedback);
+  amendment = { ...first, sourceQuote: confirmedAnswers[0].answer };
+  await assert.rejects(models.repairChecklist(request), missing, 'an unrelated confirmed answer does not anchor either approved source');
+  amendment = { ...first, sourceQuote: source.content };
+  assert.deepEqual(await models.repairChecklist(request), { amendments: [amendment] });
 });
