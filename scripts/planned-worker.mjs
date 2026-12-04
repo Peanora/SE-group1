@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { mkdtempSync, rmdirSync } from 'node:fs';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import path from 'node:path';
 import { openPlannedWorkerStore } from '../lib/planned-worker-store.mjs';
@@ -31,9 +32,9 @@ async function main() {
   }
   const store = openPlannedWorkerStore({ rootDir: bootstrap.rootDir, create: false }), grant = verifyWorkerAuthorization({ store, jobId });
   workerNeed(grant.deadlineAt > Date.now() && workerModelConfigRevision(config) === grant.configRevision);
-  const signer = createWorkerResultSigner(), instanceId = randomUUID(), endpoint = process.platform === 'win32' ? `\\\\.\\pipe\\taskflow-worker-${randomUUID()}` : path.join(store.jobDirectory(jobId), 'control.sock');
+  const signer = createWorkerResultSigner(), instanceId = randomUUID();
   const generation = store.get(jobId).active_generation;
-  const registration = { instanceId, generation, publicKey: signer.publicKey, endpoint, pid: process.pid }, lease = store.claim(jobId, bootstrap.nonce, registration); bootstrap.nonce = '';
+  let lease;
   const definition = grant.definition, proposal = Object.fromEntries(['version', 'id', 'name', 'sessions', 'steps', 'limits', 'browser', ...(definition.taskScopes ? ['taskScopes'] : [])].filter(key => definition[key] !== undefined).map(key => [key, definition[key]]));
   const control = createVerificationControl(), input = { proposal, requirements: definition.requirements, binding: definition.binding, ...(definition.taskScopes ? { tasks: grant.task.tasks } : {}) }, approval = control.approve(input), manifest = compileManifest({ ...input, approval }); control.beginCoding(approval);
   workerNeed(manifest.manifestHash === definition.manifestHash && (manifest.taskSetHash ?? null) === (definition.taskSetHash ?? null));
@@ -78,7 +79,7 @@ async function main() {
     let packet;
     const send = (body, status = 200) => { response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); response.end(JSON.stringify(body)); };
     try {
-      workerNeed(request.method === 'POST' && request.url === '/worker' && request.headers.host === 'worker.local' && !request.headers.origin && request.headers['content-type'] === 'application/json');
+      workerNeed(lease && request.method === 'POST' && request.url === '/worker' && request.headers.host === 'worker.local' && !request.headers.origin && request.headers['content-type'] === 'application/json');
       let raw = ''; for await (const chunk of request) { raw += chunk; workerNeed(Buffer.byteLength(raw) <= 1024 * 1024); } packet = JSON.parse(raw);
       const { mac, ...unsigned } = packet; workerNeed(packet.jobId === jobId);
       if (packet.type === 'hello') {
@@ -97,8 +98,39 @@ async function main() {
       if (command.op === 'detach' && !error && !result?.commandError) sessions.delete(packet.sessionId);
     } catch { send({ error: 'worker_authentication_failed' }, 403); }
   }); server.requestTimeout = 5000; server.headersTimeout = 5000; server.maxConnections = 16;
-  const closeResources = () => { try { server.close(); server.closeAllConnections(); } finally { store.close(); } };
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(endpoint, resolve); });
+  // Keep Unix sockets within sockaddr_un's byte limit even when the job root is deeply nested.
+  let socketDirectory;
+  const removeSocketDirectory = () => {
+    if (socketDirectory) rmdirSync(socketDirectory);
+  };
+  const closeResources = () => {
+    try {
+      if (server.listening) {
+        server.close(removeSocketDirectory);
+        server.closeAllConnections();
+      } else {
+        removeSocketDirectory();
+      }
+    } finally { store.close(); }
+  };
+  try {
+    if (process.platform !== 'win32') socketDirectory = mkdtempSync('/tmp/taskflow-worker-');
+    const endpoint = socketDirectory
+      ? path.join(socketDirectory, 'control.sock')
+      : `\\\\.\\pipe\\taskflow-worker-${randomUUID()}`;
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(endpoint, () => {
+        server.off('error', reject);
+        resolve();
+      });
+    });
+    lease = store.claim(jobId, bootstrap.nonce, { instanceId, generation, publicKey: signer.publicKey, endpoint, pid: process.pid });
+    bootstrap.nonce = '';
+  } catch (error) {
+    closeResources();
+    throw error;
+  }
   let resumePermit;
   try { resumePermit = generation > 1 ? await verifyWorkerPausedTaskResume({ store, lease, manifest, assertCurrent: current }) : undefined; }
   catch (error) {
