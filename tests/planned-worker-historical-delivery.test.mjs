@@ -10,7 +10,7 @@ import { openPlannedWorkerStore } from '../lib/planned-worker-store.mjs';
 import { WORKER_AUTH_PURPOSE, WORKER_RESULT_PURPOSE, workerHash } from '../lib/planned-worker-contract.mjs';
 import { assertVerifiedWorkerResult, assertWorkerGenerationEvidence, verifyHistoricalWorkerResult, verifyWorkerAuthorization, verifyWorkerResult } from '../lib/planned-worker-seals.mjs';
 
-import { previousWorkerDeliveryPolicies } from '../lib/planned-worker-delivery-policy.mjs';
+import { isPendingWorkerDeliveryPolicy, previousWorkerDeliveryPolicies } from '../lib/planned-worker-delivery-policy.mjs';
 
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const signature = (body, key) => sign(null, Buffer.from(workerHash(body)), key).toString('base64');
@@ -43,7 +43,7 @@ test('historical delivery verifies a consumed accepted seal without granting res
   const registration = { instanceId, generation: 1, publicKey };
   db.prepare('INSERT INTO calls VALUES(?,?,?,?,?,?)').run(jobId, call.id, '{}', 'receipt_complete', call.receiptHash, JSON.stringify(usage));
 
-  function installSignedHistory({ worker: policyHash, executor: executorPolicyHash }) {
+  function installSignedHistory({ worker: policyHash, executor: executorPolicyHash }, { consumed = true } = {}) {
     const record = { ...binding, status: 'accepted', terminationConfirmed: true, manifestHash: manifest.manifestHash, candidateCommit: 'd'.repeat(40),
       executorPolicyHash, shellHash: 'e'.repeat(64), versions: [{ sourceHash: 'f'.repeat(64) }], totalModelCalls: 1, modelCalls: [call], usage };
     const authorization = { purpose: WORKER_AUTH_PURPOSE, jobId, executionId, rootIdentity: store.identity, binding, mode: 'whole', policyHash,
@@ -62,7 +62,8 @@ test('historical delivery verifies a consumed accepted seal without granting res
       receiptSetHash: workerHash([{ id: call.id, hash: call.receiptHash, usage }]), callJournalHash: workerHash(store.calls(jobId)) };
     const envelope = { body, signature: signature(body, resultKeys.privateKey) };
     db.prepare('UPDATE jobs SET result=? WHERE id=?').run(JSON.stringify({ record, envelope }), jobId);
-    db.prepare('INSERT OR REPLACE INTO consumed VALUES(?,?,?)').run(jobId, workerHash(envelope), JSON.stringify(settlement));
+    if (consumed) db.prepare('INSERT OR REPLACE INTO consumed VALUES(?,?,?)').run(jobId, workerHash(envelope), JSON.stringify(settlement));
+    else db.prepare('DELETE FROM consumed WHERE job_id=?').run(jobId);
     return { store, jobId, envelope, record, manifest, assertCurrent: () => true, verifyEvidence: async () => true };
   }
 
@@ -89,4 +90,38 @@ test('historical delivery verifies a consumed accepted seal without granting res
   const unknown = installSignedHistory({ ...previousWorkerDeliveryPolicies[0], worker: '1'.repeat(64) });
   await assert.rejects(verifyHistoricalWorkerResult(unknown), { code: 'worker_historical_settlement_required' });
   assert.throws(() => assertWorkerGenerationEvidence(unknown), { code: 'worker_historical_settlement_required' });
+
+  const pendingPolicy = previousWorkerDeliveryPolicies.find(pair => isPendingWorkerDeliveryPolicy(pair.worker, pair.executor));
+  assert.ok(pendingPolicy);
+  const pending = installSignedHistory(pendingPolicy, { consumed: false });
+  const options = { ...pending, allowCompatiblePending: true };
+  await assert.rejects(verifyWorkerResult(pending), { code: 'worker_authorization_signature' });
+  await assert.rejects(verifyHistoricalWorkerResult(options), { code: 'worker_historical_settlement_required' });
+  await assert.rejects(verifyWorkerResult({ ...options, verifyEvidence: async () => false }), { code: 'worker_evidence_rejected' });
+  let current = true;
+  const permit = await verifyWorkerResult({ ...options, assertCurrent: () => current });
+  assert.equal(assertVerifiedWorkerResult(permit, options).envelopeHash, workerHash(options.envelope));
+  current = false;
+  await assert.rejects(store.consumeResult(permit, options), { code: 'invalid_worker_state' });
+  assert.equal(store.consumption(jobId), null);
+  current = true;
+  assert.deepEqual(await store.consumeResult(permit, options), { applied: true, settlement });
+  assert.deepEqual(await store.consumeResult(permit, options), { applied: false, settlement });
+  await assert.rejects(verifyWorkerResult(options), { code: 'worker_compatible_pending_required' });
+  assert.equal((await verifyHistoricalWorkerResult(options)).envelopeHash, workerHash(options.envelope));
+
+  const archiveOnly = previousWorkerDeliveryPolicies.find(pair => !isPendingWorkerDeliveryPolicy(pair.worker, pair.executor));
+  for (const policy of [archiveOnly, { ...pendingPolicy, executor: '2'.repeat(64) }]) {
+    const badPair = installSignedHistory(policy, { consumed: false });
+    await assert.rejects(verifyWorkerResult({ ...badPair, allowCompatiblePending: true }), { code: 'worker_compatible_pending_required' });
+  }
+  const safe = installSignedHistory(pendingPolicy, { consumed: false });
+  const signatureless = { ...safe.envelope, signature: '' };
+  db.prepare('UPDATE jobs SET result=? WHERE id=?').run(JSON.stringify({ record: safe.record, envelope: signatureless }), jobId);
+  await assert.rejects(verifyWorkerResult({ ...safe, envelope: signatureless, allowCompatiblePending: true }), { code: 'worker_result_signature' });
+  const revoked = installSignedHistory(pendingPolicy, { consumed: false });
+  const formerlyValid = await verifyWorkerResult({ ...revoked, allowCompatiblePending: true });
+  db.prepare("UPDATE jobs SET status='revoked' WHERE id=?").run(jobId);
+  await assert.rejects(store.consumeResult(formerlyValid, revoked), { code: 'worker_compatible_pending_required' });
+  await assert.rejects(verifyWorkerResult({ ...revoked, allowCompatiblePending: true }), { code: 'worker_compatible_pending_required' });
 });
