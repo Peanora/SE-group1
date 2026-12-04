@@ -24,3 +24,9 @@ test('textbox label text cannot freeze as an impossible native input text assert
  const issues=browserEngineeringIssues(browser,engineering,[{id:'R',text:'输入摄氏温度'}],[]);assert.ok(issues.some(i=>i.message.includes('不能读取表单控件')));
  browser.steps[1]={...browser.steps[1],op:'value',value:''};assert.equal(browserEngineeringIssues(browser,engineering,[{id:'R',text:'输入摄氏温度'}],[]).length,0);
 });
+
+import {normalizeBrowserScenario} from '../lib/browser-scenario-contract.mjs';
+test('empty result text is a precise assertion, while whitespace-only expectations stay invalid',()=>{
+ const scenario={version:1,sessions:['visitor'],steps:[{id:'open',session:'visitor',op:'goto',path:'/',requirementIds:['R']},{id:'initial',session:'visitor',op:'text',testId:'result',value:'',requirementIds:['R']}]};
+ assert.equal(normalizeBrowserScenario(scenario,['R']).steps[1].value,'');scenario.steps[1].value='   ';assert.throws(()=>normalizeBrowserScenario(scenario,['R']));
+});

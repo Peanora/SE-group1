@@ -435,3 +435,35 @@ test('test evidence includes errors for the selected candidate even without comp
   assert.deepEqual(evidence.browser, []);
   assert.deepEqual(evidence.errors, [browserError]);
 });
+
+test('已封存历史交付恢复后可下载但不能用历史清单启动新开发', async t => {
+  for (const width of [1440, 390]) {
+    const page = await pageFor(t, width);
+    await page.evaluate(row => {
+      window.states.a.dev.executions = [{ ...row, checkpoint: { sealed: true, restored: true } }];
+      window.states.a.dev.capabilities.supportedProposalIds = [];
+      window.states.a.dev.capabilities.canStart = false;
+      window.states.a.definitions.proposals[0].archiveOnly = true;
+    }, acceptedRow);
+    await refresh(page);
+    assert.equal(await download(page).isVisible(), true);
+    assert.equal(await start(page).isDisabled(), true);
+    assert.equal(await consent(page).isDisabled(), true);
+    assert.equal(await page.evaluate(() => window.requests.some(request => request.method === 'POST')), false);
+    for (const mutation of ['unrestored', 'stale', 'unapproved', 'mismatched-revision']) {
+      await page.evaluate(({ row, mutation }) => {
+        const item = { ...row, checkpoint: { sealed: true, restored: true } };
+        const proposal = window.states.a.definitions.proposals[0];
+        proposal.approved = true; proposal.revision = row.revision;
+        if (mutation === 'unrestored') item.checkpoint.restored = false;
+        if (mutation === 'stale') item.current = false;
+        if (mutation === 'unapproved') proposal.approved = false;
+        if (mutation === 'mismatched-revision') proposal.revision = '0'.repeat(64);
+        window.states.a.dev.executions = [item];
+      }, { row: acceptedRow, mutation });
+      await refresh(page);
+      assert.equal(await download(page).count(), 0, mutation);
+    }
+    await page.close();
+  }
+});

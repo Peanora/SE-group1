@@ -163,7 +163,7 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
       const prior = executions.get(runId);
       if (prior && allowDevelopmentReplacement) {
         assert.equal(prior.active, false);
-        assert.equal(prior.status, 'failed');
+        assert.ok(['failed', 'accepted'].includes(prior.status));
         assert.notEqual(prior.binding.planRevision, run.planRevision);
       } else if (prior && allowSameDevelopmentRetry) {
         const previous = [prior].flat().at(-1);
@@ -3025,4 +3025,55 @@ test('a restarted legacy verification authorization pauses before using the new 
   assert.equal(proposals[0].id, proposalId);
   assert.equal(proposals[1].approved, true);
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 2, start: 1 });
+});
+
+for (const legacyCheckpoint of [false, true]) test('completed delivery stays historical after plan revision and requires explicit new approval: legacy=' + legacyCheckpoint, async t => {
+  const f = await fixture(t, { allowDevelopmentReplacement: true, downloadArchive: acceptedArchiveFixture });
+  const delivery = await f.start();
+  await waitFor(delivery.status, state => state.executionId, 'original execution');
+  const previous = f.executions.get(delivery.id);
+  Object.assign(previous, { active: false, status: 'accepted', accepted: true, candidateCommit: 'a'.repeat(40), actions: { canDownload: true } });
+  await waitFor(delivery.status, state => state.status === 'completed', 'old completion');
+  const first = (await f.request(delivery.route)).body.run;
+  const oldCheckpoint = f.persistedRun(delivery.id).automaticDelivery.archiveCheckpoint;
+  const tasks = first.tasks.map(task => ({ ...task, acceptance: [...task.acceptance, 'Initial result must be exactly empty.'] }));
+  const action = `${delivery.route}/action`;
+  assert.equal((await f.request(action, { action: 'revise_plan', revision: first.planRevision, tasks })).status, 200);
+  const readRun = async () => (await f.request(delivery.route)).body.run;
+  const plan = await waitFor(readRun, run => run.status === 'awaiting_review', 'revised plan');
+  assert.equal((await f.request(action, { action: 'approve_plan', revision: plan.planRevision, specRevision: plan.specRevision })).status, 200);
+  await waitFor(readRun, run => run.status === 'succeeded', 'approved revision');
+  const ready = await waitFor(delivery.status, state => state.recovery?.action === 'verification', 'explicit recovery');
+  assert.equal(ready.downloadAvailable, false);
+  assert.equal(ready.recovery.requiresModelApproval, true);
+  assert.equal(f.persistedRun(delivery.id).automaticDelivery.status, 'completed');
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 1 });
+  const route = `${delivery.route}/automatic-delivery/retry-from-failure`;
+  assert.equal((await f.request(route, { revision: ready.recovery.revision, modelUsageConfirmed: false })).status, 400);
+  assert.equal((await f.request(route, { revision: ready.recovery.revision, modelUsageConfirmed: true })).status, 202);
+  const next = await waitFor(delivery.status, state => state.executionId && state.executionId !== previous.id, 'new execution');
+  assert.equal(f.calls.start, 2);
+  assert.equal(previous.status, 'accepted');
+  assert.notEqual(next.executionId, previous.id);
+  assert.notEqual(next.downloadAvailable, true);
+  assert.equal(f.persistedRun(delivery.id).automaticDelivery.archiveCheckpoint, null);
+  const current = f.executions.get(delivery.id).at(-1);
+  Object.assign(current, { status: 'accepted', active: false, accepted: true, candidateCommit: 'b'.repeat(40), actions: { canDownload: true } });
+  if (legacyCheckpoint) {
+    await f.restart({ afterClose: async directory => {
+      const file = path.join(directory, `${previous.binding.projectId}.json`);
+      const project = JSON.parse(await readFile(file, 'utf8'));
+      Object.assign(project.runs.find(run => run.id === delivery.id).automaticDelivery, {
+        status: 'failed', stage: 'delivery', archiveCheckpoint: { ...oldCheckpoint, status: 'failed', failureId: randomUUID() }
+      });
+      await writeFile(file, JSON.stringify(project));
+    } });
+    const recovery = await waitFor(delivery.status, state => state.recovery?.action === 'delivery', 'legacy archive recovery');
+    assert.equal(recovery.downloadAvailable, false);
+    assert.equal(recovery.recovery.requiresModelApproval, false);
+    assert.equal((await f.request(route, { revision: recovery.recovery.revision, modelUsageConfirmed: false })).status, 202);
+  }
+  const completed = await waitFor(delivery.status, state => state.status === 'completed', 'revised archive');
+  assert.equal(completed.downloadAvailable, true);
+  assert.equal(completed.candidateCommit, 'b'.repeat(40));
 });

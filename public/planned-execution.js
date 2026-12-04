@@ -303,7 +303,9 @@ export function createPlannedExecutionPanel({ api, getContext, onError = () => {
   const previewFresh = () => fresh && !loading && !action && !pending && previewRead && currentToken(previewRead) && previewRead.selectionEdits === selectionEdits;
   const mayStart = () => fresh && !loading && !action && !pending && !previewsBlock() && confirmed() && validBudget() && !!selectedDefinition() && !checklistBlocksDefinition() && refs.consent.checked;
   const accepted = item => fresh && !action && !pending && currentRow(item) && item.status === 'accepted' && item.accepted === true && item.active === false && /^[a-f0-9]{40}$/u.test(item.candidateCommit || '')
-    && definitions().some(proposal => proposal.id === item.proposalId && proposal.revision === item.revision);
+    && (definitions().some(proposal => proposal.id === item.proposalId && proposal.revision === item.revision)
+      || item.checkpoint?.restored === true && proposals?.coverage === 'structural_only' && Array.isArray(proposals.proposals)
+        && proposals.proposals.some(proposal => eligible(proposal) && proposal.archiveOnly === true && proposal.id === item.proposalId && proposal.revision === item.revision));
   const mayCancel = item => fresh && !action && (!pending || pending.kind === 'recover' && pending.id === item?.id && currentToken(pending))
     && currentRow(item) && item.active === true && (WORKING.has(item.status) || item.status === 'reconciliation_required' && item.actions?.canRetryCancellation === true) && item.actions?.canCancel === true;
   const mayTaskControl = (item, kind) => !automated() && fresh && !action && !pending && currentRow(item) && item.active === true && item.executionMode === 'task_dag'

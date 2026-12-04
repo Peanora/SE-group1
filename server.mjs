@@ -1018,7 +1018,7 @@ export async function createApp(options = {}) {
           }
           const apply = () => orchestrator.action(projectId, runId, input, { assertAccess: () => { requestChecks.get(request)?.(); } });
           let updated;
-          if (input.action === 'revise_plan' && run.status === 'succeeded') {
+          if (['revise_plan', 'revise_view_selectors'].includes(input.action) && run.status === 'succeeded') {
             updated = await atPlanRevisionCheckpoint(projectId, apply);
           } else updated = await apply();
           const issueAction = ['explain_planning_issue', 'answer_planning_issue', 'start_spec_meeting', 'advance_spec_meeting', 'repair_spec_meeting'].includes(input.action);

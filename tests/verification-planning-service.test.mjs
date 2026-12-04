@@ -206,13 +206,13 @@ test('a malformed browser section keeps the same joint HTTP checks for a browser
     { id: 'items', op: 'count', testId: 'resources', session: 'visitor', requirementIds: ['R1'], value: 0 },
   ] };
   joint.browser = structuredClone(browser);
-  Object.assign(joint.browser.steps[1], { op: 'text', value: '' });
+  Object.assign(joint.browser.steps[1], { op: 'text', value: '   ' });
   const requests = [];
   const f = await fixture(t, { dependencies: { createModel: fakeModel(async request => {
     requests.push(request.generationStage ?? 'joint');
     const body = request.generationStage === 'browser' ? browser : joint;
     if (request.generationStage === 'browser') {
-      assert.match(request.retryFeedback, /text 断言需要非空/u);
+      assert.match(request.retryFeedback, /text 断言不能仅为空白/u);
       assert.deepEqual(request.repair.proposal, joint.browser);
     }
     await request.onReceipt(receipt(body));
@@ -608,6 +608,7 @@ test('durable Worker grant carries the complete approved requirement text and re
 
 test('both archived Worker manifest versions restore the exact completed freeze without authorizing new dispatch', async t => {
   const deployments = [
+    ['4c5e8150abdd4b22cc02eacd3d7178a8a06f297138a69326e85d016f0e4528dd', 'aff299cb481974148a7f606eec25308bad4cd530d411522af27bf8dee4359612'],
     ['a6b10aaa37e287f06560e69c52f60df17584ded2ac0a5f4461c5adee7365f276', '37f5b18d51fad5020a81d005048c1f85a879a809d0b0b4ce2cae6e8be18a023d'],
     ['8d49d2aea29168eb06ac908f261d741ff775d9b9c4132adaa61ec71a6283b6f3', 'c1eec9c22e5c5aff2e38a5fbc398b0ec80f33c89957dd56725440bc5872888e1'],
   ];
@@ -1475,7 +1476,8 @@ test('staged browser format repair preserves the receipt and keeps validation in
     { name: 'time budget exceeds platform limit', status: 'failed', change: browser => { browser.limits.totalMs = 120001; } },
     { name: 'conflicting time fields', status: 'failed', change: browser => { browser.limits.timeoutMs = 45000; } },
     { name: 'missing page assertion coverage', status: 'failed', change: browser => { browser.steps[1].requirementIds.pop(); } },
-    { name: 'empty exact text', status: 'failed', change: browser => { browser.steps[2].value = ''; } },
+    { name: 'empty exact text', status: 'draft', change: browser => { browser.steps[2].value = ''; } },
+    { name: 'whitespace-only text', status: 'failed', change: browser => { browser.steps[2].value = '   '; } },
     { name: 'too many browser steps', status: 'failed', change: browser => {
       browser.steps.push(...Array.from({ length: 58 }, (_, index) => ({ ...browser.steps[1], id: `extra-${index}` })));
     } },
@@ -1531,9 +1533,9 @@ test('staged browser format repair preserves the receipt and keeps validation in
         assert.match(recovered.diagnostic.message, /缺少能验证页面操作结果的断言/u);
         assert.deepEqual(recovered.diagnostic.missing.map(item => item.id), ['R16']);
       }
-      if (name === 'empty exact text') {
+      if (name === 'whitespace-only text') {
         assert.equal(recovered.diagnostic.field, 'steps[2].value');
-        assert.match(recovered.diagnostic.message, /text 必须断言非空/u);
+        assert.match(recovered.diagnostic.message, /text 允许精确空字符串/u);
       }
       if (name === 'too many browser steps') {
         assert.equal(recovered.diagnostic.field, 'steps');

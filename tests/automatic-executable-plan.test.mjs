@@ -332,3 +332,17 @@ test('a historical approved single-task plan exposes the engineering repair chec
   assert.equal(run.planRevision,revision);assert.equal(requests.length,1);
   const exhausted={...run,engineeringCalls:3,engineeringBudget:{...run.engineeringBudget,maxCalls:3}};assert.equal(orchestrator.engineeringRemaining(exhausted),0);
 });
+
+test('approved page observability revision preserves old controls and invalidates approval', async t => {
+ const draft=structuredClone(proposal);draft.tasks[0].writePaths.push('public/index.html');
+ const {run,orchestrator,project,approvePlan,specRevision}=await setup(t,[draft]);
+ await until(()=>run.status==='awaiting_review');await approvePlan({automatic:true});await until(()=>run.status==='succeeded');
+ const revision=run.planRevision, oldSelectors=structuredClone(run.engineeringPlan.proposal.views[0].selectors);
+ await orchestrator.action(project.id,run.id,{action:'revise_view_selectors',revision,changes:[{id:'view-list',selectors:[{testId:'resource-label-region',role:'group'}]}],feedback:'Add a real readable label region'});
+ await until(()=>run.status==='awaiting_review');assert.notEqual(run.planRevision,revision);assert.equal(run.specRevision,specRevision);assert.equal(run.approvals.plan,null);
+ assert.deepEqual(run.engineeringPlan.proposal.views[0].selectors.slice(0,oldSelectors.length),oldSelectors);
+ assert.equal(run.revisionHistory.plan.at(-1).revision,revision);
+ assert.match(run.tasks[0].description,/resource-label-region/);
+ await assert.rejects(orchestrator.action(project.id,run.id,{action:'revise_view_selectors',revision,changes:[{id:'view-list',selectors:[{testId:'another',role:'group'}]}]}),/变化|版本/);
+ await assert.rejects(orchestrator.action(project.id,run.id,{action:'revise_view_selectors',revision:run.planRevision,changes:[{id:'view-list',selectors:[oldSelectors[0]]}]}),/观察修订无效/);
+});

@@ -872,3 +872,20 @@ test('strict arguments never persist credentials encoded within a nested raw ste
   await assert.rejects(model({ ...input(), generationStage: 'http', onReceipt: value => { saved = value; } }), { code: 'credential_response' });
   assert.deepEqual(saved, { model: strictConfig.model, finishReason: 'tool_calls', usage: { inputTokens: 23, outputTokens: 34 }, content: '[REDACTED]' });
 });
+
+test('browser prompt preserves exactly empty initial result without substituting a hint', async () => {
+  const request = { ...input(), generationStage: 'browser' };
+  request.engineeringContract.views = [{ path: '/objects.html', selectors: [{ testId: 'result', role: 'status' }], requirementIds: ['REQ1', 'REQ2'] }];
+  const raw = { version: 1, sessions: ['main'], steps: [
+    { id: 'open', session: 'main', requirementIds: ['REQ1'], op: 'goto', path: '/objects.html' },
+    { id: 'empty', session: 'main', requirementIds: ['REQ1', 'REQ2'], op: 'text', testId: 'result', value: '' },
+  ] };
+  const model = createVerificationModel({ config, fetchImpl: async (_url, { body }) => {
+    const prompt = JSON.parse(body).messages[0].content;
+    assert.match(prompt, /允许空字符串验证首次结果区为空/u);
+    assert.match(prompt, /不能把需求中的空结果替换为操作提示/u);
+    assert.doesNotMatch(prompt, /不要生成空字符串的 text|text 只支持非空/u);
+    return reply(raw);
+  } });
+  assert.deepEqual((await model(request)).proposal, raw);
+});
