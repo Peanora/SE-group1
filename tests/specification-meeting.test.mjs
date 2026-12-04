@@ -184,12 +184,13 @@ test('同轮次清单允许再次复核未审阅的新定义，拒绝相同或�
   assert.equal(acceptedAttempt.legacyDefinitionRecheck, false);
   assert.equal(acceptedAttempt.previousArtifactRevision, formerArtifactRevision);
   const currentDeliverables = round.checklist.find(stage => stage.id === 'tasks').deliverables;
-  assert.equal(currentDeliverables.length, 4);
+  assert.equal(currentDeliverables.length, 5);
   assert.match(currentDeliverables[0], /inputs.*需求编号.*前置产物.*上下文/u);
   assert.ok(currentDeliverables[0].endsWith(round.coverage.map(row => row.requirementId).join('、')));
   assert.match(currentDeliverables[1], /outputs.*交接产物/u);
   assert.match(currentDeliverables[2], /直接依赖.*dependsOn/u);
   assert.match(currentDeliverables[3], /验收条件.*acceptance/u);
+  assert.match(currentDeliverables[4], /writePaths.*串行依赖/u);
   assert.deepEqual(acceptedAttempt.definitionChanges, [{ stageId: 'tasks', definitionField: 'deliverables',
     fromRevision: contentRevision(formerDeliverables), revision: contentRevision(currentDeliverables) }]);
   assert.equal(acceptedAttempt.checklistFieldRevisions.tasks.deliverables, actualDeliverablesRevision);
@@ -300,6 +301,80 @@ test('同版架构门禁补齐有来源的模块划分与完整项目后由原�
   assert.equal(currentMeeting(f.run).id, round.id);
   await f.advance();
   assertSpecificationMeeting(f.run);
+});
+
+test('任务看板的五处清单缺陷按原规格和轮次修订，原席复核未来同版证据的归属', async t => {
+  const commonSource = '编写必要的测试，实际运行项目并检查功能是否正常。';
+  const requirements = [
+    { id: 'R-018', title: '编写必要的测试', sourceQuote: '编写必要的测试', kind: 'constraint',
+      description: '随项目交付可执行的测试。', acceptance: ['在交付仓库中可定位测试源码和执行入口。'] },
+    { id: 'R-019', title: '实际运行项目并检查功能', sourceQuote: commonSource, kind: 'constraint',
+      description: '实际启动交付项目并进行功能检查。', acceptance: ['可核对交付版本的实际启动命令和成功启动结果。', '可核对实际测试和运行中的网页功能检查。'] },
+  ];
+  const planner = { ...reservationMeetingPlanner, analyzeRequirements: () => ({ ...reservationMeetingPlanner.analyzeRequirements(), requirements }) };
+  const f = await meetingFixture(t, { planner, sourceContent: commonSource,
+    agentEnvironment: { LLM_BASE_URL: 'http://127.0.0.1:4321', LLM_MODEL: 'fixture' } });
+  await f.start('model_review');
+  const { run } = f;
+  const round = currentMeeting(run), revision = run.specRevision, spec = structuredClone(run.spec);
+  const roles = new OfflineSpecificationRoles();
+  const advance = executor => advanceSpecificationMeeting(run, { revision, roundId: round.id }, { executor });
+  for (let i = 0; i < 4; i++) await advance(roles);
+  const passed = structuredClone(round.nodes.slice(0, 4));
+  const locations = [['architecture', 'rules'], ['tasks', 'deliverables'], ['development', 'inputs'],
+    ['integration', 'requiredEvidence'], ['delivery', 'requiredEvidence']];
+  const findings = locations.map(([stageId, definitionField]) => ({ stageId, definitionField, location: `${stageId}.${definitionField}`,
+    blocking: true, impact: '旧定义缺少本阶段所需的交接或运行证据。', condition: '在本字段说明可核对的角色、输入或证据。' }));
+  await advance({ async review(request) {
+    const receipt = await roles.review(request);
+    return request.role === 'architect' ? { ...receipt, passed: false, findings } : receipt;
+  } });
+  const node = round.nodes.find(item => item.id === 'checklist');
+  assert.equal(canRecheckStageChecklist(run), false, '相同字段不能触发重跑');
+  const old = new Map([
+    ['tasks.deliverables', ['任务输出和验收条件']],
+    ['development.inputs', ['当前设计规格', '已批准的验收定义', '已放行的直接前置产物']],
+    ['integration.requiredEvidence', '集成提交、接口/数据库/浏览器端到端运行结果'],
+    ['delivery.requiredEvidence', '交付绑定、包哈希及干净目录启动记录'],
+  ]);
+  for (const [stageId, field] of locations) {
+    const stage = node.artifact.checklist.find(item => item.id === stageId);
+    if (stageId === 'architecture') stage.rules.forEach(rule => { rule.reviewFocus = '核对测试目录和隔离运行入口。'; });
+    else stage[field] = old.get(`${stageId}.${field}`);
+    node.attempts[0].checklistFieldRevisions[stageId][field] = contentRevision(stage[field]);
+  }
+  round.checklist = structuredClone(node.artifact.checklist);
+  const oldArtifactRevision = contentRevision(node.artifact);
+  for (const receipt of [node.selfTest, ...node.reviews, node.attempts[0].selfTest, ...node.attempts[0].reviewReceipts]) receipt.artifactRevision = oldArtifactRevision;
+  const oldAttempt = structuredClone(node.attempts[0]);
+  assert.equal(canRecheckStageChecklist(run), true);
+
+  const reviewed = [];
+  await advance({ async review(request) {
+    reviewed.push(request);
+    const receipt = await roles.review({ ...request, obligations: [] });
+    return { ...receipt, resolutions: request.obligations.map(({ id }) => ({ id, resolved: true, evidence: '夹具核对了当前定义。' })) };
+  } });
+  assert.equal(node.status, 'passed');
+  assert.deepEqual(node.attempts[0], oldAttempt);
+  assert.deepEqual(node.attempts[1].definitionChanges.map(({ stageId, definitionField }) => [stageId, definitionField]), locations);
+  assert.equal(node.attempts[1].previousArtifactRevision, oldArtifactRevision);
+  assert.deepEqual(round.nodes.slice(0, 4), passed);
+  assert.deepEqual(run.spec, spec);
+  assert.equal(run.specRevision, revision);
+  assert.equal(currentMeeting(run).id, round.id);
+  assert.deepEqual(reviewed.map(({ role, obligations }) => [role, obligations.length]),
+    [['architect', 5], ['pm', 0], ['tester', 0], ['developer', 0], ['integrator', 0], ['delivery', 0], ['independent', 0]]);
+  const stages = Object.fromEntries(round.checklist.map(stage => [stage.id, stage]));
+  const byRequirement = Object.fromEntries(stages.architecture.rules.map(rule => [rule.requirementId, rule.reviewFocus]));
+  assert.match(byRequirement['R-018'], /测试源码目录.*覆盖模块.*隔离运行入口/u);
+  assert.match(byRequirement['R-019'], /应用启动入口.*网页.*检查范围.*取证责任/u);
+  assert.doesNotMatch(byRequirement['R-019'], /测试源码目录/u);
+  for (const key of ['condition', 'selfTest', 'independentReview']) assert.match(stages.architecture[key], /R-019.*同版架构.*实际执行证据由对应阶段/u);
+  assert.match(stages.tasks.deliverables.at(-1), /writePaths.*重叠写入.*串行依赖/u);
+  assert.match(stages.development.inputs.join(' '), /同版已审阅的任务条目.*必须执行的断言.*直接前置任务产物/u);
+  assert.match(stages.integration.requiredEvidence, /同一集成提交.*浏览器端到端.*数据一致性.*适用的接口和存储层.*不适用/u);
+  assert.match(stages.delivery.requiredEvidence, /包哈希.*集成提交.*README.*干净目录.*实际执行的启动命令.*实际测试执行结果.*网页功能/u);
 });
 
 test('六个阶段的旧清单缺口只在同一规格轮次重新审阅，规则绑定未来同版证据', async t => {
