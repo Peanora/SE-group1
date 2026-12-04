@@ -3,7 +3,7 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import path from 'node:path';
 import { openPlannedWorkerStore } from '../lib/planned-worker-store.mjs';
 import { inspectWorkerRepair, workerCopy, workerExact, workerHash, workerNeed, workerPolicyHash, workerRepairEvidenceHash, WORKER_ID, normalizeWorkerModelConfig, workerModelConfigRevision } from '../lib/planned-worker-contract.mjs';
-import { verifyWorkerAuthorization, createVerifiedWorkerReplayGrant, createWorkerResultSigner, signCompletedWorkerResult, signStoppedWorkerResult, signPausedWorkerCheckpoint, signRetiredWorkerCheckpoint, verifyWorkerPausedTaskResume } from '../lib/planned-worker-seals.mjs';
+import { verifyWorkerAuthorization, createVerifiedWorkerReplayGrant, createWorkerResultSigner, signCompletedWorkerResult, signStoppedWorkerResult, signPausedWorkerCheckpoint, signRetiredWorkerCheckpoint, verifyWorkerPausedTaskResume, verifyWorkerCompletedPrefix } from '../lib/planned-worker-seals.mjs';
 import { createVerificationControl, compileManifest, compileTaskManifest } from '../lib/verification-contract.mjs';
 import { startPlannedWebExecution } from '../lib/planned-web-executor.mjs';
 import { startPlannedTaskExecution, plannedTaskIntegration, inspectPlannedTaskGraph, capturePausedTaskCheckpoint, retirePausedTaskCheckpoint } from '../lib/planned-task-executor.mjs';
@@ -161,10 +161,14 @@ async function main() {
       repairNote = repair.repairNote ?? undefined;
       store.event(lease, { type: 'repair_source_verified', sourceCommit: repair.sourceCommit, sourceHash: repair.sourceHash });
     }
+    const completedPrefixPermit = grant.completedPrefix
+      ? await verifyWorkerCompletedPrefix({ store, lease, manifest, signal: preparation.signal }) : undefined;
+    current();
     const options = { outputDir, binding: grant.binding, task: grant.task, manifest, provider, reviewer, executable: bootstrap.executable, maxCalls: grant.budget.maxCalls,
       maxReviewCalls: grant.budget.maxReviewCalls, maxConcurrency: grant.budget.maxConcurrency, timeoutMs: Math.max(1, grant.deadlineAt - Date.now()), deadlineAt: grant.deadlineAt, ...(resumePermit ? { resumePermit } : {}), assertCurrent: current,
       ...(grant.retryDiagnostics ? { retryDiagnostics: grant.retryDiagnostics } : {}),
       ...(grant.retrySources ? { retrySources: grant.retrySources } : {}),
+      ...(completedPrefixPermit ? { completedPrefixPermit } : {}),
       ...(grant.retrySources?.some(source => source.replay || source.reviewContinuation) ? { verifiedRetryGrant: createVerifiedWorkerReplayGrant({ store, lease, manifest }) } : {}),
       onEvent: event => { try { store.event(lease, event); } catch {} } };
     handle = grant.mode === 'graph' ? startPlannedTaskExecution(options) : startPlannedWebExecution({ ...options, binding: { ...grant.binding, taskId: 'whole' }, initialSource, repairNote,
