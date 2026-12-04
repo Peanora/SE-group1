@@ -656,7 +656,7 @@ test('六个阶段的旧清单缺口只在同一规格轮次重新审阅，规�
   const integrationIndex = round.checklist[4].deliverables.find(item => item.includes('集成交接索引'));
   assert.match(integrationIndex, /已审阅架构和模块、接口映射的固定版本/u);
   assert.ok(round.checklist[5].inputs.includes(integrationIndex));
-  assert.match(round.checklist[5].requiredEvidence, /每个不同 ZIP.*对应 SHA-256 的包内检查记录/u);
+  assert.match(round.checklist[5].requiredEvidence, /实际包内容和运行证据绑定该 ZIP 的 SHA-256.*每个不同 ZIP 分别提供包内证据/u);
   assert.match(round.checklist[5].deliverables.join(' '), /按需求及 Review 定义关联同版验收证据/u);
   await f.advance();
   assertSpecificationMeeting(run);

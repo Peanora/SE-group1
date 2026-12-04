@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createApp } from '../server.mjs';
@@ -2105,6 +2105,48 @@ test('engineering repair is refused after the original model budget is exhausted
   assert.equal(refused.status, 409, JSON.stringify(refused.body));
   assert.match(refused.body.error, /原预算/u);
   assert.deepEqual(f.calls, calls);
+});
+
+test('a pre-dispatch restart rechecks the saved engineering response when the current evidence mapping is invalid', async t => {
+  const { priorPlan, newPlan, fixedDefinition, diagnostic } = engineeringReturnCase();
+  let upgraded = false;
+  const f = await fixture(t, { engineeringMaxCalls: 2, engineeringFixture: priorPlan, verificationDefinition: fixedDefinition,
+    engineeringRepairDiagnostic: run => upgraded && run.engineeringPlan?.proposal.title === priorPlan.title ? diagnostic : '',
+    wrapVerificationService: service => ({ ...service, async list(identity) {
+      const result = await service.list(identity);
+      if (upgraded) return result;
+      return { ...result, capabilities: { ...result.capabilities, canPropose: false, reason: '旧计划交接失败。' } };
+    } }),
+  });
+  const delivery = await f.start();
+  await waitFor(delivery.status, state => state.status === 'failed' && state.stage === 'verification', '旧计划交接停点');
+  const before = f.persistedRun(delivery.id);
+  assert.equal(f.calls.verification, 0);
+  const projectId = before.projectId;
+  const recoveryAttemptId = randomUUID();
+  await f.restart({ async afterClose(directory) {
+    const filename = path.join(directory, `${projectId}.json`);
+    const project = JSON.parse(await readFile(filename, 'utf8'));
+    const run = project.runs.find(item => item.id === before.id);
+    const current = run.engineeringHistory[0];
+    const receipt = JSON.stringify({ model: config.model, finishReason: 'stop', usage, content: JSON.stringify(newPlan) });
+    const sha256 = createHash('sha256').update(receipt).digest('hex');
+    await writeFile(path.join(directory, '.private', 'engineering-receipts', projectId, run.id, `${recoveryAttemptId}.json`), receipt);
+    run.engineeringHistory = [{ ...current, id: recoveryAttemptId, status: 'failed', code: 'invalid_model_response',
+      receipt: { id: recoveryAttemptId, sha256, bytes: Buffer.byteLength(receipt) } }, { ...current, attempt: 2 }];
+    run.engineeringCalls = 2;
+    run.automaticDelivery.status = 'running';
+    await writeFile(filename, JSON.stringify(project));
+    upgraded = true;
+  } });
+  await waitFor(delivery.status, state => state.executionId, '按原授权接续新计划的独立验收');
+  const after = f.persistedRun(delivery.id);
+  assert.deepEqual(after.approvals.spec, before.approvals.spec);
+  assert.equal(after.automaticDelivery.authorizationId, before.automaticDelivery.authorizationId);
+  assert.equal(after.revisionHistory.plan.at(-1).revision, before.planRevision);
+  assert.equal(after.engineeringRevalidations.at(-1).attemptId, recoveryAttemptId);
+  assert.equal(after.engineeringCalls, 2);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 1 });
 });
 
 test('a saved joint definition can continue after repeated failures without a new test model call', async t => {

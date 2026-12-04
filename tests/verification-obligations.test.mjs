@@ -49,6 +49,20 @@ test('nearby advice, incomplete artifact descriptions and browser or HTTP requir
     engineering([{ requirementIds: ['delivery-route'] }], [{ requirementIds: ['readme-view'] }])), { artifacts: [], drag: [] });
 });
 
+test('a source split across directory structure and module separation retains both repository proofs', () => {
+  const directory = requirement('directory', '保持清晰的项目目录结构');
+  const boundaries = requirement('boundaries', '合理划分模块，避免代码过度耦合。');
+  const spec = { requirements: [directory, boundaries, requirement('readme', readmeSource),
+    requirement('interface', '保持清晰的项目目录结构页面，允许用户查看项目文件。'),
+    requirement('runtime', '实际启动应用并检查项目功能。'),
+  ] };
+  const artifacts = approvedVerificationObligations(spec, engineering()).artifacts;
+  assert.deepEqual(artifacts.map(({ requirementIds, artifact }) => [requirementIds[0], artifact.kind]), [
+    ['directory', 'layout'], ['boundaries', 'layout'], ['readme', 'readme'],
+  ]);
+  assert.deepEqual(approvedVerificationObligations({ requirements: [directory, boundaries] }, engineering()).artifacts, []);
+});
+
 test('a capped browser draft with a proven source names the missing exact drag readbacks without granting proof', () => {
   const requirementIds = ['R-003'];
   const step = (id, op, fields) => ({ id, op, session: 'owner', requirementIds, ...fields });
