@@ -85,6 +85,9 @@ test('engineering documents API metric values and their corresponding rendered t
   const result = await createEngineeringModel({ config, fetchImpl: async (_url, options) => {
     const [system] = JSON.parse(options.body).messages;
     assert.match(system.content, /routes\[\]\.response 写明 JSON 类型、单位和范围/u);
+    assert.match(system.content, /全量记录的计数默认使用非负整数/u);
+    assert.match(system.content, /已确认需求规定容量且所有写入路径会共同执行该容量约束时声明业务上限/u);
+    assert.match(system.content, /分页或单次列表的结果条数限制只约束该列表/u);
     assert.match(system.content, /outputs 写明页面路径、实际 data-testid、该控件的完整可见文本格式/u);
     assert.match(system.content, /数字 0\.25，已登记的指标控件显示整数百分比 25%/u);
     return reply(draft);
