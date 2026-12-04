@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { assertCompiledManifest, canonicalJSON, createVerificationControl, compileManifest, compileTaskManifest, inspectVerificationProposal, restoreFrozenWorkerManifest, readJsonPath, resolveScenarioPath, resolveScenarioValue, HTTP_LIMITS } from '../lib/verification-contract.mjs';
 import { runHttpScenarios } from '../lib/http-scenarios.mjs';
 import { inspectStagedHttp } from '../lib/staged-http-verification.mjs';
-import { verificationBehaviorResults } from '../lib/verification-behavior-witnesses.mjs';
+import { browserExpectedRejections, verificationBehaviorResults } from '../lib/verification-behavior-witnesses.mjs';
 
 const baseBinding = { projectId: 'project', runId: '1234-run', specRevision: 'a'.repeat(64), planRevision: 'b'.repeat(64) };
 const execution = { ...baseBinding, taskId: 'task', attemptId: 'attempt', candidateCommit: 'c'.repeat(40) };
@@ -63,6 +63,42 @@ test('behavior coverage must compile before freeze and resolves actual assertion
     [['create_id'], ['BROWSER-DESKTOP-read', 'BROWSER-MOBILE-read']]);
   browser.checks.pop();
   assert.throws(() => verificationBehaviorResults(manifest, http, browser), /REQ2-B1/u);
+});
+
+test('an expected browser rejection needs the same behavior, an approved status and a real submit action', () => {
+  const raw = proposal();
+  raw.steps[2].request.assertions[0].value = 409;
+  raw.browser = { version: 1, sessions: ['operator'], steps: [
+    { id: 'home', session: 'operator', op: 'goto', path: '/', requirementIds: ['REQ1', 'REQ2'] },
+    { id: 'submit', session: 'operator', op: 'click', testId: 'submit', requirementIds: ['REQ1'] },
+    { id: 'feedback', session: 'operator', op: 'text', testId: 'feedback', value: 'That name is taken', requirementIds: ['REQ1'] },
+    { id: 'read', session: 'operator', op: 'text', testId: 'stored-record', value: 'contract data', requirementIds: ['REQ2'] },
+  ] };
+  raw.behaviorCoverage = { requirements: [
+    { id: 'REQ1', behaviors: [
+      { id: 'REQ1-B1', kind: 'either', description: 'Reject a duplicate and display the reason' },
+      { id: 'REQ1-B2', kind: 'browser', description: 'Repeat the same rejection after reopening' },
+    ] },
+    { id: 'REQ2', behaviors: [{ id: 'REQ2-B1', kind: 'browser', description: 'The stored record is displayed' }] },
+  ], mappings: [
+    { behaviorId: 'REQ1-B1', scenarioId: 'http', operationStepIds: ['step:create'], assertionStepIds: ['check:create_status'] },
+    { behaviorId: 'REQ1-B1', scenarioId: 'browser', operationStepIds: ['fill', 'submit'], assertionStepIds: ['feedback', 'count'] },
+    { behaviorId: 'REQ1-B2', scenarioId: 'browser', operationStepIds: ['reenter', 'resubmit'], assertionStepIds: ['feedback-after', 'count-after'] },
+    { behaviorId: 'REQ2-B1', scenarioId: 'browser', operationStepIds: ['home'], assertionStepIds: ['read'] },
+  ] };
+  const action = (id, testId, op, value) => ({ id, session: 'operator', requirementIds: ['REQ1'], testId, op, value });
+  raw.browser.steps.splice(1, 0, action('fill', 'item-name', 'fill', 'contract data'));
+  raw.browser.steps.push(action('count', 'stored-record', 'count', 1),
+    { id: 'reopen', session: 'operator', op: 'relaunchBrowser', path: '/', requirementIds: ['REQ1'] },
+    action('reenter', 'item-name', 'fill', 'contract data'),
+    { id: 'resubmit', session: 'operator', op: 'click', testId: 'submit', requirementIds: ['REQ1'] },
+    action('feedback-after', 'feedback', 'text', 'That name is taken'), action('count-after', 'stored-record', 'count', 1));
+  const request = [{ method: 'POST', path: '/items', status: 409 }];
+  assert.deepEqual([...browserExpectedRejections(approved(raw).manifest)], [['submit', request], ['resubmit', request]]);
+  raw.browser.steps.find(step => step.id === 'reenter').value = 'a different name';
+  assert.deepEqual([...browserExpectedRejections(approved(raw).manifest)], [['submit', request]]);
+  raw.steps[2].request.assertions[0].value = 500;
+  assert.equal(browserExpectedRejections(approved(raw).manifest).size, 0);
 });
 
 test('sealed Worker manifests restore only with an exact supported policy and identical assertions', () => {

@@ -263,8 +263,9 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
     const checks = browserScenarioChecks(checked); assert.equal(checks.length, 5 + 2 * checked.steps.length); assert.equal(new Set(checks.map(item => item.id)).size, checks.length); assert.ok(checks.every(Object.isFrozen));
     assert.deepEqual(checks.filter(item => !item.id.startsWith('BROWSER-DESKTOP') && !item.id.startsWith('BROWSER-MOBILE')).map(item => item.id), ['BROWSER-SNAPSHOT', 'BROWSER-ENGINE', 'BROWSER-FINAL']);
   });
-  test('browser policy hashes trusted contract, runner and delayed-load action implementation', () => {
-    const bytes = Buffer.concat([readFileSync(new URL('../lib/browser-scenario-contract.mjs', import.meta.url)), readFileSync(new URL('../lib/browser-scenarios.mjs', import.meta.url)), readFileSync(new URL('../lib/browser-create-race.mjs', import.meta.url))]);
+  test('browser policy hashes the trusted contract, runner, delayed-load action and network diagnostics', () => {
+    const bytes = Buffer.concat(['browser-scenario-contract.mjs', 'browser-scenarios.mjs', 'browser-create-race.mjs', 'browser-network-diagnostics.mjs']
+      .map(file => readFileSync(new URL('../lib/' + file, import.meta.url))));
     assert.equal(browserScenarioPolicyHash, digest(bytes));
   });
   const race = () => ({ version: 1, sessions: ['writer'], steps: [{ id: 'create-race', session: 'writer', requirementIds: ['R1'], op: 'createWithDelayedLoad', path: '/items.html', loadPath: '/api/items', inputTestId: 'item-name', submitTestId: 'item-create', listTestId: 'item-list', countTestId: 'item-count', value: 'new item', expectedCount: 1 }] });
