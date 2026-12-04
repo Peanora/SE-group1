@@ -67,7 +67,7 @@ async function until(read, message, ms = 40000) {
 
 test('Edge can start fresh automatic delivery after a settled checklist rejection', { timeout: 30000 }, async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'tf-automatic-fresh-browser-'));
-  let app, browser, modelCalls = 0;
+  let app, browser, modelCalls = 0, checklistRepairCalls = 0;
   const model = createServer(async (request, response) => {
     modelCalls++;
     const input = JSON.parse(JSON.parse(Buffer.concat(await Array.fromAsync(request))).messages.at(-1).content);
@@ -76,6 +76,7 @@ test('Edge can start fresh automatic delivery after a settled checklist rejectio
       stageId: 'architecture', definitionField: 'independentReview', location: '架构审查标准',
       impact: '模块责任没有达到要求。', condition: '补齐模块责任的验证方式并重新审查。', blocking: true,
     }], resolutions: [] };
+    else if (input.stage === 'checklist_repair') output = { amendments: ++checklistRepairCalls === 1 ? null : [] };
     else if (input.artifact && input.selfTest) output = { evidence: '逐项核对规格。', findings: [], resolutions: [] };
     else if (input.role && Array.isArray(input.requirements)) output = { issues: [], reservations: [], rules: input.requirements.map(row => ({
       requirementId: row.id, rule: row.description, exception: '不满足规则时拒绝。', observable: row.acceptance,
@@ -119,6 +120,26 @@ test('Edge can start fresh automatic delivery after a settled checklist rejectio
     }
     return run.canStartAutomaticAfterChecklistFailure === true;
   }, '未形成可重新启动的已结算清单拒绝', 18000);
+
+  assert.equal(checklistRepairCalls, 2);
+  const blocked = app.store.getRun(project.id, original.id).run;
+  const round = blocked.specReview.rounds.at(-1);
+  assert.deepEqual(round.checklistRepairAttempts.map(attempt => attempt.status), ['failed', 'no_change']);
+  const latestRepair = round.checklistRepairAttempts.at(-1), latestLedger = round.modelRequests.attempts.at(-1);
+  for (const [target, field, invalid] of [
+    [latestRepair, 'status', 'revised'],
+    [latestRepair, 'artifactRevision', 'another-artifact'],
+    [latestRepair, 'findingIds', ['another-finding']],
+    [latestRepair, 'at', 'another-request'],
+    [latestLedger, 'used', null],
+    [latestLedger.requests[0], 'usage', null],
+  ]) {
+    const originalValue = target[field];
+    try {
+      target[field] = invalid;
+      assert.equal(app.orchestrator.canStartAutomaticAfterChecklistFailure(project, blocked), false, field);
+    } finally { target[field] = originalValue; }
+  }
 
   browser = await chromium.launch({ channel: 'msedge', headless: true });
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
