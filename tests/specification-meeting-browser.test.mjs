@@ -617,3 +617,85 @@ for (const { name, askFirst, secondCore, recheckChecklist } of [
   assert.deepEqual(upstreamErrors, []);
   assert.deepEqual(pageErrors, []);
 });
+
+
+test('Edge shows saved stage checklist revisions and the reasons left open by each repair', { timeout: 30000 }, async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'spec-checklist-receipt-browser-'));
+  const app = await createApp({ dataDir: directory, stepDelayMs: 0, planner: reservationMeetingPlanner, executionService: null });
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    await app.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const project = await app.store.create({ name: '阶段清单返工回执', source: { filename: 'reservation.md', content: reservationMeetingSource } });
+  const run = await app.orchestrator.createRun(project.id);
+  await until(() => run.status === 'awaiting_spec');
+  await app.orchestrator.action(project.id, run.id, { action: 'start_spec_meeting', revision: run.specRevision, scenario: 'reservation' });
+  const round = currentMeeting(run);
+  const requirementId = run.spec.requirements[0].id;
+  const checkDefinitionId = `${requirementId}-B1`;
+  const firstVersion = 'a'.repeat(64);
+  const secondVersion = 'b'.repeat(64);
+  const thirdVersion = 'c'.repeat(64);
+  const attempt = (status, artifactRevision, findingIds, extra = {}) => ({
+    roundId: round.id, revision: run.specRevision, artifactRevision, status, findingIds, ...extra,
+  });
+  const revisionText = '以同一提交的启动输出为准 <img src=x onerror=alert(1)>';
+  const unresolvedReason = '缺少对应启动日志 <b>需要补充</b>';
+  round.checklist = [{ id: 'integration', title: '集成验证' }];
+  round.checklistAmendments = [
+    { stageId: 'integration', requirementIds: [requirementId], findingId: 'first', artifactRevision: firstVersion, addition: '历史补充保存在原回执中。' },
+    { stageId: 'integration', requirementId, checkDefinitionId, findingIds: ['patched'], artifactRevision: secondVersion,
+      previousCriterion: '核对文字说明。', replacement: revisionText },
+  ];
+  round.checklistRepairAttempts = [
+    attempt('revised', firstVersion, ['first']),
+    attempt('failed', secondVersion, ['patched'], { message: '历史修订校验失败。' }),
+    attempt('revised', secondVersion, ['patched', 'pending'], { amendmentStart: 1, amendmentCount: 1,
+      unresolvedFindings: [{ findingId: 'pending', stageId: 'integration', requirementId, checkDefinitionId, reason: unresolvedReason }] }),
+  ];
+  await app.store.save(project);
+  const origin = await listen(app.server);
+  browser = await chromium.launch({ channel: 'msedge', headless: true });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(`${origin}/?${new URLSearchParams({ project: project.id, run: run.id, view: 'plan' })}`);
+  const section = page.getByRole('region', { name: '阶段清单返工记录', exact: true });
+  await section.waitFor();
+  const records = section.locator(':scope > details');
+  const latest = records.nth(2);
+  await latest.getByText('部分修改已保存', { exact: true }).waitFor();
+  await latest.getByText(revisionText, { exact: false }).waitFor();
+  assert.equal(await latest.getByText('核对文字说明。', { exact: false }).isVisible(), true);
+  assert.equal(await latest.locator('img').count(), 0);
+  const pending = latest.getByText('查看未解决意见（1）', { exact: true });
+  await pending.focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await pending.evaluate(element => element === document.activeElement), true);
+  await latest.getByText(unresolvedReason, { exact: true }).waitFor();
+  assert.equal(await latest.locator('b').count(), 0);
+  await records.nth(1).locator(':scope > summary').click();
+  await records.nth(1).getByText('历史修订校验失败。', { exact: true }).waitFor();
+  assert.equal(await records.nth(1).getByRole('list', { name: '已保存的清单修改' }).count(), 0);
+  await records.nth(0).locator(':scope > summary').click();
+  await records.nth(0).getByText('历史补充保存在原回执中。', { exact: false }).waitFor();
+
+  const checklist = round.nodes.find(node => node.id === 'checklist');
+  checklist.status = 'rejected';
+  checklist.selfTest = { artifactRevision: thirdVersion };
+  checklist.blocking = [{ stageId: 'integration', location: '启动记录', condition: '必须绑定已验证的集成提交。' }];
+  round.checklistRepairAttempts.push(attempt('no_change', thirdVersion, ['third'], { message: '本次返工未生成补充。' }));
+  await app.store.save(project);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  const stopped = records.nth(3);
+  await stopped.getByText('未返回修改', { exact: true }).waitFor();
+  await stopped.getByText('本次返工未生成补充。', { exact: true }).waitFor();
+  await stopped.getByText('查看未解决意见（1）', { exact: true }).click();
+  await stopped.getByText('启动记录', { exact: true }).waitFor();
+  await stopped.getByText('必须绑定已验证的集成提交。', { exact: true }).waitFor();
+  assert.equal(await section.evaluate(element => element.scrollWidth <= element.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1), true);
+  assert.deepEqual(errors, []);
+});

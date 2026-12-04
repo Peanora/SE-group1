@@ -426,6 +426,70 @@ function gateEvidence(round) {
   </section>`;
 }
 
+const checklistRepairStatuses = {
+  running: '返工进行中', revised: '修改已保存', no_change: '未返回修改', failed: '返工失败', uncertain: '回执待核对',
+};
+
+function appliedChecklistChanges(changes, attempt) {
+  if (!['revised', 'partial'].includes(attempt.status) || typeof attempt.artifactRevision !== 'string') return [];
+  const { amendmentStart: start, amendmentCount: count, artifactRevision } = attempt;
+  const findings = new Set(list(attempt.findingIds));
+  const entries = Number.isSafeInteger(start) && start >= 0 && Number.isSafeInteger(count) && count >= 0
+    ? changes.slice(start, start + count) : changes;
+  return entries.filter(change => change.artifactRevision === artifactRevision
+    && list(change.findingIds ?? change.findingId).some(id => findings.has(id)));
+}
+
+function checklistRepairEvidence(round, current, closedDetails) {
+  const attempts = list(round?.checklistRepairAttempts).filter(attempt =>
+    attempt.roundId === round.id && attempt.revision === round.binding?.specRevision);
+  if (!attempts.length) return '';
+  const latest = attempts.at(-1);
+  const stageNames = new Map(list(round.checklist).map(stage => [stage.id, stage.title]));
+  const checklist = list(round.nodes).find(node => node.id === 'checklist');
+  const obligations = new Map(list(round.obligations).filter(item => item.nodeId === 'checklist').map(item => [item.id, item]));
+  const changes = list(round.checklistAmendments);
+  const scope = item => joined([stageNames.get(item.stageId) ?? item.stageId, item.checkDefinitionId ||
+    item.requirementId || list(item.requirementIds).join('、')].filter(Boolean), ' · ');
+  return `<section class="sm-content sm-sheet" aria-label="阶段清单返工记录">
+    <div class="sm-evidence-head"><div><h4>阶段清单返工记录</h4>${current ? '' : '<p>旧版本，仅供查看。</p>'}</div></div>
+    ${attempts.map((attempt, index) => {
+      const key = `checklist-repair-${round.id}-${index}`;
+      const applied = appliedChecklistChanges(changes, attempt);
+      const state = attempt.status;
+      let unresolved = list(attempt.unresolvedFindings);
+      if (!Array.isArray(attempt.unresolvedFindings) && ['failed', 'no_change'].includes(state)) {
+        const version = checklist?.selfTest?.artifactRevision ?? checklist?.attempts?.at(-1)?.selfTest?.artifactRevision;
+        unresolved = attempt === latest && checklist?.status === 'rejected' && version === attempt.artifactRevision
+          ? list(checklist.blocking)
+          : list(attempt.findingIds).map(findingId => obligations.get(findingId) ?? { findingId });
+      }
+      const text = state === 'partial' || state === 'revised' && unresolved.length ? '部分修改已保存'
+        : Object.hasOwn(checklistRepairStatuses, state) ? checklistRepairStatuses[state] : '查看返工记录';
+      const tone = ['failed', 'no_change', 'uncertain', 'partial'].includes(state) || unresolved.length ? 'blocked' : 'pending';
+      return `<details class="sm-record" data-meeting-detail="${escape(key)}"${attempt === latest && !closedDetails.has(key) ? ' open' : ''}>
+        <summary data-meeting="checklist-repair-record" data-view="${escape(key)}">第 ${index + 1} 次 · <span class="sm-chip" data-tone="${tone}">${escape(text)}</span>${applied.length ? ` · ${applied.length} 项修改` : ''}${unresolved.length ? ` · ${unresolved.length} 项未解决` : ''}</summary>
+        ${attempt.message ? `<p>${escape(attempt.message)}</p>` : ''}
+        ${applied.length ? `<ul class="sm-line-list" aria-label="已保存的清单修改">${applied.map(change => {
+          const previous = change.previousCriterion ?? change.previousReviewFocus;
+          return `<li><strong>${scope(change) || '清单定义'}</strong>
+            ${typeof change.replacement === 'string' ? `${previous ? `<p><strong>原判据</strong> ${escape(previous)}</p>` : ''}<p><strong>替换为</strong> ${escape(change.replacement)}</p>`
+              : `<p><strong>已补充</strong> ${escape(change.addition)}</p>`}</li>`;
+        }).join('')}</ul>` : ''}
+        ${unresolved.length ? `<details class="sm-secondary" data-meeting-detail="${escape(key)}-unresolved">
+          <summary data-meeting="checklist-repair-unresolved" data-view="${escape(key)}">查看未解决意见（${unresolved.length}）</summary>
+          <ul class="sm-line-list">${unresolved.map(finding => {
+            const prior = obligations.get(finding.findingId);
+            const location = finding.location ?? prior?.location;
+            const reason = finding.reason ?? finding.condition ?? prior?.condition;
+            return `<li><strong>${scope(finding) || escape(prior?.stageId ? stageNames.get(prior.stageId) ?? prior.stageId : `意见 ${short(finding.findingId)}`)}</strong>
+              ${location ? `<p>${escape(location)}</p>` : ''}${reason ? `<p>${escape(reason)}</p>` : ''}</li>`;
+          }).join('')}</ul></details>` : ''}
+      </details>`;
+    }).join('')}
+  </section>`;
+}
+
 function reviewStart({ run, pending, busy, canEdit, modelReview, current, scenario }) {
   if (current || run.status !== 'awaiting_spec' || run.sourceSuperseded) return '';
   const disabled = busy || pending || !canEdit ? ' disabled' : '';
@@ -632,6 +696,8 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
     const focused = !inGraph && data?.meeting ? focusKey(data) : null;
     const focusedGraphControl = inGraph ? data?.focusKey ?? (data?.meeting ? focusKey(data) : null) : null;
     const open = new Set([...container.querySelectorAll('[data-meeting-detail][open]')].map(element => element.dataset.meetingDetail));
+    const closedRepairDetails = new Set([...container.querySelectorAll('details[data-meeting-detail^="checklist-repair-"]:not([open])')]
+      .map(element => element.dataset.meetingDetail));
     const availableViews = round?.discussion ? views : views.filter(option => option.id !== 'routing');
     const canRevise = current && canEdit && !managed && !busy && !pending && round.status === 'blocked';
     const topic = round?.discussion ? discussionTopic(round, selectedTopic) : null;
@@ -651,6 +717,7 @@ export function createSpecificationMeeting({ container, getState, submit, inspec
       ${pending && repairing ? '<p class="sm-message" role="status">正在自动修订规格并复核。</p>' : ''}
       ${current ? waitingEvidence(round) : ''}
       ${clarifying || rejected && round?.status !== 'awaiting_decision' ? '' : reviewActions({ round, current, run, busy, pending: applying, canEdit, modelReview })}
+      ${checklistRepairEvidence(round, current, closedRepairDetails)}
       <div class="sm-content">${readOnlyEmpty ? '<p class="sm-message">本次运行未进行多 Agent 评审。</p>' : reviewDiagram(round, topic)}</div>
       ${round ? `<div class="sm-views" role="group" aria-label="评审资料">
         ${availableViews.map(option => `<button type="button" data-meeting="view" data-view="${option.id}" aria-pressed="${view === option.id}" aria-controls="spec-meeting-content">${option.label}</button>`).join('')}
