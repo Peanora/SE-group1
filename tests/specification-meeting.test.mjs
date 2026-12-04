@@ -97,6 +97,44 @@ test('已停止自动运行的旧阶段清单可在同一规格和轮次复核�
   assert.equal(currentMeeting(f.run).confirmation.kind, 'human_confirmation_of_model_review');
 });
 
+test('检查节点从同版断点继续，只派发缺席或版本不符的审阅席', async t => {
+  for (const stale of [false, true]) await t.test(stale ? '旧版本回执重新检查' : '同版通过回执直接复用', async t => {
+    const f = await meetingFixture(t, { agentEnvironment: { LLM_BASE_URL: 'http://127.0.0.1:4321', LLM_MODEL: 'fixture' },
+      async specificationMeetingModelFetch(_url, { body }) {
+        const request = JSON.parse(JSON.parse(body).messages[1].content);
+        const output = request.requirements ? { issues: [], rules: request.requirements.map(item => ({ requirementId: item.id,
+          rule: item.description, exception: '拒绝违规操作。', observable: item.acceptance })) }
+          : { evidence: '按同版材料核对。', findings: [], resolutions: [] };
+        return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(output) } }],
+          usage: { prompt_tokens: 10, completion_tokens: 5 } });
+      } });
+    await f.start('model_review');
+    const { run } = f, round = currentMeeting(run), revision = run.specRevision;
+    const roles = new OfflineSpecificationRoles();
+    const advance = executor => advanceSpecificationMeeting(run, { revision, roundId: round.id }, { executor });
+    for (let i = 0; i < 4; i++) await f.advance();
+    await advance({ async review(request) {
+      if (request.role === 'tester') throw Object.assign(new Error('当前席未取得回复，允许在同一节点继续。'), { retryable: true });
+      return roles.review(request);
+    } });
+    const node = round.nodes.find(item => item.id === 'checklist');
+    assert.equal(round.status, 'waiting');
+    assert.equal(node.attempts[0].retryable, true);
+    assert.deepEqual(node.reviews.map(item => item.role), ['architect', 'pm']);
+    const firstAttempt = structuredClone(node.attempts[0]);
+    if (stale) node.reviews[1].artifactRevision = '0'.repeat(64);
+
+    const sent = [];
+    await advance({ async review(request) { sent.push(request.role); return roles.review(request); } });
+    assert.equal(node.status, 'passed');
+    assert.deepEqual(node.attempts[0], firstAttempt);
+    assert.deepEqual(node.attempts[1].reusedReviewRoles, stale ? ['architect'] : ['architect', 'pm']);
+    assert.deepEqual(sent, [...(stale ? ['pm'] : []), 'tester', 'developer', 'integrator', 'delivery', 'independent']);
+    assert.deepEqual(node.reviews.map(item => item.role), ['architect', 'pm', 'tester', 'developer', 'integrator', 'delivery', 'independent']);
+    assert.ok(node.reviews.every(item => item.artifactRevision === node.selfTest.artifactRevision));
+  });
+});
+
 test('同轮次清单允许再次复核未审阅的新定义，拒绝相同或退回的字段版本', async t => {
   let calls = 0, closingRequest;
   const f = await meetingFixture(t, { agentEnvironment: { LLM_BASE_URL: 'http://127.0.0.1:4321', LLM_MODEL: 'fixture' },
