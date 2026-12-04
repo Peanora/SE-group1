@@ -574,7 +574,11 @@ test('清单旧意见中的范围和简称仅绑定当前阶段中已定义的�
 });
 
 test('同版旧清单的空返工可升级定点替换，保留历史及未解决的审查意见', async t => {
-  const f = await meetingFixture(t, { agentEnvironment: { LLM_BASE_URL: 'http://127.0.0.1:4321', LLM_MODEL: 'fixture' },
+  const original = reservationMeetingPlanner.analyzeRequirements();
+  const requirements = original.requirements.map(item => item.id === 'R-CANCEL'
+    ? { ...item, acceptance: [...item.acceptance, '取消成功后本人列表显示预约已取消。'] } : item);
+  const planner = { ...reservationMeetingPlanner, analyzeRequirements: () => ({ ...original, requirements }) };
+  const f = await meetingFixture(t, { planner, agentEnvironment: { LLM_BASE_URL: 'http://127.0.0.1:4321', LLM_MODEL: 'fixture' },
     async specificationMeetingModelFetch(_url, { body }) {
       const request = JSON.parse(JSON.parse(body).messages[1].content);
       const output = request.requirements ? { issues: [], rules: request.requirements.map(item => ({ requirementId: item.id,
@@ -628,7 +632,11 @@ test('同版旧清单的空返工可升级定点替换，保留历史及未解�
       evidence: item.id === open.id ? '停止证据仍待核对。' : '已核对修订后的定点判据。' })) };
   } } });
   const revised = round.checklist.find(stage => stage.id === 'integration');
-  assert.equal(revised.rules.find(rule => rule.requirementId === cancellation.id).checkCriteria.find(check => check.checkDefinitionId === checkId).criterion, replacement);
+  const revisedChecks = revised.rules.find(rule => rule.requirementId === cancellation.id).checkCriteria;
+  assert.equal(revisedChecks.find(check => check.checkDefinitionId === checkId).criterion, replacement);
+  const siblings = revisedChecks.filter(check => check.checkDefinitionId !== checkId);
+  assert.ok(siblings.length > 0, 'the same legacy rule has other approved checks');
+  assert.ok(siblings.every(check => check.criterion === prior.reviewFocus), 'untouched checks keep their frozen integration criteria');
   assert.deepEqual(revised.rules.filter(rule => rule.requirementId !== cancellation.id),
     before.checklist.find(stage => stage.id === 'integration').rules.filter(rule => rule.requirementId !== cancellation.id));
   assert.deepEqual(round.checklist.find(stage => stage.id === 'delivery'), before.checklist.find(stage => stage.id === 'delivery'));
