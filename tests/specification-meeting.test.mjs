@@ -8,7 +8,8 @@ import { createApp } from '../server.mjs';
 import { ProjectStore } from '../lib/store.mjs';
 import { assertSpecApproval, contentRevision } from '../lib/planning-review.mjs';
 import { OfflineSpecificationRoles, advanceSpecificationMeeting, currentMeeting, assertSpecificationMeeting, startSpecificationMeeting,
-  canRecheckStageChecklist, meetingModelAdvanceLimit, getStageChecklistRepair, applyStageChecklistAmendments } from '../lib/specification-meeting.mjs';
+  canRecheckStageChecklist, meetingModelAdvanceLimit, getStageChecklistRepair, applyStageChecklistAmendments,
+  CHECKLIST_REPAIR_PROTOCOL, checklistFindingTargets } from '../lib/specification-meeting.mjs';
 import { reservationMeetingPlanner, reservationMeetingSource } from '../examples/specification-meeting.mjs';
 
 async function until(predicate) { for (let i = 0; i < 1000; i++) { if (predicate()) return; await delay(5); } assert.fail('等待规格停点超时'); }
@@ -559,6 +560,82 @@ test('清单返工只能逐项补充有原文依据的字段，旧证据保留�
   assert.ok(!development.rules.find(rule => rule.requirementId === 'R-UNIQUE').reviewFocus.includes(additions[1]));
   await f.advance();
   assertSpecificationMeeting(run);
+});
+
+test('清单旧意见中的范围和简称仅绑定当前阶段中已定义的检查', () => {
+  const checklist = [{ id: 'delivery', rules: [{ requirementId: 'R-015', checkDefinitionIds: ['R-015-B1', 'R-015-B2', 'R-015-B3'] },
+    { requirementId: 'R-016', checkDefinitionIds: ['R-016-B1', 'R-016-B2'] }] }];
+  const target = input => checklistFindingTargets({ stageId: 'delivery', definitionField: 'rules', ...input }, checklist).map(item => item.checkDefinitionId).sort();
+  assert.deepEqual(target({ location: 'R-015-B1 至 R-015-B3' }), ['R-015-B1', 'R-015-B2', 'R-015-B3']);
+  assert.deepEqual(target({ location: 'R-015-B1、B2、B3' }), ['R-015-B1', 'R-015-B2', 'R-015-B3']);
+  assert.deepEqual(target({ location: 'R-015-B1 冲突', condition: '只修订 B1，仍按 R-016-B1 的原要求核对。' }), ['R-015-B1']);
+  assert.deepEqual(target({ location: 'B2' }), []);
+  assert.deepEqual(target({ checkDefinitionIds: ['R-015-B9'] }), []);
+});
+
+test('同版旧清单的空返工可升级定点替换，保留历史及未解决的审查意见', async t => {
+  const f = await meetingFixture(t, { agentEnvironment: { LLM_BASE_URL: 'http://127.0.0.1:4321', LLM_MODEL: 'fixture' },
+    async specificationMeetingModelFetch(_url, { body }) {
+      const request = JSON.parse(JSON.parse(body).messages[1].content);
+      const output = request.requirements ? { issues: [], rules: request.requirements.map(item => ({ requirementId: item.id,
+        rule: item.description, exception: '拒绝违规操作。', observable: item.acceptance })) }
+        : { evidence: '同版资料已核对。', findings: [], resolutions: request.requiredResolutionIds.map(id => ({ id, resolved: true, evidence: '逐项核对。' })) };
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(output) } }],
+        usage: { prompt_tokens: 10, completion_tokens: 5 } });
+    } });
+  await f.start('model_review');
+  for (let i = 0; i < 4; i++) await f.advance();
+  const { run } = f, round = currentMeeting(run), originalSpec = run.specRevision;
+  const roles = new OfflineSpecificationRoles(), bound = { revision: originalSpec, roundId: round.id };
+  let checkId;
+  await advanceSpecificationMeeting(run, bound, { executor: { async review(request) {
+    const result = await roles.review(request);
+    checkId = request.artifact.checklist.find(stage => stage.id === 'integration').rules
+      .find(rule => rule.requirementId === 'R-CANCEL').checkDefinitionIds[0];
+    const finding = request.role === 'delivery' ? { stageId: 'delivery', definitionField: 'requiredEvidence', location: '交付冷启动结果',
+      condition: '核对停止与再次启动的结果。' } : ['integrator', 'tester'].includes(request.role) ? { stageId: 'integration', definitionField: 'rules',
+      location: `集成规则 ${checkId}`, condition: '将当前判据统一为同一集成提交的取消状态验证。' } : null;
+    return finding ? { ...result, passed: false, findings: [{ ...finding, impact: '当前版本证据无法逐项判定。', blocking: true }] } : result;
+  } } });
+  const node = round.nodes.find(item => item.id === 'checklist'), before = structuredClone(node.artifact), attempt = structuredClone(node.attempts[0]);
+  const initial = getStageChecklistRepair(run), findingIds = initial.findings.map(item => item.id);
+  const reservation = { artifactRevision: initial.artifactRevision, findingIds, roundId: round.id, revision: originalSpec };
+  round.checklistRepairAttempts = [{ ...reservation, status: 'no_change' }];
+  assert.equal(getStageChecklistRepair(run).protocolUpgrade, true);
+  round.checklistRepairAttempts[0].repairProtocol = CHECKLIST_REPAIR_PROTOCOL;
+  assert.equal(getStageChecklistRepair(run), null);
+  delete round.checklistRepairAttempts[0].repairProtocol;
+  round.checklistRepairAttempts.push({ ...reservation, status: 'running', repairProtocol: CHECKLIST_REPAIR_PROTOCOL });
+  const cancellation = run.spec.requirements.find(item => item.id === 'R-CANCEL');
+  const open = initial.findings.find(item => item.stageId === 'delivery');
+  const replacement = '核对同一集成提交的取消操作可见状态和最终实际结果。';
+  const amendment = { findingIds: initial.findings.filter(item => item.stageId === 'integration').map(item => item.id), requirementId: cancellation.id,
+    checkDefinitionId: checkId, sourceQuote: cancellation.sourceQuote, replacement };
+  const unresolvedFindings = [{ findingId: open.id, reason: '不能跳过测试，需独立核对停止证据的承接字段。' }];
+  assert.equal(applyStageChecklistAmendments(run, { amendments: [amendment], unresolvedFindings: [] }), false);
+  assert.equal(applyStageChecklistAmendments(run, { amendments: [{ ...amendment, checkDefinitionId: 'R-OUTSIDE-B1' }], unresolvedFindings }), false);
+  assert.equal(applyStageChecklistAmendments(run, { amendments: [amendment, amendment], unresolvedFindings }), false);
+  assert.equal(applyStageChecklistAmendments(run, { amendments: [amendment], unresolvedFindings }), true);
+  const prior = before.checklist.find(stage => stage.id === 'integration').rules.find(rule => rule.requirementId === cancellation.id);
+  assert.equal(round.checklistAmendments[0].previousReviewFocus, prior.reviewFocus);
+  assert.deepEqual(node.artifact, before);
+  round.checklistRepairAttempts.at(-1).status = 'revised';
+  assert.equal(canRecheckStageChecklist(run), true);
+  await advanceSpecificationMeeting(run, bound, { executor: { async review(request) {
+    const result = await roles.review(request);
+    return { ...result, findings: [], passed: !request.obligations.some(item => item.id === open.id),
+      resolutions: request.obligations.map(item => ({ id: item.id, resolved: item.id !== open.id,
+      evidence: item.id === open.id ? '停止证据仍待核对。' : '已核对修订后的定点判据。' })) };
+  } } });
+  const revised = round.checklist.find(stage => stage.id === 'integration');
+  assert.equal(revised.rules.find(rule => rule.requirementId === cancellation.id).checkCriteria.find(check => check.checkDefinitionId === checkId).criterion, replacement);
+  assert.deepEqual(revised.rules.filter(rule => rule.requirementId !== cancellation.id),
+    before.checklist.find(stage => stage.id === 'integration').rules.filter(rule => rule.requirementId !== cancellation.id));
+  assert.deepEqual(round.checklist.find(stage => stage.id === 'delivery'), before.checklist.find(stage => stage.id === 'delivery'));
+  assert.deepEqual(node.attempts[0], attempt);
+  assert.equal(run.specRevision, originalSpec);
+  assert.equal(round.status, 'blocked');
+  assert.deepEqual(node.blocking.map(item => item.id), [open.id]);
 });
 
 test('六个阶段的旧清单缺口只在同一规格轮次重新审阅，规则绑定未来同版证据', async t => {
