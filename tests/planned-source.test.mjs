@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { inspectPlannedSource, inspectInterruptedReferenceFiles, assertPlannedSource, plannedSourceReferenceFiles } from '../lib/planned-source.mjs';
+import { inspectPlannedSource, inspectInterruptedReferenceFiles, assertPlannedSource, plannedSourceReferenceFiles, PLANNED_WORKER_SOURCE_CHECK_TIMEOUT_MS } from '../lib/planned-source.mjs';
 import { canonicalJSON } from '../lib/verification-contract.mjs';
 import { installWebShell } from '../lib/web-delivery.mjs';
 import { applyProjectFiles, validateProjectFiles } from '../lib/project-files.mjs';
@@ -196,7 +196,7 @@ test('source inspection preserves receipts and obligations past the old sixteen-
   for (let depth = 2; depth <= 17; depth++) {
     latest = await f.create({ initial: latest, suffix: 'linked-' + depth, acceptance: false });
   }
-  const verified = assertPlannedSource(await latest.inspect(), binding, writablePaths);
+  const verified = assertPlannedSource(await latest.inspect({ timeoutMs: PLANNED_WORKER_SOURCE_CHECK_TIMEOUT_MS }), binding, writablePaths);
   assert.deepEqual(verified.files, latest.files);
   assert.equal(verified.provenance.sourceCommit, latest.record.candidateCommit);
   assert.equal(verified.provenance.sourceModelReceiptHashes.length, 18);
