@@ -2,7 +2,7 @@ import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createVerificationControl, compileManifest } from '../lib/verification-contract.mjs';
 import { browserScenarioChecks, browserScenarioPolicyHash } from '../lib/browser-scenario-contract.mjs';
@@ -171,22 +171,29 @@ if (!process.env.TASKFLOW_INTEGRATION_REWORK_CHILD) {
       { ...tasks[1], requirementIds: ['R1','R2','R3'], dependsOn: ['PATCH'] }];
     const manifest = approved(graphTasks), allPaths = [...new Set(graphTasks.flatMap(task => task.writePaths))];
     const paid = [], reviewed = [], sourceLine = 'export const revision = 1;', resolvedLine = 'export const revision = 2;';
+    const useReference = 'TASKFLOW-FILES/1\nUSE-REFERENCE\nEND-TASKFLOW-FILES';
     const openLine = 'export const ready = true;', repairedLine = 'export const ready = false;';
     async function start(id, retrySource, verifiedRetryGrant) {
       const outputDir = path.join(root, 'workers', 'jobs', id); await mkdir(outputDir, { recursive: true });
       const provider = async input => {
         const task = JSON.parse(input.task).activeTask.id;
         paid.push({ id, task, input: structuredClone({ feedback: input.feedback, referenceFiles: input.referenceFiles }) });
+        const attempt = paid.filter(call => call.id === id && call.task === task).length;
         const files = task === 'BASE' ? [{ path: 'src/app.mjs', content: '\nexport async function createApp(){return {handle:async()=>({status:200})}}\n' },
-          { path: 'src/shared.mjs', content: `export const upstream = '${id === 'original' ? 'old' : 'new'}';\n` }]
-          : task === 'PATCH' ? [{ path: 'public/landing.js', content: `${id === 'original' && paid.filter(call => call.id === id && call.task === task).length === 2 ? resolvedLine : sourceLine}\n${openLine}\n` }]
+          { path: 'src/shared.mjs', content: `export const upstream = '${['original', 'same-source'].includes(id) ? 'old' : 'new'}';\n` }]
+          : task === 'PATCH' ? [{ path: 'public/landing.js', content: `${id === 'original' && attempt === 2 ? resolvedLine : sourceLine}\n${openLine}\n` }]
             : [{ path: 'docs/integration.md', content: '# Integrated\n' }];
         if (id === 'conflict' && task === 'BASE') files.push({ path: 'public/landing.js', content: 'export const upstreamConflict = true;\n' });
         let content = JSON.stringify({ files });
         if (retrySource && task === 'PATCH') {
           const reference = input.referenceFiles[0];
-          files[0].content = reference.content.replace(openLine, repairedLine);
-          content = `TASKFLOW-EDITS/1\n${JSON.stringify([{ path: reference.path, find: openLine, replace: repairedLine }])}\nEND-TASKFLOW-EDITS`;
+          if (id === 'new-base' || id === 'same-source' && attempt === 1) {
+            files[0].content = reference.content;
+            content = useReference;
+          } else {
+            files[0].content = reference.content.replace(openLine, repairedLine);
+            content = `TASKFLOW-EDITS/1\n${JSON.stringify([{ path: reference.path, find: openLine, replace: repairedLine }])}\nEND-TASKFLOW-EDITS`;
+          }
         }
         await input.onReceipt({ model: 'inert-code', finishReason: 'stop', usage: { inputTokens: 2, outputTokens: 3 }, content }); return { files };
       };
@@ -204,7 +211,7 @@ if (!process.env.TASKFLOW_INTEGRATION_REWORK_CHILD) {
         await input.onReceipt({ model: 'inert-review', finishReason: 'stop', usage: { inputTokens: 3, outputTokens: 4 }, content, reviewWireVersion: 2 }); return result;
       };
       return startPlannedTaskExecution({ outputDir, binding, task: { tasks: graphTasks }, manifest, provider, reviewer, ...(retrySource ? { retrySources: [retrySource], verifiedRetryGrant } : {}),
-        maxCalls: id === 'original' ? 2 : 1, maxReviewCalls: id === 'original' ? 2 : 1, timeoutMs: 60000, assertCurrent: () => true }).done;
+        maxCalls: ['original', 'same-source'].includes(id) ? 2 : 1, maxReviewCalls: id === 'original' ? 2 : 1, timeoutMs: 60000, assertCurrent: () => true }).done;
     }
     const original = await start('original'), record = original.tasks.find(task => task.id === 'PATCH').record;
     assert.equal(original.status, 'failed');
@@ -238,5 +245,37 @@ if (!process.env.TASKFLOW_INTEGRATION_REWORK_CHILD) {
     const retained = retry.tasks.find(task => task.id === 'PATCH').record;
     assert.notEqual(retained.reviewContinuation.currentBaseSourceHash, reference.reviewContinuation.baseSourceHash);
     assert.deepEqual(retained.versions.at(-1).acceptance.issues.map(issue => [issue.id, issue.status]), originalIds.map(id => [id, 'resolved']));
+
+    const exact = await start('same-source', reference, cap);
+    const exactTask = exact.tasks.find(task => task.id === 'PATCH').record;
+    assert.equal(isPlannedTaskRunAccepted(exact, manifest), true);
+    assert.deepEqual(exactTask.versions.map(version => version.attempt), [2]);
+    assert.equal(exactTask.modelCalls[0].proposalRejection.reason, 'unchanged_candidate');
+    assert.equal(exactTask.modelCalls[0].proposalRejection.applied, false);
+    assert.equal(exactTask.modelCalls[0].proposalRejection.baseCommit, exactTask.baseCommit);
+    assert.equal(reviewed.filter(call => call.id === 'same-source' && call.task === 'PATCH').length, 1);
+    const sourceOptions = { rootDir: root, reportPath: exactTask.reportPath, binding, writablePaths: allPaths };
+    await inspectPlannedSource({ ...sourceOptions, expectedRecord: exactTask });
+    const forged = structuredClone(exactTask), rejected = forged.modelCalls[0];
+    const originalReceipt = await readFile(rejected.receiptPath), originalReport = await readFile(exactTask.reportPath);
+    const differentEdit = `TASKFLOW-EDITS/1\n${JSON.stringify([{ path: reference.files[0].path, find: openLine, replace: repairedLine }])}\nEND-TASKFLOW-EDITS`;
+    const forgedReceipt = JSON.stringify({ ...JSON.parse(originalReceipt), content: differentEdit });
+    rejected.receiptHash = createHash('sha256').update(forgedReceipt).digest('hex');
+    rejected.proposalRejection.receiptHash = rejected.receiptHash;
+    try {
+      await writeFile(rejected.receiptPath, forgedReceipt);
+      await writeFile(exactTask.reportPath, JSON.stringify(forged, null, 2));
+      await assert.rejects(inspectPlannedSource({ ...sourceOptions, expectedRecord: forged }), /无法完整核对/u);
+    } finally {
+      await writeFile(rejected.receiptPath, originalReceipt);
+      await writeFile(exactTask.reportPath, originalReport);
+    }
+
+    const changedBase = await start('new-base', reference, cap);
+    const changedTask = changedBase.tasks.find(task => task.id === 'PATCH').record;
+    assert.equal(isPlannedTaskRunAccepted(changedBase, manifest), true);
+    assert.notEqual(changedTask.versions[0].sourceHash, reference.reviewContinuation.sourceHash);
+    assert.equal(changedTask.modelCalls[0].proposalRejection, undefined);
+    assert.equal(reviewed.filter(call => call.id === 'new-base' && call.task === 'PATCH').length, 1);
   });
 }
