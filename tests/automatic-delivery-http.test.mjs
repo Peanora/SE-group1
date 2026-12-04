@@ -1876,10 +1876,14 @@ test('delivery retains the recovery record after restart and stops when the same
 });
 
 test('restart routes a proven shared-file review blocker despite prior fallback, under the original authorization', async t => {
-  let installedOwnershipProof = false;
+  let installedOwnershipProof = false, reviewedExecutionId;
   const f = await fixture(t, { allowSameDevelopmentRetry: true, getRetryEvidence(identity) {
     const evidence = reviewedRetryEvidence(identity);
-    if (identity.row.workflow.errorCode === 'rework_no_progress') {
+    if (identity.row.workflow.errorCode === 'worker_preparation_failed') {
+      evidence.reviewedExecutionId = reviewedExecutionId;
+      evidence.tasks[0].sourceExecutionId = reviewedExecutionId;
+    }
+    if (['rework_no_progress', 'worker_preparation_failed'].includes(identity.row.workflow.errorCode)) {
       const blocker = evidence.integrationReviewBlockers[0];
       blocker.ownerProof = installedOwnershipProof ? 'git_review_line' : 'unresolved';
       blocker.reviewMessage = '任务确认已删除后应刷新列表和统计。';
@@ -1891,6 +1895,7 @@ test('restart routes a proven shared-file review blocker despite prior fallback,
   const original = f.persistedRun(delivery.id);
   settleReviewFailure(f.executions.get(delivery.id));
   const previous = await waitFor(delivery.status, state => state.executionId && state.executionId !== started.executionId, '普通返工已派发');
+  reviewedExecutionId = previous.executionId;
   settleReviewFailure(f.executions.get(delivery.id).at(-1), { workflow: { stage: 'review', errorCode: 'rework_no_progress' } });
   await waitFor(delivery.status, state => state.status === 'failed', '原共享文件归属未核对');
   assert.equal(f.calls.start, 2);
@@ -1904,11 +1909,20 @@ test('restart routes a proven shared-file review blocker despite prior fallback,
   assert.match(f.retryAdvice.at(-1).message, /刷新列表和统计/u);
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 3 });
 
+  Object.assign(f.executions.get(delivery.id).at(-1), { status: 'failed', active: false, candidateCommit: null,
+    usage: { inputTokens: 0, outputTokens: 0 }, totalModelCalls: 0, modelCalls: [],
+    workflow: { stage: 'coding', errorCode: 'worker_preparation_failed' }, recovery: { kind: 'verified_preparation_failure', unknownCallIds: [] } });
+  await waitFor(delivery.status, state => state.status === 'failed', '已核对准备失败');
+  await f.restart();
+  const afterUnsent = await waitFor(delivery.status, state => state.executionId && state.executionId !== repaired.executionId, '恢复未发送的原返工');
+  assert.equal(f.retryAdvice.at(-1).executionId, previous.executionId);
+  assert.equal(f.persistedRun(delivery.id).automaticDelivery.authorizationId, original.automaticDelivery.authorizationId);
+
   settleReviewFailure(f.executions.get(delivery.id).at(-1), { workflow: { stage: 'review', errorCode: 'rework_no_progress' } });
   await waitFor(delivery.status, state => state.status === 'failed', '同一问题未关闭，保留回执');
   await f.restart();
-  assert.equal((await delivery.status()).executionId, repaired.executionId);
-  assert.equal(f.calls.start, 3);
+  assert.equal((await delivery.status()).executionId, afterUnsent.executionId);
+  assert.equal(f.calls.start, 4);
 });
 
 test('stop during recovery evidence checking keeps the original execution and prevents re-dispatch', async t => {

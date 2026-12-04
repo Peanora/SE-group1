@@ -104,6 +104,29 @@ test('signed integration continuation requires the full manifest, task identity 
   assert.equal(historicalTaskReviewContinuationGate(integration, grant.manifest, taskHash), false);
 });
 
+test('the worker grant admits final review history only with a matching upstream repair from the same settled execution', async () => {
+  const { graph, grant } = await fixture();
+  const owner = graph.tasks[0], final = graph.tasks.at(-1);
+  const from = 'previous-execution';
+  const hash = 'a'.repeat(64);
+  const repairAdvice = { taskId: owner.id, candidateCommit: owner.candidateCommit, message: 'Inspect the reported entry.',
+    reviewIssueId: final.record.versions[0].acceptance.issues[0].id, reviewCandidateCommit: final.record.versions[0].commit,
+    executionId: from, planRevision: grant.manifest.binding.planRevision, manifestHash: grant.manifest.manifestHash, updatedAt: new Date().toISOString() };
+  const source = { taskId: final.id, sourceExecutionId: from, candidateCommit: final.candidateCommit,
+    files: [{ path: final.writePaths[0], content: 'verified reference', baseHash: null, contentHash: createHash('sha256').update('verified reference').digest('hex') }],
+    reviewContinuation: { baseSourceHash: hash, sourceHash: 'b'.repeat(64), shellHash: hash, sourceReportHash: hash,
+      sourceTaskManifestHash: grant.manifest.manifestHash, sourceEvidenceHash: hash,
+      sourceReportPath: `workers/jobs/${from}/task-run-fixture/planned-web-fixture/execution.json` } };
+  const options = { manifest: grant.manifest, task: grant.task, binding: grant.manifest.binding,
+    executionId: 'new-execution', proposalId: 'proposal', revision: hash, contextHash: hash, engineeringHash: hash,
+    sourceRevision: hash, sourceGeneration: 0, rootIdentity: hash, configRevision: hash, deadlineAt: Date.now() + 20000,
+    assertCurrent: () => true, retryDiagnostics: [{ taskId: owner.id, message: 'Repair fixed review issue.', repairAdvice }], retrySources: [source] };
+  assert.doesNotThrow(() => createApprovedWorkerJob(options));
+  assert.throws(() => createApprovedWorkerJob({ ...options, retryDiagnostics: undefined }), { code: 'worker_retry_sources_invalid' });
+  assert.throws(() => createApprovedWorkerJob({ ...options, retrySources: [{ ...source,
+    reviewContinuation: { ...source.reviewContinuation, sourceTaskManifestHash: hash } }] }), { code: 'worker_retry_sources_invalid' });
+});
+
 test('a settled graph carries only an authorized integration review instruction whose target and integration never started', async () => {
   const { graph, grant } = await fixture(), [upstream, target] = graph.tasks, integration = graph.tasks.at(-1);
   const [blocker] = integrationReviewRepairTargets(graph, grant);
