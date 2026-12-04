@@ -68,3 +68,24 @@ test('runtime operations, mapped requirements, optional docs and test references
   const actual = approvedRepositoryObligations(spec, engineering([{ requirementIds: [tests.id] }], [{ requirementIds: [readme.id, layout.id] }]));
   assert.deepEqual(actual, { artifacts: [], drag: [] });
 });
+
+test('source-split directory and module constraints keep their ordered proof IDs', () => {
+  const constraint = (id, sourceQuote) => requirement(id, '交付约定', '保留原文承诺。', ['和原文核对。'], { kind: 'constraint', sourceQuote });
+  const directory = constraint('directory', '保持清晰的项目目录结构');
+  const boundaries = constraint('boundaries', '合理划分模块，避免代码过度耦合。');
+  const originalReadme = constraint('readme', '提供 README，说明项目结构、技术选型和启动方式。');
+  const standaloneTest = constraint('tests', '编写必要的测试，实际运行项目并检查功能是否正常。');
+  const spec = { requirements: [directory, boundaries, standaloneTest, originalReadme,
+    constraint('interface', '保持清晰的项目目录结构页面，允许用户查看项目文件。'),
+    constraint('runtime', '实际启动应用并检查项目功能。'),
+  ] };
+  const articulate = ({ artifacts }) => artifacts.map(({ id, requirementIds, artifact }) => [id, requirementIds[0], artifact.kind]);
+  assert.deepEqual(articulate(approvedRepositoryObligations(spec, engineering())), [
+    ['source-proof-1', 'directory', 'layout'], ['source-proof-2', 'boundaries', 'layout'],
+    ['source-proof-3', 'tests', 'node-tests'], ['source-proof-4', 'readme', 'readme'],
+  ]);
+  assert.deepEqual(articulate(approvedRepositoryObligations({ requirements: [directory, boundaries] }, engineering())), []);
+  assert.deepEqual(articulate(approvedRepositoryObligations(spec, engineering([], [{ requirementIds: [directory.id] }]))), [
+    ['source-proof-1', 'boundaries', 'layout'], ['source-proof-2', 'tests', 'node-tests'], ['source-proof-3', 'readme', 'readme'],
+  ]);
+});
