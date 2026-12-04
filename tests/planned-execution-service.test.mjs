@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { browserDeleteFailureMatches, createPlannedExecutionService, graphFailureDiagnosis, homepageStaticRouteHint, retryableInitialNavigation, serialRetryAncestors } from '../lib/planned-execution-service.mjs';
+import { browserDeleteFailureMatches, createPlannedExecutionService, graphFailureDiagnosis, homepageStaticRouteHint, missingApprovedUpstreamArtifact, retryableInitialNavigation, serialRetryAncestors } from '../lib/planned-execution-service.mjs';
 import { plannedFailureHelp } from '../lib/planned-failure-help.mjs';
 import { browserScenarioChecks } from '../lib/browser-scenario-contract.mjs';
 import { createVerificationPlanningService } from '../lib/verification-planning-service.mjs';
@@ -35,6 +35,37 @@ test('a retry can select a continuous single-run serial ancestor chain', () => {
   assert.deepEqual(serialRetryAncestors(mixed), []);
   assert.deepEqual(serialRetryAncestors({ ...graph, merges: [{}] }), []);
   assert.deepEqual(serialRetryAncestors({ ...graph, batches: batches.slice(0, -1) }), []);
+});
+
+test('a missing final artifact is routed only to its unique approved upstream owner', () => {
+  const filename = 'public/js/board.js', id = 'ARTIFACT_source-layout', candidateCommit = 'a'.repeat(40);
+  const manifest = { manifestHash: 'b'.repeat(64), policyHash: 'c'.repeat(64), taskSetHash: 'd'.repeat(64),
+    checks: [{ id }], steps: [{ id: 'source-layout', type: 'artifact', artifact: { kind: 'layout', paths: [filename] } }] };
+  const task = { tasks: [{ id: 'board', writePaths: [filename], dependsOn: [] },
+    { id: 'final', writePaths: ['README.md'], dependsOn: ['board'] }] };
+  const binding = { ...ids, specRevision: 'spec', planRevision: 'plan', taskId: 'final', attemptId: 'attempt', candidateCommit,
+    manifestHash: manifest.manifestHash, sourceHash: 'e'.repeat(64) };
+  const observation = { id, stepId: 'source-layout', executed: true, passed: false, actual: JSON.stringify({ missingPaths: [filename] }) };
+  const report = { status: 'failed', terminationConfirmed: true, sourceHash: binding.sourceHash, manifestHash: manifest.manifestHash,
+    policyHash: manifest.policyHash, binding, checks: [observation] };
+  const record = { ...binding, status: 'failed', terminationConfirmed: true,
+    taskExecution: { integration: true, taskSetHash: manifest.taskSetHash, attemptId: 'attempt' },
+    versions: [{ commit: candidateCommit, sourceHash: binding.sourceHash, selfCheck: report }] };
+  const graph = { status: 'failed', terminationConfirmed: true, manifestHash: manifest.manifestHash, integrationTaskId: 'final',
+    tasks: [{ id: 'board', status: 'completed' }, { id: 'final', status: 'failed', attemptId: 'attempt', candidateCommit, record }] };
+  const detect = () => missingApprovedUpstreamArtifact(graph, { manifest, task });
+  assert.deepEqual(detect(), { path: filename, taskId: 'board', integrationCandidateCommit: candidateCommit });
+  task.tasks[1].writePaths.push(filename);
+  assert.equal(detect(), null);
+  task.tasks[1].writePaths.pop();
+  task.tasks.push({ id: 'other', writePaths: [filename], dependsOn: [] });
+  assert.equal(detect(), null);
+  task.tasks.pop();
+  observation.actual = JSON.stringify({ missingPaths: ['public/js/undeclared.js'] });
+  assert.equal(detect(), null);
+  observation.actual = JSON.stringify({ missingPaths: [filename] });
+  observation.executed = false;
+  assert.equal(detect(), null);
 });
 
 test('only a bound, unobserved first browser navigation with clean HTTP supports verbatim integration references', () => {

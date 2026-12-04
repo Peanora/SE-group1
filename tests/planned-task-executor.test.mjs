@@ -17,7 +17,7 @@ const tasks = [
   { id: 'feature', title: '新增功能', description: '实现独立功能', dependsOn: ['base'], requirementIds: ['R2'], inputs: ['已验收基础'], outputs: ['功能模块'], acceptance: ['功能正常'], writePaths: ['src/feature.mjs'] },
   { id: 'integration', title: '集成与说明', description: '完整集成与交付说明', dependsOn: ['feature'], requirementIds: ['R1', 'R2'], inputs: ['全部已验收模块'], outputs: ['集成说明与完整验证'], acceptance: ['整体验收通过'], writePaths: ['docs/README.md'] },
 ];
-function approved(executionTasks = tasks, selectReset, deletion, cardActions, readback, numericRework) {
+function approved(executionTasks = tasks, selectReset, deletion, cardActions, readback, numericRework, repositoryLayout) {
   const proposal = { version: 1, id: 'leased-joint', name: '逐任务批准定义', sessions: [],
     steps: ['base', 'feature'].map((id, index) => ({ id, type: 'request', dependsOn: [], requirementIds: [`R${index + 1}`], request: { id: `${id}_request`, method: 'GET', path: `/${id}`, assertions: [{ id: `${id}_status`, op: 'status', value: 200 }] } })),
     browser: { version: 1, sessions: ['base_session', 'feature_session'], steps: ['base', 'feature'].flatMap((id, index) => [
@@ -27,6 +27,10 @@ function approved(executionTasks = tasks, selectReset, deletion, cardActions, re
       const scoped = item.id === 'integration' ? ['base', 'feature'] : item.id === 'base' ? ['base'] : ['feature'];
       return { taskId: item.id, httpStepIds: scoped, browserStepIds: scoped.map(id => `${id}_visible`) };
     }) };
+  if (repositoryLayout) {
+    proposal.steps.push({ id: 'layout', type: 'artifact', dependsOn: [], requirementIds: ['R2'], artifact: repositoryLayout });
+    proposal.taskScopes.find(item => item.taskId === 'integration').httpStepIds.push('layout');
+  }
   if (numericRework) proposal.steps.push({ id: 'numeric', type: 'request', dependsOn: [], requirementIds: ['R2'],
     request: { id: 'numeric_read', method: 'GET', path: '/feature', assertions: [{ id: 'numeric_status', op: 'status', value: 200 },
       { id: 'numeric_value', op: 'jsonEquals', path: '$.ratio', value: 0.5 }] } });
@@ -123,11 +127,11 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
   const { inspectPlannedSource } = await import('../lib/planned-source.mjs');
   const { runModelRequestWithEvidence } = await import('../lib/model-request-evidence.mjs');
 
-  async function execute(t, mode = 'normal', { executionTasks = tasks, dependencyExecution = false, retryDiagnostics, retrySources, codingReply, selectReset, deletion, cardActions, readback } = {}) {
+  async function execute(t, mode = 'normal', { executionTasks = tasks, dependencyExecution = false, retryDiagnostics, retrySources, codingReply, selectReset, deletion, cardActions, readback, repositoryLayout } = {}) {
     const outputDir = await mkdtemp(path.join(os.tmpdir(), 'planned-leased-'));
     t.after(async () => { assert.equal(path.dirname(outputDir), path.resolve(os.tmpdir())); assert.ok(path.basename(outputDir).startsWith('planned-leased-')); await rm(outputDir, { recursive: true, force: true }); });
     const numericRework = mode === 'numeric-rework';
-    const accepted = approved(executionTasks, selectReset, deletion, cardActions, readback, numericRework); seen = { code: [], review: [], http: [], readonly: [], sharedIngress: [], priorDiagnostics: [], operatorDiagnoses: [], reviewPriorDiagnostics: [], selectContext: [], deleteContext: [], cardContext: [], reviewScopes: [] };
+    const accepted = approved(executionTasks, selectReset, deletion, cardActions, readback, numericRework, repositoryLayout); seen = { code: [], review: [], http: [], readonly: [], sharedIngress: [], priorDiagnostics: [], operatorDiagnoses: [], reviewPriorDiagnostics: [], selectContext: [], deleteContext: [], cardContext: [], reviewScopes: [] };
     function captureDelete(role, context) {
       if (context.activeTask.id === 'integration') {
         assert.equal(context.deliveryShell.command, 'npm start');
@@ -171,6 +175,7 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
     };
     const execution = startPlannedTaskExecution({ outputDir, binding, task: { title: '任务图工程', tasks: executionTasks,
       reviewScope: { laterTaskIds: ['untrusted'] }, deliveryShell: { command: 'untrusted' },
+      ...(repositoryLayout ? { requiredRepositoryPaths: ['public/unapproved.js'] } : {}),
       ...(readback ? { httpReadbackExamples: ['spoofed'], engineeringContract: { routes: [{ method: 'GET', path: '/api/stats', requirementIds: ['R2'] }] } } : {}),
       ...(selectReset === undefined ? {} : { browserSelectOptions: [{ testId: 'untrusted', values: ['spoof'] }] }),
       ...(deletion ? { browserDeleteConfirmation: { testId: 'untrusted' } } : {}),
@@ -193,6 +198,62 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
     assert.equal(record.transaction.status, 'succeeded'); assert.equal(record.transaction.budget.unknown, 0); assert.ok(record.attempts.every(attempt => attempt.terminationState === 'confirmed'));
     const final = plannedTaskIntegration(record, manifest); assert.equal(isPlannedWebTaskAccepted(final, manifest), true); assert.equal(isPlannedWebDeliveryAccepted({ record: final, manifest }), true);
     assert.equal(JSON.parse(await readFile(record.reportPath, 'utf8')).status, 'accepted');
+  });
+  for (const eventuallySupplied of [false, true]) test(eventuallySupplied
+    ? 'a required repository file can be repaired at its owner before later tasks are dispatched'
+    : 'a missing repository file stops its only writer before HTTP, Review or successors', async t => {
+    const executionTasks = structuredClone(tasks);
+    const boardPath = 'public/js/board.js', optionalPath = 'public/js/optional.js';
+    executionTasks[1].writePaths.push(boardPath, optionalPath, 'public/index.html');
+    executionTasks[2].writePaths.push('README.md');
+    const repositoryLayout = { kind: 'layout', paths: ['src/app.mjs', 'public/index.html', boardPath], readme: 'README.md' };
+    const feedback = [];
+    const required = [];
+    const f = await execute(t, eventuallySupplied ? 'retry-diagnostic' : 'normal', { executionTasks, repositoryLayout, codingReply(id, input, proposed) {
+      required.push([id, JSON.parse(input.task).requiredRepositoryPaths]);
+      if (id === 'feature') {
+        const diagnosis = input.feedback ? JSON.parse(input.feedback) : null;
+        feedback.push(diagnosis);
+        const files = diagnosis ? [{ path: boardPath, content: 'export const board = true;\n' }]
+          : [{ path: 'src/feature.mjs', content: 'export const feature = true;\n' }];
+        const content = input.literalFiles
+          ? `TASKFLOW-FILES/1\nFILE ${files[0].path}\n${files[0].content}END-TASKFLOW-FILE\nEND-TASKFLOW-FILES`
+          : JSON.stringify({ files });
+        return { files, content };
+      }
+      if (id === 'integration') {
+        const files = [...proposed, { path: 'README.md', content: '# 运行与目录\n\n- `src/app.mjs`\n- `public/index.html`\n- `public/js/board.js`\n' }];
+        return { files, content: JSON.stringify({ files }) };
+      }
+    } });
+    const [, feature, integration] = f.record.tasks;
+    assert.equal(feature.record.versions[0].selfCheck, null);
+    assert.equal(feature.record.versions[0].acceptance, null);
+    const missing = feature.record.events.filter(event => event.type === 'required_repository_paths_missing');
+    assert.deepEqual(missing.map(event => event.paths), [[boardPath]]);
+    assert.deepEqual(required, eventuallySupplied
+      ? [['base', ['src/app.mjs']], ['feature', [boardPath]], ['feature', [boardPath]], ['integration', ['README.md']]]
+      : [['base', ['src/app.mjs']], ['feature', [boardPath]]]);
+    if (eventuallySupplied) {
+      assert.equal(f.record.status, 'accepted', f.record.error);
+      assert.equal(isPlannedTaskRunAccepted(f.record, f.manifest), true);
+      assert.equal(feedback.length, 2);
+      assert.equal(feedback[0], null);
+      assert.deepEqual(feedback[1].missingRepositoryPaths, [boardPath]);
+      assert.equal(feedback[1].failedCandidate.candidateCommit, feature.record.versions[0].commit);
+      assert.equal(feature.record.versions[1].selfCheck.status, 'passed');
+      assert.deepEqual(f.seen.http.filter(item => item.taskId === 'feature').map(item => item.steps), [['feature'], ['feature']]);
+      assert.deepEqual(f.seen.review, ['base', 'feature', 'integration']);
+      assert.equal(integration.baseCommit, feature.candidateCommit);
+      assert.equal(await readFile(path.join(integration.record.workspace, boardPath), 'utf8'), 'export const board = true;\n');
+    } else {
+      assert.equal(f.record.status, 'failed');
+      assert.equal(feature.record.errorCode, 'verification_failed');
+      assert.match(feature.record.error, /public\/js\/board\.js/u);
+      assert.equal(integration.status, 'pending');
+      assert.deepEqual(f.seen.http.map(item => item.taskId), ['base', 'base']);
+      assert.deepEqual(f.seen.review, ['base']);
+    }
   });
   for (const inheritedBehaviorPasses of [true, false]) test(inheritedBehaviorPasses
     ? 'a scoped task with an unchanged verified base creates a Git child and still runs every gate'
