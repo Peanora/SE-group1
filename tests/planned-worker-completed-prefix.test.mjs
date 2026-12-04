@@ -52,8 +52,8 @@ async function seed(store) {
   project.runs.push(run); await store.save(project); return identity;
 }
 
-test('a stopped Worker supplies its exact completed dependency without another model call or acceptance receipt', {
-  timeout: 160_000, skip: process.env.TASKFLOW_TEST_REAL_SANDBOX !== '1' || !process.env.EXECUTION_SANDBOX_EXE,
+test('the original signed dependency survives two settled integration failures without another model call or acceptance receipt', {
+  timeout: 210_000, skip: process.env.TASKFLOW_TEST_REAL_SANDBOX !== '1' || !process.env.EXECUTION_SANDBOX_EXE,
 }, async t => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'completed-prefix-'));
   const calls = [];
@@ -63,12 +63,12 @@ test('a stopped Worker supplies its exact completed dependency without another m
     const input = JSON.parse(JSON.parse(body).messages.at(-1).content);
     const { activeTask } = JSON.parse(input.task), role = Object.hasOwn(input, 'feedback') ? 'coding' : 'review';
     calls.push([activeTask.id, role]);
-    const firstIntegrationReview = activeTask.id === 'final' && role === 'review' && calls.filter(([task, type]) => task === 'final' && type === 'review').length === 1;
+    const integrationReviewInterrupted = activeTask.id === 'final' && role === 'review' && calls.filter(([task, type]) => task === 'final' && type === 'review').length <= 2;
     const result = role === 'coding' ? { files: [activeTask.id === 'base' ? { path: 'src/app.mjs', content: sourceCode }
       : { path: 'docs/README.md', content: '# Welcome fixture\n' }] } : { summary: 'Fixed synthetic independent Review', issues: [], resolutions: [] };
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ choices: [{ finish_reason: firstIntegrationReview ? 'length' : 'stop',
-      message: { content: firstIntegrationReview ? '' : JSON.stringify(result) } }], usage: { prompt_tokens: 2, completion_tokens: 3 } }));
+    res.end(JSON.stringify({ choices: [{ finish_reason: integrationReviewInterrupted ? 'length' : 'stop',
+      message: { content: integrationReviewInterrupted ? '' : JSON.stringify(result) } }], usage: { prompt_tokens: 2, completion_tokens: 3 } }));
   });
   await new Promise(resolve => mock.listen(0, '127.0.0.1', resolve));
   const env = { LLM_BASE_URL: `http://127.0.0.1:${mock.address().port}/v1`, LLM_MODEL: 'prefix-local-fixture', LLM_API_KEY: 'local-only-prefix-fixture',
@@ -107,19 +107,29 @@ test('a stopped Worker supplies its exact completed dependency without another m
   const retryEvidence = await planned.inspectRetryEvidence({ ...identity, executionId: firstId });
   assert.equal(retryEvidence.tasks.find(item => item.taskId === 'base').reuseCompleted, true, JSON.stringify(retryEvidence));
   const retryId = await start(firstId), second = await terminal(retryId);
-  assert.equal(second.accepted, true, JSON.stringify(second));
-  assert.equal(second.tasks[0].candidateCommit, first.tasks[0].candidateCommit);
-  assert.equal(second.tasks[1].baseCommit, first.tasks[0].candidateCommit);
+  assert.equal(second.status, 'failed', JSON.stringify(second));
+  assert.equal(second.tasks[0].attemptId, first.tasks[0].attemptId);
   assert.deepEqual(calls.slice(4), [['final', 'coding'], ['final', 'review']]);
   assert.equal(second.totalModelCalls, 2);
-  assert.equal(second.checks.http.every(check => check.passed), true);
-  assert.equal(second.checks.browser.every(check => check.passed), true);
-  assert.equal(second.checks.review, 'completed');
-  assert.ok((await planned.download({ ...identity, executionId: retryId })).buffer.length > 0);
+  const secondEvidence = await planned.inspectRetryEvidence({ ...identity, executionId: retryId });
+  assert.equal(secondEvidence.tasks.find(item => item.taskId === 'base').reuseCompleted, true, JSON.stringify(secondEvidence));
+  const finalId = await start(retryId), third = await terminal(finalId);
+  assert.equal(third.accepted, true, JSON.stringify(third));
+  assert.equal(third.tasks[0].attemptId, first.tasks[0].attemptId);
+  assert.equal(third.tasks[0].candidateCommit, first.tasks[0].candidateCommit);
+  assert.equal(third.tasks[1].baseCommit, first.tasks[0].candidateCommit);
+  assert.deepEqual(calls.slice(6), [['final', 'coding'], ['final', 'review']]);
+  assert.equal(third.totalModelCalls, 2);
+  assert.equal(third.checks.http.every(check => check.passed), true);
+  assert.equal(third.checks.browser.every(check => check.passed), true);
+  assert.equal(third.checks.review, 'completed');
+  assert.ok((await planned.download({ ...identity, executionId: finalId })).buffer.length > 0);
   db = new DatabaseSync(path.join(dataDir, 'planned-executions', 'planned.sqlite'), { readOnly: true });
-  const graph = JSON.parse(db.prepare('SELECT record FROM executions WHERE id=?').get(retryId).record);
-  assert.deepEqual(graph.attempts.map(attempt => attempt.taskId), ['final']);
-  assert.equal(graph.reusedPrefix.executionId, firstId);
-  assert.equal(graph.reusedPrefix.tasks[0].attemptId, first.tasks[0].attemptId);
-  assert.equal(db.prepare('SELECT used_calls FROM budgets').get().used_calls, 6);
+  for (const [id, previousId] of [[retryId, firstId], [finalId, retryId]]) {
+    const graph = JSON.parse(db.prepare('SELECT record FROM executions WHERE id=?').get(id).record);
+    assert.deepEqual(graph.attempts.map(attempt => attempt.taskId), ['final']);
+    assert.equal(graph.reusedPrefix.executionId, previousId);
+    assert.equal(graph.reusedPrefix.tasks[0].attemptId, first.tasks[0].attemptId);
+  }
+  assert.equal(db.prepare('SELECT used_calls FROM budgets').get().used_calls, 8);
 });
