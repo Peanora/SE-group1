@@ -131,7 +131,7 @@ export async function createApp(options = {}) {
   });
   const executionService = options.executionService === null ? null : options.executionService ?? await (await import('./lib/web-execution-service.mjs')).createWebExecutionService({
     rootDir: path.resolve(options.executionRootDir ?? path.join(store.directory, 'executions')),
-    getPlanning: async (projectId, runId) => store.getPersistedRun(projectId, runId),
+    getPlanning: async (projectId, runId) => store.getPersistedRunContext(projectId, runId),
     getConfig: () => agentSettings.resolve('coding'), getReviewConfig: () => agentSettings.resolve('review'),
   });
   try { await orchestrator.init(); }
@@ -146,7 +146,7 @@ export async function createApp(options = {}) {
   orchestrator.assertSimulationIdle = projectId => simulationService.assertIdle(projectId);
   const verificationRoot = path.resolve(options.verificationPlanningRootDir ?? path.join(store.directory, 'verification-planning'));
   const plannedRoot = path.resolve(options.plannedExecutionRootDir ?? path.join(store.directory, 'planned-executions'));
-  const verificationRecovery = createVerificationRecovery({ root: verificationRoot, getPlanning: (projectId, runId) => store.getPersistedRun(projectId, runId) });
+  const verificationRecovery = createVerificationRecovery({ root: verificationRoot, getPlanning: (projectId, runId) => store.getPersistedRunContext(projectId, runId) });
   const verificationWire = (options.agentEnvironment ?? process.env).TASKFLOW_VERIFICATION_HTTP_WIRE;
   function resolveAgent(role) {
     const config = agentSettings.resolve(role);
@@ -177,8 +177,8 @@ export async function createApp(options = {}) {
   try {
     verificationPlanningService = options.verificationPlanningService === null ? null : options.verificationPlanningService ?? await (await import('./lib/verification-planning-service.mjs')).createVerificationPlanningService({
       rootDir: verificationRoot,
-      getPlanning: async (projectId, runId) => store.getPersistedRun(projectId, runId),
-      getPlanningSync: (projectId, runId) => store.getPersistedRun(projectId, runId),
+      getPlanning: async (projectId, runId) => store.getPersistedRunContext(projectId, runId),
+      getPlanningSync: (projectId, runId) => store.getPersistedRunContext(projectId, runId),
       getConfig: () => resolveAgent('verification'),
       dependencies: {
         createModel: options => createVerificationRepairRoutingModel(options, readPriorVerificationBrowser),
@@ -188,7 +188,7 @@ export async function createApp(options = {}) {
     if (options.plannedExecutionService === undefined) await reconcileEndedPreviews(path.join(plannedRoot, 'previews'));
     plannedExecutionService = options.plannedExecutionService === null ? null : options.plannedExecutionService ?? await (await import('./lib/planned-execution-service.mjs')).createPlannedExecutionService({
       rootDir: plannedRoot, verificationService: verificationPlanningService,
-      getPlanningSync: (projectId, runId) => store.getPersistedRun(projectId, runId),
+      getPlanningSync: (projectId, runId) => store.getPersistedRunContext(projectId, runId),
       getConfig: () => agentSettings.resolve('coding'), getReviewConfig: () => agentSettings.resolve('review'),
       timeoutMs: options.plannedExecutionTimeoutMs,
       dependencies: {

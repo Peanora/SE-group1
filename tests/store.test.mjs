@@ -50,7 +50,9 @@ test('persisted planning reads are isolated from live and returned references an
   const directory = await mkdtemp(path.join(os.tmpdir(), 'durable-store-')), store = await new ProjectStore(directory).init();
   t.after(async () => { await store.flush(); assert.equal(path.dirname(directory), path.resolve(os.tmpdir())); assert.ok(path.basename(directory).startsWith('durable-store-')); await rm(directory, { recursive: true, force: true }); });
   const project = await store.create({ name: '保存读取', source: { filename: 'r.md', content: 'original' } });
-  project.runs.push({ id: 'run1', approvals: { plan: null } }); await store.save(project);
+  project.runs.push({ id: 'run1', approvals: { plan: null } }, { id: 'older', approvals: { plan: { revision: 'older' } } });
+  project.simulations = [{ id: 'sim-selected', planningId: 'run1' }, { id: 'sim-older', planningId: 'older' }];
+  await store.save(project);
   project.runs[0].approvals.plan = { revision: 'not-committed' };
   assert.equal(store.getPersistedRun(project.id, 'run1').run.approvals.plan, null);
   const returned = store.getPersistedRun(project.id, 'run1'); returned.project.name = 'external'; returned.run.approvals.plan = { revision: 'external' };
@@ -58,6 +60,13 @@ test('persisted planning reads are isolated from live and returned references an
   assert.equal(store.getPersistedRun(project.id, 'run1').run.approvals.plan, null);
   const selected = store.getPersistedRunSnapshot(project.id, 'run1');
   assert.deepEqual(selected, store.getPersistedRun(project.id, 'run1').run);
+  const context = store.getPersistedRunContext(project.id, 'run1');
+  assert.deepEqual(context, { project: { id: project.id, source: { filename: 'r.md', content: 'original' } }, run: selected });
+  context.project.source.content = 'external';
+  context.run.approvals.plan = { revision: 'external-context' };
+  assert.equal(store.getPersistedRunContext(project.id, 'run1').project.source.content, 'original');
+  assert.equal(store.getPersistedRunContext(project.id, 'run1').run.approvals.plan, null);
+  assert.deepEqual(store.getPersistedSimulations(project.id, 'run1'), [{ id: 'sim-selected', planningId: 'run1' }]);
   selected.approvals.plan = { revision: 'external-run-snapshot' };
   assert.equal(store.getPersistedRunSnapshot(project.id, 'run1').approvals.plan, null);
   assert.throws(() => store.getPersistedRunSnapshot(project.id, 'unpublished'), { status: 409 });
