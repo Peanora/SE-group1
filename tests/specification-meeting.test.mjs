@@ -426,6 +426,68 @@ test('任务看板的五处清单缺陷按原规格和轮次修订，原席复�
   assert.match(stages.delivery.requiredEvidence, /实际测试执行记录可来自该包.*追溯至该包对应的已验收集成提交/u);
 });
 
+test('阶段评审整批重审五处放行与证据定义，按已确认检查区分源码和运行取证', async t => {
+  const cases = [
+    ['R-FILES', '交付目录结构', '按目录树和文件命名可找到启动入口、实现及测试文件。'],
+    ['R-MODULE', '按职责划分模块', '可核对模块职责边界和模块间的调用关系。'],
+    ['R-TEST', '编写自动化测试', '测试用例可查看执行入口、关键输入和断言。'],
+    ['R-RUN', '实际启动应用', '保存实际启动命令、成功启动和运行中的网页功能检查结果。'],
+    ['R-DOC', '提供 README', 'README 所述目录、技术选型和启动方式与实际源码相符。'],
+    ['R-PACK', '交付完整可运行项目', '可定位完整项目源码及依赖配置，并追溯约定的需求、架构设计、实现及验收结果。'],
+  ];
+  const requirements = cases.map(([id, title, accepted]) => ({ id, title, kind: 'constraint', sourceQuote: accepted, description: title, acceptance: [accepted] }));
+  const planner = { ...reservationMeetingPlanner, analyzeRequirements: () => ({ ...reservationMeetingPlanner.analyzeRequirements(), requirements }) };
+  const f = await meetingFixture(t, { planner, sourceContent: requirements.map(item => item.sourceQuote).join('\n'),
+    agentEnvironment: { LLM_BASE_URL: 'http://127.0.0.1:4321', LLM_MODEL: 'fixture' } });
+  await f.start('model_review');
+  const { run } = f, round = currentMeeting(run), revision = run.specRevision;
+  const roles = new OfflineSpecificationRoles();
+  const advance = executor => advanceSpecificationMeeting(run, { revision, roundId: round.id }, { executor });
+  for (let i = 0; i < 4; i++) await advance(roles);
+  const passed = structuredClone(round.nodes.slice(0, 4));
+  const fields = [['tasks', 'condition'], ['integration', 'requiredEvidence'], ['delivery', 'rules'],
+    ['delivery', 'requiredEvidence'], ['delivery', 'independentReview']];
+  await advance({ async review(request) {
+    const review = await roles.review(request);
+    if (request.role !== 'tester') return review;
+    return { ...review, passed: false, findings: fields.map(([stageId, definitionField]) => ({ stageId, definitionField,
+      location: `${stageId}.${definitionField}`, impact: '旧定义缺少适用的取证要求。', condition: '复核本阶段放行条件和可追溯证据。', blocking: true })) };
+  } });
+  const checklist = round.nodes.find(node => node.id === 'checklist');
+  for (const [stageId, field] of fields) {
+    const stage = checklist.artifact.checklist.find(item => item.id === stageId);
+    if (field === 'rules') stage.rules.forEach(rule => { rule.reviewFocus = '核对启动和网页运行。'; });
+    else stage[field] = '旧版阶段门禁和执行证据。';
+    checklist.attempts[0].checklistFieldRevisions[stageId][field] = contentRevision(stage[field]);
+  }
+  round.checklist = structuredClone(checklist.artifact.checklist);
+  const formerArtifactRevision = contentRevision(checklist.artifact);
+  for (const receipt of [checklist.selfTest, ...checklist.reviews, checklist.attempts[0].selfTest, ...checklist.attempts[0].reviewReceipts]) receipt.artifactRevision = formerArtifactRevision;
+  const original = structuredClone(checklist.attempts[0]);
+  assert.equal(canRecheckStageChecklist(run), true);
+  await advance({ async review(request) {
+    const review = await roles.review({ ...request, obligations: [] });
+    return { ...review, resolutions: request.obligations.map(({ id }) => ({ id, resolved: true, evidence: '离线夹具核对新版证据条件。' })) };
+  } });
+  const stages = Object.fromEntries(round.checklist.map(stage => [stage.id, stage]));
+  const scope = new Map(stages.delivery.rules.map(rule => [rule.requirementId, rule.reviewFocus]));
+  assert.deepEqual(checklist.attempts[0], original);
+  assert.deepEqual(checklist.attempts[1].definitionChanges.map(({ stageId, definitionField }) => [stageId, definitionField]), fields);
+  assert.equal(checklist.status, 'passed');
+  assert.deepEqual(round.nodes.slice(0, 4), passed);
+  assert.match(stages.tasks.condition, /直接依赖.*同版计划中已存在.*无环.*拓扑排序.*写入重叠.*重新核对/u);
+  assert.match(stages.integration.requiredEvidence, /同一集成提交.*启动命令及启动结果.*退出码或等效运行状态.*网页.*逐项检查结果.*检查编号.*集成提交/u);
+  assert.match(stages.integration.rules.find(rule => rule.requirementId === 'R-RUN').reviewFocus, /本条实际测试和网页功能检查.*检查编号.*命令、退出码.*同一集成提交/u);
+  for (const field of ['requiredEvidence', 'independentReview']) assert.match(stages.delivery[field], /目录和文件路径.*调用关系的源码位置.*测试入口及关键断言.*README.*依赖配置.*检查编号.*已验收集成提交/u);
+  assert.match(scope.get('R-FILES'), /R-FILES-B1.*实际 ZIP 的目录和文件路径/u);
+  assert.doesNotMatch(scope.get('R-FILES'), /关键断言/u);
+  assert.match(scope.get('R-MODULE'), /R-MODULE-B1.*源码路径及行号.*职责和调用关系/u);
+  assert.match(scope.get('R-TEST'), /R-TEST-B1.*测试入口、源码路径及关键断言/u);
+  assert.match(scope.get('R-RUN'), /启动实际 ZIP.*运行中网页.*已验收集成提交/u);
+  assert.match(scope.get('R-DOC'), /R-DOC-B1.*README 路径与内容.*与交付工程相符/u);
+  assert.match(scope.get('R-PACK'), /R-PACK-B1.*必要依赖配置.*需求追溯到架构、实现和验收/u);
+});
+
 test('清单返工只能逐项补充有原文依据的字段，旧证据保留至独立复核', async t => {
   const f = await meetingFixture(t, { agentEnvironment: { LLM_BASE_URL: 'http://127.0.0.1:4321', LLM_MODEL: 'fixture' },
     async specificationMeetingModelFetch(_url, { body }) {
