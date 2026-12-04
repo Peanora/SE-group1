@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { completedPrefixTask, completedSerialPrefix, failedBeforeAnyDependencyTask, inspectCompletedPrefixDescriptor, orderedSerialTasks } from '../lib/planned-completed-prefix.mjs';
+import { completedPrefixTask, completedSerialPrefix, failedBeforeAnyDependencyTask, inspectCompletedPrefixDescriptor, isCompatibleCompletedDependencyReview, orderedSerialTasks } from '../lib/planned-completed-prefix.mjs';
 import { openTaskStore } from '../lib/task-store.mjs';
 import { isCompletedDependencyReviewPolicy } from '../lib/planned-worker-seals.mjs';
 
@@ -17,6 +17,7 @@ test('unchanged dependency reviews accept only the exact retired review, worker 
   assert.equal(isCompletedDependencyReviewPolicy(different, worker, executor), false);
   assert.equal(isCompletedDependencyReviewPolicy(review, different, executor), false);
   assert.equal(isCompletedDependencyReviewPolicy(review, worker, different), false);
+  assert.equal(isCompatibleCompletedDependencyReview(review, different, worker, executor), false);
 });
 
 test('only a fully settled no-work graph leaves the earlier task prefix available', () => {
