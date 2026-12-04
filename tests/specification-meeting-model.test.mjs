@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createApp } from '../server.mjs';
 import { currentMeeting, OfflineSpecificationRoles } from '../lib/specification-meeting.mjs';
 import { createSpecificationMeetingModels, SPECIFICATION_MEETING_MAX_CALLS } from '../lib/specification-meeting-model.mjs';
+import { CODEX_MODEL_DEFAULT, CODEX_MODEL_ENDPOINT } from '../lib/codex-provider.mjs';
 import { reservationMeetingPlanner, reservationMeetingSource } from '../examples/specification-meeting.mjs';
 
 const stop = server => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
@@ -639,4 +640,42 @@ test('specification repair classifies unsafe output, malformed patches and trans
   await assert.rejects(models.repair({ spec }), { code: 'meeting_model_content_rejected', message: /含有服务凭据/ });
   upstreamStatus = 503;
   await assert.rejects(models.repair({ spec }), { code: 'meeting_model_transport_failed' });
+});
+
+test('native meeting scopes bounded retries to confirmed local exit and retains the unknown ledger', async () => {
+  const resolve = () => ({ baseUrl: CODEX_MODEL_ENDPOINT, model: CODEX_MODEL_DEFAULT, apiKey: '', codexExecutable: process.execPath });
+  const request = { nodeId: 'baseline', role: 'independent', artifactRevision: 'known-revision', binding: { specRevision: 'known-spec' }, artifact: {} };
+  const finished = stdout => ({ stdout, exitCode: 0, terminationConfirmed: true, truncated: false });
+  const reply = [
+    { type: 'thread.started', thread_id: 'native-meeting-test' }, { type: 'turn.started' },
+    { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify({ evidence: '已检查同版规格。', findings: [], resolutions: [] }) } },
+    { type: 'turn.completed', usage: { input_tokens: 30, output_tokens: 10 } },
+  ].map(value => JSON.stringify(value)).join('\n');
+  const ledger = [];
+  let variant = 'known-timeout';
+  const models = createSpecificationMeetingModels({ resolve, expectedRequests: 26,
+    onRequest(context) { const entry = { context, usage: null }; ledger.push(entry); return entry; },
+    onOutcome(entry, outcome) { entry.outcome = outcome; }, onUsage(entry, usage) { entry.usage = usage; },
+    runCodex(_exe, [command], options) {
+      if (command === 'login') return finished(variant === 'auth-failed' ? 'Logged in using an API key' : 'Logged in using ChatGPT');
+      assert.equal(options.timeoutMs, 180000);
+      if (variant === 'complete') return { ...finished(reply), exitCode: null, pid: 42, stopReason: 'timeout' };
+      return { ...finished(''), pid: 42, exitCode: null, stopReason: 'timeout', terminationConfirmed: variant === 'known-timeout' };
+    },
+  });
+  assert.ok(models.timeoutMs > createSpecificationMeetingModels({ resolve }).timeoutMs);
+  await assert.rejects(models.review(request), { code: 'meeting_model_retryable_transport', retryable: true });
+  assert.deepEqual(ledger[0].outcome, { dispatched: true, terminationConfirmed: true, responseComplete: false });
+  assert.equal(ledger[0].usage, null);
+  variant = 'unknown-timeout';
+  await assert.rejects(models.review(request), { code: 'meeting_model_timeout' });
+  assert.deepEqual(ledger[1].outcome, { dispatched: true, terminationConfirmed: false, responseComplete: false });
+  assert.equal(ledger[1].usage, null);
+  variant = 'auth-failed';
+  await assert.rejects(models.review(request), { code: 'meeting_model_unavailable' });
+  assert.equal(ledger.length, 2);
+  variant = 'complete';
+  assert.equal((await models.review(request)).passed, true);
+  assert.deepEqual(ledger[2].outcome, { dispatched: true, terminationConfirmed: true, responseComplete: true });
+  assert.deepEqual(ledger[2].usage, { inputTokens: 30, outputTokens: 10 });
 });

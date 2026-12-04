@@ -3,9 +3,10 @@ import { mkdtemp, readdir, rmdir, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { AGENT_ROLES, createAgentSettings } from '../lib/agent-settings.mjs';
 import { modelConfigured } from '../lib/agent-planner.mjs';
-import { CODEX_MODEL_DEFAULT, CODEX_MODEL_ENDPOINT, CODEX_PROVIDER_ID, probeCodexAccount, selectModelFetch } from '../lib/codex-provider.mjs';
+import { CODEX_HOST_CONCURRENCY, CODEX_MODEL_DEFAULT, CODEX_MODEL_ENDPOINT, CODEX_PROVIDER_ID, probeCodexAccount, selectModelFetch } from '../lib/codex-provider.mjs';
 import { normalizeWorkerModelConfig, workerModelConfigRevision } from '../lib/planned-worker-contract.mjs';
 
 const fixtureExe = process.execPath;
@@ -73,6 +74,58 @@ test('Codex reports unknown usage without inventing zeros and tags over-budget c
   await assert.rejects(fake(events({ startup: [{ type: 'error', message: 'transport error' }] }))(endpoint, { method: 'POST', body }), { code: 'codex_receipt_invalid' });
   await assert.rejects(fake(events({ startup: [startupWarning] }).split('\n').slice(0, 2).join('\n'))(endpoint, { method: 'POST', body }), { code: 'codex_receipt_invalid' });
   await assert.rejects(fake(events())(endpoint, { method: 'POST', body, signal: AbortSignal.abort() }), { name: 'AbortError' });
+});
+
+test('the native provider bounds the host queue and does not reserve a call when queued work is cancelled', async () => {
+  let unblock;
+  const gate = new Promise(resolve => { unblock = resolve; });
+  let starts = 0, inflight = 0, peak = 0;
+  const order = [];
+  const fetch = selectModelFetch(config, fallback, async (_exe, args) => {
+    if (args[0] === 'login') return completed(login);
+    starts += 1;
+    peak = Math.max(peak, ++inflight);
+    await gate;
+    inflight -= 1;
+    return completed(events());
+  });
+  const start = (index, signal) => fetch(endpoint, { method: 'POST', body, signal, nativeRequest: { onDispatch: () => order.push(index) } });
+  const work = Array.from({ length: CODEX_HOST_CONCURRENCY }, (_, index) => start(index));
+  const cancelled = new AbortController();
+  const rejected = assert.rejects(start(100, cancelled.signal), { name: 'AbortError' });
+  const next = start(101);
+  try {
+    for (let i = 0; starts < CODEX_HOST_CONCURRENCY && i < 100; i++) await delay(10);
+    assert.equal(starts, CODEX_HOST_CONCURRENCY);
+    cancelled.abort();
+    await rejected;
+    assert.equal(order.includes(100), false);
+    assert.equal(order.includes(101), false);
+  } finally { cancelled.abort(); unblock(); await Promise.allSettled([...work, rejected, next]); }
+  assert.equal(peak, CODEX_HOST_CONCURRENCY);
+  assert.equal(starts, CODEX_HOST_CONCURRENCY + 1);
+  assert.equal(order.at(-1), 101);
+});
+
+test('a confirmed native stop preserves a full final receipt and leaves a partial transcript unsettled', async () => {
+  const controller = new AbortController(), outcomes = [];
+  const fetch = selectModelFetch(config, fallback, async (_exe, args, options) => {
+    if (args[0] === 'login') return completed(login);
+    assert.equal(options.timeoutMs, 17000);
+    controller.abort();
+    return { ...completed(events({ inputTokens: 17, outputTokens: 4 })), pid: 42, exitCode: null, stopReason: 'cancelled' };
+  });
+  const response = await fetch(endpoint, { method: 'POST', body, signal: controller.signal,
+    nativeRequest: { timeoutMs: 17000, onOutcome: value => outcomes.push(value) } });
+  assert.deepEqual((await response.json()).usage, { prompt_tokens: 17, completion_tokens: 4 });
+  const truncated = selectModelFetch(config, fallback, async (_exe, args) => args[0] === 'login' ? completed(login) :
+    { ...completed(events()), exitCode: null, pid: 42, truncated: true, stopReason: 'output_limit' });
+  await assert.rejects(truncated(endpoint, { method: 'POST', body, nativeRequest: { onOutcome: value => outcomes.push(value) } }),
+    { code: 'codex_run_failed' });
+  assert.deepEqual(outcomes, [
+    { dispatched: true, terminationConfirmed: true, responseComplete: true },
+    { dispatched: true, terminationConfirmed: true, responseComplete: false },
+  ]);
 });
 
 test('readiness detects missing privacy flags and requires a ChatGPT sign in', async () => {
