@@ -464,6 +464,12 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       assert.deepEqual(JSON.parse(input.task).acceptedVerification.browser.steps, approved.compiled.browser.steps, 'coding receives approved exact acceptance before changing source');
       const call = ++seen.code;
       seen.feedbacks.push(input.feedback);
+      if (mode === 'regressed-blocker-format' && call === 3) {
+        const { createProjectCodeModel } = await import('../lib/project-code-model.mjs');
+        return createProjectCodeModel({ config: { baseUrl: 'https://coding.synthetic.invalid/v1', model: 'synthetic-code', apiKey: '' }, fetchImpl: async () =>
+          new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: '{"files":' } }], usage: { prompt_tokens: 3, completion_tokens: 5 } })),
+        })(input);
+      }
       const files = [{ path: mode === 'outside-write-path' ? 'src/unconfirmed.mjs' : 'src/app.mjs', content: `export async function createApp(){return {handle:async()=>({status:200,headers:{},body:'resources'})}}\n// candidate ${call} ${mode}\n` }];
       if (mode === 'browser-disconnected-stats' && call === 1) files.push(...disconnectedStatsFiles());
       if (sortControl && call === 1) files.push(...disconnectedSortFiles(mode === 'browser-unused-sort-setup'));
@@ -639,15 +645,15 @@ export async function load() {
           return new Response(JSON.stringify({ choices: [{ finish_reason: mode === 'native-review-length' ? 'length' : 'stop', message: { content } }], usage: { prompt_tokens: 7, completion_tokens: 11 } }));
         } })(selected);
       }
-      if (['blocking-history', 'duplicate-recheck', 'advisory', 'regressed-blocker'].includes(mode)) return createProjectReviewModel({ config: { baseUrl: 'https://review.synthetic.invalid/v1', model: 'synthetic-native-review', apiKey: '', thinking: undefined, jsonMode: true }, fetchImpl: async () => {
+      if (['blocking-history', 'duplicate-recheck', 'advisory'].includes(mode) || mode.startsWith('regressed-blocker')) return createProjectReviewModel({ config: { baseUrl: 'https://review.synthetic.invalid/v1', model: 'synthetic-native-review', apiKey: '', thinking: undefined, jsonMode: true }, fetchImpl: async () => {
         const issue = { severity: 'blocking', file: 'src/app.mjs', line: 1, message: '需要修复原业务条件' };
         if (mode === 'advisory') issue.severity = 'advisory';
         const duplicate = mode === 'duplicate-recheck' && call > 1;
         const body = { summary: '明确native格式回归', issues: duplicate ? [issue, issue] : call === 1 ? [issue] : [],
           ...(mode === 'blocking-history' && call === 2 ? {} : { resolutions: input.previousIssues.map(item => ({ id: item.id, status: 'resolved', reason: '当前候选已核对原问题' })) }) };
-        if (mode === 'regressed-blocker') {
+        if (mode.startsWith('regressed-blocker')) {
           if (call === 1) body.issues.push({ ...issue, message: '列表未过滤归档资源' });
-          else {
+          else if (call <= 3) {
             const open = body.resolutions[call === 2 ? 1 : 0];
             open.status = 'open';
             open.reason = '本提交仍会返回不符合约定的资源';
@@ -1263,12 +1269,32 @@ export async function load() {
     const [first, second, third] = f.record.versions;
     const [a, b] = first.acceptance.issues.map(issue => issue.id);
     assert.deepEqual(second.acceptance.issues.map(issue => [issue.id, issue.status]), [[a, 'resolved'], [b, 'open']]);
-    assert.deepEqual(JSON.parse(f.seen.feedbacks[2]).issues.map(issue => issue.id), [b]);
+    const coding = JSON.parse(f.seen.feedbacks[2]);
+    assert.deepEqual(coding.issues.map(issue => issue.id), [b]);
+    assert.deepEqual(coding.resolvedOnReference.map(issue => [issue.id, issue.checkedCommit]), [[a, second.commit]]);
     assert.deepEqual(f.seen.previous[2].map(issue => issue.id), [a, b]);
     assert.deepEqual(third.acceptance.issues.map(issue => [issue.id, issue.status, issue.checkedCommit]),
       [[a, 'open', third.commit], [b, 'resolved', third.commit]]);
     assert.equal(third.acceptance.review.openBlockingIssues, 1);
     assert.equal(isPlannedWebTaskAccepted(f.record, f.compiled), false);
+    await inspectPlannedSource({ rootDir: f.outputDir, reportPath: f.record.reportPath, binding, writablePaths: ['src/app.mjs'], expectedRecord: f.record });
+  });
+  test('coding format retries retain reviewed behavior and a newly reopened blocker returns to repair', async t => {
+    const f = await execute(t, 'regressed-blocker-format', { maxCalls: 5, maxReviewCalls: 4, timeoutMs: 30000 });
+    assert.equal(isPlannedWebTaskAccepted(f.record, f.compiled), true);
+    const [first, second, third, fourth] = f.record.versions;
+    const [a, b] = first.acceptance.issues.map(issue => issue.id);
+    assert.deepEqual(f.record.versions.map(candidate => candidate.attempt), [1, 2, 4, 5]);
+    const originalRepair = JSON.parse(f.seen.feedbacks[2]), formatRetry = JSON.parse(f.seen.feedbacks[3]);
+    assert.deepEqual(originalRepair.resolvedOnReference.map(issue => [issue.id, issue.checkedCommit]), [[a, second.commit]]);
+    assert.equal(formatRetry.reason, 'proposal_invalid');
+    assert.deepEqual(formatRetry.previousIssues.map(issue => issue.id), [b]);
+    assert.deepEqual(formatRetry.resolvedOnReference, originalRepair.resolvedOnReference);
+    const afterReopen = JSON.parse(f.seen.feedbacks[4]);
+    assert.deepEqual(afterReopen.issues.map(issue => issue.id), [a]);
+    assert.deepEqual(afterReopen.resolvedOnReference.map(issue => [issue.id, issue.checkedCommit]), [[b, third.commit]]);
+    assert.deepEqual(f.seen.previous.slice(1).map(issues => issues.map(issue => issue.id)), [[a, b], [a, b], [a, b]]);
+    assert.deepEqual(fourth.acceptance.issues.map(issue => [issue.id, issue.status, issue.checkedCommit]), [[a, 'resolved', fourth.commit], [b, 'resolved', fourth.commit]]);
     await inspectPlannedSource({ rootDir: f.outputDir, reportPath: f.record.reportPath, binding, writablePaths: ['src/app.mjs'], expectedRecord: f.record });
   });
   test('repair reuses owned source only and rechecks all historical blocking on a new candidate', async t => {
