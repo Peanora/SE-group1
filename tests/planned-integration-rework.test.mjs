@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createVerificationControl, compileManifest } from '../lib/verification-contract.mjs';
 import { browserScenarioChecks, browserScenarioPolicyHash } from '../lib/browser-scenario-contract.mjs';
 import { validateProjectFiles } from '../lib/project-files.mjs';
+import { retryReviewEvidenceHash } from '../lib/planned-retry-sources.mjs';
 
 // Real core/receipts/Git/source/SQLite. Only execution infrastructure and model
 // response transports are inert. This does not validate a business application.
@@ -35,9 +36,17 @@ if (!process.env.TASKFLOW_INTEGRATION_REWORK_CHILD) {
     policyHash: input.manifest.policyHash, terminationConfirmed: true, processes: [{ ...stop, pid: 1 }], checks: input.manifest.checks.map(rule => ({ ...rule, passed: true })) }) } });
   mock.module(new URL('../lib/browser-scenarios.mjs', import.meta.url).href, { namedExports: { runBrowserScenarios: async input => ({ status: 'passed', binding: structuredClone(input.binding), sourceHash: digest(validateProjectFiles(input.files)), manifestHash: input.manifest.manifestHash,
     browserPolicyHash: browserScenarioPolicyHash, browser: { closed: true, version: 'inert-controller-edge' }, terminationConfirmed: true, processes: [{ ...stop, kind: 'runtime', pid: 2 }, { ...stop, kind: 'runtime', pid: 3 }, { ...stop, kind: 'browser', pid: 4 }], checks: browserScenarioChecks(input.manifest.browser).map(rule => ({ ...rule, passed: true })) }) } });
+  const boundReview = new WeakMap();
+  mock.module(new URL('../lib/planned-worker-seals.mjs', import.meta.url).href, { namedExports: {
+    assertVerifiedWorkerReviewContinuation(capability, { retrySource, manifestHash }) {
+      const proof = boundReview.get(capability);
+      assert.ok(proof); assert.equal(proof.record.manifestHash, manifestHash); assert.equal(proof.record.candidateCommit, retrySource.candidateCommit);
+      return proof;
+    },
+  } });
   const { startPlannedTaskExecution, isPlannedTaskRunAccepted } = await import('../lib/planned-task-executor.mjs');
   const { createProjectReviewModel } = await import('../lib/project-review-model.mjs');
-  const { inspectPlannedSource, assertPlannedSource } = await import('../lib/planned-source.mjs');
+  const { inspectPlannedSource, assertPlannedSource, plannedSourceReferenceFiles } = await import('../lib/planned-source.mjs');
   async function execute(mode = 'repair', limit = 3) {
     const parent = path.resolve(import.meta.dirname, '../output/integration-rework-tests'); await mkdir(parent, { recursive: true }); const outputDir = await mkdtemp(path.join(parent, 'case-'));
     const manifest = approved(), code = [], reviews = []; let live = true, baseAttempts = 0, finalAttempts = 0;
@@ -149,5 +158,62 @@ if (!process.env.TASKFLOW_INTEGRATION_REWORK_CHILD) {
   });
   test('unknown review completion holds graph and cannot become an upstream repair', async () => {
     const { record, code } = await execute('unknown'); assert.equal(record.status, 'reconciliation_required'); assert.deepEqual(code, ['BASE', 'FINAL']); assert.equal(record.reworks.length, 0); assert.equal(record.terminationConfirmed, false); assert.equal(record.usage.inputTokens, null);
+  });
+  test('same-plan retry patches the original failed source and requires fresh resolution of every original review ID', async () => {
+    await mkdir(path.resolve(import.meta.dirname, '../output/integration-rework-tests'), { recursive: true });
+    const root = await mkdtemp(path.resolve(import.meta.dirname, '../output/integration-rework-tests/continuation-'));
+    const manifest = approved(), allPaths = tasks.flatMap(task => task.writePaths);
+    const paid = [], reviewed = [], sourceLine = 'export const revision = 1;';
+    async function start(id, retrySource, verifiedRetryGrant) {
+      const outputDir = path.join(root, 'workers', 'jobs', id); await mkdir(outputDir, { recursive: true });
+      const provider = async input => {
+        const task = JSON.parse(input.task).activeTask.id;
+        paid.push({ id, task, input: structuredClone({ feedback: input.feedback, referenceFiles: input.referenceFiles }) });
+        const files = [task === 'BASE' ? { path: 'src/app.mjs', content: `${sourceLine}\nexport async function createApp(){return {handle:async()=>({status:200})}}\n` }
+          : { path: 'docs/integration.md', content: '# Integrated\n' }];
+        let content = JSON.stringify({ files });
+        if (retrySource && task === 'BASE') {
+          const reference = input.referenceFiles[0];
+          files[0].content = reference.content.replace(sourceLine, 'export const revision = 2;');
+          const replacement = 'export const revision = 2;';
+          content = `TASKFLOW-EDITS/1\n${JSON.stringify([{ path: reference.path, find: sourceLine, replace: replacement }])}\nEND-TASKFLOW-EDITS`;
+        }
+        await input.onReceipt({ model: 'inert-code', finishReason: 'stop', usage: { inputTokens: 2, outputTokens: 3 }, content }); return { files };
+      };
+      const reviewer = async input => {
+        const task = JSON.parse(input.task).activeTask.id, files = input.files;
+        const issues = id === 'original' ? files[0].content.trimEnd().split('\n').map((evidence, index) => ({ severity: 'blocking', file: 'src/app.mjs', line: index + 1,
+          evidence, message: `Original blocker ${index + 1}.` })) : [];
+        const resolutions = input.previousIssues.map(issue => ({ id: issue.id, status: 'resolved', reason: 'Fixed candidate checked.' }));
+        reviewed.push({ id, task, resolutions });
+        const result = { summary: 'Inert review', issues, resolutions };
+        const content = JSON.stringify({ ...result, issues: issues.map(({ evidence, ...issue }) => issue) });
+        await input.onReceipt({ model: 'inert-review', finishReason: 'stop', usage: { inputTokens: 3, outputTokens: 4 }, content, reviewWireVersion: 2 }); return result;
+      };
+      return startPlannedTaskExecution({ outputDir, binding, task: { tasks }, manifest, provider, reviewer, ...(retrySource ? { retrySources: [retrySource], verifiedRetryGrant } : {}),
+        maxCalls: 1, maxReviewCalls: 1, timeoutMs: 60000, assertCurrent: () => true }).done;
+    }
+    const original = await start('original'), record = original.tasks[0].record;
+    assert.equal(original.status, 'failed');
+    const oldGate = record.versions.at(-1).acceptance;
+    const originalIds = oldGate.issues.map(issue => issue.id); assert.equal(originalIds.length, 2);
+    const handle = await inspectPlannedSource({ rootDir: root, reportPath: record.reportPath, binding, writablePaths: allPaths, expectedRecord: record });
+    const old = assertPlannedSource(handle, binding, allPaths);
+    const reference = { taskId: 'BASE', sourceExecutionId: 'original', candidateCommit: record.candidateCommit, files: plannedSourceReferenceFiles(handle, tasks[0].writePaths),
+      reviewContinuation: { baseSourceHash: record.taskSeed.sourceHash, sourceHash: old.provenance.sourceHash, shellHash: record.shellHash,
+        sourceReportHash: old.provenance.sourceReportHash, sourceTaskManifestHash: record.manifestHash,
+        sourceReportPath: path.relative(root, record.reportPath).split(path.sep).join('/'), sourceEvidenceHash: retryReviewEvidenceHash(old) } };
+    const cap = Object.freeze({}); boundReview.set(cap, { record, sourceRootDir: root, sourceReportPath: record.reportPath });
+    const tampered = structuredClone(reference); tampered.reviewContinuation.sourceEvidenceHash = '0'.repeat(64);
+    const stopped = await start('tampered', tampered, cap);
+    assert.equal(stopped.status, 'failed'); assert.equal(stopped.totalModelCalls, 0);
+    const retry = await start('retry', reference, cap);
+    assert.equal(retry.status, 'accepted', JSON.stringify(retry.tasks.map(item => [item.id, item.status, item.record?.errorCode])));
+    assert.equal(isPlannedTaskRunAccepted(retry, manifest), true);
+    const coding = paid.find(call => call.id === 'retry' && call.task === 'BASE');
+    assert.deepEqual(JSON.parse(coding.input.feedback).previousIssues.map(issue => issue.id), originalIds);
+    assert.match(coding.input.referenceFiles[0].content, /revision = 1/u);
+    assert.deepEqual(reviewed.find(call => call.id === 'retry' && call.task === 'BASE').resolutions.map(issue => issue.id), originalIds);
+    assert.deepEqual(retry.tasks[0].record.versions.at(-1).acceptance.issues.map(issue => [issue.id, issue.status]), originalIds.map(id => [id, 'resolved']));
   });
 }

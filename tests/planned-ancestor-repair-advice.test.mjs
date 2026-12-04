@@ -12,7 +12,7 @@ import { unconsumedReviewAdvice, validTaskRepairAdvice } from '../lib/planned-re
 import { reconcilePlannedReviewIssues } from '../lib/planned-review-issues.mjs';
 import { createApprovedWorkerJob, workerBootstrapNonce, inspectWorkerAuthorization } from '../lib/planned-worker-contract.mjs';
 import { openPlannedWorkerStore } from '../lib/planned-worker-store.mjs';
-import { assertVerifiedWorkerReplay, createVerifiedWorkerReplayGrant, createWorkerResultSigner, historicalTaskReplayGate,
+import { assertVerifiedWorkerReplay, assertVerifiedWorkerReviewContinuation, createVerifiedWorkerReplayGrant, createWorkerResultSigner, historicalTaskReplayGate, historicalTaskReviewContinuationGate,
   signStoppedWorkerResult, verifyWorkerAuthorization, verifyWorkerOutcome } from '../lib/planned-worker-seals.mjs';
 
 // Controller records are explicit fixtures. These tests never issue a grant or run candidate code.
@@ -176,6 +176,7 @@ test('exact source replay requires a live signed worker lease and its settled ac
   const changed = claim('tampered', { retrySources: [corrupt] });
   assert.throws(() => assertVerifiedWorkerReplay(createVerifiedWorkerReplayGrant({ store, lease: changed.lease, manifest }),
     { ...input, retrySource: corrupt }), { code: 'worker_retry_source_changed' });
+  store.finish(changed.lease, { status: 'stopped' }, { actualCalls: 0, usage: { inputTokens: 0, outputTokens: 0 }, terminationConfirmed: true });
   for (const options of [{ retrySources: [reference], retryDiagnostics: [{ taskId: ancestor.id, message: 'A new issue needs a repair.' }] },
     { retrySources: [{ ...reference, replay: { ...replay, sourceTaskManifestHash: manifest.manifestHash } }] },
     { retrySources: [{ ...reference, replay: { ...replay, sourceReportPath: 'workers/jobs/original/../../other/execution.json' } }] }]) {
@@ -184,4 +185,32 @@ test('exact source replay requires a live signed worker lease and its settled ac
   const failed = structuredClone(ancestor);
   failed.record.versions[0].acceptance.test.status = 'failed';
   assert.equal(historicalTaskReplayGate(failed, scoped), false);
+
+  const oldReview = claim('old-review'), blocked = structuredClone(ancestor), blockedRecord = blocked.record;
+  const blockedPath = 'workers/jobs/old-review/task-run-one/planned-web-two/execution.json';
+  const gate = blockedRecord.versions[0].acceptance;
+  blocked.status = blockedRecord.status = 'failed';
+  blockedRecord.reportPath = path.join(root, ...blockedPath.split('/'));
+  gate.review.issues = [1, 2].map(line => ({ severity: 'blocking', file: blocked.writePaths[0], line, message: `Blocked ${line}`, evidence: `fixture ${line}` }));
+  Object.assign(gate, reconcilePlannedReviewIssues({ result: gate.review, previousIssues: [], commit: blockedRecord.candidateCommit }));
+  gate.review.openBlockingIssues = gate.openBlockingIssues; delete gate.openBlockingIssues;
+  gate.status = 'changes_requested';
+  const blockedGraph = { ...graph, tasks: [blocked], modelCalls: blockedRecord.modelCalls, finishedAt: new Date().toISOString() };
+  for (const call of blockedRecord.modelCalls) { store.callIntent(oldReview.lease, call); store.callReceipt(oldReview.lease, call); }
+  const blockedOutcome = signStoppedWorkerResult({ store, ...oldReview, record: blockedGraph, graph: blockedGraph, manifest });
+  store.finish(oldReview.lease, { outcome: blockedOutcome, graph: blockedGraph, record: blockedGraph }, blockedOutcome.body.settlement);
+  const blockedSettlement = { ...settlement, jobId: oldReview.job.id, envelope: blockedOutcome, record: blockedGraph, graph: blockedGraph };
+  await store.consumeOutcome(await verifyWorkerOutcome(blockedSettlement), blockedSettlement);
+  assert.equal(historicalTaskReviewContinuationGate(blocked, scoped), true);
+  assert.equal(historicalTaskReplayGate(blocked, scoped), false);
+  const { replay: _, ...priorReference } = reference;
+  const reviewReference = { ...priorReference, sourceExecutionId: oldReview.job.id, reviewContinuation: { ...replay, sourceReportPath: blockedPath,
+    sourceReportHash: hash(JSON.stringify(blockedRecord, null, 2)), sourceEvidenceHash: '9'.repeat(64) } };
+  const retry = claim('review-retry', { retrySources: [reviewReference], retryDiagnostics: [{ taskId: blocked.id, message: 'Fix both review findings.' }] });
+  const reviewCap = createVerifiedWorkerReplayGrant({ store, lease: retry.lease, manifest });
+  const reviewInput = { ...input, retrySource: reviewReference };
+  assert.equal(assertVerifiedWorkerReviewContinuation(reviewCap, reviewInput).record.candidateCommit, blocked.candidateCommit);
+  assert.throws(() => assertVerifiedWorkerReplay(reviewCap, reviewInput), { code: 'worker_replay_scope_changed' });
+  assert.throws(() => assertVerifiedWorkerReviewContinuation(reviewCap, { ...reviewInput,
+    retrySource: { ...reviewReference, reviewContinuation: { ...reviewReference.reviewContinuation, sourceEvidenceHash: '6'.repeat(64) } } }), { code: 'worker_replay_scope_changed' });
 });

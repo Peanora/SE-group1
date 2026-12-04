@@ -1617,6 +1617,32 @@ test('a settled browser candidate survives later proposal errors and resumes cod
   });
 });
 
+test('automatic development continues a failed task only with every open Review issue backed by the exact candidate', async t => {
+  const issueIds = [recoveryIssueId, 'ISSUE-' + '3'.repeat(20)];
+  const issues = issueIds.map(id => ({ id, severity: 'blocking', status: 'open' }));
+  for (const complete of [true, false]) await t.test(complete ? 'all original issues' : 'partial source evidence', async t => {
+    const f = await fixture(t, { engineeringFixture: smallDependencyEngineering(), allowSameDevelopmentRetry: true,
+      getRetryEvidence(identity) {
+        const evidence = browserRetryEvidence(identity);
+        Object.assign(evidence.tasks[0], { reviewContinuationAvailable: true, reviewBlockingIssueIds: complete ? issueIds : issueIds.slice(0, 1) });
+        return evidence;
+      } });
+    const delivery = await f.start();
+    const started = await waitFor(delivery.status, state => state.executionId, '开发开始');
+    const row = f.executions.get(delivery.id);
+    settleReviewFailure(row, {
+      reviewHistory: [{ status: 'completed', candidateCommit: recoveryOwnerCommit, issues }],
+      tasks: [{ id: 'task-list', status: 'failed', candidateCommit: recoveryOwnerCommit, checks: { review: 'completed', issues } },
+        { id: 'delivery-notes', status: 'pending' }],
+    });
+    const state = await waitFor(delivery.status, value => complete
+      ? value.executionId && value.executionId !== started.executionId : value.status === 'failed', '已核对复验范围');
+    assert.equal(state.proposalId, started.proposalId);
+    assert.equal(state.stage, complete ? 'coding' : 'testing');
+    assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: complete ? 2 : 1 });
+  });
+});
+
 test('delivery does not dispatch an unverified owner or evidence from a different execution', async t => {
   for (const [label, change] of [
     ['ambiguous owner', evidence => evidence.integrationReviewBlockers[0].eligibleAncestors.push({ taskId: 'second', candidateCommit: '3'.repeat(40) })],

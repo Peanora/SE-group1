@@ -165,7 +165,7 @@ async function main() {
       maxReviewCalls: grant.budget.maxReviewCalls, maxConcurrency: grant.budget.maxConcurrency, timeoutMs: Math.max(1, grant.deadlineAt - Date.now()), deadlineAt: grant.deadlineAt, ...(resumePermit ? { resumePermit } : {}), assertCurrent: current,
       ...(grant.retryDiagnostics ? { retryDiagnostics: grant.retryDiagnostics } : {}),
       ...(grant.retrySources ? { retrySources: grant.retrySources } : {}),
-      ...(grant.retrySources?.some(source => source.replay) ? { verifiedRetryGrant: createVerifiedWorkerReplayGrant({ store, lease, manifest }) } : {}),
+      ...(grant.retrySources?.some(source => source.replay || source.reviewContinuation) ? { verifiedRetryGrant: createVerifiedWorkerReplayGrant({ store, lease, manifest }) } : {}),
       onEvent: event => { try { store.event(lease, event); } catch {} } };
     handle = grant.mode === 'graph' ? startPlannedTaskExecution(options) : startPlannedWebExecution({ ...options, binding: { ...grant.binding, taskId: 'whole' }, initialSource, repairNote,
       ...(evolution ? { evolutionSeed: evolution.seed } : {}) });
