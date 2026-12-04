@@ -637,7 +637,8 @@ test('六个阶段的旧清单缺口只在同一规格轮次重新审阅，规�
   assert.deepEqual(reviewedCorrections.currentDefinitions.map(({ stageId, definitionField }) => [stageId, definitionField]), locationFields);
   assert.deepEqual(node.attempts[1].definitionChanges.map(({ stageId, definitionField }) => [stageId, definitionField]), locationFields);
   assert.deepEqual(round.checklist.map(stage => stage.rules[0].evidenceBinding),
-    ['specification_revision', 'reviewed_architecture_revision', 'approved_plan_revision', 'candidate_commit', 'integration_commit', 'accepted_integration_commit']);
+    ['specification_revision', 'reviewed_architecture_revision', 'approved_plan_revision', 'candidate_commit', 'integration_commit',
+      { package: 'archive_sha256', reusedEvidence: 'accepted_integration_commit', index: 'delivery_evidence_index' }]);
   for (const stage of round.checklist) {
     assert.equal(stage.definitionOnly, true);
     assert.deepEqual(stage.inputVersion, round.binding);
@@ -652,6 +653,10 @@ test('六个阶段的旧清单缺口只在同一规格轮次重新审阅，规�
   assert.match(round.checklist[1].inputs.join(' '), /架构.*同版.*review:/u);
   assert.match(round.checklist[2].condition, /批准门禁/u);
   assert.match(round.checklist[4].condition, /可观察断言.*同一集成提交/u);
+  const integrationIndex = round.checklist[4].deliverables.find(item => item.includes('集成交接索引'));
+  assert.match(integrationIndex, /已审阅架构和模块、接口映射的固定版本/u);
+  assert.ok(round.checklist[5].inputs.includes(integrationIndex));
+  assert.match(round.checklist[5].requiredEvidence, /每个不同 ZIP.*对应 SHA-256 的包内检查记录/u);
   assert.match(round.checklist[5].deliverables.join(' '), /按需求及 Review 定义关联同版验收证据/u);
   await f.advance();
   assertSpecificationMeeting(run);
