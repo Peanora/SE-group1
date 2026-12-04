@@ -183,7 +183,10 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
       const pendingCheckpoint = pendingKind === 'development' && state.developmentRetry ? 'development-retry' : pendingKind;
       const checklistApproved = state?.status === 'running' && state.checklistRecovery && !state.executionId
         && run.planRevision !== state.checklistRecovery.planRevision && run.approvals?.plan?.revision === run.planRevision;
+      const continuedVerification = state?.status === 'running' && state.stage === 'verification'
+        && state.verificationContinuationFrom && state.proposalId && !pendingKind;
       for (const key of [pendingCheckpoint, checklistApproved ? 'checklist-plan-approved' : null, state?.status === 'needs_clarification' ? 'clarification' : null,
+        continuedVerification ? 'verification-continued' : null,
         state?.status === 'stop_requested' ? 'stop-requested' : null,
         run?.stages.find(item => item.id === 'spec')?.status === 'running' ? `spec-${run.specificationHistory?.at(-1)?.requestState ?? 'starting'}` : null]) {
         if (key && !checkpoints.has(key)) checkpoints.set(key, structuredClone(project));
@@ -1980,6 +1983,113 @@ test('automatic delivery repairs the saved browser failure before dispatching a 
   assert.deepEqual(after.approvals, before.approvals);
   assert.deepEqual(calls, { propose: 2, compile: 1, approve: 1 });
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 2, start: 1 });
+});
+
+for (const restartBeforePublish of [false, true]) test(restartBeforePublish
+  ? 'automatic delivery adopts a saved browser compilation after restart before its pointer was published'
+  : 'automatic delivery follows a newer settled browser attempt and can compile its earlier receipt', async t => {
+  const { requirementIds, specFixture, engineeringFixture, httpStage } = stagedVerificationFixture();
+  httpStage.steps[0].requirementIds = requirementIds;
+  const browser = { ...definition.browser, steps: definition.browser.steps.map(step => ({ ...step, requirementIds })) };
+  const invalidBrowser = { ...browser, steps: [browser.steps[0]] };
+  const combined = { ...httpStage, browser };
+  let newer, original, repaired;
+  const attemptedCompilations = [];
+  const f = await fixture(t, {
+    specFixture, engineeringFixture,
+    verificationFetch(attempt) {
+      assert.ok(attempt <= 4, 'recovery must not dispatch a new model request');
+      return modelResponse(attempt === 1 ? httpStage : invalidBrowser);
+    },
+    wrapVerificationService: service => ({
+      ...service,
+      async compileSavedBrowserFailure({ projectId, runId, proposalId }) {
+        attemptedCompilations.push(proposalId);
+        if (!newer) return null;
+        assert.equal(proposalId, newer.id);
+        const { proposals } = await service.list({ projectId, runId });
+        assert.equal(proposals.at(-1).receiptState, 'saved');
+        original = proposals.find(row => row.id === proposals.find(item => item.id === newer.repairOf).repairOf);
+        assert.equal(original.status, 'failed');
+        repaired = { ...original, status: 'draft', errorCode: undefined, current: true,
+          proposal: combined, revision: contentRevision(combined), actions: { canApprove: true }, compiledBrowserCheckpointId: newer.id };
+        if (restartBeforePublish) throw new HttpError(409, '夹具中断了清单指针保存。');
+        return { proposal: repaired };
+      },
+      async list(...args) {
+        const result = await service.list(...args);
+        return repaired ? { ...result, proposals: result.proposals.map(row => row.id === repaired.id ? repaired : row) } : result;
+      },
+      async approve(input) {
+        assert.equal(input.proposalId, original.id);
+        assert.equal(input.revision, repaired.revision);
+        repaired = { ...repaired, status: 'approved', approved: true, actions: { canApprove: false } };
+        return { proposal: repaired };
+      },
+    }),
+  });
+  const delivery = await f.start();
+  const failed = await waitFor(delivery.status, state => state.stage === 'verification' && state.status === 'failed', '重复浏览器问题停止');
+  const list = `${delivery.route}/verification-plans`;
+  const { body: { capabilities } } = await f.request(list);
+  const manual = await f.request(`${list}/propose`, { contractRevision: capabilities.contractRevision });
+  assert.equal(manual.status, 202, JSON.stringify(manual.body));
+  newer = await waitFor(async () => (await f.request(list)).body.proposals.at(-1), row => row.status === 'failed', '后续独立浏览器提案');
+  assert.equal(newer.id, manual.body.proposal.id);
+  assert.equal(newer.repairOf, failed.proposalId);
+  const current = await delivery.status();
+  assert.equal(current.proposalId, failed.proposalId);
+  const claim = await f.request(`${delivery.route}/automatic-delivery/retry-verification`, {
+    planRevision: newer.binding.planRevision, updatedAt: current.updatedAt, modelUsageConfirmed: true,
+  });
+  assert.equal(claim.status, 202, JSON.stringify(claim.body));
+  const continuation = f.checkpoints.get('verification-continued').runs.at(-1).automaticDelivery;
+  assert.equal(continuation.proposalId, failed.proposalId);
+  if (restartBeforePublish) {
+    await waitFor(delivery.status, state => state.status === 'failed' && state.message === '夹具中断了清单指针保存。', '编译草案已保存');
+    await f.restart({ checkpoint: 'verification-continued' });
+  }
+  const coding = await waitFor(delivery.status, state => state.stage === 'coding' && state.executionId, '沿原回执批准清单并开发');
+  const { body: { proposals } } = await f.request(list);
+  assert.deepEqual(attemptedCompilations, [original.id, failed.proposalId, newer.id]);
+  assert.equal(coding.proposalId, original.id);
+  assert.equal(f.checkpoints.get('development').runs.at(-1).automaticDelivery.authorizationId, continuation.authorizationId);
+  assert.equal(f.executions.get(delivery.id).revision, repaired.revision);
+  assert.deepEqual(proposals.find(row => row.id === original.id).receipt, original.receipt);
+  assert.equal(proposals.at(-1).status, 'failed');
+  assert.deepEqual(proposals.at(-1).receipt, newer.receipt);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 4, start: 1 });
+});
+
+test('automatic delivery recognizes a repeated browser scope defect after step renumbering', async t => {
+  const { requirementIds, specFixture, engineeringFixture, httpStage } = stagedVerificationFixture();
+  httpStage.steps[0].requirementIds = requirementIds;
+  const invalidBrowser = { ...definition.browser, steps: [{ ...definition.browser.steps[0], requirementIds }] };
+  const f = await fixture(t, {
+    specFixture, engineeringFixture,
+    verificationFetch(attempt) {
+      assert.ok(attempt <= 3, 'renumbering a repeated defect must not dispatch a new model request');
+      return modelResponse(attempt === 1 ? httpStage : invalidBrowser);
+    },
+    wrapVerificationService: service => ({
+      ...service,
+      async list(...args) {
+        const result = await service.list(...args);
+        return { ...result, proposals: result.proposals.map(row => {
+          if (row.status !== 'failed' || row.generationStage !== 'browser') return row;
+          const taskId = 'task-board', requirementId = 'R-002', checkId = row.attempt === 2 ? 's54' : 's48';
+          return { ...row, compilationFailure: { kind: 'task_scope', message: `任务 ${taskId} 不能使用断言 ${checkId}。`,
+            missing: [{ taskId, requirementId, modality: 'browser' }], blockedPrefixes: [{ taskId, requirementId, checkId,
+              stepId: row.attempt === 2 ? 's42' : 's39', requirementIds: ['R-003'], ownerTaskId: 'task-drag', method: 'PATCH', path: '/api/resources/:id' }] } };
+        }) };
+      },
+    }),
+  });
+  const delivery = await f.start();
+  const failure = await waitFor(delivery.status, state => state.status === 'failed', '重复浏览器缺口识别');
+  assert.match(failure.message, /s48.*同一问题/u);
+  assert.doesNotMatch(failure.message, /s54/u);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 3, start: 0 });
 });
 
 test('automatic repair rebuilds HTTP after the same authenticated supplement gap repeats', async t => {
