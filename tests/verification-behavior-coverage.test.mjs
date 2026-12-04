@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inspectVerificationBehaviorCoverage, normalizeVerificationBehaviors } from '../lib/verification-behavior-coverage.mjs';
+import { inspectVerificationBehaviorCoverage, normalizeVerificationBehaviors, repairRedundantBehaviorReferences } from '../lib/verification-behavior-coverage.mjs';
 
 const scenarioStep = (id, role, sessionId = 'visitor', requirementIds = ['R-100']) => ({ id, role, sessionId, requirementIds });
 
@@ -119,4 +119,65 @@ test('invalid or empty approved behavior definitions cannot become a vacuously p
   assert.throws(() => inspectVerificationBehaviorCoverage({ ...input, requirements: [] }), { code: 'invalid_behavior_definition' });
   input.requirements[0].behaviors.push(input.requirements[0].behaviors[0]);
   assert.throws(() => inspectVerificationBehaviorCoverage(input), { code: 'invalid_behavior_definition' });
+});
+
+function redundantFixture() {
+  const input = fixture();
+  input.requirements[1].behaviors[0].kind = 'either';
+  input.mappings.push({ behaviorId: 'R-200-B1', scenarioId: 'search', operationStepIds: ['type-search'], assertionStepIds: ['empty-visible'] });
+  return input;
+}
+
+test('removes only wrong links with complete independent coverage and preserves actual checks and their owner', () => {
+  const input = redundantFixture();
+  const original = structuredClone(input);
+  const before = inspectVerificationBehaviorCoverage(input);
+  assert.equal(before.passed, false);
+  assert.deepEqual(before.missing, []);
+  assert.deepEqual(before.issues.map(issue => issue.stepId), ['type-search', 'empty-visible']);
+
+  const repaired = repairRedundantBehaviorReferences(input);
+  assert.deepEqual(input, original);
+  assert.deepEqual(repaired.mappings, input.mappings.slice(0, 3));
+  assert.deepEqual(repaired.removed, [{ mappingIndex: 3, behaviorId: 'R-200-B1', scenarioId: 'search', issues: before.issues }]);
+  assert.equal(repaired.coverage.passed, true);
+  assert.deepEqual(repaired.coverage.covered, before.covered);
+  assert.deepEqual(repaired.coverage, inspectVerificationBehaviorCoverage({ ...input, mappings: repaired.mappings }));
+});
+
+test('does not repair incomplete coverage, unreported inputs, or accompanying structure errors', () => {
+  const missing = redundantFixture();
+  missing.mappings.splice(2, 1);
+  assert.deepEqual(inspectVerificationBehaviorCoverage(missing).missing, ['R-200-B1']);
+  assert.equal(repairRedundantBehaviorReferences(missing), null);
+  assert.equal(repairRedundantBehaviorReferences(fixture()), null);
+  assert.equal(repairRedundantBehaviorReferences({ requirements: [] }), null);
+
+  const unknown = redundantFixture();
+  unknown.mappings.at(-1).assertionStepIds.push('unknown-assertion');
+  assert.equal(repairRedundantBehaviorReferences(unknown), null);
+
+  const reversed = redundantFixture();
+  reversed.mappings.at(-1).operationStepIds = ['clear-search'];
+  assert.ok(inspectVerificationBehaviorCoverage(reversed).issues.every(issue => issue.code === 'wrong_requirement'));
+  assert.equal(repairRedundantBehaviorReferences(reversed), null);
+});
+
+test('rejects ambiguous claims even when every original behavior still has separate valid proof', () => {
+  const shared = redundantFixture();
+  shared.scenarios[0].steps.push(scenarioStep('shared-observation', 'assertion'));
+  for (const original of shared.mappings.slice(0, 2)) {
+    shared.mappings.push({ ...original, assertionStepIds: ['shared-observation'] });
+  }
+  const sharedCoverage = inspectVerificationBehaviorCoverage(shared);
+  assert.deepEqual(sharedCoverage.missing, []);
+  assert.ok(sharedCoverage.issues.some(issue => issue.code === 'shared_assertion'));
+  assert.equal(repairRedundantBehaviorReferences(shared), null);
+
+  const ambiguous = redundantFixture();
+  ambiguous.scenarios[0].steps[1].requirementIds.push('R-200');
+  const ambiguousCoverage = inspectVerificationBehaviorCoverage(ambiguous);
+  assert.deepEqual(ambiguousCoverage.missing, []);
+  assert.ok(ambiguousCoverage.issues.every(issue => issue.code === 'wrong_requirement'));
+  assert.equal(repairRedundantBehaviorReferences(ambiguous), null);
 });
