@@ -14,6 +14,7 @@ import { describeExecutionSubject } from '../lib/team-access.mjs';
 import { createVerificationModel, verificationModelPolicy } from '../lib/verification-model.mjs';
 import { HTTP_LIMITS } from '../lib/verification-contract.mjs';
 import { contentRevision } from '../lib/planning-review.mjs';
+import { approvedVerificationBehaviors } from '../lib/verification-behavior-witnesses.mjs';
 import { createVerificationPlanningService } from '../lib/verification-planning-service.mjs';
 import { createZip } from '../lib/zip.mjs';
 import { HttpError } from '../lib/documents.mjs';
@@ -28,6 +29,8 @@ const modelResponse = value => new Response(JSON.stringify({
   choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(value) } }],
   usage: { prompt_tokens: usage.inputTokens, completion_tokens: usage.outputTokens },
 }));
+const browserStep = (id, op, fields, requirementIds = ['R-001']) => ({ id, session: 'visitor', requirementIds, op, ...fields });
+const browserMapping = (behaviorId, operationStepIds, assertionStepIds) => ({ behaviorId, scenarioId: 'browser', operationStepIds, assertionStepIds });
 const definition = {
   version: 1, id: 'resources', name: '资源联合验收', sessions: [],
   steps: [{ id: 'read', type: 'request', dependsOn: [], requirementIds: ['R-001'], request: {
@@ -37,7 +40,16 @@ const definition = {
     { id: 'open', session: 'visitor', requirementIds: ['R-001'], op: 'goto', path: '/' },
     { id: 'see', session: 'visitor', requirementIds: ['R-001'], op: 'visible', testId: 'resource-row', value: true },
   ] },
+  behaviorMappings: [browserMapping('R-001-B1', ['open'], ['see'])],
 };
+
+function resourceViewFixture(selectors, steps, mappings) {
+  const engineeringFixture = structuredClone(engineeringDraft), verificationDefinition = structuredClone(definition);
+  engineeringFixture.views[0].selectors.push(...selectors);
+  verificationDefinition.browser.steps.push(...steps);
+  verificationDefinition.behaviorMappings.push(...mappings);
+  return { engineeringFixture, verificationDefinition };
+}
 
 async function waitFor(read, matches, label) {
   const deadline = Date.now() + 8000;
@@ -396,7 +408,15 @@ test('proposal reviewers receive complete same-version peer acceptance instead o
   const third = '重复打开列表，既有可观察结果保持不变。' + '没有预期外的状态变化。'.repeat(9);
   const acceptance = ['成员可查看资源列表', '空列表正常显示。', third];
   let peerChecks = 0, repairs = 0;
-  const f = await fixture(t, { specFixture: { ...spec, requirements: [{ ...spec.requirements[0], acceptance }] },
+  const empty = resourceViewFixture([{ testId: 'resource-empty', role: 'status' }, { testId: 'resource-item', role: 'listitem' }], [
+    browserStep('read-empty-copy', 'text', { testId: 'resource-empty', value: '暂无资源' }),
+    browserStep('read-empty-before-reopen', 'count', { testId: 'resource-item', value: 0 }),
+    browserStep('reopen-list', 'goto', { path: '/' }),
+    browserStep('read-empty-after-reopen', 'count', { testId: 'resource-item', value: 0 }),
+  ], [browserMapping('R-001-B2', ['open'], ['read-empty-copy']),
+    browserMapping('R-001-B3', ['open'], ['read-empty-before-reopen']),
+    browserMapping('R-001-B3', ['reopen-list'], ['read-empty-after-reopen'])]);
+  const f = await fixture(t, { ...empty, specFixture: { ...spec, requirements: [{ ...spec.requirements[0], acceptance }] },
     meeting(input) {
       if (input.stage === 'repair') { repairs++; return { changes: [], basis: '当前已经有完整条款。' }; }
       if (!input.stage) return meetingProposal(input);
@@ -427,7 +447,10 @@ test('proposal reviewers receive complete same-version peer acceptance instead o
 
 test('reviewed automatic delivery repairs the blocked version, rechecks the original finding and continues to delivery', async t => {
   let repairs = 0, priorObligationChecked = false;
-  const f = await fixture(t, { meeting(input) {
+  const resourceNumber = resourceViewFixture([{ testId: 'resource-number', role: 'status' }], [
+    browserStep('show-resource-number', 'text', { testId: 'resource-number', value: '资源编号：1' }),
+  ], [browserMapping('R-001-B2', ['open'], ['show-resource-number'])]);
+  const f = await fixture(t, { ...resourceNumber, meeting(input) {
     if (input.stage === 'repair') {
       repairs++;
       assert.equal(input.findings.length, 1);
@@ -468,7 +491,15 @@ test('reviewer business decisions pause one run and keep automatic repair from c
   let repairs = 0;
   const permissionQuestion = '审核者可以转交他人的资源吗？';
   const choices = ['审核者只能转交自己的资源', '审核者也可以转交他人的资源'];
-  const f = await fixture(t, { meeting(input) {
+  const transfer = resourceViewFixture([{ testId: 'transfer-own-resource', role: 'button' },
+    { testId: 'transfer-other-resource', role: 'button' }, { testId: 'transfer-result', role: 'status' }], [
+    browserStep('show-own-transfer', 'visible', { testId: 'transfer-own-resource', value: true }),
+    browserStep('hide-other-transfer', 'visible', { testId: 'transfer-other-resource', value: false }),
+    browserStep('request-own-transfer', 'click', { testId: 'transfer-own-resource' }),
+    browserStep('show-successful-transfer', 'text', { testId: 'transfer-result', value: '资源已转交' }),
+  ], [browserMapping('R-001-B2', ['open'], ['show-own-transfer', 'hide-other-transfer']),
+    browserMapping('R-001-B2', ['request-own-transfer'], ['show-successful-transfer'])]);
+  const f = await fixture(t, { ...transfer, meeting(input) {
     if (input.stage === 'repair') { repairs++; throw new Error('business scope is not repairable'); }
     if (!input.stage) return meetingProposal(input);
     if (input.stage === 'baseline' && !input.artifact.confirmedAnswers.length) {
@@ -1123,7 +1154,16 @@ test('automatic delivery stops when a repeated incomplete definition does not ma
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 2, start: 0 });
   const { body: { proposals } } = await f.request(`${delivery.route}/verification-plans`);
   assert.equal(proposals.length, 2);
-  assert.ok(proposals.every(item => item.status === 'draft' && !item.approved));
+  for (const item of proposals) {
+    assert.equal(item.status, 'failed');
+    assert.equal(item.approved, false);
+    assert.equal(item.receiptState, 'saved');
+    assert.equal(item.errorCode, 'behavior_coverage_missing');
+    assert.equal(item.failureClassification.category, 'acceptance_omission');
+    assert.equal(item.failureClassification.route, 'checklist_repair');
+    assert.deepEqual(item.failureClassification.obligationIds, ['R-001-B1']);
+  }
+  assert.equal(proposals[1].repairOf, proposals[0].id);
 });
 
 test('an approved revalidated engineering plan can resume automatic verification without a new engineering request', async t => {
@@ -1431,6 +1471,8 @@ function frozenChecklistDependencyFixture() {
     request: '更新资源状态', response: '返回更新后的资源对象', errors: [] });
   engineering.routes[0].requirementIds = ['R-001', 'R-002'];
   engineering.views[0].requirementIds = ['R-001', 'R-002'];
+  engineering.views[0].selectors.push({ testId: 'resource-title', role: 'textbox' }, { testId: 'resource-create', role: 'button' },
+    { testId: 'resource-state', role: 'combobox' }, { testId: 'resource-result', role: 'status' });
   engineering.tasks[0].outputs = ['src/app.mjs provides GET /api/resources and POST /api/resources and PATCH /api/resources/:id'];
   Object.assign(engineering.tasks[1], { id: 'verify-persistence', title: '状态持久化读回', requirementIds: ['R-002'],
     workflowModule: { group: '资源', name: '状态读回' }, description: '在页面展示持久化的资源状态。',
@@ -1440,6 +1482,16 @@ function frozenChecklistDependencyFixture() {
       assertions: [{ id: `${id}-status`, op: 'status', value: status }, ...assertions], ...options } });
   const frozen = structuredClone(definition);
   for (const step of frozen.browser.steps) step.requirementIds = ['R-001', 'R-002'];
+  frozen.browser.steps.push(browserStep('fill-resource-title', 'fill', { testId: 'resource-title', value: '资源' }),
+    browserStep('create-resource', 'click', { testId: 'resource-create' }),
+    browserStep('show-created-resource', 'text', { testId: 'resource-result', value: '资源：待处理' }),
+    browserStep('select-closed-resource', 'select', { testId: 'resource-state', value: 'closed' }),
+    browserStep('show-updated-resource', 'text', { testId: 'resource-result', value: '资源：已关闭' }),
+    browserStep('reopen-resource-page', 'relaunchBrowser', { path: '/' }, ['R-002']),
+    browserStep('show-persisted-resource', 'text', { testId: 'resource-result', value: '资源：已关闭' }, ['R-002']));
+  frozen.behaviorMappings.push(browserMapping('R-001-B1', ['fill-resource-title', 'create-resource'], ['show-created-resource']),
+    browserMapping('R-001-B1', ['select-closed-resource'], ['show-updated-resource']),
+    browserMapping('R-002-B1', ['reopen-resource-page'], ['show-persisted-resource']));
   frozen.steps = [
     step('read-empty', 'GET', '/api/resources', 200, [{ id: 'empty', op: 'jsonLength', path: '$', value: 0 }], []),
     step('create', 'POST', '/api/resources', 201, [{ id: 'state-initial', op: 'jsonEquals', path: '$.status', value: 'pending' }],
@@ -1638,6 +1690,7 @@ function integratedBrowserDeleteFixture() {
     step('before-delete', 'count', { testId: 'task-card', value: 1 }),
     step('single-delete', 'click', { testId: 'task-delete-button', itemTestId: 'task-card', sourceText: '旧任务' }),
     step('after-delete', 'count', { testId: 'task-card', value: 0 }));
+  verificationDefinition.behaviorMappings.push(browserMapping('R-001-B1', ['single-delete'], ['after-delete']));
   return { projectSource, specFixture, engineeringFixture, verificationDefinition };
 }
 
@@ -2314,8 +2367,11 @@ test('a saved joint definition can continue after repeated failures without a ne
   assert.equal(stalled.retryVerification.mode, 'generate');
   const definitions = `${delivery.route}/verification-plans`;
   const { body: { capabilities } } = await f.request(definitions);
+  const { behaviorMappings, ...definitionFields } = definition;
+  const manualDefinition = { ...definitionFields,
+    behaviorCoverage: { requirements: approvedVerificationBehaviors(run.spec, run.engineeringPlan.proposal.views), mappings: behaviorMappings } };
   const saved = await f.request(`${definitions}/import`, { contractRevision: capabilities.contractRevision,
-    proposal: definition, feedback: '已补上同一页面的实际结果断言。' });
+    proposal: manualDefinition, feedback: '已补上同一页面的实际结果断言。' });
   assert.equal(saved.status, 201, JSON.stringify(saved.body));
   const savedStatus = await delivery.status();
   assert.equal(savedStatus.retryVerification.mode, 'saved');
@@ -2332,7 +2388,7 @@ test('a saved joint definition can continue after repeated failures without a ne
   assert.equal((await f.request(claimRoute, { modelUsageConfirmed: true })).status, 400);
 
   const replacement = await f.request(`${definitions}/import`, { contractRevision: capabilities.contractRevision,
-    proposal: { ...definition, name: '更新后的联合验收' }, feedback: '保留原断言并标记当前审阅选定的版本。' });
+    proposal: { ...manualDefinition, name: '更新后的联合验收' }, feedback: '保留原断言并标记当前审阅选定的版本。' });
   assert.equal(replacement.status, 201, JSON.stringify(replacement.body));
   const latest = await delivery.status();
   assert.equal(latest.updatedAt, savedStatus.updatedAt);
@@ -2359,22 +2415,29 @@ test('a saved joint definition can continue after repeated failures without a ne
 function stagedVerificationFixture() {
   const requirementIds = Array.from({ length: 16 }, (_, index) => 'R-' + String(index + 1).padStart(3, '0'));
   const largeSpec = { ...structuredClone(spec), requirements: requirementIds.map((id, index) => ({
-    ...spec.requirements[0], id, title: '资源规则 ' + (index + 1),
+    ...spec.requirements[0], id, title: '资源规则 ' + (index + 1), acceptance: [`成员打开资源列表后可查看资源 ${index + 1}。`],
   })) };
   const largeEngineering = structuredClone(engineeringDraft);
   for (const group of ['routes', 'views', 'tasks']) largeEngineering[group][0].requirementIds = requirementIds;
-  const httpStage = { ...structuredClone(definition), steps: [{ ...structuredClone(definition.steps[0]),
-    requirementIds: requirementIds.slice(0, -1) }] };
-  delete httpStage.browser;
-  return { requirementIds, specFixture: largeSpec, engineeringFixture: largeEngineering, httpStage };
+  largeEngineering.views[0].selectors.push({ testId: 'resource-item', role: 'listitem' });
+  const httpStage = { version: definition.version, id: definition.id, name: definition.name, sessions: [],
+    steps: [{ ...structuredClone(definition.steps[0]), requirementIds: requirementIds.slice(0, -1) }] };
+  const resourceChecks = requirementIds.map((id, index) => browserStep(`see-resource-${index + 1}`, 'containsItem',
+    { testId: 'resource-row', itemTestId: 'resource-item', value: `资源 ${index + 1}` }, [id]));
+  const browser = { ...definition.browser, steps: [
+    ...definition.browser.steps.map(step => ({ ...step, requirementIds })), ...resourceChecks,
+  ] };
+  const behaviorMappings = resourceChecks.map(step => browserMapping(`${step.requirementIds[0]}-B1`, ['open'], [step.id]));
+  const browserProposal = { ...browser, behaviorMappings };
+  const behaviorCoverage = { requirements: approvedVerificationBehaviors(largeSpec, largeEngineering.views), mappings: behaviorMappings };
+  return { requirementIds, specFixture: largeSpec, engineeringFixture: largeEngineering, httpStage, browser, browserProposal, behaviorCoverage };
 }
 
 test('automatic delivery repairs the saved browser failure before dispatching a new model request', async t => {
-  const { requirementIds, specFixture, engineeringFixture, httpStage } = stagedVerificationFixture();
+  const { requirementIds, specFixture, engineeringFixture, httpStage, browser, behaviorCoverage } = stagedVerificationFixture();
   httpStage.steps[0].requirementIds = requirementIds;
-  const browser = { ...definition.browser, steps: definition.browser.steps.map(step => ({ ...step, requirementIds })) };
   const invalidBrowser = { ...browser, steps: [browser.steps[0]] };
-  const combined = { ...httpStage, browser };
+  const combined = { ...httpStage, browser, behaviorCoverage };
   const calls = { propose: 0, compile: 0, approve: 0 };
   let original, repaired;
   const f = await fixture(t, {
@@ -2428,11 +2491,10 @@ test('automatic delivery repairs the saved browser failure before dispatching a 
 for (const restartBeforePublish of [false, true]) test(restartBeforePublish
   ? 'automatic delivery adopts a saved browser compilation after restart before its pointer was published'
   : 'automatic delivery follows a newer settled browser attempt and can compile its earlier receipt', async t => {
-  const { requirementIds, specFixture, engineeringFixture, httpStage } = stagedVerificationFixture();
+  const { requirementIds, specFixture, engineeringFixture, httpStage, browser, behaviorCoverage } = stagedVerificationFixture();
   httpStage.steps[0].requirementIds = requirementIds;
-  const browser = { ...definition.browser, steps: definition.browser.steps.map(step => ({ ...step, requirementIds })) };
   const invalidBrowser = { ...browser, steps: [browser.steps[0]] };
-  const combined = { ...httpStage, browser };
+  const combined = { ...httpStage, browser, behaviorCoverage };
   let newer, original, repaired;
   const attemptedCompilations = [];
   const f = await fixture(t, {
@@ -2533,7 +2595,7 @@ test('automatic delivery recognizes a repeated browser scope defect after step r
 });
 
 test('automatic repair rebuilds HTTP after the same authenticated supplement gap repeats', async t => {
-  const { requirementIds, specFixture, engineeringFixture, httpStage } = stagedVerificationFixture();
+  const { requirementIds, specFixture, engineeringFixture, httpStage, browserProposal } = stagedVerificationFixture();
   const last = requirementIds.at(-1);
   const entry = engineeringFixture.tasks[0];
   entry.writePaths.push('public/index.html');
@@ -2548,8 +2610,7 @@ test('automatic repair rebuilds HTTP after the same authenticated supplement gap
     request: { id: 'extra-read', method: 'GET', path: '/api/resources', assertions: [{ id: 'extra-status', op: 'status', value: 200 }] } }] };
   const corrected = { ...httpStage, steps: [...httpStage.steps, { id: 'remove', type: 'request', dependsOn: [], requirementIds: [last],
     request: { id: 'delete-resource', method: 'DELETE', path: '/api/resources/1', assertions: [{ id: 'delete-status', op: 'status', value: 204 }] } }] };
-  const browser = { ...definition.browser, steps: definition.browser.steps.map(step => ({ ...step, requirementIds })) };
-  const outputs = [httpStage, ineffective, ineffective, corrected, browser], sent = [];
+  const outputs = [httpStage, ineffective, ineffective, corrected, browserProposal], sent = [];
   const f = await fixture(t, { specFixture, engineeringFixture, verificationFetch(attempt, _url, { body }) {
     sent.push(JSON.parse(JSON.parse(body).messages[1].content));
     assert.ok(attempt <= outputs.length, 'all accepted coverage must stop dispatching verification requests');
@@ -2635,7 +2696,7 @@ test('staged HTTP stops on alternating diagnoses and keeps failed receipt conten
 });
 
 test('distinct checklist diagnostics can require more than five model calls before all stages pass', async t => {
-  const { requirementIds, specFixture, engineeringFixture, httpStage } = stagedVerificationFixture();
+  const { requirementIds, specFixture, engineeringFixture, httpStage, browserProposal } = stagedVerificationFixture();
   const invalid = { ...structuredClone(httpStage), limits: { ...HTTP_LIMITS } };
   const missingRequirement = structuredClone(httpStage);
   missingRequirement.steps[0].requirementIds = [];
@@ -2649,9 +2710,8 @@ test('distinct checklist diagnostics can require more than five model calls befo
       ...structuredClone(definition.steps[0].request), id: 'later-request', assertions: [{ id: 'later-status', op: 'status', value: 200 }],
     },
   }] };
-  const browser = { ...definition.browser, steps: definition.browser.steps.map(step => ({ ...step, requirementIds })) };
   const requests = [];
-  const outputs = [invalid, missingRequirement, badMethod, unrelatedRoute, httpStage, additions, browser];
+  const outputs = [invalid, missingRequirement, badMethod, unrelatedRoute, httpStage, additions, browserProposal];
   const f = await fixture(t, { specFixture, engineeringFixture, verificationFetch(attempt, _url, { body }) {
     const [system, user] = JSON.parse(body).messages;
     requests.push({ prompt: system.content, context: JSON.parse(user.content) });
@@ -2675,6 +2735,8 @@ test('distinct checklist diagnostics can require more than five model calls befo
   assert.equal(requests.filter(row => row.context.repair).length, 4);
   assert.deepEqual(rows[4].proposal.steps, httpStage.steps);
   assert.deepEqual(requests[5].context.previousHttp.steps, httpStage.steps);
+  assert.deepEqual(rows.at(-1).proposal.behaviorCoverage.mappings, browserProposal.behaviorMappings);
+  assert.equal(new Set(browserProposal.behaviorMappings.flatMap(mapping => mapping.assertionStepIds)).size, requirementIds.length);
   assert.equal(state.proposalId, rows.at(-1).id);
   assert.ok(rows.every(row => row.binding.runId === run.id && row.binding.specRevision === run.specRevision
     && row.binding.planRevision === run.planRevision && row.executed === false));
@@ -2726,7 +2788,7 @@ test('a replacement repair that also disconnects parks both unknown receipts wit
 });
 
 for (const interruption of ['transport_error', 'model_timeout']) test(`an authorized replacement after ${interruption} preserves the unknown receipt and continues the original staged plan`, async t => {
-  const { requirementIds, specFixture, engineeringFixture, httpStage } = stagedVerificationFixture();
+  const { requirementIds, specFixture, engineeringFixture, httpStage, browserProposal } = stagedVerificationFixture();
   const [owned] = requirementIds, missing = requirementIds.at(-1);
   const entry = engineeringFixture.tasks[0];
   entry.writePaths.push('public/index.html');
@@ -2743,9 +2805,8 @@ for (const interruption of ['transport_error', 'model_timeout']) test(`an author
     { id: 'remove', type: 'request', dependsOn: [], requirementIds: [owned], request: {
       id: 'delete-resource', method: 'DELETE', path: '/api/resources/1', assertions: [{ id: 'delete-status', op: 'status', value: 204 }],
     } }] };
-  const browser = { ...definition.browser, steps: definition.browser.steps.map(step => ({ ...step, requirementIds })) };
   const sent = [];
-  const outputs = [httpStage, supplement, null, corrected, browser];
+  const outputs = [httpStage, supplement, null, corrected, browserProposal];
   const f = await fixture(t, { specFixture, engineeringFixture, verificationTimeoutMs: interruption === 'model_timeout' ? 500 : undefined,
     verificationFetch(attempt, _url, { body, signal }) {
     sent.push(JSON.parse(JSON.parse(body).messages[1].content));
@@ -2844,17 +2905,16 @@ test('automatic checklist repair stops at the same substantive error even when t
 });
 
 test('automatic delivery resumes a settled partial HTTP draft and completes all stages without importing or editing it', async t => {
-  const { requirementIds, specFixture, engineeringFixture, httpStage } = stagedVerificationFixture();
+  const { requirementIds, specFixture, engineeringFixture, httpStage, browserProposal } = stagedVerificationFixture();
   const additions = { sessions: [], steps: [{
     ...structuredClone(definition.steps[0]), id: 'later-read', dependsOn: ['read'],
     requirementIds: [requirementIds.at(-1)], request: { ...definition.steps[0].request, id: 'later-request' },
   }] };
-  const browser = { ...definition.browser, steps: definition.browser.steps.map(step => ({ ...step, requirementIds })) };
   const f = await fixture(t, { specFixture, engineeringFixture, pauseAfterFirstVerificationStage: true,
     verificationDefinition: (call, input) => {
       assert.equal(input.generationStage, ['http', 'http-supplement', 'browser'][call - 1]);
       if (call === 2) assert.deepEqual(input.previousHttp.steps, httpStage.steps);
-      return [httpStage, additions, browser][call - 1];
+      return [httpStage, additions, browserProposal][call - 1];
     },
   });
   const started = await f.start();
@@ -2880,13 +2940,12 @@ test('automatic delivery resumes a settled partial HTTP draft and completes all 
 });
 
 test('a restarted legacy verification authorization pauses before using the new continuation contract', async t => {
-  const { requirementIds, specFixture, engineeringFixture, httpStage } = stagedVerificationFixture();
+  const { requirementIds, specFixture, engineeringFixture, httpStage, browserProposal } = stagedVerificationFixture();
   httpStage.steps[0].requirementIds = requirementIds;
-  const browser = { ...definition.browser, steps: definition.browser.steps.map(step => ({ ...step, requirementIds })) };
   const f = await fixture(t, { specFixture, engineeringFixture, pauseAfterFirstVerificationStage: true,
     verificationDefinition: (call, input) => {
       assert.equal(input.generationStage, call === 1 ? 'http' : 'browser');
-      return call === 1 ? httpStage : browser;
+      return call === 1 ? httpStage : browserProposal;
     },
   });
   const delivery = await f.start();

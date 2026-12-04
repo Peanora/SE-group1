@@ -39,9 +39,11 @@ const definition = {
   ] },
 };
 const methodGuard = "    if (request.method !== 'GET') return { status: 405, headers: {}, body: '' };";
+const partialMethodGuard = "    if (request.method === 'POST') return { status: 405, headers: {}, body: '' };";
 const code = `export async function createApp() {
   const title = ${JSON.stringify(announcement)};
   return { handle(request) {
+${partialMethodGuard}
     if (request.path === '/favicon.ico') return { status: 204, headers: {}, body: '' };
     if (request.path === '/api/notice') return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: title }) };
     const body = '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>小组公告</title><h1 data-testid="notice">' + title + '</h1></html>';
@@ -518,6 +520,20 @@ test('automatic delivery in Edge pauses only for the missing business answer and
   const directory = await mkdtemp(path.join(os.tmpdir(), 'tf-automatic-delivery-'));
   const calls = [], meetingCalls = [], modelErrors = [], pageErrors = [];
   const observable = '访问公告页后可见一条固定公告。';
+  const nativePlan = structuredClone(plan);
+  nativePlan.routes.push({ id: 'NOTICE_METHOD_REJECTION', method: 'POST', path: '/api/notice', roles: [], request: '无需请求正文',
+    response: '拒绝非查询请求，返回 405', errors: [], requirementIds });
+  const nativeDefinition = structuredClone(definition);
+  nativeDefinition.steps.push({ id: 'reject_post', type: 'request', dependsOn: [], requirementIds, request: {
+    id: 'post_notice', method: 'POST', path: '/api/notice', assertions: [{ id: 'reject_non_get', op: 'status', value: 405 }],
+  } });
+  nativeDefinition.browser.steps.push({ id: 'count_notice', session: 'visitor', op: 'count', testId: 'notice', value: 1, requirementIds });
+  nativeDefinition.behaviorMappings = [
+    { behaviorId: 'R-001-B1', scenarioId: 'browser', operationStepIds: ['visit'], assertionStepIds: ['read_notice'] },
+    { behaviorId: 'R-001-B2', scenarioId: 'http', operationStepIds: ['step:read'], assertionStepIds: ['check:ok', 'check:notice_text'] },
+    { behaviorId: 'R-001-B2', scenarioId: 'http', operationStepIds: ['step:reject_post'], assertionStepIds: ['check:reject_non_get'] },
+    { behaviorId: 'R-001-B3', scenarioId: 'browser', operationStepIds: ['visit'], assertionStepIds: ['count_notice'] },
+  ];
   let recheckedBlocker = false;
   let app, browser, identity, completed;
   let releaseCoding;
@@ -560,10 +576,10 @@ test('automatic delivery in Edge pauses only for the missing business answer and
       }
       calls.push(role);
       const round = calls.filter(call => call === role).length;
-      let output = { engineering: plan, verification: definition }[role];
+      let output = { engineering: nativePlan, verification: nativeDefinition }[role];
       if (role === 'verification') {
         if (round === 1) {
-          output = structuredClone(definition);
+          output = structuredClone(nativeDefinition);
           output.steps[0].dependsOn = ['missing-earlier-step'];
         } else {
           assert.equal(round, 2);
@@ -586,17 +602,18 @@ test('automatic delivery in Edge pauses only for the missing business answer and
         } else {
           assert.equal(round, 3);
           assert.equal(JSON.parse(input.feedback).issues.length, 1);
-          content = code.replace('  return { handle(request) {', `  return { handle(request) {\n${methodGuard}`);
+          content = code.replace(partialMethodGuard, methodGuard);
         }
         output = { files: [{ path: 'src/app.mjs', content }] };
       }
       if (role === 'review') {
         const source = input.files.find(file => file.path === 'src/app.mjs');
         assert.ok(source.lines.some(line => line.text.includes('data-testid="notice"')));
+        assert.equal(source.lines.some(line => line.text === partialMethodGuard), round === 1);
         assert.equal(source.lines.some(line => line.text === methodGuard), round === 2);
         assert.equal(input.previousIssues.length, round - 1);
         output = { summary: '固定的本地审查响应', issues: round === 1 ? [{ severity: 'blocking', file: source.path,
-          line: source.lines.find(line => line.text.includes('handle(request)')).line, message: '按需求让非 GET 请求返回 405。' }] : [],
+          line: source.lines.find(line => line.text === partialMethodGuard).line, message: 'POST 已返回 405，但 DELETE 等其他非 GET 请求仍能读取公告。' }] : [],
         resolutions: input.previousIssues.map(issue => ({ id: issue.id, status: 'resolved', reason: '当前源码在路由执行前拒绝非 GET 请求。' })) };
       }
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -679,11 +696,16 @@ test('automatic delivery in Edge pauses only for the missing business answer and
   await page.locator('#workspace-next-root').click();
   await page.getByRole('textbox', { name: question }).fill(announcement);
   await page.getByRole('button', { name: '提交本轮回答', exact: true }).click();
+  let lastDeliveryState;
   const inFlight = await until(async () => {
     const state = await responseJson(deliveryUrl);
+    lastDeliveryState = state;
     assert.ok(!stopStates.has(state.status), JSON.stringify({ state, modelErrors }));
     return state.status === 'running' && state.executionId && calls.includes('coding') && state;
-  }, '回答后未自动通过规格、计划和清单并进入编码');
+  }, '回答后未自动通过规格、计划和清单并进入编码').catch(error => {
+    t.diagnostic(JSON.stringify({ state: lastDeliveryState, calls, meetingCalls, modelErrors }));
+    throw error;
+  });
   const executionUrl = `${runUrl}/development-executions`;
   assert.equal(inFlight.usageByStage.development.totalModelCalls, null);
   assert.equal((await responseJson('/api/health')).automaticDelivery.developmentTimeoutMs, 3_600_000);
@@ -713,8 +735,11 @@ test('automatic delivery in Edge pauses only for the missing business answer and
   assert.equal(execution.workflow.reworkCount, 2);
   assert.equal(execution.checks.review, 'completed');
   assert.ok(execution.checks.http.length > 0 && execution.checks.http.every(item => item.passed));
+  assert.ok(execution.checks.http.some(item => item.id === 'reject_non_get' && item.passed));
+  assert.ok(execution.checks.http.some(item => item.id === 'notice_text' && item.passed));
   assert.ok(execution.checks.browser.some(item => item.id.startsWith('BROWSER-DESKTOP-')));
   assert.ok(execution.checks.browser.some(item => item.id.startsWith('BROWSER-MOBILE-')));
+  for (const view of ['DESKTOP', 'MOBILE']) assert.ok(execution.checks.browser.some(item => item.id === `BROWSER-${view}-count_notice` && item.passed));
   assert.ok(execution.checks.browser.every(item => item.passed));
   const [failedBrowser, blockedReview, valid] = execution.reviewHistory;
   assert.equal(failedBrowser.status, 'not_started');

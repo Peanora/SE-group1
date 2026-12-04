@@ -102,6 +102,10 @@
 
 整项目候选完成独立 HTTP、产物和双视口 Edge 检查后，执行器将受控启动和已执行检查的汇总交给独立审查。汇总绑定固定提交、源码摘要与冻结验收清单，包含可核对的仓库测试统计。最终 ZIP 的解包与启动由封存阶段另外验证。依赖任务的审查范围保持原样。接续已结算的串行执行时，原依赖提交和审查回执仍须通过签名、源码和同版清单检查。
 
+新建运行的联合验收定义包含 `behaviorCoverage:{requirements,mappings}`。`requirements` 由当前确认规格的验收条款派生。每个映射填写 `behaviorId`、`scenarioId`、`operationStepIds` 和 `assertionStepIds`。引用必须落在同一会话，先执行操作再核对断言。一个结果断言只归属一个行为。HTTP 请求操作引用 `step:<步骤编号>`，HTTP 断言引用 `check:<断言编号>`。覆盖缺失返回 `behavior_coverage_missing` 和对应行为编号，清单无法批准或冻结。通过同版业务验收后，交付记录的 `behaviorResults` 提供逐行为的实际检查编号。
+
+浏览器清单可选 `groups:[{id,sessions}]`。每个会话只属于一组，各组各视口分别运行同版应用和独立数据。`relaunchBrowser` 使用与 `goto` 相同的路径字段，确认 Edge 原进程退出后重新打开同一应用。重新打开之后，清单仍须执行实际结果断言。验证失败可提供结构化 `failureClassification`，分别进入代码修复、清单修复、同版复验或工具能力处理。
+
 若已确认计划和清单仍适用，GET 自动交付状态可返回 `retryDevelopment:{executionId}`。负责人可从「当前进度」确认用量并按原计划重新开发。页面向 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-development` 提交 `{modelUsageConfirmed:true,executionId,planRevision,updatedAt}`。只有同一已批准定义的最新开发已失败、已结算且没有阻塞活动时才可派发新执行。原定义、预算和并发配方沿用，旧执行完整保留。Worker 可以从同一清单已签名结算的历史记录提取仍未解决的任务诊断。浏览器已找到容器但未找到预期条目时，可结合已核对的失败源码定位 HTML 与脚本的容器标识差异。诊断只提供给对应任务的首次编码请求。新候选接受独立 Review 和完整验收。
 
 自动运行中若仅一项逐任务浏览器验收失败，并有直接依赖它的待执行任务，可按原授权继续。控制器核对检查编号、任务范围、批准期望值、已结算用量以及失败候选和诊断提交的归属，同一任务只自动恢复一次，仍受原返工预算约束。HTTP 返工反馈包含有界的已批准失败断言。浏览器结果断言之前已有实际控件操作且出现控制台错误时，返工反馈标明该控件和值的等待状态。

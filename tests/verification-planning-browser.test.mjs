@@ -15,6 +15,10 @@ const changed = '用户可以读取资源列表，响应为JSON数组，并显�
 const modelHost = 'verification-product.synthetic.invalid';
 const settings = { LLM_BASE_URL: `https://${modelHost}/v1`, LLM_MODEL: 'synthetic-product-model', LLM_API_KEY: 'synthetic-product-private-credential', LLM_JSON_MODE: '1', LLM_THINKING: 'disabled', LLM_MAX_TOKENS: '16384' };
 const output = path.resolve('output/verification/verification-product-acceptance');
+const resourceListAcceptance = '成功读取资源列表，响应为 JSON 数组。';
+const behaviorRequirements = [{ id: 'R-001', behaviors: [{ id: 'R-001-B1', description: resourceListAcceptance, kind: 'either' }] }];
+const behaviorMappings = [{ behaviorId: 'R-001-B1', scenarioId: 'http', operationStepIds: ['step:read'], assertionStepIds: ['check:read_resources'] }];
+const resourceListAssertion = { id: 'read_resources', op: 'jsonEquals', path: '$', value: [{ id: 'resource-1' }] };
 function deferred() { let resolve; const promise = new Promise(yes => { resolve = yes; }); return { promise, resolve }; }
 async function until(read, predicate = Boolean, label = '产品状态') {
   const end = Date.now() + 15000;
@@ -22,16 +26,18 @@ async function until(read, predicate = Boolean, label = '产品状态') {
 }
 const spec = document => ({ title: '资源提案产品检查', summary: document, goals: [], roles: [], constraints: [], assumptions: [], questions: [], acceptanceScenarios: ['返回资源JSON数组'],
   stack: { frontend: '原生HTML/CSS/JavaScript', backend: 'Node.js', storage: 'SQLite' },
-    requirements: [{ id: 'R-001', title: '读取资源', description: document, sourceQuote: document, acceptance: ['成功读取资源列表'] }] });
+    requirements: [{ id: 'R-001', title: '读取资源', description: document, sourceQuote: document, acceptance: [resourceListAcceptance] }] });
 const engineering = () => ({ version: 1, title: '资源工程接口', summary: '根据确认需求提供资源集合', entities: [],
   routes: [{ id: 'READ', method: 'GET', path: '/resources', roles: [], request: '无正文', response: '200与JSON数组', errors: [], requirementIds: ['R-001'] }],
   views: [{ id: 'HOME', path: '/', title: '资源', requirementIds: ['R-001'], selectors: [{ testId: 'resources', role: 'list' }] }],
   tasks: [{ id: 'DEV', title: '实现资源读取', description: '实现已确认资源接口', requirementIds: ['R-001'], dependsOn: [], writePaths: ['src/app.mjs', 'public/app.js'], inputs: ['确认规格'], outputs: ['资源接口与页面'], acceptance: ['返回JSON资源集合'] }] });
 const definition = () => ({ version: 1, id: 'resources-http', name: '资源HTTP结构提案', sessions: [], steps: [{ id: 'read', type: 'request', dependsOn: [], requirementIds: ['R-001'],
-  request: { id: 'get', method: 'GET', path: '/resources', assertions: [{ id: 'read_status', op: 'status', value: 200 }] } }] });
+  request: { id: 'get', method: 'GET', path: '/resources', assertions: [{ id: 'read_status', op: 'status', value: 200 }, structuredClone(resourceListAssertion)] } }] });
+const modelDefinition = proposal => ({ ...proposal, behaviorMappings: structuredClone(behaviorMappings) });
+const manualDefinition = proposal => ({ ...proposal, behaviorCoverage: { requirements: structuredClone(behaviorRequirements), mappings: structuredClone(behaviorMappings) } });
 function repairableDefinition() {
   const proposal = definition();
-  proposal.steps[0].request.captures = [{ name: 'resourceId', path: '$.id' }];
+  proposal.steps[0].request.captures = [{ name: 'resourceId', path: '$[0].id' }];
   proposal.steps.push({ id: 'detail', type: 'request', dependsOn: [], requirementIds: ['R-001'],
     request: { id: 'get_detail', method: 'GET', path: '/resources/${resourceId}', assertions: [{ id: 'detail_status', op: 'status', value: 200 }] } });
   proposal.browser = { version: 1, sessions: ['visitor'], steps: [
@@ -44,7 +50,7 @@ function repairableDefinition() {
 function safePublic(value, directory) {
   const json = typeof value === 'string' ? value : JSON.stringify(value);
   for (const secret of [settings.LLM_API_KEY, directory, '.private', 'specification-receipts', 'engineering-receipts', 'receipt_path', 'receiptPath']) assert.equal(json.includes(secret), false, secret);
-  assert.equal(json.includes(JSON.stringify(JSON.stringify(definition()))), false, '原始回执正文不得作为字符串下发');
+  assert.equal(json.includes(JSON.stringify(JSON.stringify(modelDefinition(definition())))), false, '原始回执正文不得作为字符串下发');
 }
 async function fixture(t, { unknownReceipt = false, invalidDefinition = false, repairable = false } = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'verification-product-'));
@@ -79,10 +85,12 @@ async function fixture(t, { unknownReceipt = false, invalidDefinition = false, r
       if (typeof data.document === 'string') { f.calls.spec++; proposal = spec(data.document); usage = { prompt_tokens: 17, completion_tokens: 19 }; }
       else if (data.spec) { f.calls.engineering++; proposal = engineering(); usage = { prompt_tokens: 23, completion_tokens: 29 }; }
       else {
-        assert.deepEqual(Object.keys(data).sort(), ['binding', 'engineeringContract', 'requirements', 'task']); assert.equal(data.requirements[0].id, 'R-001'); assert.equal(data.engineeringContract.routes[0].path, '/resources');
+        assert.deepEqual(Object.keys(data).sort(), ['behaviorRequirements', 'binding', 'engineeringContract', 'requirements', 'task']);
+        assert.deepEqual(data.behaviorRequirements, behaviorRequirements);
+        assert.equal(data.requirements[0].id, 'R-001'); assert.equal(data.engineeringContract.routes[0].path, '/resources');
         for (const key of ['candidate', 'files', 'sourceSnapshot', 'testResults', 'passed', 'artifacts']) assert.equal(Object.hasOwn(data, key), false);
         assert.equal(request.body.includes(settings.LLM_API_KEY), false); assert.equal(Object.hasOwn(request, 'onReceipt'), false);
-        f.calls.verification++; f.modelEntered.resolve(); if (f.holdModel) await f.releaseModel.promise; proposal = repairable ? repairableDefinition() : definition();
+        f.calls.verification++; f.modelEntered.resolve(); if (f.holdModel) await f.releaseModel.promise; proposal = modelDefinition(repairable ? repairableDefinition() : definition());
         if (invalidDefinition) proposal.steps[0].requirementIds = [];
         usage = { prompt_tokens: 31, completion_tokens: 37 };
       }
@@ -158,6 +166,8 @@ async function saveChange(f, name) {
 test('actual model planning to HTTP proposal and definition-only human decisions preserves edits across Edge polling and reload', { timeout: 90000 }, async t => {
   const f = await fixture(t), { page, panel } = f; await mkdir(output, { recursive: true });
   const reserved = await generate(f), draft = await f.row(reserved.id); assert.equal(draft.status, 'draft'); assert.deepEqual(draft.usage, { inputTokens: 31, outputTokens: 37 }); assert.equal(draft.receiptState, 'saved');
+  assert.deepEqual(draft.proposal.behaviorCoverage, { requirements: behaviorRequirements, mappings: behaviorMappings });
+  assert.deepEqual(draft.proposal.steps[0].request.assertions.find(assertion => assertion.id === resourceListAssertion.id), resourceListAssertion);
   await refresh(f); const json = panel.getByLabel('HTTP测试定义 JSON', { exact: true }), feedback = panel.getByLabel('修订或审阅依据（必填，最多5000字）', { exact: true });
   await ready(json); await json.fill('{ invalid JSON'); await feedback.fill('保留本次审阅依据'); await json.focus(); await json.evaluate(el => el.setSelectionRange(2, 9));
   await page.setViewportSize({ width: 390, height: 844 });
@@ -170,7 +180,7 @@ test('actual model planning to HTTP proposal and definition-only human decisions
   await page.reload(); await openChecklist(page); await ready(json);
   assert.equal(await json.inputValue(), '{ invalid JSON'); assert.equal(await feedback.inputValue(), '保留本次审阅依据'); assert.equal(await panel.locator('input[type=checkbox]').isChecked(), false);
   const first = structuredClone(draft.proposal); first.steps[0].request.assertions.push({ id: 'json_root', op: 'jsonExists', path: '$' }); await json.fill(JSON.stringify(first, null, 2));
-  const revised = await action(f, '保存提案修订', 'revise'); assert.notEqual(revised.revision, draft.revision); assert.equal(revised.approved, false); assert.equal(revised.proposal.steps[0].request.assertions.length, 2);
+  const revised = await action(f, '保存提案修订', 'revise'); assert.notEqual(revised.revision, draft.revision); assert.equal(revised.approved, false); assert.equal(revised.proposal.steps[0].request.assertions.length, 3);
   await ready(panel.getByRole('button', { name: '驳回测试定义', exact: true })); const rejected = await action(f, '驳回测试定义', 'reject'); assert.equal(rejected.status, 'rejected');
   await f.request(`${f.base()}/${rejected.id}/approve`, { revision: rejected.revision, feedback: '同版本重试不得绕过驳回' }, 409);
   await refresh(f); assert.equal(await panel.getByRole('button', { name: '认可测试定义（尚未运行）', exact: true }).isDisabled(), true);
@@ -217,7 +227,7 @@ test('failed model definition shows missing requirements and saves a separate co
   await until(() => f.panel.locator('.vp-error[role="alert"]').textContent(), text => /缺少接口检查：R-001/u.test(text));
   assert.equal(JSON.parse(await json.inputValue()).id, original.id);
 
-  const fixed = definition();
+  const fixed = manualDefinition(definition());
   fixed.browser = { version: 1, sessions: ['visitor'], steps: [
     { id: 'home', session: 'visitor', op: 'goto', path: '/', requirementIds: ['R-001'] },
     { id: 'list', session: 'visitor', op: 'visible', testId: 'resources', value: true, requirementIds: ['R-001'] },
@@ -275,6 +285,7 @@ test('one-click repair adds a missing capture dependency and saves an unapproved
   const expected = repairableDefinition();
   assert.deepEqual(proposal.proposal.browser.steps, expected.browser.steps);
   assert.deepEqual(proposal.proposal.steps.map(step => step.request), expected.steps.map(step => step.request));
+  assert.deepEqual(proposal.proposal.behaviorCoverage, { requirements: behaviorRequirements, mappings: behaviorMappings });
   assert.deepEqual(proposal.proposal.steps[1].dependsOn, ['read']);
   assert.equal(Object.hasOwn(proposal.proposal, 'taskScopes'), false);
   assert.equal((await f.request(endpoint, { contractRevision }, 201)).proposal.id, proposal.id);

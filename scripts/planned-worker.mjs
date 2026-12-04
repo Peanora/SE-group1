@@ -31,12 +31,14 @@ async function main() {
   }
   const store = openPlannedWorkerStore({ rootDir: bootstrap.rootDir, create: false }), grant = verifyWorkerAuthorization({ store, jobId });
   workerNeed(grant.deadlineAt > Date.now() && workerModelConfigRevision(config) === grant.configRevision);
+  const definition = grant.definition;
+  const proposal = Object.fromEntries(['version', 'id', 'name', 'sessions', 'steps', 'limits', 'browser', 'taskScopes', 'behaviorCoverage']
+    .filter(key => definition[key] !== undefined).map(key => [key, definition[key]]));
+  const control = createVerificationControl(), input = { proposal, requirements: definition.requirements, binding: definition.binding, ...(definition.taskScopes ? { tasks: grant.task.tasks } : {}) }, approval = control.approve(input), manifest = compileManifest({ ...input, approval }); control.beginCoding(approval);
+  workerNeed(manifest.manifestHash === definition.manifestHash && (manifest.taskSetHash ?? null) === (definition.taskSetHash ?? null));
   const signer = createWorkerResultSigner(), instanceId = randomUUID(), endpoint = process.platform === 'win32' ? `\\\\.\\pipe\\taskflow-worker-${randomUUID()}` : path.join(store.jobDirectory(jobId), 'control.sock');
   const generation = store.get(jobId).active_generation;
   const registration = { instanceId, generation, publicKey: signer.publicKey, endpoint, pid: process.pid }, lease = store.claim(jobId, bootstrap.nonce, registration); bootstrap.nonce = '';
-  const definition = grant.definition, proposal = Object.fromEntries(['version', 'id', 'name', 'sessions', 'steps', 'limits', 'browser', ...(definition.taskScopes ? ['taskScopes'] : [])].filter(key => definition[key] !== undefined).map(key => [key, definition[key]]));
-  const control = createVerificationControl(), input = { proposal, requirements: definition.requirements, binding: definition.binding, ...(definition.taskScopes ? { tasks: grant.task.tasks } : {}) }, approval = control.approve(input), manifest = compileManifest({ ...input, approval }); control.beginCoding(approval);
-  workerNeed(manifest.manifestHash === definition.manifestHash && (manifest.taskSetHash ?? null) === (definition.taskSetHash ?? null));
   const sessions = new Map(), preparation = new AbortController(); let handle, finished = false, timer, handoffWork, startupCancelled = false;
   function pruneSessions() {
     const now = Date.now();

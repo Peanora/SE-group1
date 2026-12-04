@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { assertCompiledManifest, canonicalJSON, createVerificationControl, compileManifest, compileTaskManifest, inspectVerificationProposal, restoreFrozenWorkerManifest, readJsonPath, resolveScenarioPath, resolveScenarioValue, HTTP_LIMITS } from '../lib/verification-contract.mjs';
 import { runHttpScenarios } from '../lib/http-scenarios.mjs';
 import { inspectStagedHttp } from '../lib/staged-http-verification.mjs';
+import { verificationBehaviorResults } from '../lib/verification-behavior-witnesses.mjs';
 
 const baseBinding = { projectId: 'project', runId: '1234-run', specRevision: 'a'.repeat(64), planRevision: 'b'.repeat(64) };
 const execution = { ...baseBinding, taskId: 'task', attemptId: 'attempt', candidateCommit: 'c'.repeat(40) };
@@ -38,6 +39,31 @@ function approved(raw = proposal(), binding = baseBinding) {
   const control = createVerificationControl(), input = { proposal: raw, requirements: ['REQ1', 'REQ2'], binding };
   const approval = control.approve(input), manifest = compileManifest({ ...input, approval }); control.beginCoding(approval); return { control, input, approval, manifest };
 }
+
+test('behavior coverage must compile before freeze and resolves actual assertion rows for the package', () => {
+  const raw = proposal();
+  raw.browser = { version: 1, sessions: ['operator'], groups: [{ id: 'verification', sessions: ['operator'] }], steps: [
+    { id: 'open', session: 'operator', op: 'goto', path: '/', requirementIds: ['REQ2'] },
+    { id: 'read', session: 'operator', op: 'text', testId: 'stored-record', value: 'contract data', requirementIds: ['REQ2'] },
+  ] };
+  raw.behaviorCoverage = { requirements: [
+    { id: 'REQ1', behaviors: [{ id: 'REQ1-B1', kind: 'http', description: 'A successful write returns the new record ID.' }] },
+    { id: 'REQ2', behaviors: [{ id: 'REQ2-B1', kind: 'browser', description: 'The stored record is displayed on opening the page.' }] },
+  ], mappings: [
+    { behaviorId: 'REQ1-B1', scenarioId: 'http', operationStepIds: ['step:create'], assertionStepIds: ['check:create_id'] },
+    { behaviorId: 'REQ2-B1', scenarioId: 'verification', operationStepIds: ['open'], assertionStepIds: ['read'] },
+  ] };
+  const bad = structuredClone(raw);
+  bad.behaviorCoverage.mappings[1].assertionStepIds = ['open'];
+  assert.throws(() => approved(bad), error => error.code === 'behavior_coverage_missing' && error.coverage.missing.includes('REQ2-B1'));
+  const { manifest } = approved(raw);
+  const http = { checks: [{ id: 'create_id', passed: true }] };
+  const browser = { checks: [{ id: 'BROWSER-DESKTOP-read', passed: true }, { id: 'BROWSER-MOBILE-read', passed: true }] };
+  assert.deepEqual(verificationBehaviorResults(manifest, http, browser).map(item => item.assertionCheckIds),
+    [['create_id'], ['BROWSER-DESKTOP-read', 'BROWSER-MOBILE-read']]);
+  browser.checks.pop();
+  assert.throws(() => verificationBehaviorResults(manifest, http, browser), /REQ2-B1/u);
+});
 
 test('sealed Worker manifests restore only with an exact supported policy and identical assertions', () => {
   const { manifest, input } = approved();
