@@ -679,3 +679,62 @@ test('native meeting scopes bounded retries to confirmed local exit and retains 
   assert.deepEqual(ledger[2].outcome, { dispatched: true, terminationConfirmed: true, responseComplete: true });
   assert.deepEqual(ledger[2].usage, { inputTokens: 30, outputTokens: 10 });
 });
+
+test('stage checklist repair uses the verification role and binds append-only amendments to exact findings and source', async () => {
+  const source = { content: '编写必要的测试，实际运行项目并检查功能是否正常。界面需要保存拖动结果。' };
+  const confirmedAnswers = [{ answer: '刷新后保留拖动结果。' }];
+  const requirements = [{ id: 'R-019', sourceQuote: '编写必要的测试，实际运行项目并检查功能是否正常。' },
+    { id: 'R-008', sourceQuote: '界面需要保存拖动结果。' }];
+  const checklist = [
+    { id: 'integration', inputs: ['同版规格'], owner: 'architect' },
+    { id: 'delivery', rules: [{ requirementId: 'R-008', reviewFocus: '检查运行中的看板' }], owner: 'pm' },
+  ];
+  const findings = [{ id: 'F-A', stageId: 'integration', definitionField: 'inputs', requirementIds: ['R-019'], condition: '关联已批准的集成检查。' },
+    { id: 'F-B', stageId: 'delivery', definitionField: 'rules', condition: '同包复核刷新结果。' }];
+  const amendments = [{ findingId: 'F-A', requirementIds: ['R-019'], sourceQuote: requirements[0].sourceQuote,
+    addition: '接收同版已审阅架构、已批准验收定义及转交集成的检查清单。' },
+  { findingId: 'F-B', requirementIds: ['R-008'], sourceQuote: confirmedAnswers[0].answer, addition: '在当前交付包运行的浏览器中刷新并核对任务所在栏。' }];
+  let reply = { amendments }, requests = 0;
+  const models = createSpecificationMeetingModels({
+    resolve: role => ({ baseUrl: 'http://127.0.0.1:9999', model: `checklist-role-${role}`, apiKey: 'fixture-stage-checklist-only' }),
+    onRequest(info) { assert.deepEqual(info, { seat: 'stage_checklist_repair', role: 'verification', nodeId: 'checklist_repair' }); },
+    fetchImpl: async (_url, { body }) => {
+      requests++;
+      const { model, messages } = JSON.parse(body), context = JSON.parse(messages[1].content);
+      assert.equal(model, 'checklist-role-verification');
+      assert.equal(context.retryFeedback, '核对同版审批。');
+      assert.deepEqual(context.confirmedAnswers, [confirmedAnswers[0].answer]);
+      assert.deepEqual(context.findings.map(item => [item.id, item.allowedRequirementIds]), [['F-A', ['R-019']], ['F-B', ['R-008']]]);
+      assert.deepEqual(context.currentDefinitions, [
+        { stageId: 'integration', definitionField: 'inputs', currentValue: checklist[0].inputs },
+        { stageId: 'delivery', definitionField: 'rules', currentValue: checklist[1].rules },
+      ]);
+      return new Response(JSON.stringify(upstreamEnvelope(reply)));
+    },
+  });
+  const request = { spec: { requirements }, source, confirmedAnswers, checklist, findings, retryFeedback: '核对同版审批。' };
+  assert.deepEqual(await models.repairChecklist(request), { amendments });
+  reply = { amendments: [] };
+  assert.deepEqual(await models.repairChecklist(request), { amendments: [] });
+  const unsafe = [
+    { amendments: [amendments[0]] },
+    { amendments: [amendments[0], amendments[0]] },
+    { amendments: [{ ...amendments[0], findingId: 'new-id' }, amendments[1]] },
+    { amendments: [{ ...amendments[0], requirementIds: ['R-019', 'R-019'] }, amendments[1]] },
+    { amendments: [amendments[0], { ...amendments[1], requirementIds: ['R-019'] }] },
+    { amendments: [{ ...amendments[0], sourceQuote: requirements[1].sourceQuote }, amendments[1]] },
+    { amendments: [{ ...amendments[0], sourceQuote: '伪造原文' }, amendments[1]] },
+    { amendments: [{ ...amendments[0], addition: 'powershell -Command secret' }, amendments[1]] },
+    { amendments: [{ ...amendments[0], addition: '文'.repeat(1201) }, amendments[1]] },
+    { amendments: [{ ...amendments[0], definitionField: 'owner' }, amendments[1]] },
+    { amendments, approved: true },
+  ];
+  for (const output of unsafe) {
+    reply = output;
+    await assert.rejects(models.repairChecklist(request), { code: 'meeting_model_invalid_output' });
+  }
+  const before = requests;
+  await assert.rejects(models.repairChecklist({ ...request, findings: [{ ...findings[0], definitionField: 'owner' }] }),
+    { code: 'meeting_model_invalid_output' });
+  assert.equal(requests, before, 'an ineligible finding must not send a request');
+});
