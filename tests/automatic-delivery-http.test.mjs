@@ -357,6 +357,26 @@ test('late acceptance in a sealing-enabled run offers delivery recovery without 
   assert.equal(f.calls.start, 1);
 });
 
+test('automatic delivery keeps observing the active same-version Worker and seals its result without another dispatch', async t => {
+  const f = await fixture(t, { allowSameDevelopmentRetry: true, downloadArchive: acceptedArchiveFixture });
+  const delivery = await f.start();
+  const started = await waitFor(delivery.status, state => state.executionId, '开发执行');
+  const row = f.executions.get(delivery.id);
+  Object.assign(row, { status: 'reconciliation_required', executionEngine: 'persistent_worker', current: true, createdAt: new Date().toISOString() });
+  const checking = await waitFor(delivery.status, state => state.message?.includes('正在核对原 Worker'), '继续观察原 Worker');
+  assert.equal(checking.status, 'running');
+  assert.equal(checking.executionId, started.executionId);
+  assert.equal(checking.downloadAvailable, false);
+  assert.equal(f.calls.start, 1);
+  const candidateCommit = 'd'.repeat(40);
+  Object.assign(row, { status: 'accepted', accepted: true, active: false, candidateCommit, actions: { canDownload: true } });
+  const delivered = await waitFor(delivery.status, state => state.status === 'completed', '原候选直接完成封包');
+  assert.equal(delivered.executionId, started.executionId);
+  assert.equal(delivered.candidateCommit, candidateCommit);
+  assert.equal(delivered.downloadAvailable, true);
+  assert.equal(f.calls.start, 1);
+});
+
 const reviewedConsent = { ...consent, specificationReview: 'required' };
 const specificAcceptance = '成员打开资源列表后可看到资源编号。';
 const reviewPass = input => ({ evidence: '检查当前版本及相关条款', findings: [],
