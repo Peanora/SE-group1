@@ -7,9 +7,10 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createZip } from '../lib/zip.mjs';
 import { inspectPlannedArchive, revalidatePlannedArchive } from '../lib/planned-archive.mjs';
+import { createPlannedArchiveDeliveryCheck } from '../lib/planned-archive-delivery-check.mjs';
 import { readWebArchiveEntries } from '../lib/web-archive.mjs';
 import { getWebShellFiles } from '../lib/web-delivery.mjs';
-import { validateProjectFiles } from '../lib/project-files.mjs';
+import { applyProjectFiles, validateProjectFiles } from '../lib/project-files.mjs';
 import { contentRevision } from '../lib/planning-review.mjs';
 import { compileManifest, createVerificationControl, assertCompiledManifest } from '../lib/verification-contract.mjs';
 import { browserScenarioPolicyHash } from '../lib/browser-scenario-contract.mjs';
@@ -142,6 +143,48 @@ test('planned ZIP verifies exact source/shell/current definitions while forged a
   assert.equal(assertCompiledManifest(result.manifest, input.base), result.manifest, 'independent diagnostic must have a usable current frozen manifest');
   assert.equal(readWebArchiveEntries(bytes).entries.size, input.payload.length + 1);
   const folder = await temporary(); await writeFile(path.join(folder, 'current-fixture.zip'), bytes);
+});
+
+test('release checks use the sealed ZIP bytes in each fresh launcher workspace and keep browser proof at that hash', async () => {
+  const input = await fixture(), buffer = input.pack(), root = await temporary();
+  const expected = { ...input.manifest.binding, archiveHash: hash(buffer) };
+  let starts = 0, startingCommand = 'npm start', terminationConfirmed = true;
+  const result = config => ({ status: 'passed', binding: config.binding, sourceHash: config.binding.sourceHash, manifestHash: config.binding.manifestHash, terminationConfirmed: true });
+  const check = createPlannedArchiveDeliveryCheck({
+    http: async config => result(config),
+    browserFactory: ({ startRuntime }) => async config => {
+      const processes = [];
+      for (let offset = 0; offset < 2; offset++) {
+        const workspace = await mkdtemp(path.join(config.rootDir, 'browser-'));
+        await applyProjectFiles({ workspace, files: config.files });
+        const runtime = await startRuntime({ workspace, signal: config.signal });
+        processes.push({ kind: 'runtime', ...await runtime.stop() });
+      }
+      return { ...result(config), terminationConfirmed, processes };
+    },
+    async startPackage({ workspace, entries }) {
+      starts++;
+      for (const [name, expectedEntry] of entries) {
+        const bytes = await readFile(path.join(workspace, ...name.split('/')));
+        assert.equal(hash(bytes), expectedEntry.sha256);
+      }
+      return { stop: async () => ({ command: startingCommand, started: true, status: 'stopped', exitCode: 0, portClosed: true, stopAcknowledged: true, sourceUnchanged: true }) };
+    },
+  });
+  await assert.rejects(check({ buffer, expected: { ...expected, archiveHash: 'f'.repeat(64) }, outputDir: root }));
+  assert.equal(starts, 0, 'a foreign package may never start an app');
+  const accepted = await check({ buffer, expected, outputDir: root });
+  assert.equal(accepted.status, 'checks_passed');
+  assert.equal(accepted.archiveHash, expected.archiveHash);
+  assert.deepEqual(accepted.binding, input.manifest.binding);
+  assert.equal(accepted.totalModelCalls, 0);
+  assert.equal(starts, 2);
+  assert.ok(accepted.browser.processes.every(process => process.archiveHash === expected.archiveHash));
+  assert.deepEqual(JSON.parse(await readFile(accepted.reportPath, 'utf8')), accepted);
+  startingCommand = 'direct-runtime-setup';
+  assert.equal((await check({ buffer, expected, outputDir: root })).status, 'failed');
+  terminationConfirmed = false;
+  assert.equal((await check({ buffer, expected, outputDir: root })).status, 'reconciliation_required');
 });
 
 test('planned ZIP refuses CRC corruption, missing/index-duplicate entries and unlisted payloads', async () => {
