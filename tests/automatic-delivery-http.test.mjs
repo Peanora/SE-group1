@@ -250,6 +250,7 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
   assert.equal(created.status, 201);
   const runsRoute = `/api/projects/${created.body.project.id}/runs`;
   return { request, runsRoute, calls, executions, checkpoints, retryAdvice, teamOwnerId, useCookie: cookie => { defaultCookie = cookie; },
+    persistedRun: runId => store.getPersistedRunSnapshot(created.body.project.id, runId),
     verificationActivity(runId) {
       const db = new DatabaseSync(path.join(directory, 'verification-planning', 'verification.sqlite'), { readOnly: true });
       try {
@@ -615,6 +616,45 @@ test('a completed same-version review releases an interrupted original authoriza
   assert.equal(final.specReview.rounds[0].confirmation.kind, 'authorized_automatic_confirmation_of_model_review');
   assert.equal(recovered.usageUncertain, true);
   assert.equal(recovered.usageByStage.specification.uncertainRequests, 1);
+});
+
+test('restart rechecks changed stage definitions after a structured rejection using original authorization', async t => {
+  let checklistCalls = 0, reviewedOriginal = false;
+  const f = await fixture(t, { meeting(input) {
+    if (!input.stage) return meetingProposal(input);
+    if (input.stage === 'checklist') {
+      if (++checklistCalls === 1) return { ...reviewPass(input), findings: [{ stageId: 'delivery', definitionField: 'requiredEvidence',
+        blocking: true, location: '交付证据', impact: '缺少对实际交付包的检查', condition: '复核同包功能与启动证据' }] };
+      if (input.obligations.length) reviewedOriginal = true;
+    }
+    return reviewPass(input);
+  } });
+  const delivery = await f.start(reviewedConsent);
+  await waitFor(delivery.status, state => state.status === 'failed' && state.stage === 'spec', 'typed checklist rejected');
+  const { body: { run: blocked } } = await f.request(delivery.route);
+  const auth = f.persistedRun(delivery.id).automaticDelivery.authorizationId;
+  assert.ok(auth);
+  await f.restart({ afterClose: async directory => {
+    const filename = path.join(directory, `${blocked.projectId}.json`);
+    const project = JSON.parse(await readFile(filename, 'utf8'));
+    const run = project.runs.find(item => item.id === delivery.id), round = run.specReview.rounds[0];
+    assert.ok(run.automaticDelivery.authorizationId);
+    const node = round.nodes.find(item => item.id === 'checklist');
+    const last = node.attempts.at(-1), legacy = '旧交付证据定义。';
+    for (const stages of [node.artifact.checklist, round.checklist]) stages.find(item => item.id === 'delivery').requiredEvidence = legacy;
+    node.selfTest.artifactRevision = contentRevision(node.artifact);
+    last.selfTest.artifactRevision = node.selfTest.artifactRevision;
+    last.checklistFieldRevisions.delivery.requiredEvidence = contentRevision(legacy);
+    await writeFile(filename, JSON.stringify(project), 'utf8');
+  } });
+  await waitFor(delivery.status, state => state.stage === 'coding' && state.executionId, 'corrected stage definition resumes');
+  const { body: { run } } = await f.request(delivery.route);
+  assert.equal(f.calls.spec, 1);
+  assert.equal(run.specRevision, blocked.specRevision);
+  assert.equal(run.specReview.rounds[0].id, blocked.specReview.rounds[0].id);
+  assert.equal(run.specReview.rounds[0].nodes.find(item => item.id === 'checklist').attempts.length, 2);
+  assert.equal(f.persistedRun(delivery.id).automaticDelivery.authorizationId, auth);
+  assert.equal(reviewedOriginal, true);
 });
 
 test('stopping at clarification is idempotent and survives reopening without spending additional model calls', async t => {

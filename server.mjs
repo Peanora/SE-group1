@@ -23,6 +23,7 @@ import { reconcileEndedPreviews } from './lib/preview-output-recovery.mjs';
 import { AGENT_ROLES, createAgentSettings } from './lib/agent-settings.mjs';
 import { createAgentPlanner } from './lib/agent-planner.mjs';
 import { createSpecificationMeetingModels, meetingModelReadiness } from './lib/specification-meeting-model.mjs';
+import { requiresPackagedBrowserEvidence } from './lib/specification-meeting.mjs';
 import { AUTOMATIC_BUDGET, createAutomaticDelivery } from './lib/automatic-delivery.mjs';
 import { createCandidateDeliveryWorkbench } from './lib/candidate-delivery-workbench.mjs';
 import { createLightweightModel } from './lib/lightweight-model.mjs';
@@ -232,7 +233,16 @@ export async function createApp(options = {}) {
       ...(sealAutomaticArchives ? {
         async sealArchive(binding) {
           const { projectId, runId, executionId } = binding;
-          return (await downloadPlannedSource({ projectId, runId, executionId }, binding)).archiveHash;
+          const archive = await downloadPlannedSource({ projectId, runId, executionId }, binding);
+          const run = store.getPersistedRunSnapshot(projectId, runId);
+          if (!requiresPackagedBrowserEvidence(run)) return archive.archiveHash;
+          const { verifyPlannedArchiveDelivery } = await import('./lib/planned-archive-delivery-check.mjs');
+          const evidence = await verifyPlannedArchiveDelivery({ buffer: archive.buffer, expected: { ...binding, archiveHash: archive.archiveHash },
+            outputDir: path.join(store.directory, 'candidate-delivery', 'archive-checks'), executable: process.env.EXECUTION_SANDBOX_EXE });
+          if (evidence.status !== 'checks_passed' || evidence.archiveHash !== archive.archiveHash || evidence.terminationConfirmed !== true) {
+            throw new HttpError(409, '同一源码包的干净目录启动或网页功能检查未通过。');
+          }
+          return { archiveHash: archive.archiveHash, checkedArchive: true };
         },
       } : {}),
       archiveRecovery: readArchiveRecovery,
