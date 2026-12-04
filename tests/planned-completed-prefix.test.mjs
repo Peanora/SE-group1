@@ -6,6 +6,18 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { completedPrefixTask, completedSerialPrefix, inspectCompletedPrefixDescriptor, orderedSerialTasks } from '../lib/planned-completed-prefix.mjs';
 import { openTaskStore } from '../lib/task-store.mjs';
+import { isCompletedDependencyReviewPolicy } from '../lib/planned-worker-seals.mjs';
+
+test('unchanged dependency reviews accept only the exact retired review, worker and executor triple', () => {
+  const review = '3e680e0199cb3463c94fdf5dc35d0075e61bb1b17d332617a830ae90f35d0e10';
+  const worker = '87f749694d9255c50a62cb4da0cff7ce194e79dff7fa336eadd7e6f0613904e7';
+  const executor = '837ae9e87f81a2e30016e359a524e76ba070b4133146d7101656f60d46afdf75';
+  assert.equal(isCompletedDependencyReviewPolicy(review, worker, executor), true);
+  const different = '0'.repeat(64);
+  assert.equal(isCompletedDependencyReviewPolicy(different, worker, executor), false);
+  assert.equal(isCompletedDependencyReviewPolicy(review, different, executor), false);
+  assert.equal(isCompletedDependencyReviewPolicy(review, worker, different), false);
+});
 
 const H = value => value.repeat(64);
 const C = value => value.repeat(40);
