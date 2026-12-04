@@ -686,7 +686,7 @@ test('Edge shows saved stage checklist revisions and the reasons left open by ea
   checklist.status = 'rejected';
   checklist.selfTest = { artifactRevision: thirdVersion };
   checklist.blocking = [{ stageId: 'integration', location: '启动记录', condition: '必须绑定已验证的集成提交。' }];
-  round.checklistRepairAttempts.push(attempt('no_change', thirdVersion, ['third'], { message: '本次返工未生成补充。' }));
+  round.checklistRepairAttempts.push(attempt('no_change', thirdVersion, ['third'], { message: '本次返工未生成补充。', unresolvedFindings: [] }));
   await app.store.save(project);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();

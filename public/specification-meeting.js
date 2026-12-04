@@ -458,9 +458,9 @@ function checklistRepairEvidence(round, current, closedDetails) {
       const applied = appliedChecklistChanges(changes, attempt);
       const state = attempt.status;
       let unresolved = list(attempt.unresolvedFindings);
-      if (!Array.isArray(attempt.unresolvedFindings) && ['failed', 'no_change'].includes(state)) {
+      if (!unresolved.length && ['failed', 'no_change'].includes(state)) {
         const version = checklist?.selfTest?.artifactRevision ?? checklist?.attempts?.at(-1)?.selfTest?.artifactRevision;
-        unresolved = attempt === latest && checklist?.status === 'rejected' && version === attempt.artifactRevision
+        unresolved = attempt === latest && checklist?.status === 'rejected' && typeof version === 'string' && version === attempt.artifactRevision
           ? list(checklist.blocking)
           : list(attempt.findingIds).map(findingId => obligations.get(findingId) ?? { findingId });
       }
