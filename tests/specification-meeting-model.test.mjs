@@ -771,3 +771,78 @@ test('stage checklist repair rejects a quote that does not anchor every selected
   amendment = { ...first, sourceQuote: source.content };
   assert.deepEqual(await models.repairChecklist(request), { amendments: [amendment] });
 });
+
+test('checklist repair submits one exact replacement for grouped opinions and accounts for unedited checks', async () => {
+  const runtimeQuote = '实际运行项目并检查功能是否正常。', readmeQuote = '提供 README 项目说明。';
+  const requirements = [{ id: 'R-014', sourceQuote: runtimeQuote }, { id: 'R-015', sourceQuote: readmeQuote }];
+  const integrationRule = { requirementId: 'R-014', checkDefinitionIds: ['R-014-B1', 'R-014-B2'], reviewFocus: 'R-014-B1 核对成功启动。' };
+  const unrelatedRule = { requirementId: 'R-015', checkDefinitionIds: ['R-015-B1'], reviewFocus: 'R-015-B1 核对 README。' };
+  const checklist = [{ id: 'integration', rules: [integrationRule, unrelatedRule] }, { id: 'delivery', rules: [integrationRule] }];
+  const featureReviews = [{ requirementId: 'R-014', checks: [
+    { id: 'R-014-B1', expected: '保存该提交的实际启动命令及成功输出。', kind: 'behavior' },
+    { id: 'R-014-B2', expected: '保留运行时网页的各项检查结果。', kind: 'behavior' },
+    { id: 'R-014-F1', expected: '待定格式', definitionStatus: 'pending' },
+  ] }];
+  const findings = [
+    { id: 'F-architect', stageId: 'integration', definitionField: 'rules', location: 'R-014-B1', condition: '分别核对实际启动和测试执行。' },
+    { id: 'F-tester', stageId: 'integration', definitionField: 'rules', checkDefinitionIds: ['R-014-B1', 'R-014-B2'],
+      condition: '按批准检查分别核对启动和网页。' },
+    { id: 'F-delivery', stageId: 'delivery', definitionField: 'rules', location: 'R-014-B1', condition: '定位实际 ZIP 的启动回执。' },
+  ];
+  const first = { findingIds: ['F-architect', 'F-tester'], requirementId: 'R-014', checkDefinitionId: 'R-014-B1',
+    sourceQuote: runtimeQuote, replacement: '核对同一提交的实际启动命令以及成功启动输出。' };
+  const delivery = { ...first, findingIds: ['F-delivery'], replacement: '核对实际交付 ZIP 的启动命令与成功输出。' };
+  const pending = { findingId: 'F-tester', reason: 'R-014-B2 还需要定位运行中网页的检查场景。' };
+  const accepted = { amendments: [first, delivery], unresolvedFindings: [pending] };
+  let reply = accepted;
+  const models = createSpecificationMeetingModels({
+    resolve: () => ({ baseUrl: 'http://127.0.0.1:9999', model: 'targeted-stage-checklist' }),
+    fetchImpl: async (_url, { body }) => {
+      const { messages } = JSON.parse(body), context = JSON.parse(messages[1].content);
+      assert.deepEqual(context.findings.map(item => item.allowedCheckTargets?.map(target => target.checkDefinitionId)),
+        [['R-014-B1'], ['R-014-B1', 'R-014-B2'], ['R-014-B1']]);
+      assert.deepEqual(context.currentDefinitions.find(item => item.stageId === 'integration').currentValue, [integrationRule]);
+      assert.deepEqual(context.checkDefinitions.map(item => [item.id, item.expected]), featureReviews[0].checks.slice(0, 2)
+        .map(item => [item.id, item.expected]));
+      return new Response(JSON.stringify(upstreamEnvelope(reply)));
+    },
+  });
+  const request = { spec: { requirements }, source: { content: runtimeQuote + readmeQuote }, checklist, findings, featureReviews };
+  assert.deepEqual(await models.repairChecklist(request), accepted);
+  const second = { ...first, findingIds: ['F-tester'], checkDefinitionId: 'R-014-B2', replacement: '核对网页操作的逐项实际结果。' };
+  reply = { amendments: [first, second, delivery], unresolvedFindings: [] };
+  assert.deepEqual(await models.repairChecklist(request), reply);
+  for (const invalid of [
+    { ...accepted, unresolvedFindings: [] },
+    { ...accepted, amendments: [{ ...first, findingIds: ['F-architect', 'F-tester', 'F-delivery'] }, delivery] },
+    { ...accepted, amendments: [{ ...first, requirementId: 'R-015', checkDefinitionId: 'R-015-B1' }, delivery] },
+    { ...accepted, amendments: [{ ...first, sourceQuote: readmeQuote }, delivery] },
+    { ...accepted, amendments: [first, { ...first, findingIds: ['F-tester'] }, delivery] },
+    { ...accepted, amendments: [first, { ...second, checkDefinitionId: 'R-014-F1' }, delivery] },
+    { ...accepted, amendments: [{ findingId: 'F-architect', requirementIds: ['R-014'], sourceQuote: runtimeQuote,
+      addition: '追加冲突判据。' }, delivery] },
+    { ...accepted, unresolvedFindings: [{ ...pending, findingId: 'forged' }] },
+  ]) {
+    reply = invalid;
+    await assert.rejects(models.repairChecklist(request), { code: 'meeting_model_invalid_output' });
+  }
+});
+
+test('checklist reviewers can identify only checks referenced by the reviewed stage rules', async () => {
+  const checklist = [{ id: 'integration', rules: [{ requirementId: 'R-014', checkDefinitionIds: ['R-014-B1'] }] },
+    { id: 'delivery', rules: [{ requirementId: 'R-014', checkDefinitionIds: ['R-014-B2'] }] }];
+  const rule = { stageId: 'integration', definitionField: 'rules', checkDefinitionIds: ['R-014-B1'], location: '启动判据',
+    impact: '测试记录与实际启动输出的索引冲突。', condition: 'R-014-B1 只核对同一提交的实际启动输出。', blocking: true };
+  let finding = rule;
+  const models = createSpecificationMeetingModels({
+    resolve: () => ({ baseUrl: 'http://127.0.0.1:9999', model: 'checklist-review-targets' }),
+    fetchImpl: async () => new Response(JSON.stringify(upstreamEnvelope({ findings: [finding], resolutions: [], evidence: '逐项核对。' }))),
+  });
+  const request = { nodeId: 'checklist', role: 'architect', artifactRevision: 'frozen-checklist', binding: {}, artifact: { checklist } };
+  assert.deepEqual((await models.review(request)).findings, [rule]);
+  for (const invalid of [{ checkDefinitionIds: ['R-014-B2'] }, { checkDefinitionIds: ['R-014-B1', 'R-014-B1'] },
+    { definitionField: 'inputs' }]) {
+    finding = { ...rule, ...invalid };
+    await assert.rejects(models.review(request), { code: 'meeting_model_invalid_output' });
+  }
+});
