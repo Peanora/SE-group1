@@ -1594,16 +1594,18 @@ function showAutomaticConsent(retry = null) {
   commitLabel.title = automaticReuseConsent?.candidateCommit ?? '';
   const checklist = retry?.mode === 'stage-checklist';
   const repairPlan = retry?.mode === 'plan';
+  const repairFrozen = retry?.mode === 'repair_frozen_checklist';
   const replacing = retry?.mode === 'replace_interrupted';
   const compiling = retry?.mode === 'compile';
   const development = retry?.mode === 'development';
   const planning = retry?.mode === 'planning';
   $('#automatic-delivery-title').textContent = checklist ? '复验阶段清单' : replacing ? '继续清单修复'
-    : compiling ? '核对原清单继续' : development ? developmentRetryLabel : planning ? '从规划检查点继续' : retry ? '从验收清单继续' : '启动自动交付';
+    : compiling || repairFrozen ? '核对原清单继续' : development ? developmentRetryLabel : planning ? '从规划检查点继续' : retry ? '从验收清单继续' : '启动自动交付';
   $('#automatic-delivery-form .dialog-body > p').textContent = checklist ? '从当前规格评审轮次继续，保留原规格和已通过节点。阶段清单复验通过后继续自动开发。' : repairPlan
     ? '沿用已确认的规格，修复工程计划后按新计划重新准备验收。原计划、提案和用量记录可查阅。' : replacing
     ? '清单修复 Agent 会依据已核验的问题继续返工，沿用当前规格和计划。修复后自动复验。' : compiling
-    ? '平台会核对原模型回执，编译各任务可执行的验收步骤，并在校验通过后继续开发。' : development
+    ? '平台会核对原模型回执，编译各任务可执行的验收步骤，并在校验通过后继续开发。' : repairFrozen
+    ? '平台会依据原失败证据自动修订验收版本，再继续开发和复验。原规格、任务图、清单及执行记录可查阅。' : development
     ? '开发 Agent 将沿用本次规格、计划和验收清单，参考已核验的失败记录重新开发并验收。' : retry
     ? planning ? '保留当前需求和已经通过的规划阶段。已保存的合格响应会直接重新校验，后续阶段按本次授权继续。'
       : '沿用本次已确认的规格和开发计划，保留原提案和用量记录。清单校验通过后，系统自动启动一次开发。'
@@ -1614,7 +1616,8 @@ function showAutomaticConsent(retry = null) {
   budget.textContent = checklist ? '复验及后续阶段按原冻结预算推进，模型用量记入本次运行。' : repairPlan
     ? '工程修复使用本次运行剩余的调用次数与时间，后续验收和开发用量仍记入本次运行。' : replacing
     ? '确认后将发起一次新的清单模型请求，按实际用量单独计量。原请求可能已产生用量，仍待核对。' : compiling
-    ? '原清单编译使用本地规则。后续开发和审查的模型用量计入本次运行。' : development
+    ? '原清单编译使用本地规则。后续开发和审查的模型用量计入本次运行。' : repairFrozen
+    ? '清单修订使用本地规则。后续开发、返工和独立审查按实际模型用量计入本次运行。' : development
     ? '本次使用原计划已确认的执行预算。新增编码、返工和独立审查按实际模型用量计入本次运行。' : retry
     ? planning ? '沿用原规划预算，新增请求按实际用量计入本次运行。'
       : retry.mode === 'generate' ? '验收清单会沿用当前计划继续生成或修复，产生的模型用量记入本次运行。' : '将使用已保存的合格清单继续，本轮只产生开发和审查的模型用量。'

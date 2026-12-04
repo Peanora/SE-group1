@@ -53,7 +53,8 @@ async function waitFor(read, matches, label) {
 async function fixture(t, { clarify = false, verificationDefinition = definition, allowDevelopment = true, teamEnabled = false, slowPlanningIntent,
   specFixture = spec, engineeringFixture = engineeringDraft, pauseAfterFirstVerificationStage = false, specificationGate, verificationGate, verificationFetch,
   verificationTimeoutMs, meeting, engineeringRepairDiagnostic, engineeringMaxCalls, allowDevelopmentReplacement = false, allowSameDevelopmentRetry = false,
-  integrationRetryLimit = 1, getRetryEvidence, downloadArchive } = {}) {
+  integrationRetryLimit = 1, getRetryEvidence, downloadArchive, wrapVerificationService = service => service, freezeDevelopment = false,
+  projectSource = source } = {}) {
   const temporaryRoot = await realpath(os.tmpdir());
   const directory = await mkdtemp(path.join(temporaryRoot, 'automatic-delivery-http-'));
   let store;
@@ -143,6 +144,8 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
       const { proposals } = await verification.list({ projectId, runId });
       const approved = proposals.find(item => item.id === proposalId && item.revision === revision && item.approved);
       assert.ok(approved);
+      if (freezeDevelopment) await verification.withApprovedExecution({ projectId, runId, proposalId, revision }, async () =>
+        ({ status: 'failed', terminationConfirmed: true }));
       const prior = executions.get(runId);
       if (prior && allowDevelopmentReplacement) {
         assert.equal(prior.active, false);
@@ -178,7 +181,9 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
       const run = project.runs.at(-1), state = run?.automaticDelivery;
       const pendingKind = state?.pendingDispatch?.kind;
       const pendingCheckpoint = pendingKind === 'development' && state.developmentRetry ? 'development-retry' : pendingKind;
-      for (const key of [pendingCheckpoint, state?.status === 'needs_clarification' ? 'clarification' : null,
+      const checklistApproved = state?.status === 'running' && state.checklistRecovery && !state.executionId
+        && run.planRevision !== state.checklistRecovery.planRevision && run.approvals?.plan?.revision === run.planRevision;
+      for (const key of [pendingCheckpoint, checklistApproved ? 'checklist-plan-approved' : null, state?.status === 'needs_clarification' ? 'clarification' : null,
         state?.status === 'stop_requested' ? 'stop-requested' : null,
         run?.stages.find(item => item.id === 'spec')?.status === 'running' ? `spec-${run.specificationHistory?.at(-1)?.requestState ?? 'starting'}` : null]) {
         if (key && !checkpoints.has(key)) checkpoints.set(key, structuredClone(project));
@@ -193,7 +198,7 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
       }
       return save(project);
     };
-    verification = await openVerification();
+    verification = wrapVerificationService(await openVerification());
     app = await createApp({ store, executionService: null, sourceChangeService: null, verificationPlanningService: verification, teamEnabled,
     ...(slowPlanningIntent ? { [`${slowPlanningIntent}TimeoutMs`]: 40 } : {}), ...(engineeringMaxCalls === undefined ? {} : { engineeringMaxCalls }),
     plannedExecutionService, ...(downloadArchive ? { automaticArchiveSealing: true } : {}), stepDelayMs: 0, specificationMeetingModelFetch: async (_url, init) => {
@@ -238,7 +243,7 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
     defaultCookie = owner.cookie;
     teamOwnerId = owner.body.user.id;
   }
-  const created = await request('/api/projects', { name: '资源项目', filename: 'r.md', content: source });
+  const created = await request('/api/projects', { name: '资源项目', filename: 'r.md', content: projectSource });
   assert.equal(created.status, 201);
   const runsRoute = `/api/projects/${created.body.project.id}/runs`;
   return { request, runsRoute, calls, executions, checkpoints, retryAdvice, teamOwnerId, useCookie: cookie => { defaultCookie = cookie; },
@@ -1214,6 +1219,7 @@ test('an interrupted development can be retried only after that same failure and
 
 const recoveryOwnerCommit = '0'.repeat(40), recoveryIntegrationCommit = '1'.repeat(40);
 const recoveryIssueId = 'ISSUE-' + '2'.repeat(20);
+const planningCheckpointBusy = '项目仍有规划操作在途，请等待阶段边界后应用。';
 
 function settleReviewFailure(execution, overrides = {}) {
   const issue = { id: recoveryIssueId, severity: 'blocking', status: 'open' };
@@ -1233,6 +1239,170 @@ function reviewedRetryEvidence({ row, manifestHash }) {
       file: 'src/app.mjs', line: 8, eligibleAncestors: [owner] }],
   };
 }
+
+function frozenChecklistDependencyFixture() {
+  const original = '成员可以新建资源、查看资源列表并更新资源状态。';
+  const persistence = '审核者可检查重启后资源状态仍可正确读取。';
+  const projectSource = original + persistence;
+  const specFixture = { ...structuredClone(spec), summary: projectSource,
+    roles: ['成员：维护和查看资源', '审核者：检查重启后资源状态'], requirements: [
+      { ...spec.requirements[0], title: '维护资源', description: original, sourceQuote: original, acceptance: ['可创建资源，查看资源列表并更新资源状态。'] },
+      { id: 'R-002', title: '资源状态持久化', description: persistence, sourceQuote: persistence, acceptance: ['重启后读回资源当前状态。'] },
+    ] };
+  const engineering = smallDependencyEngineering();
+  engineering.routes[0].response = '返回所有资源';
+  engineering.routes.push({ ...engineering.routes[0], id: 'route-create', method: 'POST',
+    request: '新建资源', response: '返回新建资源对象', errors: [] },
+  { ...engineering.routes[0], id: 'route-state', method: 'PATCH', path: '/api/resources/:id',
+    request: '更新资源状态', response: '返回更新后的资源对象', errors: [] });
+  engineering.routes[0].requirementIds = ['R-001', 'R-002'];
+  engineering.views[0].requirementIds = ['R-001', 'R-002'];
+  engineering.tasks[0].outputs = ['src/app.mjs provides GET /api/resources and POST /api/resources and PATCH /api/resources/:id'];
+  Object.assign(engineering.tasks[1], { id: 'verify-persistence', title: '状态持久化读回', requirementIds: ['R-002'],
+    workflowModule: { group: '资源', name: '状态读回' }, description: '在页面展示持久化的资源状态。',
+    writePaths: ['public/persisted.js'], outputs: ['public/persisted.js'], acceptance: ['重启后读回原资源当前状态。'] });
+  const step = (id, method, path, status, assertions, dependsOn, options) => ({ id, type: 'request', dependsOn,
+    requirementIds: ['R-001'], request: { id: `${id}-request`, method, path,
+      assertions: [{ id: `${id}-status`, op: 'status', value: status }, ...assertions], ...options } });
+  const frozen = structuredClone(definition);
+  for (const step of frozen.browser.steps) step.requirementIds = ['R-001', 'R-002'];
+  frozen.steps = [
+    step('read-empty', 'GET', '/api/resources', 200, [{ id: 'empty', op: 'jsonLength', path: '$', value: 0 }], []),
+    step('create', 'POST', '/api/resources', 201, [{ id: 'state-initial', op: 'jsonEquals', path: '$.status', value: 'pending' }],
+      ['read-empty'], { body: { title: '资源' }, captures: [{ name: 'id', path: '$.id' }] }),
+    step('set-state', 'PATCH', '/api/resources/${id}', 200, [{ id: 'state-written', op: 'jsonEquals', path: '$.status', value: 'closed' }],
+      ['create'], { body: { status: 'closed' } }),
+    { id: 'restart', type: 'restart', dependsOn: ['create'], requirementIds: ['R-001'] },
+    { ...step('read-persisted', 'GET', '/api/resources', 200,
+      [{ id: 'state-persisted', op: 'jsonEquals', path: '$[0].status', value: 'closed' }], ['restart']), requirementIds: ['R-002'] },
+  ];
+  return { projectSource, specFixture, engineeringFixture: engineering, verificationDefinition: frozen, freezeDevelopment: true, allowDevelopmentReplacement: true };
+}
+
+function settleChecklistDependencyFailure(execution) {
+  const failureHelp = { action: 'review_checklist', detail: '读回资源状态前未执行本次验收的状态写入。',
+    code: 'http_state_dependency_missing', checkId: 'state-persisted', taskId: 'verify-persistence' };
+  settleReviewFailure(execution, { workflow: { stage: 'testing' }, failureHelp, reviewHistory: [], budget: { maxIntegrationReworks: 1 },
+    tasks: [{ id: 'task-list', status: 'completed', candidateCommit: recoveryOwnerCommit },
+      { id: 'verify-persistence', status: 'failed', errorCode: 'verification_failed', candidateCommit: recoveryIntegrationCommit,
+        checks: { http: [{ id: 'state-persisted', passed: false, expected: 'closed', actual: '响应未满足固定断言' }] } }] });
+  execution.modelCalls[0].role = 'coding';
+}
+
+test('settled frozen checklist dependency repair waits for the planning barrier and continues with the original authorization', async t => {
+  let imports = 0;
+  const f = await fixture(t, {
+    ...frozenChecklistDependencyFixture(),
+    wrapVerificationService: service => ({
+      ...service,
+      async importDefinition(input) {
+        if (++imports === 1) throw Object.assign(new HttpError(409, planningCheckpointBusy), { code: 'project_busy' });
+        return service.importDefinition(input);
+      },
+    }),
+  });
+  const delivery = await f.start();
+  const started = await waitFor(delivery.status, state => state.executionId || state.status === 'failed', '原清单启动开发');
+  const { body: { run: initial } } = await f.request(delivery.route);
+  assert.ok(started.executionId, JSON.stringify(initial.engineeringHistory?.at(-1) ?? started));
+  const verificationRoute = `${delivery.route}/verification-plans`;
+  const { body: { proposals: [frozen] } } = await f.request(verificationRoute);
+  assert.equal(frozen.frozenForCoding, true);
+  assert.equal(frozen.id, started.proposalId);
+  assert.deepEqual(frozen.proposal.taskScopes.find(scope => scope.taskId === 'verify-persistence').httpStepIds, ['read-persisted']);
+  assert.deepEqual(frozen.proposal.steps.find(step => step.id === 'restart').dependsOn, ['create']);
+  settleChecklistDependencyFailure(f.executions.get(delivery.id));
+
+  const resumed = await waitFor(delivery.status,
+    state => state.status === 'failed' || state.executionId && state.executionId !== started.executionId, '修订缺失依赖并自动开始开发');
+  assert.notEqual(resumed.status, 'failed', JSON.stringify(resumed));
+  const { body: { run: revised } } = await f.request(delivery.route);
+  const { body: { proposals } } = await f.request(verificationRoute);
+  const [old, corrected] = proposals;
+  assert.equal(proposals.length, 2);
+  assert.equal(old.id, frozen.id);
+  assert.equal(old.status, 'superseded');
+  assert.equal(old.frozenForCoding, true);
+  assert.deepEqual(old.proposal, frozen.proposal);
+  assert.deepEqual(old.approval, frozen.approval);
+  assert.deepEqual(old.receipt, frozen.receipt);
+  assert.equal(corrected.id, resumed.proposalId);
+  assert.notEqual(corrected.id, frozen.id);
+  assert.equal(corrected.current, true);
+  assert.equal(corrected.status, 'approved');
+  assert.equal(corrected.binding.planRevision, revised.planRevision);
+  const expected = structuredClone(frozen.proposal);
+  expected.steps.find(step => step.id === 'restart').dependsOn.push('set-state');
+  assert.deepEqual(corrected.proposal, expected);
+  assert.equal(revised.id, initial.id);
+  assert.equal(revised.specRevision, initial.specRevision);
+  assert.deepEqual(revised.approvals.spec, initial.approvals.spec);
+  assert.notEqual(revised.planRevision, initial.planRevision);
+  assert.equal(revised.approvals.plan.revision, revised.planRevision);
+  assert.equal(revised.automaticDelivery.authorizationId, initial.automaticDelivery.authorizationId);
+  assert.ok(revised.revisionHistory.plan.some(plan => plan.revision === initial.planRevision
+    && plan.approvals.plan.revision === initial.planRevision));
+  const graph = tasks => tasks.map(({ id, requirementIds, dependsOn, writePaths }) => ({ id, requirementIds, dependsOn, writePaths }));
+  assert.deepEqual(graph(revised.tasks), graph(initial.tasks));
+
+  const [originalAttempt, replacement] = f.executions.get(delivery.id);
+  assert.equal(originalAttempt.id, started.executionId);
+  assert.equal(originalAttempt.status, 'failed');
+  assert.equal(originalAttempt.current, false);
+  assert.equal(replacement.id, resumed.executionId);
+  assert.equal(replacement.revision, corrected.revision);
+  assert.equal(imports, 2);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 2 });
+  Object.assign(replacement, { active: false, accepted: true, status: 'accepted', candidateCommit: '3'.repeat(40), actions: { canDownload: true } });
+  const complete = await waitFor(delivery.status, state => state.status === 'completed', '修订后的独立验收结束');
+  assert.equal(complete.downloadAvailable, true);
+  assert.equal(complete.candidateCommit, replacement.candidateCommit);
+});
+
+test('frozen checklist recovery reopens a persisted planning-barrier failure with its original authorization', async t => {
+  let pauseImport = true, imports = 0;
+  const f = await fixture(t, {
+    ...frozenChecklistDependencyFixture(),
+    wrapVerificationService: service => ({
+      ...service,
+      async importDefinition(input) {
+        imports++;
+        // The original controller had already published this planning-barrier error as failed.
+        if (pauseImport) throw new HttpError(409, planningCheckpointBusy);
+        return service.importDefinition(input);
+      },
+    }),
+  });
+  const delivery = await f.start();
+  const started = await waitFor(delivery.status, state => state.executionId || state.status === 'failed', '冻结原清单');
+  assert.ok(started.executionId, JSON.stringify(started));
+  settleChecklistDependencyFailure(f.executions.get(delivery.id));
+  const paused = await waitFor(delivery.status, state => state.status === 'failed', '新计划确认后的清单保存停点');
+  assert.equal(paused.stage, 'plan-approval');
+  assert.equal(paused.message, planningCheckpointBusy);
+  const { body: { proposals: original } } = await f.request(`${delivery.route}/verification-plans`);
+  assert.equal(original.length, 1);
+  assert.equal(imports, 1);
+  const checkpoint = f.checkpoints.get('checklist-plan-approved').runs.at(-1);
+  assert.equal(checkpoint.automaticDelivery.checklistRecovery.proposalId, original[0].id);
+  assert.equal(checkpoint.approvals.plan.revision, checkpoint.planRevision);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 1 });
+
+  pauseImport = false;
+  await f.restart();
+  const resumed = await waitFor(delivery.status, state => state.status === 'failed' || state.executionId && state.executionId !== started.executionId, '重启后恢复清单修订');
+  assert.notEqual(resumed.status, 'failed', JSON.stringify(resumed));
+  const { body: { run } } = await f.request(delivery.route);
+  const { body: { proposals: recovered } } = await f.request(`${delivery.route}/verification-plans`);
+  assert.equal(run.planRevision, checkpoint.planRevision);
+  assert.equal(run.automaticDelivery.authorizationId, checkpoint.automaticDelivery.authorizationId);
+  assert.equal(recovered.length, 2);
+  assert.equal(recovered[0].id, original[0].id);
+  assert.equal(recovered[1].id, resumed.proposalId);
+  assert.equal(recovered[1].status, 'approved');
+  assert.equal(imports, 2);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 2 });
+});
 
 test('single-start delivery routes one attested integration blocker to its owner and preserves the original approval', async t => {
   let inspected = 0;
@@ -1755,6 +1925,62 @@ function stagedVerificationFixture() {
   delete httpStage.browser;
   return { requirementIds, specFixture: largeSpec, engineeringFixture: largeEngineering, httpStage };
 }
+
+test('automatic delivery repairs the saved browser failure before dispatching a new model request', async t => {
+  const { requirementIds, specFixture, engineeringFixture, httpStage } = stagedVerificationFixture();
+  httpStage.steps[0].requirementIds = requirementIds;
+  const browser = { ...definition.browser, steps: definition.browser.steps.map(step => ({ ...step, requirementIds })) };
+  const invalidBrowser = { ...browser, steps: [browser.steps[0]] };
+  const combined = { ...httpStage, browser };
+  const calls = { propose: 0, compile: 0, approve: 0 };
+  let original, repaired;
+  const f = await fixture(t, {
+    specFixture, engineeringFixture,
+    verificationFetch: attempt => modelResponse(attempt === 1 ? httpStage : invalidBrowser),
+    wrapVerificationService: service => ({
+      ...service,
+      async propose(...args) {
+        assert.ok(++calls.propose <= 2, 'the saved repair must precede any new model dispatch');
+        return service.propose(...args);
+      },
+      async compileSavedBrowserFailure({ projectId, runId, proposalId }) {
+        assert.equal(++calls.compile, 1);
+        const { proposals } = await service.list({ projectId, runId });
+        original = proposals.find(row => row.id === proposalId);
+        assert.deepEqual([original.status, original.generationStage, original.receiptState, original.finishReason],
+          ['failed', 'browser', 'saved', 'stop']);
+        repaired = { ...original, status: 'draft', errorCode: undefined, current: true,
+          proposal: combined, revision: contentRevision(combined), actions: { canApprove: true } };
+        return { proposal: repaired };
+      },
+      async list(...args) {
+        const result = await service.list(...args);
+        return repaired ? { ...result, proposals: result.proposals.map(row => row.id === repaired.id ? repaired : row) } : result;
+      },
+      async approve(input) {
+        assert.equal(++calls.approve, 1);
+        assert.equal(input.proposalId, original.id);
+        assert.equal(input.revision, repaired.revision);
+        repaired = { ...repaired, status: 'approved', approved: true, actions: { canApprove: false } };
+        return { proposal: repaired };
+      },
+    }),
+  });
+  const delivery = await f.start();
+  const coding = await waitFor(delivery.status, state => state.stage === 'coding' && state.executionId, '原浏览器回执定点修复后自动开发');
+  assert.equal(coding.proposalId, original.id);
+  assert.equal(f.executions.get(delivery.id).revision, repaired.revision);
+  const { body: { proposals } } = await f.request(`${delivery.route}/verification-plans`);
+  assert.deepEqual(proposals.map(row => [row.generationStage, row.status]), [['http', 'draft'], ['browser', 'approved']]);
+  assert.deepEqual(proposals[1].receipt, original.receipt);
+  const before = f.checkpoints.get('verification').runs.at(-1);
+  const after = f.checkpoints.get('development').runs.at(-1);
+  assert.equal(after.automaticDelivery.authorizationId, before.automaticDelivery.authorizationId);
+  assert.equal(after.planRevision, before.planRevision);
+  assert.deepEqual(after.approvals, before.approvals);
+  assert.deepEqual(calls, { propose: 2, compile: 1, approve: 1 });
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 2, start: 1 });
+});
 
 test('automatic repair rebuilds HTTP after the same authenticated supplement gap repeats', async t => {
   const { requirementIds, specFixture, engineeringFixture, httpStage } = stagedVerificationFixture();

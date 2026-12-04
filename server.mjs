@@ -16,6 +16,8 @@ import { inspectVerificationProposal } from './lib/verification-contract.mjs';
 import { executionWorkflowTask } from './lib/workflow-module.mjs';
 import { missingHttpCountDependencies } from './lib/verification-http-count-dependencies.mjs';
 import { missingHttpStateDependencies } from './lib/verification-http-state-dependencies.mjs';
+import { missingHttpSettingsDependencies } from './lib/verification-http-settings-dependencies.mjs';
+import { compileHttpDomProofs } from './lib/verification-http-dom-proof.mjs';
 import { loginContinuationDraft, loginRevisionNote, loginRevisionTask, previousLoginPlan } from './lib/verification-login-continuation.mjs';
 import { reconcileEndedPreviews } from './lib/preview-output-recovery.mjs';
 import { AGENT_ROLES, createAgentSettings } from './lib/agent-settings.mjs';
@@ -230,6 +232,10 @@ export async function createApp(options = {}) {
         },
       } : {}),
       archiveRecovery: readArchiveRecovery,
+      reviseFailedChecklist: ({ projectId, runId, planRevision, tasks, feedback }, assertAccess) =>
+        atPlanRevisionCheckpoint(projectId, () => orchestrator.action(projectId, runId, {
+          action: 'revise_plan', revision: planRevision, tasks, feedback,
+        }, { automatic: true, assertAccess })),
       async retryArchive({ projectId, runId, executionId, candidateCommit, failureId }) {
         const identity = { projectId, runId, executionId };
         const current = readArchiveRecovery(identity);
@@ -244,16 +250,19 @@ export async function createApp(options = {}) {
         const run = store.getPersistedRunSnapshot(binding.projectId, binding.runId);
         const proposal = structuredClone(checked.definition);
         const contract = run.engineeringPlan?.proposal;
-        const dependencies = () => [...missingHttpCountDependencies(proposal.steps, contract), ...missingHttpStateDependencies(proposal.steps, contract)];
+        const dependencies = () => [...missingHttpCountDependencies(proposal.steps, contract), ...missingHttpStateDependencies(proposal.steps, contract),
+          ...missingHttpSettingsDependencies(proposal.steps, contract)];
         const missing = dependencies();
-        if (!missing.length) return null;
         for (const issue of missing) {
           const consumer = proposal.steps.find(step => step.id === issue.dependencyStepId);
           consumer.dependsOn = [...new Set([...consumer.dependsOn, ...issue.missingDependencyIds])];
         }
         if (dependencies().length) return null;
-        const feedback = `核对原清单 ${sourceProposalId} 后补齐状态读回的前置步骤。${missing.map(item => `${item.readerId} 通过 ${item.dependencyStepId} 等待 ${item.missingDependencyIds.join('、')}。`).join('')}`;
-        return { proposal, feedback };
+        const domProof = compileHttpDomProofs(proposal, contract);
+        if (!missing.length && !domProof.corrections.length) return null;
+        const details = [...missing.map(item => `${item.dependencyStepId} 补齐 ${item.missingDependencyIds.join('、')} 前置。`),
+          ...domProof.corrections.map(item => `${item.assertionId} 使用 ${item.browserStepId} 的真实页面结果。`)];
+        return { proposal: domProof.definition, feedback: `已核对原清单 ${sourceProposalId}。${details.join('')}` };
       },
       getSettingsRevision: () => agentSettings.view().revision,
       getSettingsFingerprint: authorizationId => createHmac('sha256', authorizationId)
@@ -303,13 +312,13 @@ export async function createApp(options = {}) {
     if (typeof verificationPlanningService?.withProjectCheckpoint !== 'function' || typeof plannedExecutionService?.withProjectCheckpoint !== 'function') throw new HttpError(409, '尚不能核对测试提案和研发执行状态。');
     return verificationPlanningService.withProjectCheckpoint(projectId, () => plannedExecutionService.withProjectCheckpoint(projectId, work));
   };
-  const atPlanRevisionCheckpoint = (projectId, work) => {
+  function atPlanRevisionCheckpoint(projectId, work) {
     const services = [executionService, verificationPlanningService, plannedExecutionService].filter(Boolean);
     if (services.some(service => typeof service.withProjectCheckpoint !== 'function')) {
       throw new HttpError(409, '无法核对项目是否有开发、验收准备或预览在途，修改草稿仍可保留。');
     }
     return services.reduceRight((next, service) => () => service.withProjectCheckpoint(projectId, next), work)();
-  };
+  }
   const factoryWorkbench = options.factoryWorkbench ?? createFactoryWorkbench({
     dataDir: store.directory, binary: process.env.TASKFLOW_FACTORY_BINARY || factoryBinaryPath(ROOT),
   });
@@ -802,12 +811,15 @@ export async function createApp(options = {}) {
             }
             const tasks = structuredClone(run.tasks);
             const stateDependency = failure.failureHelp.code === 'http_state_dependency_missing';
-            const target = stateDependency ? tasks.find(item => item.id === failure.failureHelp.taskId) : loginRevisionTask(tasks);
+            const dynamicDom = failure.failureHelp.code === 'http_dom_proof_mismatch';
+            const deterministic = stateDependency || dynamicDom;
+            const target = deterministic ? tasks.find(item => item.id === failure.failureHelp.taskId) : loginRevisionTask(tasks);
             if (!target) throw new HttpError(409, '当前计划没有可保存验收调整的开发任务。');
             const planVersion = (run.planVersion ?? 1) + 1;
-            const setup = stateDependency
-              ? `验收清单修订 v${planVersion}。补齐重启前已批准的状态写入依赖，保留请求、断言和任务图。${failure.failureHelp.detail}`
-              : loginRevisionNote(planVersion, failure.failureHelp.detail);
+            const detail = failure.failureHelp.detail;
+            const setup = stateDependency ? `验收清单修订 v${planVersion}。补齐重启前已批准的状态写入依赖，保留请求、断言和任务图。${detail}`
+              : dynamicDom ? `验收清单修订 v${planVersion}。使用实际浏览器结果核对动态页面，保留任务图。${detail}`
+                : loginRevisionNote(planVersion, detail);
             if (target.description.length + setup.length + 2 > 5000) throw new HttpError(409, '这项开发任务的说明已达上限。请在开发任务中整理说明后重试。');
             target.description += `\n\n${setup}`;
             const updated = await atPlanRevisionCheckpoint(projectId, () => orchestrator.action(projectId, runId, {

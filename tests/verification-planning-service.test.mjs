@@ -334,6 +334,51 @@ test('scope compilation keeps the physical shared drag and independent results w
   assert.equal((await f.service.approve(edit(compiled))).proposal.approved, true);
 });
 
+test('a settled browser-stage failure recompiles once from the authentic receipt without new model use', async t => {
+  const { data, http, browser, early, laterId } = browserPrefixPlan(16);
+  const dragIndex = browser.steps.findIndex(step => step.id === 'later-action');
+  const nextDrag = { ...browser.steps[dragIndex], id: 'shared-drag', requirementIds: [laterId, 'R1'], targetTestId: 'column-done' };
+  const nextResult = { ...browser.steps[dragIndex + 1], id: 'shared-membership', requirementIds: [laterId, 'R1'], testId: 'column-done' };
+  browser.steps.splice(dragIndex, 0, early);
+  browser.steps.splice(-1, 0, nextDrag, nextResult);
+  let requests = 0;
+  const f = await fixture(t, { getPlanning: () => data, getPlanningSync: () => data,
+    dependencies: { createModel: options => createVerificationModel({ ...options, fetchImpl: async () => Response.json({
+      choices: [{ finish_reason: 'stop', message: { content: JSON.stringify([http, browser][requests++]) } }],
+      usage: { prompt_tokens: 7, completion_tokens: 11 },
+    }) }) } });
+  const staged = await wait(f.service, (await propose(f.service)).id, 'draft');
+  const draft = await wait(f.service, (await propose(f.service)).id, 'draft');
+  assert.equal(draft.generationStage, 'browser');
+  const database = new DatabaseSync(path.join(f.rootDir, 'verification.sqlite'));
+  try {
+    const source = database.prepare('SELECT snapshot FROM proposals WHERE id=?').get(draft.id);
+    const snapshot = JSON.parse(source.snapshot);
+    delete snapshot.assertionCorrections;
+    snapshot.compilationFailure = { kind: 'task_scope', missing: [{ taskId: 'DEV', requirementId: 'R1', modality: 'browser' }],
+      message: '原逐任务范围未通过。' };
+    database.prepare("UPDATE proposals SET status='failed',error='invalid_model_response',snapshot=?,proposal=NULL,revision=NULL,manifest_hash=NULL WHERE id=?")
+      .run(JSON.stringify(snapshot), draft.id);
+  } finally { database.close(); }
+  const input = { ...ids, proposalId: draft.id };
+  const filename = path.join(f.rootDir, 'receipts', `${draft.id}.json`);
+  const original = await readFile(filename);
+  const altered = Buffer.from(original);
+  altered[0] ^= 1;
+  await writeFile(filename, altered);
+  await assert.rejects(f.service.compileSavedBrowserFailure(input), code('invalid_retry_receipt'));
+  await writeFile(filename, original);
+  const { proposal: recovered } = await f.service.compileSavedBrowserFailure(input);
+  assert.equal(recovered.id, draft.id);
+  assert.deepEqual(recovered.proposal, draft.proposal);
+  assert.deepEqual(recovered.proposal.steps, staged.proposal.steps);
+  assert.deepEqual(recovered.history.map(entry => entry.status), ['failed', 'compiled_failed_browser']);
+  assert.deepEqual(await readFile(filename), original);
+  assert.equal(await f.service.compileSavedBrowserFailure(input), null);
+  assert.equal((await f.service.approve(edit(recovered))).proposal.approved, true);
+  assert.equal(requests, 2);
+});
+
 test('a UI-only coverage gap adds an entry-page check and preserves all original assertions', () => {
   const { run } = planning();
   const input = proposal();
