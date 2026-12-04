@@ -54,7 +54,7 @@ test('已停止自动运行的旧阶段清单可在同一规格和轮次复核�
   await advanceSpecificationMeeting(f.run, { revision: f.run.specRevision, roundId: round.id }, { executor: {
     async review(request) {
       const receipt = await oldRoles.review(request);
-      return { ...receipt, passed: false, findings: [formerFinding] };
+      return request.role === 'architect' ? { ...receipt, passed: false, findings: [formerFinding] } : receipt;
     },
   } });
   f.run.automaticDelivery = { status: 'failed', stage: 'spec' };
@@ -120,7 +120,7 @@ test('检查节点从同版断点继续，只派发缺席或版本不符的审�
     const node = round.nodes.find(item => item.id === 'checklist');
     assert.equal(round.status, 'waiting');
     assert.equal(node.attempts[0].retryable, true);
-    assert.deepEqual(node.reviews.map(item => item.role), ['architect', 'pm']);
+    assert.deepEqual(node.reviews.map(item => item.role), ['architect', 'pm', 'developer', 'integrator', 'delivery', 'independent']);
     const firstAttempt = structuredClone(node.attempts[0]);
     if (stale) node.reviews[1].artifactRevision = '0'.repeat(64);
 
@@ -128,8 +128,8 @@ test('检查节点从同版断点继续，只派发缺席或版本不符的审�
     await advance({ async review(request) { sent.push(request.role); return roles.review(request); } });
     assert.equal(node.status, 'passed');
     assert.deepEqual(node.attempts[0], firstAttempt);
-    assert.deepEqual(node.attempts[1].reusedReviewRoles, stale ? ['architect'] : ['architect', 'pm']);
-    assert.deepEqual(sent, [...(stale ? ['pm'] : []), 'tester', 'developer', 'integrator', 'delivery', 'independent']);
+    assert.deepEqual(node.attempts[1].reusedReviewRoles, ['architect', ...(stale ? [] : ['pm']), 'developer', 'integrator', 'delivery', 'independent']);
+    assert.deepEqual(sent, [...(stale ? ['pm'] : []), 'tester']);
     assert.deepEqual(node.reviews.map(item => item.role), ['architect', 'pm', 'tester', 'developer', 'integrator', 'delivery', 'independent']);
     assert.ok(node.reviews.every(item => item.artifactRevision === node.selfTest.artifactRevision));
   });
@@ -365,9 +365,13 @@ test('任务看板的五处清单缺陷按原规格和轮次修订，原席复�
     blocking: true, impact: '旧定义缺少本阶段所需的交接或运行证据。', condition: '在本字段说明可核对的角色、输入或证据。' }));
   await advance({ async review(request) {
     const receipt = await roles.review(request);
-    return request.role === 'architect' ? { ...receipt, passed: false, findings } : receipt;
+    if (request.role === 'architect') return { ...receipt, passed: false, findings: findings.slice(0, 3) };
+    if (request.role === 'delivery') return { ...receipt, passed: false, findings: findings.slice(3) };
+    return receipt;
   } });
   const node = round.nodes.find(item => item.id === 'checklist');
+  assert.equal(node.attempts[0].reviewReceipts.length, 7);
+  assert.deepEqual(node.blocking.map(({ stageId, definitionField }) => [stageId, definitionField]), locations);
   assert.equal(canRecheckStageChecklist(run), false, '相同字段不能触发重跑');
   const old = new Map([
     ['tasks.deliverables', ['任务输出和验收条件']],
@@ -402,7 +406,7 @@ test('任务看板的五处清单缺陷按原规格和轮次修订，原席复�
   assert.equal(run.specRevision, revision);
   assert.equal(currentMeeting(run).id, round.id);
   assert.deepEqual(reviewed.map(({ role, obligations }) => [role, obligations.length]),
-    [['architect', 5], ['pm', 0], ['tester', 0], ['developer', 0], ['integrator', 0], ['delivery', 0], ['independent', 0]]);
+    [['architect', 3], ['pm', 0], ['tester', 0], ['developer', 0], ['integrator', 0], ['delivery', 2], ['independent', 0]]);
   const stages = Object.fromEntries(round.checklist.map(stage => [stage.id, stage]));
   const byRequirement = Object.fromEntries(stages.architecture.rules.map(rule => [rule.requirementId, rule.reviewFocus]));
   assert.match(byRequirement['R-018'], /测试源码目录.*覆盖模块.*隔离运行入口/u);
@@ -412,6 +416,10 @@ test('任务看板的五处清单缺陷按原规格和轮次修订，原席复�
   assert.match(stages.tasks.deliverables.at(-1), /writePaths.*重叠写入.*串行依赖/u);
   assert.match(stages.development.inputs.join(' '), /同版已审阅的任务条目.*必须执行的断言.*直接前置任务产物/u);
   assert.match(stages.integration.requiredEvidence, /同一集成提交.*浏览器端到端.*数据一致性.*适用的接口和存储层.*不适用/u);
+  assert.ok(stages.architecture.deliverables.some(item => stages.integration.inputs.includes(item) && /同版已审阅架构.*接口和存储层/u.test(item)));
+  assert.ok(stages.acceptance.deliverables.some(item => stages.integration.inputs.includes(item) && /批准.*任务编号和检查编号/u.test(item)));
+  assert.ok(stages.development.deliverables.some(item => stages.integration.inputs.includes(item) && /转交.*任务编号、检查编号/u.test(item)));
+  assert.ok(stages.integration.deliverables.some(item => stages.delivery.inputs.includes(item) && /集成提交.*交付承接/u.test(item)));
   const confirmedArchiveProof = stages.delivery.requiredEvidence.match(/在干净目录解包实际候选源码 ZIP.*README.*启动.*该 ZIP 启动的网页.*已承诺功能.*冷启动记录和网页功能检查记录均绑定该 ZIP 的 SHA-256。/u)?.[0];
   assert.ok(confirmedArchiveProof);
   assert.ok(byRequirement['R-019'].includes(confirmedArchiveProof));
