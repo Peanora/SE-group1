@@ -606,6 +606,66 @@ test('durable Worker grant carries the complete approved requirement text and re
   assert.ok(!grant.task.requirements[0].text.includes('未经新版本'));
 });
 
+test('both archived Worker manifest versions restore the exact completed freeze without authorizing new dispatch', async t => {
+  const deployments = [
+    ['a6b10aaa37e287f06560e69c52f60df17584ded2ac0a5f4461c5adee7365f276', '37f5b18d51fad5020a81d005048c1f85a879a809d0b0b4ce2cae6e8be18a023d'],
+    ['8d49d2aea29168eb06ac908f261d741ff775d9b9c4132adaa61ec71a6283b6f3', 'c1eec9c22e5c5aff2e38a5fbc398b0ec80f33c89957dd56725440bc5872888e1'],
+  ];
+  for (const [planningPolicy, dslPolicy] of deployments) {
+    let current;
+    const f = await fixture(t, { getPlanningSync: () => current });
+    current = f.data;
+    const draft = await importManual(f.service, { ...proposal(), browser: { version: 1, sessions: ['visitor'], steps: [
+      { id: 'home', session: 'visitor', requirementIds: ['R1'], op: 'goto', path: '/' },
+      { id: 'list', session: 'visitor', requirementIds: ['R1'], op: 'visible', testId: 'resources', value: true },
+    ] } });
+    await f.service.approve(edit(draft));
+    const input = { ...ids, proposalId: draft.id, revision: draft.revision, jobId: 'archived-worker', executionId: 'archived-execution' };
+    const grant = f.service.workerExecution(input);
+    const { policyHash: _policyHash, manifestHash: _manifestHash, checks, ...body } = grant.manifest;
+    const manifestHash = createHash('sha256').update(canonicalJSON({ ...body, policyHash: dslPolicy })).digest('hex');
+    let archivedInput;
+    const db = new DatabaseSync(path.join(f.rootDir, 'verification.sqlite'));
+    try {
+      const row = db.prepare('SELECT snapshot,approval,proposal,history FROM proposals WHERE id=?').get(draft.id);
+      const snapshot = JSON.parse(row.snapshot), approval = JSON.parse(row.approval), definition = JSON.parse(row.proposal), history = JSON.parse(row.history);
+      snapshot.binding.policyHash = planningPolicy;
+      snapshot.key = contentRevision(snapshot.binding);
+      const revision = contentRevision({ proposal: definition, binding: snapshot.binding, policyHash: planningPolicy });
+      approval.revision = revision;
+      const approved = history.find(item => item.status === 'approve');
+      Object.assign(approved, { revision, manifestHash });
+      const approvalText = JSON.stringify(approval), approvalHash = createHash('sha256').update(approvalText).digest('hex');
+      db.prepare('UPDATE proposals SET context_key=?,snapshot=?,revision=?,approval=?,manifest_hash=?,history=?,active=0 WHERE id=?')
+        .run(snapshot.key, JSON.stringify(snapshot), revision, approvalText, manifestHash, JSON.stringify(history), draft.id);
+      db.prepare('UPDATE execution_freezes SET context_key=?,revision=?,manifest_hash=? WHERE proposal_id=?')
+        .run(snapshot.key, revision, manifestHash, draft.id);
+      db.prepare("UPDATE worker_executions SET context_key=?,revision=?,manifest_hash=?,approval_hash=?,phase='completed' WHERE job_id=?")
+        .run(snapshot.key, revision, manifestHash, approvalHash, input.jobId);
+      const definitionInput = { ...ids, proposalId: draft.id, revision };
+      archivedInput = { ...input, revision };
+
+      const restored = f.service.workerExecution(archivedInput, { historical: true });
+      assert.deepEqual(restored.manifest, { ...body, policyHash: dslPolicy, manifestHash, checks });
+      assert.equal(restored.assertCurrent(), true);
+      assert.equal(f.service.assertFrozenExecution(definitionInput).policyHash, planningPolicy);
+      const listed = (await f.service.list(ids)).proposals[0];
+      assert.equal(listed.archiveOnly, true);
+      assert.equal(listed.current && listed.approved, true);
+      assert.throws(() => f.service.assertApprovedDefinition(definitionInput), code('approval_required'));
+      assert.throws(() => f.service.workerExecution(archivedInput), code('approval_required'));
+      await assert.rejects(f.service.completeWorkerExecution(restored, {}), code('worker_authorization_required'));
+
+      db.prepare('UPDATE proposals SET manifest_hash=? WHERE id=?').run('e'.repeat(64), draft.id);
+      assert.throws(() => f.service.assertFrozenExecution(definitionInput), code('stale_revision'));
+      assert.throws(() => f.service.workerExecution(archivedInput, { historical: true }), code('approval_required'));
+      db.prepare('UPDATE proposals SET manifest_hash=? WHERE id=?').run(manifestHash, draft.id);
+      current.project.sourceGeneration = current.run.sourceGeneration = 1;
+      assert.throws(() => restored.assertCurrent(), code('worker_authorization_changed'));
+    } finally { db.close(); }
+  }
+});
+
 test('unclaimed Worker proof releases only its matching active verification slot and keeps the approved freeze', async t => {
   let current;
   const f = await fixture(t, { getPlanningSync: () => current });

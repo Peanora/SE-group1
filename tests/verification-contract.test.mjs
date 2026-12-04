@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { canonicalJSON, createVerificationControl, compileManifest, compileTaskManifest, inspectVerificationProposal, readJsonPath, resolveScenarioPath, resolveScenarioValue, HTTP_LIMITS } from '../lib/verification-contract.mjs';
+import { assertCompiledManifest, canonicalJSON, createVerificationControl, compileManifest, compileTaskManifest, inspectVerificationProposal, restoreFrozenWorkerManifest, readJsonPath, resolveScenarioPath, resolveScenarioValue, HTTP_LIMITS } from '../lib/verification-contract.mjs';
 import { runHttpScenarios } from '../lib/http-scenarios.mjs';
 import { inspectStagedHttp } from '../lib/staged-http-verification.mjs';
 
@@ -38,6 +38,20 @@ function approved(raw = proposal(), binding = baseBinding) {
   const control = createVerificationControl(), input = { proposal: raw, requirements: ['REQ1', 'REQ2'], binding };
   const approval = control.approve(input), manifest = compileManifest({ ...input, approval }); control.beginCoding(approval); return { control, input, approval, manifest };
 }
+
+test('sealed Worker manifests restore only with an exact supported policy and identical assertions', () => {
+  const { manifest, input } = approved();
+  const { checks, manifestHash: _hash, ...body } = manifest;
+  const policyHash = 'c1eec9c22e5c5aff2e38a5fbc398b0ec80f33c89957dd56725440bc5872888e1';
+  const manifestHash = createHash('sha256').update(canonicalJSON({ ...body, policyHash })).digest('hex');
+  const archived = restoreFrozenWorkerManifest(input, { policyHash, manifestHash });
+  assert.deepEqual(archived, { ...body, policyHash, manifestHash, checks });
+  assert.equal(assertCompiledManifest(archived, input.binding), archived);
+  const changed = structuredClone(input);
+  changed.proposal.steps[0].request.assertions[0].value = 201;
+  assert.throws(() => restoreFrozenWorkerManifest(changed, { policyHash, manifestHash }), /全部检查不一致/u);
+  assert.throws(() => restoreFrozenWorkerManifest(input, { policyHash: 'e'.repeat(64), manifestHash }), /规则不受支持/u);
+});
 async function directory(t) {
   const value = await mkdtemp(path.join(os.tmpdir(), 'verification-contract-'));
   t.after(async () => { const relative = path.relative(path.resolve(os.tmpdir()), value); assert.ok(relative && !relative.startsWith('..') && !path.isAbsolute(relative)); await rm(value, { recursive: true, force: true }); }); return value;
