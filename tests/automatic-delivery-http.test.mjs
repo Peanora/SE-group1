@@ -623,8 +623,8 @@ test('restart rechecks changed stage definitions after a structured rejection us
   const f = await fixture(t, { meeting(input) {
     if (!input.stage) return meetingProposal(input);
     if (input.stage === 'checklist') {
-      if (++checklistCalls === 1) return { ...reviewPass(input), findings: [{ stageId: 'delivery', definitionField: 'requiredEvidence',
-        blocking: true, location: '交付证据', impact: '缺少对实际交付包的检查', condition: '复核同包功能与启动证据' }] };
+      if (++checklistCalls === 1) return { ...reviewPass(input), findings: [{ stageId: 'delivery', definitionField: 'blockingPolicy',
+        blocking: true, location: '交付放行条件', impact: '旧版放行条件缺少阻塞判据', condition: '核对平台确定的放行条件' }] };
       if (input.obligations.length) reviewedOriginal = true;
     }
     return reviewPass(input);
@@ -640,11 +640,11 @@ test('restart rechecks changed stage definitions after a structured rejection us
     const run = project.runs.find(item => item.id === delivery.id), round = run.specReview.rounds[0];
     assert.ok(run.automaticDelivery.authorizationId);
     const node = round.nodes.find(item => item.id === 'checklist');
-    const last = node.attempts.at(-1), legacy = '旧交付证据定义。';
-    for (const stages of [node.artifact.checklist, round.checklist]) stages.find(item => item.id === 'delivery').requiredEvidence = legacy;
+    const last = node.attempts.at(-1), legacy = '旧交付放行条件。';
+    for (const stages of [node.artifact.checklist, round.checklist]) stages.find(item => item.id === 'delivery').blockingPolicy = legacy;
     node.selfTest.artifactRevision = contentRevision(node.artifact);
     last.selfTest.artifactRevision = node.selfTest.artifactRevision;
-    last.checklistFieldRevisions.delivery.requiredEvidence = contentRevision(legacy);
+    last.checklistFieldRevisions.delivery.blockingPolicy = contentRevision(legacy);
     await writeFile(filename, JSON.stringify(project), 'utf8');
   } });
   await waitFor(delivery.status, state => state.stage === 'coding' && state.executionId, 'corrected stage definition resumes');
@@ -655,6 +655,38 @@ test('restart rechecks changed stage definitions after a structured rejection us
   assert.equal(run.specReview.rounds[0].nodes.find(item => item.id === 'checklist').attempts.length, 2);
   assert.equal(f.persistedRun(delivery.id).automaticDelivery.authorizationId, auth);
   assert.equal(reviewedOriginal, true);
+});
+
+test('automatic checklist repair groups frozen reviewer findings and applies additive definitions before rechecking', async t => {
+  const additions = { inputs: '接收资源列表验收断言的任务记录及其版本。', requiredEvidence: '记录与源码包绑定的资源列表网页验证结果。' };
+  let repaired = false, checklistCalls = 0;
+  const f = await fixture(t, { meeting(input) {
+    if (!input.stage) return meetingProposal(input);
+    if (input.stage === 'checklist_repair') {
+      assert.equal(repaired, false);
+      assert.deepEqual(new Set(input.findings.map(item => item.definitionField)), new Set(Object.keys(additions)));
+      const initialCalls = checklistCalls;
+      assert.ok(initialCalls > 2, 'independent reviewers all read the original frozen checklist');
+      repaired = true;
+      return { amendments: input.findings.map(finding => ({ findingId: finding.id, requirementIds: ['R-001'],
+        sourceQuote: spec.requirements[0].sourceQuote, addition: additions[finding.definitionField] })) };
+    }
+    if (input.stage === 'checklist') {
+      checklistCalls++;
+      const role = input.role, field = role === 'architect' ? 'inputs' : role === 'pm' ? 'requiredEvidence' : null;
+      if (!repaired && field) return { ...reviewPass(input), findings: [{ stageId: field === 'inputs' ? 'integration' : 'delivery',
+        definitionField: field, blocking: true, location: '资源列表交付验证', impact: '资源列表检查缺少版本证据',
+        condition: additions[field] }] };
+    }
+    return reviewPass(input);
+  } });
+  const delivery = await f.start(reviewedConsent);
+  await waitFor(delivery.status, state => state.stage === 'coding' && state.executionId, 'scoped checklist amendment was independently accepted');
+  const persisted = f.persistedRun(delivery.id), round = persisted.specReview.rounds[0];
+  assert.equal(f.calls.spec, 1);
+  assert.equal(round.checklistRepairAttempts[0].status, 'revised');
+  assert.equal(round.nodes.find(node => node.id === 'checklist').attempts.length, 2);
+  assert.equal(round.confirmation.kind, 'authorized_automatic_confirmation_of_model_review');
 });
 
 test('stopping at clarification is idempotent and survives reopening without spending additional model calls', async t => {
