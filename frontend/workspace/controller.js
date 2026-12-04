@@ -195,6 +195,9 @@ function syncExecutionPanel() {
       onFailure: ({ message, context }) => notices.error(message, { source: 'planned', context }),
       onUpdate: () => { renderDeliveryProgress(); updateTaskExecutionView(); }, openVerification: () => openDeliveryStage('verification'), reviseChecklist: prepareChecklistRevision,
       automated: automaticOwnsRun,
+      revalidateAutomaticCandidate: (execution, body) => api(`/api/projects/${encodeURIComponent(state.project.id)}/runs/${encodeURIComponent(state.run.id)}/automatic-delivery/revalidate-development`, {
+        method: 'POST', body: JSON.stringify({ ...body, executionId: execution.id, planRevision: state.run.planRevision, updatedAt: state.run.automaticDelivery.updatedAt }),
+      }),
       canReviseChecklist: () => !state.busy && !state.selectionPending && (!state.health?.teamAccess?.enabled || state.actorRole === 'owner') });
     plannedContextKey = next; void plannedPanel.mount($('#planned-execution-host'));
   } else if (plannedPanel && next !== plannedContextKey) { plannedContextKey = next; void plannedPanel.refresh(); }

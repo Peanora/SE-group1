@@ -189,7 +189,7 @@ export function executionVersionEvidence(item) {
 }
 
 /** Only backend current/accepted facts grant actions; POST responses never grant a pass. */
-export function createPlannedExecutionPanel({ api, getContext, onError = () => {}, onFailure = () => {}, onUpdate = () => {}, openVerification, reviseChecklist, canReviseChecklist = () => true, automated = () => false }) {
+export function createPlannedExecutionPanel({ api, getContext, onError = () => {}, onFailure = () => {}, onUpdate = () => {}, openVerification, reviseChecklist, revalidateAutomaticCandidate, canReviseChecklist = () => true, automated = () => false }) {
   if (typeof api !== 'function' || typeof getContext !== 'function') throw new TypeError('规划开发面板需要api和当前规划上下文。');
   let root, refs, destroyed = false, mounted = false, timer, epoch = 0, readSerial = 0, action = null, pending = null;
   let context = contextOf(null), key = '', data = null, proposals = null, fresh = false, loading = false, error = '', notice = '', consentKey = '';
@@ -467,6 +467,8 @@ export function createPlannedExecutionPanel({ api, getContext, onError = () => {
     if (openVerification) setupContent.append(repairInfo, repairNoteField, repair);
     else { actions.prepend(repair); detail.append(repairInfo, repairNoteField); }
     const pause = button('暂停派发新任务', () => { void perform('pause'); }), resume = button('继续任务开发', () => { void perform('resume'); }), recover = button('从安全暂停点恢复', () => { void perform('recover'); }); actions.append(pause, resume, recover);
+    const revalidate = button('同候选复验并接续', () => { void revalidateCandidate(); }, 'pe-primary'); actions.append(revalidate);
+    const revalidationNote = node('p', '沿用原冻结清单及可核对的剩余授权，原提交重新验收并生成新回执；保留旧失败和已通过任务，通过后继续剩余集成。复验节点不调用编码。', 'pe-note'); actions.append(revalidationNote);
     const recoveryNote = node('p', '恢复会保留已完成任务和原有用量，只继续未完成任务；仍使用本次剩余额度和原时限。尚未确认停止的执行不能据此重新启动。', 'pe-note'); detail.append(recoveryNote);
     const previewBox = node('div', null, 'pe-preview'), previewStatus = node('p', null, 'pe-preview-status'), previewInfo = node('p', null, 'pe-note'), previewActions = node('div', null, 'pe-actions');
     const previewStart = button('启动已验收软件预览', () => { void perform('preview'); }), previewStop = button('停止软件预览', () => { void perform('stop-preview'); }), previewAnchor = node('a', '打开软件预览', 'pe-preview-link');
@@ -481,7 +483,7 @@ export function createPlannedExecutionPanel({ api, getContext, onError = () => {
     const binding = section('本次冻结预算与代码版本', detail), diff = section('本次代码差异', detail), checks = section('自检、HTTP与浏览器实际检查', detail), review = section('Review与阻塞问题', detail), calls = section('模型请求与实际用量', detail);
     const events = node('details'), list = node('ol'); events.open = !openVerification; events.append(node('summary', '真实执行日志'), list); detail.append(events);
     body.append(errorBox, noticeBox, executionSummary, state, prepare, setup, empty, detail); root.append(body); host.append(root);
-    refs = { refreshButton, state, errorBox, noticeBox, prepare, setup, recordSelect, executionSummary, cost, monetary, definitionSelect, consent, start, scope, executionSelect, empty, detail, result, status, roleMonitor, failure, failureHelp: failureHelpBox, failureTitle, failureDetail, failureNext, prepareRevision, facts, repair, repairInfo, repairNote, repairNoteField, cancel, pause, resume, recover, recoveryNote, download, previewBox, previewStatus, previewInfo, previewStart, previewStop, previewAnchor, process, processTitle, processScope, processMap, focusButton, wholeFlow, inspector, inspectorContext, inspectorTitle, inspectorState, inspectorCause, inspectorCommit, inspectorDependencies, inspectorFacts, inspectorFailures, inspectorFailureList, inspectorFailureMore, inspectorRoles, inspectorRoleDetails, inspectorEvidence, inspectorRaw, matrixSection, matrixBody, matrixNote, taskSection, taskList, graphNote, graphScroll, graphCanvas, commands, commandBody, binding, diff, checks, review, calls, list };
+    refs = { refreshButton, state, errorBox, noticeBox, prepare, setup, recordSelect, executionSummary, cost, monetary, definitionSelect, consent, start, scope, executionSelect, empty, detail, result, status, roleMonitor, failure, failureHelp: failureHelpBox, failureTitle, failureDetail, failureNext, prepareRevision, facts, repair, repairInfo, repairNote, repairNoteField, cancel, pause, resume, recover, recoveryNote, revalidate, revalidationNote, download, previewBox, previewStatus, previewInfo, previewStart, previewStop, previewAnchor, process, processTitle, processScope, processMap, focusButton, wholeFlow, inspector, inspectorContext, inspectorTitle, inspectorState, inspectorCause, inspectorCommit, inspectorDependencies, inspectorFacts, inspectorFailures, inspectorFailureList, inspectorFailureMore, inspectorRoles, inspectorRoleDetails, inspectorEvidence, inspectorRaw, matrixSection, matrixBody, matrixNote, taskSection, taskList, graphNote, graphScroll, graphCanvas, commands, commandBody, binding, diff, checks, review, calls, list };
     Object.assign(refs, { commit, checkValues, repairSettings, recipeField, recipeSelect });
     if (typeof ResizeObserver === 'function') { resizeObserver = new ResizeObserver(() => { if (row() && !destroyed) renderGraph(row()); }); resizeObserver.observe(graphScroll); }
     graphCanvas.addEventListener('click', event => {
@@ -812,6 +814,8 @@ export function createPlannedExecutionPanel({ api, getContext, onError = () => {
     refs.previewStart.disabled = !mayPreview(item); refs.previewStop.disabled = !mayStopPreview(item); refs.previewAnchor.hidden = !link; if (link) refs.previewAnchor.href = link; else refs.previewAnchor.removeAttribute('href');
     refs.pause.hidden = refs.resume.hidden = item.executionMode !== 'task_dag'; refs.pause.disabled = !mayTaskControl(item, 'pause'); refs.resume.disabled = !mayTaskControl(item, 'resume');
     refs.recover.hidden = refs.recoveryNote.hidden = item.executionMode !== 'task_dag' || item.actions?.canRecover === undefined; refs.recover.disabled = !mayRecover(item);
+    refs.revalidate.hidden = refs.revalidationNote.hidden = item.actions?.canRevalidateCandidate !== true;
+    refs.revalidate.disabled = !!action || !fresh || !currentRow(item) || !canReviseChecklist();
     refs.taskSection.hidden = item.executionMode !== 'task_dag';
     const currentTasks = new Set();
     for (const task of Array.isArray(item.tasks) ? item.tasks : []) {
@@ -874,6 +878,24 @@ export function createPlannedExecutionPanel({ api, getContext, onError = () => {
       data = next; proposals = definitions; fresh = true; error = ''; previewRead = token; reconcile(); return true;
     } catch (failure) { if (currentToken(token) && token.read === readSerial) { fresh = false; refs.consent.checked = false; report(failure); } return false; }
     finally { if (currentToken(token) && token.read === readSerial) { loading = false; render(); onUpdate(); notifyFailures(); schedule(); } }
+  }
+  async function revalidateCandidate() {
+    if (destroyed || syncContext()) { void refresh(); return; }
+    const selected = row();
+    if (!fresh || action || !currentRow(selected) || !selected.actions?.canRevalidateCandidate || !canReviseChecklist()) return;
+    const target = selected.tasks?.find(task => task.status === 'failed');
+    const body = { candidateCommit: target?.candidateCommit ?? selected.candidateCommit,
+      manifestHash: selected.manifestHash, validatorRevision: selected.validatorRevision };
+    const token = { epoch, key }; action = token; error = ''; render();
+    try {
+      const result = automated() && revalidateAutomaticCandidate ? await revalidateAutomaticCandidate(selected, body)
+        : await api(`${base()}/${encodeURIComponent(selected.id)}/revalidate-candidate`, { method: 'POST', body: JSON.stringify(body) });
+      if (!currentToken(token)) return;
+      if (!scoped(result?.execution) || result.execution.binding && !sameBinding(result.execution)) throw new Error('接续回执的版本不匹配，请刷新核对。');
+      selectedId = result.execution.id; notice = '已关联同候选复验执行，原失败记录保留；状态以新验收回执为准。';
+      await refresh();
+    } catch (failure) { if (currentToken(token)) { fresh = false; report(failure); } }
+    finally { if (currentToken(token)) { action = null; render(); onUpdate(); schedule(); } }
   }
   async function perform(kind) {
     if (destroyed) return; if (syncContext()) { render(); void refresh(); return; }

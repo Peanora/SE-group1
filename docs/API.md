@@ -1,5 +1,11 @@
 # 本地原型接口约定
 
+## 同候选复验接续
+
+新增 `POST /api/projects/:projectId/runs/:runId/development-executions/:executionId/revalidate-candidate`，只接受 `{candidateCommit,manifestHash,validatorRevision}`。自动工作台使用 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/revalidate-development`，另携带 `{executionId,planRevision,updatedAt}`，恢复原授权，不追加用量授权。返回202及新关联 `execution`，重复请求关联同一执行。客户端不能传入验收结论。
+
+研发记录增加 `validatorRevision`、`manifestHash`、`candidateRevalidation` 和 `actions.canRevalidateCandidate`。实际启动仍重新核对签名、Git、回执、主体、配置、剩余预算及同版冻结；能力标志不代替门禁。复验节点编码为零，后续集成按原额度执行；通过才沿原封签/下载流程发布，旧失败保持不变。错版、未知状态或预算耗尽继续阻止派发。仅支持明确串行失败点，详见 [机制与限制](SAME_CANDIDATE_REVALIDATION.md)。
+
 ## Factory 本机工作流
 
 `GET /api/health` 提供 `factoryWorkbench:{available,version}`，`available` 表示当前单人模式开放入口。项目路由提供可执行文件可用性与运行状态。仅允许回环 Host 和本机请求，团队模式返回 403。

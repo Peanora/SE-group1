@@ -55,6 +55,26 @@ const acceptedRow = execution({ status: 'accepted', accepted: true, active: fals
 const failedRow = execution({ status: 'failed', active: false, error: '原候选仍有阻塞问题', actions: { canCancel: false, canDownload: false, canRepair: true } });
 const unlimitedBudget = { unlimited: true, maxAttempts: null, remainingAttempts: null, totalModelCalls: null, remainingModelCalls: null };
 
+test('桌面/窄屏同候选复验只提交当前候选版本，不提交通过结论，原失败保留', async t => {
+  for (const width of [1440, 390]) {
+    const page = await pageFor(t, width);
+    await page.evaluate(() => {
+      window.states.a.dev.executions = [{ ...structuredClone(window.template), status: 'failed', active: false,
+        manifestHash: 'b'.repeat(64), validatorRevision: 'd'.repeat(64),
+        actions: { canRevalidateCandidate: true, canDownload: false } }];
+    });
+    await refresh(page);
+    const button = page.getByRole('button', { name: '同候选复验并接续', exact: true });
+    assert.equal(await button.isVisible(), true); await button.click();
+    await page.waitForFunction(() => window.requests.some(request => request.url.endsWith('/revalidate-candidate')));
+    const request = await page.evaluate(() => window.requests.find(request => request.url.endsWith('/revalidate-candidate')));
+    assert.deepEqual(request.body, { candidateCommit: 'e'.repeat(40), manifestHash: 'b'.repeat(64), validatorRevision: 'd'.repeat(64) });
+    assert.equal(await page.evaluate(() => window.states.a.dev.executions.find(row => row.id === 'execution-1').status), 'failed');
+    assert.equal(await download(page).count(), 0);
+    await page.close();
+  }
+});
+
 test('unlimited plans keep per-execution confirmation and accept only the explicit unlimited contract', async t => {
   const page = await pageFor(t);
   await page.evaluate(budget => { Object.assign(window.states.a.dev.capabilities.budget, budget); }, unlimitedBudget);

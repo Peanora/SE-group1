@@ -66,7 +66,7 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
   specFixture = spec, engineeringFixture = engineeringDraft, pauseAfterFirstVerificationStage = false, specificationGate, verificationGate, verificationFetch,
   verificationTimeoutMs, meeting, engineeringRepairDiagnostic, engineeringMaxCalls, allowDevelopmentReplacement = false, allowSameDevelopmentRetry = false,
   integrationRetryLimit = 1, getRetryEvidence, downloadArchive, wrapVerificationService = service => service, freezeDevelopment = false,
-  projectSource = source } = {}) {
+  projectSource = source, revalidateCandidate } = {}) {
   const temporaryRoot = await realpath(os.tmpdir());
   const directory = await mkdtemp(path.join(temporaryRoot, 'automatic-delivery-http-'));
   let store;
@@ -184,6 +184,7 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
       return { execution: structuredClone(execution) };
     },
     withProjectCheckpoint: async (_id, work) => work(),
+    ...(revalidateCandidate ? { revalidateCandidate: (input, options) => revalidateCandidate({ input, options, executions, calls }) } : {}),
     shutdown: async () => {},
   };
   let origin;
@@ -1279,6 +1280,60 @@ test('a revised plan can generate fresh acceptance after an old failed execution
   assert.deepEqual(f.executions.get(delivery.id).map(row => [row.id, row.status]), [[started.executionId, 'failed'], [next.executionId, 'generating']]);
 });
 
+test('同候选复验沿用原自动授权，重复请求及重启不再次派发', async t => {
+  let resumed = 0;
+  const f = await fixture(t, { allowSameDevelopmentRetry: true, revalidateCandidate: async ({ input, options, executions }) => {
+    resumed++; assert.equal(describeExecutionSubject(options.subject).kind, 'local');
+    const prior = [executions.get(input.runId)].flat().at(-1);
+    const execution = { ...structuredClone(prior), id: randomUUID(), status: 'validating', active: true,
+      candidateRevalidation: { sourceExecutionId: prior.id, candidateCommit: input.candidateCommit }, actions: { canDownload: false } };
+    executions.set(input.runId, [...[executions.get(input.runId)].flat(), execution]); return { execution };
+  } });
+  const delivery = await f.start();
+  await waitFor(delivery.status, state => state.executionId, '首次开发');
+  const execution = f.executions.get(delivery.id);
+  Object.assign(execution, { status: 'failed', active: false, totalModelCalls: 0, modelCalls: [],
+    actions: { canRevalidateCandidate: true, canDownload: false } });
+  const failed = await waitFor(delivery.status, state => state.status === 'failed', '失败已保存');
+  const before = f.persistedRun(delivery.id).automaticDelivery.authorizationId;
+  const body = { executionId: execution.id, candidateCommit: 'a'.repeat(40), manifestHash: 'b'.repeat(64),
+    validatorRevision: 'c'.repeat(64), planRevision: f.persistedRun(delivery.id).planRevision, updatedAt: failed.updatedAt };
+  const route = `${delivery.route}/automatic-delivery/revalidate-development`;
+  assert.equal((await f.request(route, { ...body, passed: true })).status, 400);
+  assert.equal((await f.request(route, { ...body, planRevision: '0'.repeat(64) })).status, 409);
+  assert.equal((await f.request(route, body, { 'sec-fetch-site': 'cross-site' })).status, 403);
+  const continued = await f.request(route, body); assert.equal(continued.status, 202, JSON.stringify(continued.body));
+  assert.equal(f.persistedRun(delivery.id).automaticDelivery.authorizationId, before);
+  const repeated = await f.request(route, body); assert.equal(repeated.status, 202, JSON.stringify(repeated.body));
+  assert.equal(repeated.body.execution.id, continued.body.execution.id); assert.equal(resumed, 1);
+  await f.restart();
+  const reopened = await f.request(route, body); assert.equal(reopened.status, 202, JSON.stringify(reopened.body));
+  assert.equal(reopened.body.execution.id, continued.body.execution.id); assert.equal(resumed, 1);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 1 });
+});
+
+for (const mode of ['business', 'infrastructure', 'mismatched_evidence']) test(`同候选失败分流：${mode}只在实证业务不符时保留原授权增量返工`, async t => {
+  const f = await fixture(t, { allowSameDevelopmentRetry: true, engineeringFixture: smallDependencyEngineering(),
+    getRetryEvidence: ({ row, manifestHash }) => ({ executionId: row.id, manifestHash, tasks: [{ taskId: row.tasks[0].id,
+      reason: 'verified', sourceExecutionId: row.id, candidateCommit: row.tasks[0].candidateCommit, fileCount: 1, historicalTaskStatus: 'failed',
+      replayAvailable: false, functionalFailureCheckIds: [mode === 'mismatched_evidence' ? 'OTHER' : 'H1'] }] }) });
+  const delivery = await f.start(); await waitFor(delivery.status, state => state.executionId, '首次开发');
+  const original = f.persistedRun(delivery.id), execution = f.executions.get(delivery.id);
+  Object.assign(execution, { status: 'failed', active: false, executionEngine: 'persistent_worker', executionMode: 'task_dag', totalModelCalls: 0, modelCalls: [],
+    workflow: { stage: 'self_check' }, candidateRevalidation: { sourceExecutionId: randomUUID() },
+    tasks: [{ id: original.tasks[0].id, status: 'failed', candidateCommit: 'a'.repeat(40),
+      failureClassification: { route: mode === 'infrastructure' ? 'retry_verification' : 'coding_repair', checkIds: ['H1'] } },
+    { id: 'delivery-notes', status: 'pending' }] });
+  execution.budget.attemptModelCalls = 2; execution.budget.originalAuthorizationContinuation = true;
+  if (mode === 'business') {
+    await waitFor(delivery.status, state => state.executionId && state.executionId !== execution.id, '同任务内部返工');
+    assert.equal(f.calls.start, 2);
+  } else {
+    await waitFor(delivery.status, state => state.status === 'failed', '保留验收失败'); assert.equal(f.calls.start, 1);
+  }
+  assert.equal(f.persistedRun(delivery.id).automaticDelivery.authorizationId, original.automaticDelivery.authorizationId);
+});
+
 async function checkSettledDevelopmentRetry(t, unified) {
   const f = await fixture(t, { allowSameDevelopmentRetry: true });
   const delivery = await f.start();
@@ -2369,7 +2424,7 @@ test('a saved joint definition can continue after repeated failures without a ne
   const { body: { capabilities } } = await f.request(definitions);
   const { behaviorMappings, ...definitionFields } = definition;
   const manualDefinition = { ...definitionFields,
-    behaviorCoverage: { requirements: approvedVerificationBehaviors(run.spec, run.engineeringPlan.proposal.views), mappings: behaviorMappings } };
+    behaviorCoverage: { requirements: approvedVerificationBehaviors(run.spec, run.engineeringPlan.proposal), mappings: behaviorMappings } };
   const saved = await f.request(`${definitions}/import`, { contractRevision: capabilities.contractRevision,
     proposal: manualDefinition, feedback: '已补上同一页面的实际结果断言。' });
   assert.equal(saved.status, 201, JSON.stringify(saved.body));
@@ -2429,7 +2484,7 @@ function stagedVerificationFixture() {
   ] };
   const behaviorMappings = resourceChecks.map(step => browserMapping(`${step.requirementIds[0]}-B1`, ['open'], [step.id]));
   const browserProposal = { ...browser, behaviorMappings };
-  const behaviorCoverage = { requirements: approvedVerificationBehaviors(largeSpec, largeEngineering.views), mappings: behaviorMappings };
+  const behaviorCoverage = { requirements: approvedVerificationBehaviors(largeSpec, largeEngineering), mappings: behaviorMappings };
   return { requirementIds, specFixture: largeSpec, engineeringFixture: largeEngineering, httpStage, browser, browserProposal, behaviorCoverage };
 }
 
