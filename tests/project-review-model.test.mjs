@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createProjectReviewModel, projectReviewPolicy, validateProjectReviewResponse, decodeProjectReviewResponseV2, getProjectReviewResponseFeedback, normalizeProjectReviewResponseFeedback, projectReviewEvidenceOrigin, PROJECT_REVIEW_HISTORY_LIMIT } from '../lib/project-review-model.mjs';
+import { createHash } from 'node:crypto';
+import { createProjectReviewModel, createProjectReviewRuntimeEvidence, projectReviewPolicy, validateProjectReviewResponse, decodeProjectReviewResponseV2, getProjectReviewResponseFeedback, normalizeProjectReviewResponseFeedback, projectReviewEvidenceOrigin, PROJECT_REVIEW_HISTORY_LIMIT } from '../lib/project-review-model.mjs';
 import { getModelRequestEvidence } from '../lib/model-request-evidence.mjs';
 import { reviewModuleEntries } from '../lib/project-review-module-entries.mjs';
 
@@ -8,6 +9,27 @@ const clear = { summary: '当前候选没有发现阻塞问题。', issues: [], 
 const config = { baseUrl: 'https://model.invalid/v1', model: 'project-review', apiKey: 'private-review-secret' };
 const reply = raw => new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(raw) } }] }));
 const wire = raw => ({ summary: raw.summary, issues: raw.issues.map(({ evidence, ...issue }) => issue), resolutions: raw.resolutions });
+
+test('Review sends only controller evidence for the fixed source while sealed delivery is still pending', async () => {
+  const files = [{ path: 'src/app.mjs', content: 'export const value = 1;\n' }];
+  const runtimeEvidence = createProjectReviewRuntimeEvidence({ candidateCommit: 'a'.repeat(40), manifestHash: 'b'.repeat(64),
+    sourceHash: createHash('sha256').update(JSON.stringify(files)).digest('hex'), httpChecks: 12, artifactChecks: 3,
+    browserChecks: 11, desktopChecks: 4, narrowChecks: 4, projectNodeSuites: 1, projectNodeFiles: 2, projectNodeCases: 5 });
+  const modelCalls = [];
+  const model = createProjectReviewModel({ config, fetchImpl: async (_url, options) => {
+    modelCalls.push(JSON.parse(options.body).messages); return reply(clear);
+  } });
+  const input = { task: '{"acceptedVerification":{"steps":[]}}', files, runtimeEvidence };
+  await model(input);
+  const request = JSON.parse(modelCalls[0][1].content);
+  assert.deepEqual(request.runtimeEvidence, runtimeEvidence);
+  assert.equal(request.runtimeEvidence.packageStatus, 'pending_delivery_gate');
+  assert.match(modelCalls[0][0].content, /受控应用启动不等同于已验证包内启动命令/u);
+  assert.match(modelCalls[0][0].content, /仍须独立审查源码、测试覆盖和真实业务缺陷/u);
+  await assert.rejects(model({ ...input, runtimeEvidence: structuredClone(runtimeEvidence) }), /来源或源码版本无效/u);
+  await assert.rejects(model({ ...input, files: [{ ...files[0], content: 'export const value = 2;\n' }] }), /来源或源码版本无效/u);
+  assert.equal(modelCalls.length, 1);
+});
 
 test('Review distinguishes HTML module roots and their transitive imports while retaining independent findings', async () => {
   const html = ['<!-- <script type="module" src="/old.js"></script> -->',

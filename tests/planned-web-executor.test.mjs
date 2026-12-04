@@ -247,6 +247,8 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
     }
     if (active.mode.startsWith('artifact-feedback-')) {
       report.artifactProcesses = [{ ...stopped, stepId: 'node-suite' }];
+      report.checks.find(check => check.id === 'ARTIFACT_node-suite').actual =
+        '{"files":1,"tests":2,"passed":2,"failed":0,"skipped":0,"cancelled":0,"todo":0,"extra":"private node output"}';
       if (active.http === (active.mode.endsWith('-independent') ? 2 : 1)
         || ['artifact-feedback-node-distinct', 'artifact-feedback-node-availability'].includes(active.mode) && active.http === 2) {
         report.status = 'failed';
@@ -447,7 +449,7 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
       definition.browser.steps.push({ id: 'placed', op: 'containsItem', session: 'visitor', requirementIds: ['R1'],
         testId: 'column-doing', itemTestId: 'task-card', value: '任务一' });
     }
-    const approved = manifest(definition), seen = active = { mode, preflights: 0, code: 0, review: 0, http: 0, browser: 0, previous: [], feedbacks: [], responseFeedbacks: [] };
+    const approved = manifest(definition), seen = active = { mode, preflights: 0, code: 0, review: 0, http: 0, browser: 0, previous: [], feedbacks: [], responseFeedbacks: [], runtimeEvidence: [] };
     const executionTask = loginIssue ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', 'public/resources.js', 'public/api.js'] }] }
       : mode === 'browser-disconnected-stats' ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', ...disconnectedStatsFiles().map(file => file.path)] }] }
       : sortControl ? { ...task, tasks: [{ ...task.tasks[0], writePaths: ['src/app.mjs', ...disconnectedSortFiles().map(file => file.path)] }] }
@@ -630,9 +632,10 @@ export async function load() {
       return value;
     };
     const reviewer = async input => {
-      assert.deepEqual(JSON.parse(input.task).acceptedVerification.browser.steps, approved.compiled.browser.steps, 'independent review sees acceptance criteria without execution results');
+      assert.deepEqual(JSON.parse(input.task).acceptedVerification.browser.steps, approved.compiled.browser.steps, 'independent review receives approved criteria separately from observations');
       const call = ++seen.review; seen.previous.push(structuredClone(input.previousIssues));
       seen.responseFeedbacks.push(input.responseFeedback);
+      seen.runtimeEvidence.push(input.runtimeEvidence);
       if (mode.startsWith('format-') || mode.startsWith('native-review-')) {
         const privateKey = 'synthetic-native-review-key';
         const selected = mode === 'native-review-receipt-failed' ? { ...input, onReceipt: async receipt => { await input.onReceipt(receipt); throw new Error('synthetic receipt sink failure'); } } : input;
@@ -689,6 +692,13 @@ export async function load() {
   test('real Git candidate preserves source blobs, exact write domain, both independent verifiers and private receipts', async t => {
     const f = await execute(t); assert.equal(f.record.status, 'accepted', JSON.stringify(f.record)); assert.equal(isPlannedWebTaskAccepted(f.record, f.compiled), true);
     assert.equal(f.seen.preflights, 1); assert.equal(f.seen.code, 1); assert.equal(f.seen.review, 1); assert.equal(f.seen.http, 2); assert.equal(f.seen.browser, 1);
+    const [evidence] = f.seen.runtimeEvidence;
+    assert.equal(evidence.candidateCommit, f.record.candidateCommit);
+    assert.equal(evidence.sourceHash, f.record.versions[0].sourceHash);
+    assert.equal(evidence.manifestHash, f.compiled.manifestHash);
+    assert.deepEqual(evidence.startup, { runner: 'taskflow_controlled_runtime', status: 'passed' });
+    assert.deepEqual(evidence.browser, { engine: 'Edge', status: 'passed', approvedChecks: 9, desktopChecks: 3, narrowChecks: 3 });
+    assert.equal(evidence.packageStatus, 'pending_delivery_gate');
     const committed = execFileSync('git', ['-C', f.record.workspace, 'show', `${f.record.candidateCommit}:src/app.mjs`], { encoding: 'utf8', windowsHide: true });
     assert.equal(sourceHash([{ path: 'src/app.mjs', content: committed }]), f.record.versions[0].sourceHash);
     for (const call of f.record.modelCalls) { const bytes = await readFile(call.receiptPath); assert.equal(createHash('sha256').update(bytes).digest('hex'), call.receiptHash); }
@@ -970,6 +980,11 @@ export async function load() {
   });
   test('different independently diagnosed Node failures with the same totals allow the next authorized repair', async t => {
     const f = await execute(t, 'artifact-feedback-node-distinct', { maxCalls: 3, maxReviewCalls: 1 });
+    const [evidence] = f.seen.runtimeEvidence;
+    assert.equal(f.seen.runtimeEvidence.length, 1, 'failed candidates are never sent to independent Review');
+    assert.equal(evidence.candidateCommit, f.record.candidateCommit);
+    assert.deepEqual(evidence.projectNodeTests, { passedSuites: 1, files: 1, passedCases: 2 });
+    assert.doesNotMatch(JSON.stringify(evidence), /private node output/u);
     for (const index of [0, 1]) {
       const diagnostic = [{ checkId: 'ARTIFACT_node-suite', missingReports: [], diagnostics: [{ file: 'tests/board.test.mjs', reason: 'test_failed', line: 8 + index }] }];
       assert.deepEqual(f.record.versions[index].nodeTestDiagnostics, diagnostic);
