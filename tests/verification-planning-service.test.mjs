@@ -11,6 +11,7 @@ import { strictHttpTool, strictHttpWire } from '../lib/strict-http-wire.mjs';
 import { createVerificationModel, verificationModelPolicy } from '../lib/verification-model.mjs';
 import { createVerificationRepairRoutingModel } from '../lib/verification-model-repair-routing.mjs';
 import { canonicalJSON, compileManifest, compileTaskManifest, inspectVerificationProposal, verificationPolicyHash } from '../lib/verification-contract.mjs';
+import { normalizeBrowserScenario } from '../lib/browser-scenario-contract.mjs';
 import { contentRevision, planningRevision } from '../lib/planning-review.mjs';
 import { validateEngineeringPlan } from '../lib/engineering-plan.mjs';
 import { engineeringTasks } from '../lib/engineering-planner.mjs';
@@ -211,6 +212,126 @@ test('a malformed browser section keeps the same joint HTTP checks for a browser
   assert.equal(repaired.approved, false);
   assert.equal((await f.service.list(ids)).proposals[0].status, 'failed');
   assert.deepEqual(await readFile(path.join(f.rootDir, 'receipts', `${first.id}.json`)), savedReceipt);
+});
+
+function browserPrefixPlan(requirementCount) {
+  const data = planning(ids.projectId, ids.runId, requirementCount), { run } = data;
+  const requirementIds = run.spec.requirements.map(item => item.id);
+  const laterId = requirementIds.at(-1), earlierIds = requirementIds.slice(0, -1);
+  Object.assign(run.spec.requirements.at(-1), { title: '拖拽卡片切换状态', description: '拖拽卡片切换状态', acceptance: ['目标列显示已拖拽的卡片'] });
+  run.specRevision = contentRevision(run.spec);
+  run.approvals.spec.revision = run.specRevision;
+  const draft = structuredClone(run.engineeringPlan.proposal);
+  draft.routes[0].requirementIds = earlierIds;
+  draft.routes.push({ ...draft.routes[0], id: 'READ_STATE', path: '/state', requirementIds: [laterId] });
+  draft.views[0].selectors.push({ testId: 'resource-total', role: 'status' }, { testId: 'completion-rate', role: 'status' },
+    { testId: 'resource-card', role: 'listitem' }, { testId: 'column-doing', role: 'list' }, { testId: 'column-done', role: 'list' });
+  const [base] = draft.tasks;
+  base.requirementIds = earlierIds;
+  base.writePaths.push('public/index.html');
+  draft.tasks.push({ ...base, id: 'LATER', title: '拖拽卡片切换状态', requirementIds: [laterId], dependsOn: [base.id], writePaths: ['public/board.js'] });
+  run.engineeringPlan = validateEngineeringPlan({ proposal: draft, spec: run.spec, binding: { ...ids, specRevision: run.specRevision } });
+  run.tasks = engineeringTasks(run.engineeringPlan);
+  run.dependencyExecution = true;
+  run.planRevision = planningRevision(run);
+  run.approvals.plan = { revision: run.planRevision, specRevision: run.specRevision };
+
+  const http = proposal();
+  http.steps[0].requirementIds = earlierIds;
+  http.steps[0].request.assertions.push({ id: 'resource_total', op: 'jsonEquals', path: '$.total', value: 3 });
+  http.steps.push({ id: 'state', type: 'request', dependsOn: [], requirementIds: [laterId], request: { id: 'get_state', method: 'GET', path: '/state', assertions: [
+    { id: 'state_status', op: 'status', value: 200 }, { id: 'state_total', op: 'jsonEquals', path: '$.total', value: 3 },
+  ] } });
+  const observe = (id, requirementIds, op, details) => ({ id, session: 'visitor', requirementIds, op, ...details });
+  const early = observe('resources-early', ['R1'], 'text', { testId: 'resource-total', value: '资源：3' });
+  const later = observe('later-action', [laterId], 'drag', { testId: 'resource-card', targetTestId: 'column-doing', sourceText: '固定资源' });
+  const last = observe('resources-late', ['R1'], 'text', { testId: 'completion-rate', value: '完成率：33%' });
+  const browser = { version: 1, sessions: ['visitor'], steps: [
+    observe('open', earlierIds, 'goto', { path: '/' }),
+    ...(earlierIds.length > 1 ? [observe('other-resources', earlierIds.slice(1), 'text', { testId: 'resources', value: '资源已就绪' })] : []),
+    later,
+    observe('later-result', [laterId], 'containsItem', { testId: 'column-doing', itemTestId: 'resource-card', value: later.sourceText }),
+    last,
+  ] };
+  return { data, http, browser, early, laterId };
+}
+
+test('saved browser scope failure requests an observation at the exact blocking step and preserves all prior checks', async t => {
+  for (const staged of [false, true]) await t.test(staged ? 'staged checkpoint' : 'joint checkpoint', async t => {
+    const { data, http, browser, early } = browserPrefixPlan(staged ? 16 : 2);
+    const patch = { insertions: [{ beforeStepId: 'later-action', steps: [early] }] };
+    const requests = [], responses = staged ? [http, browser, browser, patch] : [{ ...http, browser }, browser, patch];
+    const f = await fixture(t, { getPlanning: () => data, getPlanningSync: () => data,
+      dependencies: { createModel: options => createVerificationModel({ ...options, fetchImpl: async (_url, request) => {
+        const { messages } = JSON.parse(request.body);
+        requests.push({ instructions: messages[0].content, data: JSON.parse(messages[1].content) });
+        return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(responses[requests.length - 1]) } }],
+          usage: { prompt_tokens: 7, completion_tokens: 11 } });
+      } }) } });
+    const next = async () => wait(f.service, (await propose(f.service)).id, row => ['draft', 'failed'].includes(row?.status));
+    const readReceipt = id => readFile(path.join(f.rootDir, 'receipts', `${id}.json`));
+    const sourceIds = [];
+    if (staged) {
+      const httpDraft = await next();
+      assert.equal(httpDraft.nextGenerationStage, 'browser', JSON.stringify(httpDraft));
+      sourceIds.push(httpDraft.id);
+    }
+    const blocked = await next();
+    assert.equal(blocked.status, 'failed', JSON.stringify(blocked));
+    assert.match(blocked.compilationFailure?.message ?? '', /DEV.*resources-late.*later-action/u, JSON.stringify(blocked));
+    sourceIds.push(blocked.id);
+    const rejectedPatch = await next();
+    assert.equal(rejectedPatch.status, 'failed');
+    assert.equal(rejectedPatch.repairOf, blocked.id);
+    assert.equal(rejectedPatch.errorCode, 'invalid_model_response');
+    sourceIds.push(rejectedPatch.id);
+    const earlierReceipts = await Promise.all(sourceIds.map(readReceipt));
+    const repaired = await next();
+    assert.equal(requests.length, responses.length);
+    const { instructions, data: repair } = requests.at(-1);
+    assert.deepEqual(repair.browserRepairTargets, [{ beforeStepId: 'later-action', session: 'visitor', requirementIds: ['R1'] }]);
+    assert.deepEqual(repair.browserRepairBaseline, normalizeBrowserScenario(browser, data.run.spec.requirements.map(item => item.id)));
+    assert.deepEqual(requests.at(-2).data.browserRepairBaseline, repair.browserRepairBaseline);
+    assert.deepEqual(requests.at(-2).data.browserRepairTargets, repair.browserRepairTargets);
+    assert.match(instructions, /insertions/u);
+    assert.equal(repaired.status, 'draft', JSON.stringify(repaired));
+    assert.equal(repaired.actions.canApprove, true);
+    assert.equal(repaired.repairOf, rejectedPatch.id);
+    assert.deepEqual(repaired.proposal.steps, http.steps);
+    assert.deepEqual(repaired.proposal.browser.steps, browser.steps.flatMap(step => step.id === 'later-action' ? [early, step] : [step]));
+    assert.ok(repaired.proposal.taskScopes.find(scope => scope.taskId === 'DEV').browserStepIds.includes(early.id));
+    assert.deepEqual(JSON.parse(JSON.parse(await readReceipt(repaired.id)).content), patch);
+    assert.deepEqual(await Promise.all(sourceIds.map(readReceipt)), earlierReceipts);
+    assert.equal((await f.service.approve(edit(repaired))).proposal.approved, true);
+  });
+});
+
+test('scope compilation keeps the physical shared drag and independent results while correcting their requirement bindings', async t => {
+  const { data, http, browser, early, laterId } = browserPrefixPlan(2);
+  const nextDrag = { ...browser.steps[1], id: 'shared-drag', requirementIds: [laterId, 'R1'], targetTestId: 'column-done' };
+  const nextResult = { ...browser.steps[2], id: 'shared-membership', requirementIds: [laterId, 'R1'], testId: 'column-done' };
+  browser.steps.splice(1, 0, early);
+  browser.steps.splice(-1, 0, nextDrag, nextResult);
+  const raw = { ...http, browser };
+  let requests = 0;
+  const f = await fixture(t, { getPlanning: () => data, getPlanningSync: () => data,
+    dependencies: { createModel: options => createVerificationModel({ ...options, fetchImpl: async () => {
+      requests++;
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(raw) } }],
+        usage: { prompt_tokens: 7, completion_tokens: 11 } });
+    } }) } });
+  const compiled = await wait(f.service, (await propose(f.service)).id, row => ['draft', 'failed'].includes(row?.status));
+  assert.equal(compiled.status, 'draft', JSON.stringify(compiled));
+  assert.equal(requests, 1);
+  assert.deepEqual(compiled.assertionCorrections, [{ kind: 'browser_drag_coverage', requirementId: 'R1', primaryRequirementId: laterId,
+    ownerTaskId: 'LATER', dragStepId: nextDrag.id, membershipStepId: nextResult.id, observationStepId: 'resources-late' }]);
+  assert.deepEqual(compiled.proposal.steps, http.steps);
+  assert.deepEqual(compiled.proposal.browser.steps, browser.steps.map(step => [nextDrag.id, nextResult.id].includes(step.id)
+    ? { ...step, requirementIds: [laterId] } : step));
+  assert.deepEqual(compiled.proposal.taskScopes.find(scope => scope.taskId === 'DEV').browserStepIds, [early.id]);
+  const { content } = JSON.parse(await readFile(path.join(f.rootDir, 'receipts', `${compiled.id}.json`), 'utf8'));
+  assert.deepEqual(JSON.parse(content), raw);
+  assert.equal((await f.service.approve(edit(compiled))).proposal.approved, true);
 });
 
 test('a UI-only coverage gap adds an entry-page check and preserves all original assertions', () => {

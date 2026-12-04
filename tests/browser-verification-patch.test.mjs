@@ -84,6 +84,68 @@ test('the browser decoder rejects ambiguous JSON, hostile objects, illegal field
   assert.equal(accessed, false);
 });
 
+const target = { beforeStepId: 'drag', session: 'visitor', requirementIds: ['R1'] };
+const observation = id => step(id, 'text', { testId: 'total', value: '2' });
+const insert = (steps, beforeStepId = target.beforeStepId) => ({ insertions: [{ beforeStepId, steps }] });
+
+test('targeted repair inserts observations at the exact authorized prefix without changing the original scenario', () => {
+  const options = { targets: [target] };
+  const anchors = baseline.steps.findIndex(({ id }) => id === target.beforeStepId);
+  const original = structuredClone(baseline);
+  const steps = [observation('early-total'), step('early-fit', 'fitsViewport', { testId: 'column' })];
+  const patch = insert(steps);
+  const result = decodeBrowserVerificationPatch(JSON.stringify(patch), baseline, options);
+  assert.deepEqual(result, { ...baseline, steps: [
+    ...baseline.steps.slice(0, anchors), ...steps, ...baseline.steps.slice(anchors),
+  ] });
+  assert.deepEqual(applyBrowserVerificationPatch(patch, baseline, options), result);
+  assert.deepEqual(baseline, original);
+});
+
+test('targeted repair rejects other anchors, steps, sessions, requirements and changes to the original scenario', () => {
+  const source = { ...baseline, sessions: ['visitor', 'other'], steps: [
+    ...baseline.steps,
+    step('other-open', 'goto', { session: 'other', requirementIds: ['R2'], path: '/' }),
+  ] };
+  const options = { targets: [target] };
+  const check = observation('early-total');
+  for (const patch of [
+    insert([check], 'edit'),
+    insert([check], 'foreign'),
+    insert([{ ...check, session: 'other' }]),
+    insert([{ ...check, requirementIds: ['R2'] }]),
+    insert([{ ...check, requirementIds: ['R1', 'R2'] }]),
+    insert([{ ...check, id: 'check' }]),
+    insert([check, check]),
+    insert([step('write', 'click', { testId: 'save' })]),
+    insert([step('change-page', 'goto', { path: '/' })]),
+    insert([{ ...check, path: '/' }]),
+    { insertions: [insert([check]).insertions[0], insert([observation('another')]).insertions[0]] },
+    { ...insert([check]), replacements: [] },
+    { ...insert([check]), order: originalOrder },
+    { insertions: [] },
+    insert([]),
+    replacement('fill-title', { value: 'Replacement' }),
+  ]) assert.throws(() => applyBrowserVerificationPatch(patch, source, options), invalid);
+  assert.throws(() => applyBrowserVerificationPatch(insert([check]), source), invalid);
+  assert.throws(() => applyBrowserVerificationPatch(insert([check]), source, { targets: [{ ...target, session: 'other' }] }), invalid);
+  assert.throws(() => applyBrowserVerificationPatch(insert([check], 'open'), source, { targets: [{ ...target, beforeStepId: 'open' }] }), invalid);
+  const duplicateField = '{"insertions":[{"beforeStepId":"drag","beforeStepId":"edit","steps":[]}]}';
+  assert.throws(() => decodeBrowserVerificationPatch(duplicateField, source, options), invalid);
+});
+
+test('targeted repair keeps the observation budget and the native full scenario step limit', () => {
+  const options = { targets: [target] };
+  const eight = Array.from({ length: 8 }, (_, index) => observation(`extra-${index}`));
+  assert.equal(applyBrowserVerificationPatch(insert(eight), baseline, options).steps.length, baseline.steps.length + 8);
+  assert.throws(() => applyBrowserVerificationPatch(insert([...eight, observation('ninth')]), baseline, options), invalid);
+  const full = { ...baseline, steps: [
+    ...baseline.steps,
+    ...Array.from({ length: 60 - baseline.steps.length }, (_, index) => observation(`original-${index}`)),
+  ] };
+  assert.throws(() => applyBrowserVerificationPatch(insert([observation('native-limit')]), full, options), invalid);
+});
+
 test('sort fixture guidance preserves three synthetic cards and moves the sole past due date', () => {
   const seed = { steps: [
     step('open', 'goto', { path: '/' }),
