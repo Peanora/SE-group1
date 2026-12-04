@@ -30,6 +30,7 @@
 - 推进使用 `{action:"advance_spec_meeting",revision:specRevision,roundId}`，一次最多通过一个节点。返回最新运行及 `planningIssue`，结论和版本绑定由后端核验。模型请求先保存额度预留，再派发至配置服务。`round.modelRequests` 保存每轮额度、各次预留及角色回执摘要。用量未知表示为 `null`。中断后未结算的预留计入上限。
 - 旧模型轮次在阶段清单上被未定位到清单字段的意见阻塞时，可通过同一推进动作发起一次同版复核。前置节点已通过且本轮额度足以完成阶段清单及联合确认节点时才派发。原阻塞回执保留，原席须逐项提交复核。回执或用量待核对时返回 409。阶段清单的新阻塞回执须提供 `stageId` 和 `definitionField`，分流为 `stage_definition`。
 - 自动修订使用 `{action:"repair_spec_meeting",revision:specRevision,roundId}`，要求同版模型轮次已阻塞并可定位到既有条款。账本在派发前保存，次数及返工结果持久化于 `run.specReview.repairAttempts`。修订成功生成新规格，旧意见仍需在新轮复核。每个运行最多 3 次修订请求，计入同一个评审模型额度。
+- 自动交付在阶段清单阻塞时使用 `repair_spec_checklist`。清单修订绑定当前冻结产物，支持按已批准检查编号替换冲突判据和补充指定定义。`round.checklistRepairAttempts` 记录本次返工与未解决原因，`round.checklistAmendments` 保留修订及可核对的原判据。成功应用的部分进入同版独立复验，当前规格仍沿用原版本。
 - 规格裁决的 `planningIssue.qa` 保留 `id` 和兼容文本 `question`，另提供独立的 `prompt`、`options`、`impact`、`requirementIds` 和 `roles` 供单选界面使用。旧议题 ID 和已保存草稿仍有效。
 - 工作台的必审模型运行以首版已承诺需求为范围。人工澄清和业务裁决共用一次提交机会，同一议题的草稿保存不消耗机会。有来源支持的核心问题仍未解决时，可在轮次的 `clarificationLimitReached` 读取停点原因。
 - 裁决复用 `answer_planning_issue`。`issueId` 取当前问题，`answers` 为议题 ID 到列出的准确选项的映射，`continue:false` 保存草稿，`true` 要求全部阻塞已答。新答案生成新版规格和会议。

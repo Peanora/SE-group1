@@ -689,6 +689,56 @@ test('automatic checklist repair groups frozen reviewer findings and applies add
   assert.equal(round.confirmation.kind, 'authorized_automatic_confirmation_of_model_review');
 });
 
+test('restart replaces the exact disputed checklist check after a legacy no-change repair under the original authorization', async t => {
+  let reviewCheck, repairCalls = 0, restarted = false, sawRecheck = false;
+  const replacement = '打开资源列表后核对成员看到的资源编号，并记录该检查的实际结果。';
+  const f = await fixture(t, { meeting(input) {
+    if (!input.stage) return meetingProposal(input);
+    if (input.stage === 'checklist_repair') {
+      repairCalls++;
+      const [finding] = input.findings;
+      assert.equal(input.findings.length, 1);
+      if (!restarted) return { amendments: [], unresolvedFindings: [{ findingId: finding.id, reason: '原协议只允许追加说明。' }] };
+      return { amendments: [{ findingIds: [finding.id], requirementId: 'R-001', checkDefinitionId: reviewCheck,
+        sourceQuote: spec.requirements[0].sourceQuote, replacement }], unresolvedFindings: [] };
+    }
+    if (input.stage === 'checklist' && input.role === 'architect') {
+      const rule = input.artifact.checklist.find(item => item.id === 'delivery').rules.find(item => item.requirementId === 'R-001');
+      reviewCheck = rule.checkDefinitionIds[0];
+      if (!rule.reviewFocus.includes(replacement)) return { ...reviewPass(input), findings: [{ stageId: 'delivery', definitionField: 'rules',
+        blocking: true, location: `交付规则 ${reviewCheck}`, impact: '同一检查的判据相互冲突。', condition: `统一 ${reviewCheck} 的结果判据。` }] };
+      sawRecheck = input.obligations.some(item => item.location.includes(reviewCheck));
+    }
+    return reviewPass(input);
+  } });
+  const delivery = await f.start(reviewedConsent);
+  await waitFor(delivery.status, state => state.status === 'failed' && state.stage === 'spec', '旧清单停点');
+  const before = f.persistedRun(delivery.id), auth = before.automaticDelivery.authorizationId;
+  const originalRound = before.specReview.rounds[0];
+  assert.equal(originalRound.checklistRepairAttempts[0].unresolvedFindings[0].reason, '原协议只允许追加说明。');
+  await f.restart({ afterClose: async directory => {
+    const filename = path.join(directory, `${before.projectId}.json`);
+    const project = JSON.parse(await readFile(filename, 'utf8'));
+    const round = project.runs.find(item => item.id === delivery.id).specReview.rounds[0];
+    delete round.checklistRepairAttempts[0].repairProtocol;
+    await writeFile(filename, JSON.stringify(project), 'utf8');
+    restarted = true;
+  } });
+  await waitFor(delivery.status, state => state.stage === 'coding' && state.executionId, '原授权定点修订及复审');
+  const after = f.persistedRun(delivery.id), round = after.specReview.rounds[0];
+  assert.equal(sawRecheck, true);
+  assert.equal(repairCalls, 2);
+  assert.equal(f.calls.spec, 1);
+  assert.equal(after.automaticDelivery.authorizationId, auth);
+  assert.equal(after.specRevision, before.specRevision);
+  assert.equal(round.id, originalRound.id);
+  assert.equal(round.checklistRepairAttempts[0].status, 'no_change');
+  assert.equal(round.checklistRepairAttempts[1].status, 'revised');
+  assert.equal(round.checklistRepairAttempts[1].amendmentCount, 1);
+  assert.equal(round.checklistAmendments[0].checkDefinitionId, reviewCheck);
+  assert.equal(round.confirmation.kind, 'authorized_automatic_confirmation_of_model_review');
+});
+
 test('stopping at clarification is idempotent and survives reopening without spending additional model calls', async t => {
   const f = await fixture(t, { clarify: true });
   const delivery = await f.start();
