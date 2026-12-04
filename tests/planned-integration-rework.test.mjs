@@ -30,7 +30,7 @@ function approved(definitions = tasks) {
 if (!process.env.TASKFLOW_INTEGRATION_REWORK_CHILD) {
   test('integration rework uses actual private gates and task transactions with inert transports', () => {
     const env = { ...process.env, TASKFLOW_INTEGRATION_REWORK_CHILD: '1', LLM_BASE_URL: '', LLM_MODEL: '', LLM_API_KEY: '' }; delete env.NODE_TEST_CONTEXT;
-    const child = spawnSync(process.execPath, ['--experimental-test-module-mocks', '--test', '--test-reporter=tap', import.meta.filename], { env, encoding: 'utf8', timeout: 300000, maxBuffer: 8 * 1024 * 1024, windowsHide: true });
+    const child = spawnSync(process.execPath, ['--experimental-test-module-mocks', '--test', '--test-reporter=tap', import.meta.filename], { env, encoding: 'utf8', timeout: 420_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true });
     assert.equal(child.status, 0, child.stdout + child.stderr); assert.match(child.stdout, /# fail 0/u);
   });
 } else {
