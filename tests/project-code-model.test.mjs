@@ -16,6 +16,22 @@ test('reference reuse is explicit, bound to supplied files and reproducible with
   assert.throws(() => decodeProjectCodeResponse(use.replace('END-TASKFLOW-FILES', edit + edit + 'END-TASKFLOW-FILES'), options));
 });
 
+test('small repairs apply only unique exact edits to verified reference files', () => {
+  const first = { path: 'public/app.js', content: 'start();\r\ninitSettings();\r\nrender();\r\n' };
+  const other = { path: 'src/app.mjs', content: 'export const routes = {};\n' };
+  const options = { literalFiles: true, referenceFiles: [first, other] };
+  const edit = { path: first.path, find: 'initSettings();\r\n', replace: '' };
+  const wire = edits => `TASKFLOW-EDITS/1\n${JSON.stringify(edits)}\nEND-TASKFLOW-EDITS`;
+  assert.deepEqual(decodeProjectCodeResponse(wire([edit]), options), [
+    { path: first.path, content: 'start();\r\nrender();\r\n' }, other,
+  ]);
+  for (const invalid of [[], [{ ...edit, path: 'src/unapproved.mjs' }], [{ ...edit, find: '\r\n' }],
+    [{ ...edit, find: 'missing();' }], [{ ...edit, replace: edit.find }], [edit, edit]]) {
+    assert.throws(() => decodeProjectCodeResponse(wire(invalid), options), { code: 'invalid_model_response' });
+  }
+  assert.throws(() => decodeProjectCodeResponse(wire([edit]), { literalFiles: true }), { code: 'invalid_model_response' });
+});
+
 const config = { baseUrl: 'https://model.invalid/v1', model: 'project-model', apiKey: 'secret-project-key' };
 const task = { id: 'web-1', specRevision: 'spec-confirmed', planRevision: 'plan-confirmed', requirements: '实现输入中指定的工单管理 Web 应用', design: { frontend: '原生 HTML', database: 'SQLite' } };
 const files = [{ path: 'src/app.mjs', content: 'export async function createApp() { return {handle: async () => ({status: 503, headers: {}, body: "pending"})}; }' }];

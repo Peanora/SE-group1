@@ -26,6 +26,7 @@ export interface Snapshot {
   roles: Record<string, string>;
   roleDefinitions: { id: string; label: string; description: string }[];
   environment: { configured: boolean; model: string };
+  codex?: { id: 'codex-local'; name: string; model: string; configured: boolean } | null;
 }
 
 interface SettingsUpdate {

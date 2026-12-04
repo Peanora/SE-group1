@@ -63,7 +63,7 @@
 
 `GET /api/projects/:projectId/runs/:runId/automatic-delivery` 返回 `enabled`，启用时还返回 `status`、`stage`、`message`、`updatedAt` 和 `downloadAvailable`。阶段使用首页节点 ID，状态为 `queued`、`running`、`needs_clarification`、`failed`、`interrupted` 或 `completed`。已启动的清单和开发分别返回 `proposalId`、`executionId`。业务澄清使用原有规划动作，提交后继续当前运行。下载仍走原研发下载接口，并核对当前执行的交付授权。
 
-同版失败点可继续时，负责人 GET 得到 `recovery:{action,stage,preserves,requiresModelApproval,revision}`。使用 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-from-failure` 提交 `{revision,modelUsageConfirmed}`。`revision` 绑定运行、需求代次、规格、计划和当前可用的检查点。来源、清单、失败状态或占用变化返回 409。已通过的上游阶段保留在原运行。收费阶段须确认用量。封包重试使用同一验收提交且不调用模型。
+同版失败点可继续时，负责人 GET 得到 `recovery:{action,stage,preserves,requiresModelApproval,revision}`。使用 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-from-failure` 提交 `{revision,modelUsageConfirmed}`。`revision` 绑定运行、需求代次、规格、计划和当前可用的检查点。来源、清单、失败状态或占用变化返回 409。开发失败后的恢复直接进入编码，沿用原批准清单，并核对可复用的同任务候选和失败证据。收费阶段须确认用量。封包重试使用同一验收提交且不调用模型。
 
 新自动交付在独立验收通过后进入 `delivery`，封包和版本校验完成后才可下载。封包失败时 `archiveStatus:"failed"`，保留同版验收，可重试封包。原专用恢复接口仍可调用。
 
@@ -649,7 +649,7 @@ repair用于当前失败候选具有有效、完整、同代码版本的阻塞Re
 
 网页 `/agent-settings.html` 编辑角色绑定，`/api-settings.html` 管理服务。两页分别读取同一份配置快照并提交整体版本，服务端以同一个 `revision` 拒绝跨页并发覆盖。
 
-`GET /api/agent-settings` 返回 `{revision,providers,roles,roleDefinitions,environment}`。仅本机工作台可访问；启用团队账号后仅负责人可读写。`providers[]` 含 `id,name,baseUrl,model,hasKey,jsonMode,thinking`，不返回密钥。`roles` 使用 `spec,engineering,verification,coding,review` 五个角色，值为服务 id 或 `env`（沿用环境配置）。`environment` 仅含默认服务的公开配置。
+`GET /api/agent-settings` 返回 `{revision,providers,roles,roleDefinitions,environment,codex}`。仅本机工作台可访问，启用团队账号后仅负责人可读写。`providers[]` 含 `id,name,baseUrl,model,hasKey,jsonMode,thinking`。`roles` 使用 `spec,engineering,verification,coding,review` 五个角色，值为服务 ID、`env` 或 `codex-local`。个人回环工作台配置本机 Codex 后，`codex` 包含 `{id,name,model,configured}`，公开登录可用状态。CLI 可执行路径和账号凭据由本机服务管理。
 
 `PUT /api/agent-settings` 接受整体 `{revision,providers,roles}`，成功返回新的脱敏视图。每个服务含 `id,name,baseUrl,model,jsonMode,thinking`，可另传 `apiKey` 与 `clearKey`。密钥省略或空白保留已有值；`clearKey:true` 显式清除。本机地址可无密钥，远程服务须有密钥。已绑定服务不能被删除。`revision` 过期返回 409，字段、地址、绑定或凭据无效返回 400，跨源或非本机请求拒绝。保存配置不请求外部模型。
 

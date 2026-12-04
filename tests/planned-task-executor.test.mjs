@@ -119,9 +119,16 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
         ...(!ready && rule.id === 'feature_status' ? { actual: 'HTTP 404' }
           : numericMismatch && rule.id === 'numeric_value' ? { actual: '响应未满足固定断言' } : rule.id === 'numeric_status' ? { actual: 'HTTP 200' } : {}) })) };
   } } });
-  mock.module(new URL('../lib/browser-scenarios.mjs', import.meta.url).href, { namedExports: { runBrowserScenarios: async input => ({ status: 'passed', binding: structuredClone(input.binding), sourceHash: hash(validateProjectFiles(input.files)), manifestHash: input.manifest.manifestHash,
-    browserPolicyHash: browserScenarioPolicyHash, browser: { closed: true, version: 'synthetic-edge' }, terminationConfirmed: true,
-    processes: [{ ...stopped, kind: 'runtime', pid: 2 }, { ...stopped, kind: 'runtime', pid: 3 }, { ...stopped, kind: 'browser', pid: 4 }], checks: browserScenarioChecks(input.manifest.browser).map(rule => ({ ...rule, passed: true })) }) } });
+  mock.module(new URL('../lib/browser-scenarios.mjs', import.meta.url).href, { namedExports: { runBrowserScenarios: async input => {
+    const prematureStartup = input.files.some(file => file.path === 'public/startup.js' && file.content.includes("fetch('/feature')"));
+    return { status: prematureStartup ? 'failed' : 'passed', binding: structuredClone(input.binding), sourceHash: hash(validateProjectFiles(input.files)), manifestHash: input.manifest.manifestHash,
+      browserPolicyHash: browserScenarioPolicyHash, browser: { closed: true, version: 'synthetic-edge' }, terminationConfirmed: true,
+      processes: [{ ...stopped, kind: 'runtime', pid: 2 }, { ...stopped, kind: 'runtime', pid: 3 }, { ...stopped, kind: 'browser', pid: 4 }],
+      checks: browserScenarioChecks(input.manifest.browser).map(rule => {
+        const failed = prematureStartup && rule.id.endsWith('-base_visible');
+        return { ...rule, passed: !failed, ...(failed ? { actual: JSON.stringify({ currentGuardSatisfied: false, guardFailures: { console_error: 1 }, observed: { count: 0 } }) } : {}) };
+      }) };
+  } } });
   const { startPlannedTaskExecution, isPlannedTaskRunAccepted, plannedTaskIntegration } = await import('../lib/planned-task-executor.mjs');
   const { isPlannedWebDeliveryAccepted, isPlannedWebTaskAccepted } = await import('../lib/planned-web-executor.mjs');
   const { inspectPlannedSource } = await import('../lib/planned-source.mjs');
@@ -183,7 +190,8 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
         path: '/', selectors: [{ testId: 'task-item', role: 'listitem' }],
       }] } } : {}),
       ...(numericRework ? { engineeringContract: { routes: [{ method: 'GET', path: '/feature', requirementIds: ['R2'] }] } } : {}),
-      ...(dependencyExecution ? { dependencyExecution: true } : {}) }, manifest: accepted.manifest, provider, reviewer, maxCalls: mode === 'retry-diagnostic' || numericRework ? 2 : 1, maxReviewCalls: numericRework ? 2 : 1, timeoutMs: 60000, assertCurrent: () => true, retryDiagnostics, retrySources });
+      ...(mode === 'startup-route' ? { engineeringContract: { routes: [{ method: 'GET', path: '/feature', response: '200 application/json', requirementIds: ['R2'] }] } } : {}),
+      ...(dependencyExecution ? { dependencyExecution: true } : {}) }, manifest: accepted.manifest, provider, reviewer, maxCalls: mode === 'retry-diagnostic' || mode === 'startup-route' || numericRework ? 2 : 1, maxReviewCalls: numericRework ? 2 : 1, timeoutMs: 60000, assertCurrent: () => true, retryDiagnostics, retrySources });
     const record = await execution.done; return { ...accepted, execution, record, outputDir, seen };
   }
   test('three actual tasks claim immutable attempts, preserve real Git bases, release dependencies after gates and rerun full integration', async t => {
@@ -526,13 +534,36 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
     const { record, manifest, seen } = result;
     assert.equal(record.status, 'accepted', JSON.stringify({ error: record.error, tasks: record.tasks.map(t => [t.id, t.status, t.record?.error]), reworks: record.reworks }));
     assert.equal(isPlannedTaskRunAccepted(record, manifest), true);
-    assert.deepEqual(seen.code, ['base', 'feature', 'integration', 'feature', 'integration']);
+    assert.deepEqual(seen.code, ['base', 'feature', 'integration', 'feature']);
     assert.deepEqual(seen.review, ['base', 'feature', 'feature', 'integration']);
     assert.match(seen.priorDiagnostics[3], /numeric_value.*\$\.ratio.*src\/feature.mjs/u);
-    assert.equal(seen.priorDiagnostics[4], undefined);
+    assert.equal(record.integration.revalidatedBase, true);
+    assert.equal(record.integration.modelCalls.some(call => call.role === 'coding'), false);
     assert.deepEqual(record.reworks[0].issues, []);
     assert.equal(record.reworks[0].ownerCandidateCommit, record.tasks[1].history[0].candidateCommit);
     assert.equal(record.tasks[2].history[0].versions.at(-1).acceptance, null);
+  });
+  test('the failing task gets scoped startup source and the later route owner before any downstream work', async t => {
+    const executionTasks = structuredClone(tasks);
+    executionTasks[0].writePaths.push('public/startup.js');
+    let calls = 0, startupFeedback, inputBeforeRepair;
+    const { record, manifest, seen } = await execute(t, 'startup-route', { executionTasks, codingReply(id, input, defaults) {
+      if (id !== 'base') return undefined;
+      let files;
+      if (++calls === 1) files = [defaults[0], { ...defaults[1], content: '<script src="/startup.js"></script>' }, { path: 'public/startup.js', content: "void fetch('/feature');" }];
+      else {
+        startupFeedback = JSON.parse(input.feedback).browser;
+        inputBeforeRepair = input.files.find(file => file.path === 'public/startup.js')?.content;
+        files = [{ path: 'public/startup.js', content: "document.body.dataset.ready = 'true';" }];
+      }
+      return { files, content: JSON.stringify({ files }) };
+    } });
+    assert.equal(record.status, 'accepted', JSON.stringify(record.tasks.map(item => ({ task: item.id, status: item.status, error: item.record?.error }))));
+    assert.match(startupFeedback?.[0]?.startupRouteHint ?? '', /public\/startup\.js:1.*GET \/feature.*归属 feature/u, JSON.stringify(startupFeedback));
+    assert.equal(inputBeforeRepair, "void fetch('/feature');");
+    assert.equal(isPlannedTaskRunAccepted(record, manifest), true);
+    assert.deepEqual(seen.code, ['base', 'base', 'feature', 'integration']);
+    assert.deepEqual(seen.review, ['base', 'feature', 'integration']);
   });
   test('a settled retry diagnosis reaches only the first coding request of its approved task', async t => {
     const message = '前次功能的删除操作缺少页面内确认。';

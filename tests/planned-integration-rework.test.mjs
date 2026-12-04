@@ -44,7 +44,8 @@ if (!process.env.TASKFLOW_INTEGRATION_REWORK_CHILD) {
     const provider = async input => {
       const id = JSON.parse(input.task).activeTask.id; code.push(id);
       const n = id === 'BASE' ? ++baseAttempts : ++finalAttempts;
-      const files = [{ path: tasks.find(item => item.id === id).writePaths[0], content: id === 'BASE' ? `export const revision=${n};\nexport async function createApp(){return {handle:async()=>({status:200,body:'fixture'})}}\n` : `# Integration round ${n}\n` }];
+      const file = mode === 'use-final-coding-budget' && id === 'FINAL' && n === 1 ? 'docs/outside.md' : tasks.find(item => item.id === id).writePaths[0];
+      const files = [{ path: file, content: id === 'BASE' ? `export const revision=${n};\nexport async function createApp(){return {handle:async()=>({status:200,body:'fixture'})}}\n` : `# Integration round ${n}\n` }];
       await input.onReceipt({ model: 'inert-code', finishReason: 'stop', usage: { inputTokens: 2, outputTokens: 3 }, content: JSON.stringify({ files }) }); return { files };
     };
     const reviewer = async input => {
@@ -60,7 +61,10 @@ if (!process.env.TASKFLOW_INTEGRATION_REWORK_CHILD) {
       const knownUpstream = previousIssues.find(issue => issue.file === 'src/app.mjs' && issue.message === upstreamMessage);
       const upstreamStillOpen = id === 'FINAL' && (!fixed || mode === 'repeat');
       const issues = upstreamStillOpen && !knownUpstream ? [{ severity: 'blocking', file: 'src/app.mjs', line: 1, message: upstreamMessage, evidence: appSource.split('\n')[0].trim() }] : [];
-      if (mode === 'mixed' && id === 'FINAL') issues.push({ severity: 'blocking', file: 'docs/integration.md', line: 1, message: '集成自己负责的说明仍不完整。', evidence: input.files.find(file => file.path === 'docs/integration.md').content.split('\n')[0].trim() });
+      const guide = input.files.find(file => file.path === 'docs/integration.md')?.content;
+      if (id === 'FINAL' && (mode === 'mixed' || mode === 'new-local-blocker' && fixed && guide.includes('round 1'))) {
+        issues.push({ severity: 'blocking', file: 'docs/integration.md', line: 1, message: '集成自己负责的说明仍不完整。', evidence: guide.split('\n')[0].trim() });
+      }
       const resolutions = previousIssues.map(issue => {
         const resolved = fixed && !(issue.id === knownUpstream?.id && upstreamStillOpen);
         return { id: issue.id, status: resolved ? 'resolved' : 'open', reason: resolved ? '该业务文件已实际变更并复核。' : '原阻塞仍存在。' };
@@ -76,14 +80,16 @@ if (!process.env.TASKFLOW_INTEGRATION_REWORK_CHILD) {
   test('failed final returns exact owner, preserves both task histories, and fully rechecks new integration', async () => {
     const { record, manifest, code } = await execute();
     assert.equal(record.status, 'accepted', JSON.stringify(record.tasks.map(item => ({ id: item.id, status: item.status, error: item.record?.error }))));
-    assert.deepEqual(code, ['BASE', 'FINAL', 'BASE', 'FINAL']); assert.equal(record.reworks.length, 1); assert.deepEqual(record.reworks[0].affectedTaskIds, ['BASE', 'FINAL']);
+    assert.deepEqual(code, ['BASE', 'FINAL', 'BASE']); assert.equal(record.reworks.length, 1); assert.deepEqual(record.reworks[0].affectedTaskIds, ['BASE', 'FINAL']);
     assert.equal(record.tasks[0].history.length, 1); assert.equal(record.tasks[1].history.length, 1); assert.equal(record.tasks[1].history[0].errorCode, 'integration_rework_required');
     assert.equal(record.tasks[0].baseCommit, record.reworks[0].failedCandidateCommit); assert.notEqual(record.tasks[0].attemptId, record.tasks[0].history[0].attemptId);
-    assert.equal(record.totalModelCalls, 8); assert.deepEqual(record.usage, { inputTokens: 20, outputTokens: 28 }); assert.equal(record.modelCalls.length, 8);
-    assert.equal(new Set(record.modelCalls.map(call => call.id)).size, 8); assert.equal(record.transaction.budget.committed.calls, 8); assert.equal(record.transaction.budget.unknown, 0);
+    assert.equal(record.totalModelCalls, 7); assert.deepEqual(record.usage, { inputTokens: 18, outputTokens: 25 }); assert.equal(record.modelCalls.length, 7);
+    assert.equal(new Set(record.modelCalls.map(call => call.id)).size, 7); assert.equal(record.transaction.budget.committed.calls, 7); assert.equal(record.transaction.budget.unknown, 0);
     assert.equal(record.transactionEvents.filter(event => event.type === 'tasks_reopened').length, 1);
     assert.equal(record.integration.versions.at(-1).acceptance.review.openBlockingIssues, 0); assert.equal(isPlannedTaskRunAccepted(record, manifest), true); assert.equal(isPlannedTaskRunAccepted(structuredClone(record), manifest), false);
     assert.equal(record.tasks[0].record.budget.maxCalls, 2); assert.equal(record.tasks[1].record.budget.maxReviewCalls, 2);
+    assert.equal(record.integration.revalidatedBase, true); assert.equal(record.integration.diff, '');
+    assert.equal(record.integration.versions[0].attempt, 0); assert.deepEqual(record.integration.modelCalls.map(call => call.role), ['review']);
   });
   test('remaining original task budget cannot reset when final requests upstream repair', async () => {
     const { record, code } = await execute('repair', 1); assert.equal(record.status, 'failed'); assert.deepEqual(code, ['BASE', 'FINAL']); assert.equal(record.totalModelCalls, 4); assert.equal(record.reworks.length, 0);
@@ -91,8 +97,8 @@ if (!process.env.TASKFLOW_INTEGRATION_REWORK_CHILD) {
   });
   test('native wire v2 blocking opinions retain their fixed source evidence through exact upstream rework', async () => {
     const { record, manifest, code } = await execute('native-repair');
-    assert.equal(record.status, 'accepted'); assert.equal(isPlannedTaskRunAccepted(record, manifest), true); assert.deepEqual(code, ['BASE', 'FINAL', 'BASE', 'FINAL']);
-    assert.equal(record.totalModelCalls, 8); assert.equal(record.reworks.length, 1); const prior = record.tasks.find(t => t.id === 'FINAL').history[0];
+    assert.equal(record.status, 'accepted'); assert.equal(isPlannedTaskRunAccepted(record, manifest), true); assert.deepEqual(code, ['BASE', 'FINAL', 'BASE']);
+    assert.equal(record.totalModelCalls, 7); assert.equal(record.reworks.length, 1); const prior = record.tasks.find(t => t.id === 'FINAL').history[0];
     assert.equal(prior.versions.at(-1).acceptance.review.evidenceOrigin, 'controller_fixed_source_line'); assert.equal(prior.versions.at(-1).acceptance.review.openBlockingIssues, 1);
     assert.equal(prior.modelCalls.find(c => c.role === 'review').reviewWireVersion, 2); assert.equal(record.integration.versions.at(-1).acceptance.review.openBlockingIssues, 0);
   });
@@ -104,15 +110,25 @@ if (!process.env.TASKFLOW_INTEGRATION_REWORK_CHILD) {
     const source=await inspectPlannedSource({rootDir:outputDir,reportPath:original.reportPath,binding,writablePaths:tasks.flatMap(t=>t.writePaths),expectedRecord:original});
     assert.ok(assertPlannedSource(source,binding,tasks.flatMap(t=>t.writePaths)).provenance.sourceModelReceiptHashes.includes(failed.receiptHash));
   });
-  test('a reduced reservation allows a repair that exactly fits the original total quota', async () => {
-    const { record, manifest } = await execute('repair', 2);
+  test('final revalidation can use the sole remaining Review slot after its Coding slots are consumed', async () => {
+    const { record, manifest, code } = await execute('use-final-coding-budget', 2);
     assert.equal(record.status, 'accepted'); assert.equal(isPlannedTaskRunAccepted(record, manifest), true);
     assert.equal(record.totalModelCalls, 8); assert.equal(record.budget.maxModelCalls, 8); assert.equal(record.transaction.budget.available.calls, 0);
     assert.equal(record.tasks[0].record.budget.maxCalls, 1); assert.equal(record.tasks[1].record.budget.maxReviewCalls, 1);
+    assert.equal(record.integration.budget.maxCalls, 0); assert.deepEqual(code, ['BASE', 'FINAL', 'FINAL', 'BASE']);
+  });
+  test('a freshly observed downstream blocker gets a targeted coding attempt after prior writes are revalidated', async () => {
+    const { record, manifest, code } = await execute('new-local-blocker');
+    assert.equal(record.status, 'accepted'); assert.equal(isPlannedTaskRunAccepted(record, manifest), true);
+    assert.deepEqual(code, ['BASE', 'FINAL', 'BASE', 'FINAL']);
+    assert.deepEqual(record.integration.modelCalls.map(call => call.role), ['review', 'coding', 'review']);
+    const [carried, repaired] = record.integration.versions;
+    assert.equal(carried.attempt, 0); assert.equal(carried.acceptance.review.openBlockingIssues, 1);
+    assert.equal(repaired.attempt, 1); assert.equal(repaired.acceptance.review.openBlockingIssues, 0);
   });
   test('one rework round is bounded and a repeated independent blocker still denies delivery', async () => {
-    const { record, code, manifest } = await execute('repeat'); assert.equal(record.status, 'failed'); assert.deepEqual(code, ['BASE', 'FINAL', 'BASE', 'FINAL']); assert.equal(record.reworks.length, 1);
-    assert.equal(record.totalModelCalls, 8); assert.equal(isPlannedTaskRunAccepted(record, manifest), false); assert.equal(record.tasks[1].record.errorCode, 'integration_rework_required');
+    const { record, code, manifest } = await execute('repeat'); assert.equal(record.status, 'failed'); assert.deepEqual(code, ['BASE', 'FINAL', 'BASE']); assert.equal(record.reworks.length, 1);
+    assert.equal(record.totalModelCalls, 7); assert.equal(isPlannedTaskRunAccepted(record, manifest), false); assert.equal(record.tasks[1].record.errorCode, 'integration_rework_required');
     const [original] = record.tasks[1].history[0].versions.at(-1).acceptance.issues;
     const review = record.tasks[1].record.versions.at(-1).acceptance.review;
     assert.deepEqual(review.issues, []);

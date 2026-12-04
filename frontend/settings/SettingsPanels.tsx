@@ -7,6 +7,8 @@ import { workbenchUrl } from '../tools/shell';
 
 export type SettingsView = 'api' | 'agents';
 
+const codexModelLabel = (model: string) => model === 'codex-default' ? '跟随 Codex 默认模型' : model;
+
 const navigation = [
   { label: 'API 服务', href: '/api-settings.html', view: 'api', Icon: Plug },
   { label: 'Agent 角色', href: '/agent-settings.html', view: 'agents', Icon: Bot },
@@ -92,15 +94,23 @@ export function SettingsOverview({ snapshot, view }: { snapshot: Snapshot; view:
             <strong id="environment-status">{snapshot.environment.configured ? snapshot.environment.model : '尚未配置'}</strong>
           </dd>
         </div>
+        {snapshot.codex && <div className="settings-environment">
+          <dt>本机 Codex</dt>
+          <dd>
+            <span className="settings-status-dot" data-configured={snapshot.codex.configured} aria-hidden="true" />
+            <strong>{snapshot.codex.configured ? codexModelLabel(snapshot.codex.model) : '请检查本机 Codex CLI 的 ChatGPT 登录'}</strong>
+          </dd>
+        </div>}
         <div className="settings-overview-stat">
-          <dt>{view === 'api' ? '已设置密钥的服务' : '可分配的 API 服务'}</dt>
-          <dd>{view === 'api' ? <>{servicesWithKey}<span> / {snapshot.providers.length}</span></> : snapshot.providers.length}</dd>
+          <dt>{view === 'api' ? '已设置密钥的服务' : '可分配的模型服务'}</dt>
+          <dd>{view === 'api' ? <>{servicesWithKey}<span> / {snapshot.providers.length}</span></> : snapshot.providers.length + Number(!!snapshot.codex?.configured)}</dd>
         </div>
         <div className="settings-overview-stat">
           <dt>已绑定 API 服务的角色</dt>
           <dd>{totalRoles - defaultRoles}<span> / {totalRoles}</span></dd>
         </div>
       </dl>
+      {snapshot.codex && <p>本机 Codex 使用已登录 ChatGPT 账号的 Codex 用量。</p>}
       <StartupReadinessStatus snapshot={snapshot} />
       {view === 'api' ? (
         <>
@@ -123,6 +133,11 @@ function savedRoleBinding(snapshot: Snapshot, roleId: string) {
     return snapshot.environment.configured
       ? { name: '环境默认', model: snapshot.environment.model, status: 'configured' }
       : { name: '环境默认', model: '尚未配置环境模型', status: 'blocked' };
+  }
+  if (providerId === 'codex-local' && snapshot.codex) {
+    return snapshot.codex.configured
+      ? { name: snapshot.codex.name, model: codexModelLabel(snapshot.codex.model), status: 'configured' }
+      : { name: snapshot.codex.name, model: '请检查 ChatGPT 登录', status: 'blocked' };
   }
 
   const provider = snapshot.providers.find(item => item.id === providerId);
@@ -166,6 +181,9 @@ export function RolesPanel({ snapshot, roles, dirty, busy, saving, onChange, onS
                 </p>
                 <select id={`agent-role-${role.id}`} data-agent-role={role.id} data-changed={roles[role.id] !== snapshot.roles[role.id]} aria-describedby={`agent-role-description-${role.id}`} value={roles[role.id] ?? 'env'} onChange={event => onChange(role.id, event.currentTarget.value)}>
                   <option value="env">{snapshot.environment.configured ? `环境默认 / ${snapshot.environment.model}` : '环境默认（尚未配置）'}</option>
+                  {(snapshot.codex || roles[role.id] === 'codex-local') && <option value="codex-local" disabled={!snapshot.codex?.configured}>
+                    {snapshot.codex?.configured ? `${snapshot.codex.name} / ${codexModelLabel(snapshot.codex.model)}` : '本机 Codex（不可用）'}
+                  </option>}
                   {snapshot.providers.map(provider => <option key={provider.id} value={provider.id}>{provider.name} / {provider.model}</option>)}
                 </select>
               </div>

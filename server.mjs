@@ -107,8 +107,12 @@ export async function createApp(options = {}) {
   const store = options.store ?? await new ProjectStore(options.dataDir ?? process.env.DATA_DIR ?? path.join(ROOT, 'data')).init();
   const automaticArchives = new Map();
   const sealAutomaticArchives = options.automaticArchiveSealing ?? (options.plannedExecutionService === undefined);
+  const host = options.host ?? process.env.HOST ?? '127.0.0.1';
+  const teamEnabled = options.teamEnabled ?? process.env.TASKFLOW_TEAM_MODE === '1';
   let agentSettings;
-  try { agentSettings = await createAgentSettings({ directory: path.join(store.directory, 'agent-settings'), ...(options.agentEnvironment === undefined ? {} : { environment: options.agentEnvironment }) }); }
+  try { agentSettings = await createAgentSettings({ directory: path.join(store.directory, 'agent-settings'),
+    disableCodex: teamEnabled || !['127.0.0.1', 'localhost', '::1'].includes(host),
+    ...(options.agentEnvironment === undefined ? {} : { environment: options.agentEnvironment }) }); }
   catch (cause) { try { await options.executionService?.shutdown(); } catch { cause.executionCleanupFailed = true; } throw cause; }
   function projectSourceVersion(projectId) {
     const { revision, generation } = store.getSourceVersion(projectId);
@@ -146,7 +150,7 @@ export async function createApp(options = {}) {
   const verificationWire = (options.agentEnvironment ?? process.env).TASKFLOW_VERIFICATION_HTTP_WIRE;
   function resolveAgent(role) {
     const config = agentSettings.resolve(role);
-    return role === 'verification' && verificationWire ? { ...config, wireFormat: verificationWire } : config;
+    return role === 'verification' && verificationWire && !config.codexExecutable ? { ...config, wireFormat: verificationWire } : config;
   }
   let sourceChangeService, verificationPlanningService, plannedExecutionService, teamAccess, localReleasesService, plannedDatasetService, evolutionService, automaticDelivery, candidateDelivery;
   async function readPriorVerificationDefinition(binding, sourceProposalId) {
@@ -222,7 +226,7 @@ export async function createApp(options = {}) {
         return executionService.withProjectCheckpoint(projectId, () => verificationPlanningService.withProjectCheckpoint(projectId, () => plannedExecutionService.withProjectCheckpoint(projectId, work)));
       }),
     });
-    if (options.teamEnabled ?? process.env.TASKFLOW_TEAM_MODE === '1') teamAccess = await (await import('./lib/team-access.mjs')).createTeamAccess({ rootDir: path.resolve(options.teamRootDir ?? path.join(store.directory, 'team-access')) });
+    if (teamEnabled) teamAccess = await (await import('./lib/team-access.mjs')).createTeamAccess({ rootDir: path.resolve(options.teamRootDir ?? path.join(store.directory, 'team-access')) });
     automaticDelivery = createAutomaticDelivery({
       store, orchestrator, verification: verificationPlanningService, planned: plannedExecutionService, recovery: verificationRecovery,
       ...(sealAutomaticArchives ? {

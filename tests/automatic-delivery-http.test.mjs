@@ -1591,6 +1591,32 @@ test('automatic browser retry requires current candidate evidence, current asser
   });
 });
 
+test('a settled browser candidate survives later proposal errors and resumes coding without reopening the checklist', async t => {
+  for (const verified of [true, false]) await t.test(verified ? 'confirmed scoped check' : 'missing scope proof', async t => {
+    const f = await fixture(t, { engineeringFixture: smallDependencyEngineering(), allowSameDevelopmentRetry: true,
+      getRetryEvidence(identity) {
+        const evidence = browserRetryEvidence(identity);
+        if (verified) evidence.tasks[0].browserFailureCheckIds = [identity.row.failureHelp.checkId];
+        return evidence;
+      } });
+    const delivery = await f.start();
+    const started = await waitFor(delivery.status, state => state.executionId, '开发开始');
+    const failedTask = f.executions.get(delivery.id);
+    settleBrowserFailure(failedTask);
+    failedTask.tasks[0].errorCode = 'retry_exhausted';
+    if (!verified) {
+      const failed = await waitFor(delivery.status, state => state.status === 'failed', '未核对浏览器范围，保留原失败');
+      assert.equal(failed.executionId, started.executionId);
+      assert.equal(f.calls.start, 1);
+      return;
+    }
+    const next = await waitFor(delivery.status, state => state.executionId && state.executionId !== started.executionId, '同一候选失败点续跑');
+    assert.equal(next.stage, 'coding');
+    assert.equal(next.proposalId, started.proposalId);
+    assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 2 });
+  });
+});
+
 test('delivery does not dispatch an unverified owner or evidence from a different execution', async t => {
   for (const [label, change] of [
     ['ambiguous owner', evidence => evidence.integrationReviewBlockers[0].eligibleAncestors.push({ taskId: 'second', candidateCommit: '3'.repeat(40) })],
