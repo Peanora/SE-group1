@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { completedPrefixTask, completedSerialPrefix, inspectCompletedPrefixDescriptor, orderedSerialTasks } from '../lib/planned-completed-prefix.mjs';
+import { completedPrefixTask, completedSerialPrefix, failedBeforeAnyDependencyTask, inspectCompletedPrefixDescriptor, orderedSerialTasks } from '../lib/planned-completed-prefix.mjs';
 import { openTaskStore } from '../lib/task-store.mjs';
 import { isCompletedDependencyReviewPolicy } from '../lib/planned-worker-seals.mjs';
 
@@ -17,6 +17,16 @@ test('unchanged dependency reviews accept only the exact retired review, worker 
   assert.equal(isCompletedDependencyReviewPolicy(different, worker, executor), false);
   assert.equal(isCompletedDependencyReviewPolicy(review, different, executor), false);
   assert.equal(isCompletedDependencyReviewPolicy(review, worker, different), false);
+});
+
+test('only a fully settled no-work graph leaves the earlier task prefix available', () => {
+  const tasks = ['A', 'FINAL'].map(id => ({ id, status: 'pending', record: null, history: [] }));
+  const failedSetup = { status: 'failed', terminationConfirmed: true, totalModelCalls: 0, modelCalls: [], attempts: [], batches: [], tasks };
+  assert.equal(failedBeforeAnyDependencyTask(failedSetup), true);
+  for (const change of [{ terminationConfirmed: false }, { attempts: [{ attemptId: 'some-attempt' }] }, { modelCalls: [{ role: 'coding' }] },
+    { batches: [{ status: 'failed' }] }, { candidateCommit: '1'.repeat(40) }, { tasks: [{ ...tasks[0], status: 'failed' }, tasks[1]] }]) {
+    assert.equal(failedBeforeAnyDependencyTask({ ...failedSetup, ...change }), false);
+  }
 });
 
 const H = value => value.repeat(64);
