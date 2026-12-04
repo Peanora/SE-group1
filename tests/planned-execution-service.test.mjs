@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { createPlannedExecutionService, graphFailureDiagnosis, homepageStaticRouteHint, retryableInitialNavigation, serialRetryAncestors } from '../lib/planned-execution-service.mjs';
+import { browserDeleteFailureMatches, createPlannedExecutionService, graphFailureDiagnosis, homepageStaticRouteHint, retryableInitialNavigation, serialRetryAncestors } from '../lib/planned-execution-service.mjs';
 import { plannedFailureHelp } from '../lib/planned-failure-help.mjs';
 import { browserScenarioChecks } from '../lib/browser-scenario-contract.mjs';
 import { createVerificationPlanningService } from '../lib/verification-planning-service.mjs';
@@ -75,6 +75,28 @@ test('a failed isolated Node test surfaces its verified direct browser-only impo
   assert.match(await diagnose(testFile, sourceFile), /Node 中直接加载 public\/scripts\/board\.js，模块顶层访问 document/u);
   assert.doesNotMatch(await diagnose(testFile, { ...sourceFile, content: 'export function start() { document.body.click(); }' }), /模块顶层访问/u);
   assert.doesNotMatch(await diagnose({ ...testFile, content: testFile.content.replace('const board', '// const board') }, sourceFile), /模块顶层访问/u);
+});
+
+test('settled deletion routing needs a passed click and the unchanged count from the same viewport', () => {
+  const contract = { beforeStepId: 'before', deleteStepId: 'click-delete', resultStepId: 'after',
+    beforeCount: 3, afterCount: 2, itemTestId: 'task-card' };
+  const state = { operation: 'count', testId: 'task-card', expected: 2, observed: { count: 3 },
+    currentGuardSatisfied: true, guardFailures: {} };
+  const checks = ['DESKTOP', 'MOBILE'].flatMap(view => [
+    { id: `BROWSER-${view}-before`, passed: true },
+    { id: `BROWSER-${view}-click-delete`, passed: true },
+    { id: `BROWSER-${view}-after`, passed: false, expected: 2, actual: JSON.stringify(state) },
+    { id: `BROWSER-${view}-GUARD`, passed: false, actual: '未执行，未获得通过结论' },
+  ]);
+  const check = rows => browserDeleteFailureMatches({ checks: rows }, contract);
+  assert.equal(check(checks), true);
+  const replace = (id, fields) => checks.map(row => row.id === id ? { ...row, ...fields } : row);
+  assert.equal(check(replace('BROWSER-DESKTOP-click-delete', { passed: false })), false);
+  assert.equal(check(replace('BROWSER-MOBILE-before', { passed: false })), false);
+  assert.equal(check(replace('BROWSER-MOBILE-after', { expected: 1 })), false);
+  assert.equal(check(replace('BROWSER-MOBILE-after', { actual: JSON.stringify({ ...state, observed: { count: 4 } }) })), false);
+  assert.equal(check(replace('BROWSER-MOBILE-after', { actual: JSON.stringify({ ...state, guardFailures: { console: 1 } }) })), false);
+  assert.equal(check(replace('BROWSER-MOBILE-GUARD', { actual: '有未预期的弹窗' })), false);
 });
 
 test('coding failure help preserves checked causes and missing receipts without provider content', () => {

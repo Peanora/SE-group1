@@ -110,8 +110,10 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
     const ready = input.manifest.steps.every(step => step.id !== 'feature' || input.files.some(file => file.path === 'src/feature.mjs'));
     const numericMismatch = input.manifest.steps.some(step => step.id === 'numeric') && input.files.some(file => file.path === 'src/feature.mjs' && file.content.includes('100 / 2'));
     return { status: ready && !numericMismatch ? 'passed' : 'failed', binding: structuredClone(input.binding), sourceHash: hash(validateProjectFiles(input.files)), manifestHash: input.manifest.manifestHash, policyHash: input.manifest.policyHash,
-      terminationConfirmed: true, processes: [{ ...stopped, pid: 1 }], checks: input.manifest.checks.map(rule => ({ id: rule.id, name: rule.name, passed: ready && !(numericMismatch && rule.id === 'numeric_value'),
-        ...(numericMismatch && rule.id === 'numeric_value' ? { actual: '响应未满足固定断言' } : rule.id === 'numeric_status' ? { actual: 'HTTP 200' } : {}) })) };
+      terminationConfirmed: true, processes: [{ ...stopped, pid: 1 }], checks: input.manifest.checks.map(rule => ({ id: rule.id, name: rule.name,
+        passed: !(!ready && rule.id === 'feature_status') && !(numericMismatch && rule.id === 'numeric_value'),
+        ...(!ready && rule.id === 'feature_status' ? { actual: 'HTTP 404' }
+          : numericMismatch && rule.id === 'numeric_value' ? { actual: '响应未满足固定断言' } : rule.id === 'numeric_status' ? { actual: 'HTTP 200' } : {}) })) };
   } } });
   mock.module(new URL('../lib/browser-scenarios.mjs', import.meta.url).href, { namedExports: { runBrowserScenarios: async input => ({ status: 'passed', binding: structuredClone(input.binding), sourceHash: hash(validateProjectFiles(input.files)), manifestHash: input.manifest.manifestHash,
     browserPolicyHash: browserScenarioPolicyHash, browser: { closed: true, version: 'synthetic-edge' }, terminationConfirmed: true,
@@ -184,6 +186,68 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
     assert.equal(record.transaction.status, 'succeeded'); assert.equal(record.transaction.budget.unknown, 0); assert.ok(record.attempts.every(attempt => attempt.terminationState === 'confirmed'));
     const final = plannedTaskIntegration(record, manifest); assert.equal(isPlannedWebTaskAccepted(final, manifest), true); assert.equal(isPlannedWebDeliveryAccepted({ record: final, manifest }), true);
     assert.equal(JSON.parse(await readFile(record.reportPath, 'utf8')).status, 'accepted');
+  });
+  for (const inheritedBehaviorPasses of [true, false]) test(inheritedBehaviorPasses
+    ? 'a scoped task with an unchanged verified base creates a Git child and still runs every gate'
+    : 'an unchanged verified base that fails scoped HTTP cannot be accepted or retried unchanged', async t => {
+    const executionTasks = structuredClone(tasks);
+    const inheritedFile = { path: 'src/feature.mjs', content: 'export const feature = true;\n' };
+    if (inheritedBehaviorPasses) executionTasks[0].writePaths.push(inheritedFile.path);
+    else executionTasks[1].writePaths = ['src/app.mjs'];
+    const f = await execute(t, inheritedBehaviorPasses ? 'normal' : 'retry-diagnostic', { executionTasks, codingReply(id, input, proposed) {
+      if (id === 'base' && inheritedBehaviorPasses) {
+        const files = [...proposed, inheritedFile];
+        return { files, content: JSON.stringify({ files }) };
+      }
+      if (id === 'feature') {
+        const inheritedPath = inheritedBehaviorPasses ? inheritedFile.path : 'src/app.mjs';
+        const inherited = input.files.find(file => file.path === inheritedPath);
+        assert.ok(inherited);
+        const files = [inherited];
+        return { files, content: JSON.stringify({ files }) };
+      }
+    } });
+    const [base, feature, integration] = f.record.tasks;
+    const version = feature.record.versions[0];
+    assert.equal(feature.record.versions.length, 1);
+    assert.equal(feature.baseCommit, base.candidateCommit);
+    assert.equal(version.sourceHash, base.record.versions.at(-1).sourceHash);
+    assert.notEqual(feature.candidateCommit, base.candidateCommit);
+    function git(...args) {
+      const result = spawnSync('git', ['-C', feature.record.workspace, ...args], { encoding: 'utf8', windowsHide: true });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim();
+    }
+    assert.equal(git('rev-parse', `${feature.candidateCommit}^`), feature.baseCommit);
+    assert.equal(git('rev-parse', `${feature.candidateCommit}^{tree}`), git('rev-parse', `${feature.baseCommit}^{tree}`));
+    assert.equal(version.selfCheck.binding.candidateCommit, feature.candidateCommit);
+    if (inheritedBehaviorPasses) {
+      assert.equal(f.record.status, 'accepted', f.record.error);
+      assert.equal(isPlannedTaskRunAccepted(f.record, f.manifest), true);
+      assert.equal(integration.baseCommit, feature.candidateCommit);
+      assert.deepEqual(f.seen.code, ['base', 'feature', 'integration']);
+      assert.deepEqual(f.seen.review, ['base', 'feature', 'integration']);
+      assert.equal(version.selfCheck.status, 'passed');
+      for (const gate of [version.acceptance.test, version.acceptance.browser, version.acceptance.review]) {
+        assert.equal(gate.binding.candidateCommit, feature.candidateCommit);
+      }
+      assert.equal(version.acceptance.test.status, 'passed');
+      assert.deepEqual(version.acceptance.test.checks.map(check => check.id), ['SYS_SNAPSHOT', 'SYS_START', 'feature_status', 'SYS_FINAL']);
+      assert.equal(version.acceptance.browser.status, 'passed');
+      assert.ok(version.acceptance.browser.checks.some(check => check.id === 'BROWSER-DESKTOP-feature_visible' && check.passed));
+      assert.ok(version.acceptance.browser.checks.some(check => check.id === 'BROWSER-MOBILE-feature_visible' && check.passed));
+      assert.equal(version.acceptance.review.status, 'completed');
+    } else {
+      assert.equal(f.record.status, 'failed');
+      assert.equal(isPlannedTaskRunAccepted(f.record, f.manifest), false);
+      assert.equal(integration.status, 'pending');
+      assert.deepEqual(f.seen.code, ['base', 'feature', 'feature']);
+      assert.deepEqual(f.seen.review, ['base']);
+      assert.equal(version.selfCheck.status, 'failed');
+      assert.deepEqual(f.seen.http.filter(item => item.taskId === 'feature').map(item => item.steps), [['feature']]);
+      assert.equal(feature.record.errorCode, 'unchanged_candidate');
+      assert.equal(feature.record.modelCalls.at(-1).proposalRejection?.reason, 'unchanged_candidate');
+    }
   });
   const referenceFile = (path, content, baseHash = null) => ({
     path, content, baseHash, contentHash: createHash('sha256').update(content, 'utf8').digest('hex'),

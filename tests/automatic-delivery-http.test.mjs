@@ -1447,11 +1447,84 @@ test('single-start delivery routes one attested integration blocker to its owner
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 2 });
 });
 
-function settleBrowserFailure(execution, { candidateCommit = recoveryOwnerCommit, view = 'DESKTOP' } = {}) {
+function integratedBrowserDeleteFixture() {
+  const projectSource = `${source}成员可以删除列表中的任务卡片。`;
+  const specFixture = { ...structuredClone(spec), summary: projectSource };
+  Object.assign(specFixture.requirements[0], { description: projectSource, sourceQuote: projectSource,
+    acceptance: ['可查看资源列表并删除任务卡片。'] });
+  const engineeringFixture = smallDependencyEngineering();
+  const route = engineeringFixture.routes[0];
+  engineeringFixture.routes.push({ ...route, id: 'route-delete-task', method: 'DELETE', path: '/api/tasks/:id', request: '指定卡片编号', response: '返回删除结果' });
+  engineeringFixture.views[0].selectors.push({ testId: 'column-todo', role: 'list' }, { testId: 'task-card', role: 'listitem' },
+    { testId: 'task-delete-button', role: 'button' });
+  engineeringFixture.tasks[0].outputs.push('DELETE /api/tasks/:id 由 task-delete-button 执行本任务的卡片删除。');
+  const verificationDefinition = structuredClone(definition);
+  verificationDefinition.steps.push({ id: 'delete', type: 'request', dependsOn: [], requirementIds: ['R-001'], request: {
+    id: 'delete-task', method: 'DELETE', path: '/api/tasks/1', assertions: [{ id: 'delete-status', op: 'status', value: 200 }],
+  } });
+  const step = (id, op, fields) => ({ id, session: 'visitor', requirementIds: ['R-001'], op, ...fields });
+  verificationDefinition.browser.steps.push(step('present', 'containsItem', { testId: 'column-todo', itemTestId: 'task-card', value: '旧任务' }),
+    step('before-delete', 'count', { testId: 'task-card', value: 1 }),
+    step('single-delete', 'click', { testId: 'task-delete-button', itemTestId: 'task-card', sourceText: '旧任务' }),
+    step('after-delete', 'count', { testId: 'task-card', value: 0 }));
+  return { projectSource, specFixture, engineeringFixture, verificationDefinition };
+}
+
+for (const explicit of [false, true]) test(explicit
+  ? 'the normal recovery request routes proven integrated browser deletion to the original writer'
+  : 'automatic delivery routes proven integrated browser deletion to the original writer', async t => {
+  let provideProof = !explicit, inspected = 0;
+  const f = await fixture(t, { ...integratedBrowserDeleteFixture(), allowSameDevelopmentRetry: true,
+    getRetryEvidence({ row, manifestHash }) {
+      inspected++;
+      return { executionId: row.id, manifestHash,
+        integrationBrowserDelete: { checkId: 'after-delete', candidateCommit: provideProof ? recoveryIntegrationCommit : 'f'.repeat(40),
+          taskId: 'task-list', ownerCandidateCommit: recoveryOwnerCommit },
+        tasks: [{ taskId: 'task-list', reason: 'verified', sourceExecutionId: row.id, candidateCommit: recoveryOwnerCommit, historicalTaskStatus: 'completed' }],
+      };
+    } });
+  const delivery = await f.start();
+  const started = await waitFor(delivery.status, state => state.executionId, '开发开始');
+  const original = f.executions.get(delivery.id);
+  settleReviewFailure(original, { workflow: { stage: 'testing' }, reviewHistory: [],
+    failureHelp: { action: 'retry', taskId: 'delivery-notes', checkId: 'BROWSER-DESKTOP-after-delete', detail: '单次点击后卡片仍存在。' },
+    tasks: [{ id: 'task-list', status: 'completed', candidateCommit: recoveryOwnerCommit },
+      { id: 'delivery-notes', status: 'failed', errorCode: 'verification_failed', candidateCommit: recoveryIntegrationCommit,
+        checks: { http: [{ id: 'delete-status', passed: true }], browser: [{ id: 'BROWSER-DESKTOP-after-delete', expected: 0, passed: false }] } }],
+  });
+  original.modelCalls[0].role = 'coding';
+  if (explicit) {
+    const failed = await waitFor(delivery.status, state => state.status === 'failed', '未核对候选保持失败');
+    assert.equal(failed.executionId, original.id);
+    assert.equal(f.calls.start, 1);
+    assert.equal(failed.recovery.action, 'development');
+    provideProof = true;
+    const claimed = await f.request(`${delivery.route}/automatic-delivery/retry-from-failure`, {
+      revision: failed.recovery.revision, modelUsageConfirmed: true,
+    });
+    assert.equal(claimed.status, 202, JSON.stringify(claimed.body));
+  }
+  const retry = await waitFor(delivery.status, state => state.executionId && state.executionId !== started.executionId, '重新启动原删除任务');
+  assert.equal(inspected, explicit ? 2 : 1);
+  assert.equal(retry.proposalId, original.proposalId);
+  assert.equal(f.retryAdvice.length, 1);
+  const [advice] = f.retryAdvice;
+  assert.equal(advice.taskId, 'task-list');
+  assert.equal(advice.candidateCommit, recoveryOwnerCommit);
+  assert.equal(advice.browserCheckId, 'after-delete');
+  assert.equal(advice.browserCandidateCommit, recoveryIntegrationCommit);
+  assert.equal(advice.executionId, original.id);
+  const checkpoint = f.checkpoints.get('development-retry').runs.at(-1).automaticDelivery;
+  assert.deepEqual(checkpoint.automaticDevelopmentRepairs, [{ executionId: original.id, scope: '["browser_delete","task-list","after-delete"]' }]);
+  assert.equal(checkpoint.authorizationId === f.checkpoints.get('development').runs.at(-1).automaticDelivery.authorizationId, !explicit);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 2 });
+});
+
+function settleBrowserFailure(execution, { candidateCommit = recoveryOwnerCommit, view = 'DESKTOP', repeated = false } = {}) {
   const checkId = `BROWSER-${view}-see`;
   settleReviewFailure(execution, { workflow: { stage: 'testing' }, reviewHistory: [],
-    failureHelp: { action: 'retry', detail: '资源列表未显示。', taskId: 'task-list', checkId },
-    tasks: [{ id: 'task-list', status: 'failed', errorCode: 'verification_failed', candidateCommit,
+    failureHelp: { action: repeated ? 'inspect' : 'retry', detail: '资源列表未显示。', taskId: 'task-list', checkId },
+    tasks: [{ id: 'task-list', status: 'failed', errorCode: repeated ? 'rework_no_progress' : 'verification_failed', candidateCommit,
       checks: { browser: [{ id: checkId, passed: false, expected: true }] } }, { id: 'delivery-notes', status: 'pending' }],
   });
   execution.modelCalls[0].role = 'coding';
@@ -1464,14 +1537,16 @@ function browserRetryEvidence({ row, manifestHash }) {
     fileCount: 2, replayAvailable: false }], integrationReviewBlockers: [], carriedTaskRepairAdvice: [] };
 }
 
-test('delivery retries one current owner on a verified browser failure and never retries it twice', async t => {
+for (const repeated of [false, true]) test(repeated
+  ? 'delivery can retry a settled no-progress browser check once using its exact verified evidence'
+  : 'delivery retries one current owner on a verified browser failure and never retries it twice', async t => {
   let inspected = 0;
   const f = await fixture(t, { engineeringFixture: smallDependencyEngineering(), allowSameDevelopmentRetry: true,
     integrationRetryLimit: 2, getRetryEvidence(identity) { inspected++; return browserRetryEvidence(identity); } });
   const delivery = await f.start();
   const started = await waitFor(delivery.status, state => state.executionId, '开发开始');
   const { body: { run: before } } = await f.request(delivery.route);
-  settleBrowserFailure(f.executions.get(delivery.id));
+  settleBrowserFailure(f.executions.get(delivery.id), { repeated });
   const next = await waitFor(delivery.status, state => state.executionId && state.executionId !== started.executionId, '自动重试浏览器失败的任务');
   assert.equal(next.status, 'running');
   assert.equal(next.downloadAvailable, false);
@@ -1486,7 +1561,7 @@ test('delivery retries one current owner on a verified browser failure and never
 
   await f.restart({ checkpoint: 'development-retry' });
   await waitFor(delivery.status, state => state.executionId === retry.id, '恢复原重试记录');
-  settleBrowserFailure(retry, { candidateCommit: recoveryIntegrationCommit, view: 'MOBILE' });
+  settleBrowserFailure(retry, { candidateCommit: recoveryIntegrationCommit, view: 'MOBILE', repeated });
   const failed = await waitFor(delivery.status, state => state.status === 'failed', '仍失败的任务停止自动重试');
   assert.equal(failed.executionId, retry.id);
   assert.deepEqual(failed.retryDevelopment, { executionId: retry.id });
