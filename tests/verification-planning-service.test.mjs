@@ -6,7 +6,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { createVerificationPlanningService, DEPENDENCY_SCOPE_COVERAGE_ERROR, verificationPlanningPolicy } from '../lib/verification-planning-service.mjs';
+import { createVerificationPlanningService, DEPENDENCY_SCOPE_COVERAGE_ERROR, inspectVerificationPlanning, verificationPlanningPolicy } from '../lib/verification-planning-service.mjs';
 import { strictHttpTool, strictHttpWire } from '../lib/strict-http-wire.mjs';
 import { createVerificationModel, verificationModelPolicy } from '../lib/verification-model.mjs';
 import { createVerificationRepairRoutingModel } from '../lib/verification-model-repair-routing.mjs';
@@ -45,6 +45,21 @@ function planning(projectId = ids.projectId, runId = ids.runId, requirementCount
 function proposal(name = '资源HTTP测试') { return { version: 1, id: 'resource-http', name, sessions: [], steps: [
   { id: 'read', type: 'request', dependsOn: [], requirementIds: ['R1'], request: { id: 'get', method: 'GET', path: '/resources', assertions: [{ id: 'read_status', op: 'status', value: 200 }] } },
 ] }; }
+
+test('verification admission retains the approved architecture binding with large meeting exports', () => {
+  const data = planning();
+  const baseline = inspectVerificationPlanning(data, ids.projectId, ids.runId);
+  data.run.artifacts.unshift({ name: 'spec-meeting.json', content: '评审回执'.repeat(200000) });
+  assert.deepEqual(inspectVerificationPlanning(data, ids.projectId, ids.runId), baseline);
+
+  const architecture = data.run.artifacts.find(artifact => artifact.name === 'architecture.md');
+  architecture.content += '未批准变更';
+  assert.throws(() => inspectVerificationPlanning(data, ids.projectId, ids.runId), { code: 'approval_required' });
+  let accessed = false;
+  Object.defineProperty(architecture, 'content', { enumerable: true, get() { accessed = true; return '未授权读取'; } });
+  assert.throws(() => inspectVerificationPlanning(data, ids.projectId, ids.runId), { code: 'invalid_input' });
+  assert.equal(accessed, false);
+});
 
 function shortDependencyPlan() {
   const data = planning(), { run } = data;
