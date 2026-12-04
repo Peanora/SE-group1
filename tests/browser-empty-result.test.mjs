@@ -1,0 +1,12 @@
+import test from'node:test';import assert from'node:assert/strict';import{mkdtemp,writeFile}from'node:fs/promises';import path from'node:path';import{createHash}from'node:crypto';import{createVerificationControl,compileManifest}from'../lib/verification-contract.mjs';import{browserScenarioPolicyHash}from'../lib/browser-scenario-contract.mjs';import{runBrowserScenarios}from'../lib/browser-scenarios.mjs';
+for(const [name,content,expected]of[['empty','','passed'],['unrequested-hint','输入摄氏温度后点击转换','failed']])test('native Edge exact empty text: '+name,{timeout:90000,skip:process.env.TASKFLOW_TEST_REAL_SANDBOX!=='1'},async()=>{
+ const binding={projectId:'empty-result',runId:name,specRevision:'a'.repeat(64),planRevision:'b'.repeat(64)};
+ const html='<!doctype html><html><head><meta name="viewport" content="width=device-width"></head><body><h1>Fixture</h1><div data-testid="result">'+content+'</div></body></html>';
+ const files=[{path:'src/app.mjs',content:`export async function createApp(){return{handle(){return{status:200,headers:{'content-type':'text/html'},body:${JSON.stringify(html)}}},close(){}}}`}];
+ const proposal={version:1,id:'empty',name:'Initial empty result',sessions:[],steps:[{id:'home',type:'request',dependsOn:[],requirementIds:['R'],request:{id:'get',method:'GET',path:'/',assertions:[{id:'ok',op:'status',value:200}]}}],browser:{version:1,sessions:['visitor'],limits:{timeoutMs:30000,actionTimeoutMs:1000},steps:[{id:'open',session:'visitor',requirementIds:['R'],op:'goto',path:'/'},{id:'empty',session:'visitor',requirementIds:['R'],op:'text',testId:'result',value:''}]}};
+ const control=createVerificationControl(),args={proposal,requirements:['R'],binding},approval=control.approve(args),manifest=compileManifest({...args,approval});control.beginCoding(approval);
+ const rootDir=await mkdtemp(path.resolve('output/empty-result-native-'));
+ const report=await runBrowserScenarios({rootDir,files,manifest,executable:process.env.EXECUTION_SANDBOX_EXE,binding:{...binding,taskId:'task',attemptId:name,candidateCommit:'c'.repeat(40),sourceHash:createHash('sha256').update(JSON.stringify(files)).digest('hex'),manifestHash:manifest.manifestHash,browserPolicyHash:browserScenarioPolicyHash,reviewPolicyHash:'d'.repeat(64)}});
+ await writeFile(path.join(rootDir,'report.json'),JSON.stringify(report,null,2));assert.equal(report.status,expected,JSON.stringify(report));assert.equal(report.terminationConfirmed,true);
+ if(expected==='failed')assert.ok(report.checks.some(c=>c.id.includes('empty')&&c.passed===false));
+});

@@ -589,7 +589,8 @@ export async function createApp(options = {}) {
           const stoppingExecution = segments[3] === 'runs' && segments[5] === 'development-executions' && segments.length === 8 && segments[7] === 'cancel';
           const stoppingAutomatic = segments[3] === 'runs' && segments[5] === 'automatic-delivery' && segments.length === 7 && segments[6] === 'stop' && method === 'POST';
           const planningAction = segments[3] === 'runs' && segments.length === 6 && segments[5] === 'action' && method === 'POST';
-          if (!savingInput && !stoppingExecution && !stoppingAutomatic && !planningAction) throw new HttpError(409, '当前项目正在自动交付，操作将在本次运行结束后开放。');
+          const candidateContinuation = segments[3] === 'runs' && segments.length === 7 && segments[5] === 'automatic-delivery' && segments[6] === 'revalidate-development' && method === 'POST';
+          if (!savingInput && !stoppingExecution && !stoppingAutomatic && !planningAction && !candidateContinuation) throw new HttpError(409, '当前项目正在自动交付，操作将在本次运行结束后开放。');
         }
         if (segments[3] === 'local-releases') {
           requireLocalExecutionRequest(request, server); store.get(projectId);
@@ -730,6 +731,12 @@ export async function createApp(options = {}) {
           const subject = teamAccess ? teamAccess.executionSubject(request.headers.cookie) : createLocalExecutionSubject();
           return respond(response, 202, await automaticDelivery.retryVerification(projectId, runId, input, subject));
         }
+        if (segments.length === 7 && segments[5] === 'automatic-delivery' && segments[6] === 'revalidate-development' && method === 'POST') {
+          requireLocalExecutionRequest(request, server);
+          const input = exactFields(await readJson(request), ['executionId', 'candidateCommit', 'manifestHash', 'validatorRevision', 'planRevision', 'updatedAt']);
+          const subject = teamAccess ? teamAccess.executionSubject(request.headers.cookie) : createLocalExecutionSubject();
+          return respond(response, 202, await automaticDelivery.revalidateDevelopment(projectId, runId, input, subject));
+        }
         if (segments.length === 7 && segments[5] === 'automatic-delivery' && segments[6] === 'retry-development' && method === 'POST') {
           requireLocalExecutionRequest(request, server);
           const body = await readJson(request);
@@ -786,6 +793,13 @@ export async function createApp(options = {}) {
           if (!plannedExecutionService) throw new HttpError(404, '当前服务尚未开放按规划研发。');
           const identity = { projectId, runId };
           if (segments.length === 6 && method === 'GET') return respond(response, 200, await plannedExecutionService.list(identity));
+          if (segments.length === 8 && segments[7] === 'revalidate-candidate' && method === 'POST') {
+            const body = exactFields(await readJson(request), ['candidateCommit', 'manifestHash', 'validatorRevision']);
+            const subject = teamAccess ? teamAccess.executionSubject(request.headers.cookie) : createLocalExecutionSubject();
+            if (run.automaticDelivery) throw new HttpError(409, '请从原自动工作台的同候选接续入口继续，以核对原授权。');
+            return respond(response, 202, await plannedExecutionService.revalidateCandidate({ ...identity, executionId: segments[6], ...body },
+              { subject, assertAccess: () => { requestChecks.get(request)?.(); return true; } }));
+          }
           if (segments.length === 8 && segments[7] === 'retry-evidence' && method === 'GET') {
             const assertAccess = () => { requestChecks.get(request)?.(); return true; };
             assertAccess();
@@ -1004,7 +1018,7 @@ export async function createApp(options = {}) {
           }
           const apply = () => orchestrator.action(projectId, runId, input, { assertAccess: () => { requestChecks.get(request)?.(); } });
           let updated;
-          if (input.action === 'revise_plan' && run.status === 'succeeded') {
+          if (['revise_plan', 'revise_view_selectors'].includes(input.action) && run.status === 'succeeded') {
             updated = await atPlanRevisionCheckpoint(projectId, apply);
           } else updated = await apply();
           const issueAction = ['explain_planning_issue', 'answer_planning_issue', 'start_spec_meeting', 'advance_spec_meeting', 'repair_spec_meeting'].includes(input.action);

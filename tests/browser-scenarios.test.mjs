@@ -371,7 +371,7 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
     }
   });
   test('browser input rejects unsupported operations, JavaScript, arbitrary selectors and malformed references', () => {
-    for (const mutate of [raw => { raw.steps[0].op = 'evaluate'; }, raw => { raw.steps[2].selector = 'input'; }, raw => { raw.steps[2].testId = 'input[name=x]'; }, raw => { raw.steps[0].session = 'unknown'; }, raw => { raw.steps[0].requirementIds = ['UNKNOWN']; }, raw => { raw.steps[0].id = 'GUARD'; }, raw => { raw.steps[1].id = raw.steps[0].id; }, raw => { raw.sessions = []; }, raw => { raw.steps = raw.steps.slice(0, 1); }, raw => { raw.steps[6].value = ''; }, raw => { raw.steps[7].value = 1; }, raw => { raw.steps[8].value = 1001; }, raw => { raw.steps[3].value = {}; }, raw => { raw.limits = { timeoutMs: null }; }, raw => { raw.limits = { timeoutMs: 120001 }; }, raw => { raw.limits = { actionTimeoutMs: 10001 }; }]) {
+    for (const mutate of [raw => { raw.steps[0].op = 'evaluate'; }, raw => { raw.steps[2].selector = 'input'; }, raw => { raw.steps[2].testId = 'input[name=x]'; }, raw => { raw.steps[0].session = 'unknown'; }, raw => { raw.steps[0].requirementIds = ['UNKNOWN']; }, raw => { raw.steps[0].id = 'GUARD'; }, raw => { raw.steps[1].id = raw.steps[0].id; }, raw => { raw.sessions = []; }, raw => { raw.steps = raw.steps.slice(0, 1); }, raw => { raw.steps[6].value = '   '; }, raw => { raw.steps[7].value = 1; }, raw => { raw.steps[8].value = 1001; }, raw => { raw.steps[3].value = {}; }, raw => { raw.limits = { timeoutMs: null }; }, raw => { raw.limits = { timeoutMs: 120001 }; }, raw => { raw.limits = { actionTimeoutMs: 10001 }; }]) {
       const raw = definition(); mutate(raw); assert.throws(() => normalizeBrowserScenario(raw, ['R1']));
     }
   });
@@ -391,7 +391,7 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
   });
   test('trusted infrastructure mocks are isolated from the production manifest module', () => {
     const environment = { ...process.env, TASKFLOW_BROWSER_MOCK_CHILD: '1' }; delete environment.NODE_TEST_CONTEXT;
-    const result = spawnSync(process.execPath, ['--experimental-test-module-mocks', '--test', import.meta.filename], { env: environment, encoding: 'utf8', timeout: 30000, windowsHide: true });
+    const result = spawnSync(process.execPath, ['--experimental-test-module-mocks', '--test', '--test-reporter=tap', import.meta.filename], { env: environment, encoding: 'utf8', timeout: 30000, windowsHide: true });
     assert.equal(result.status, 0, result.stdout + result.stderr); assert.match(result.stdout, /# fail 0/u);
   });
 } else {

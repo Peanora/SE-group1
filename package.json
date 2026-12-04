@@ -13,6 +13,8 @@
     "delivery": "node scripts/lightweight-delivery.mjs",
     "delivery:verify": "node scripts/verify-lightweight-archive.mjs",
     "delivery:test": "node --test --test-concurrency=1 tests/delivery-run-journal.test.mjs tests/delivery-plan-structure.test.mjs tests/delivery-review-anchor.test.mjs tests/delivery-workflow.test.mjs tests/delivery-workflow-workbench.test.mjs tests/candidate-delivery-workbench.test.mjs tests/candidate-delivery-http.test.mjs tests/candidate-delivery-browser.test.mjs tests/lightweight-delivery.test.mjs",
+    "revalidation:test": "node --test --test-concurrency=2 tests/planned-candidate-revalidation.test.mjs tests/automatic-delivery-http.test.mjs tests/planned-execution-panel.test.mjs tests/planned-worker-historical-delivery.test.mjs tests/planned-completed-prefix.test.mjs tests/planned-execution-service.test.mjs tests/planned-lifecycle-http.test.mjs tests/verification-failure-routing.test.mjs",
+    "prerevalidation:test": "npm run ui:build",
     "predelivery:test": "npm run ui:build",
     "factory:install": "node scripts/install-factory.mjs",
     "model:check": "node scripts/check-model.mjs",

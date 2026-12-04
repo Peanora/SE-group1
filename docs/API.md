@@ -1,5 +1,11 @@
 # 本地原型接口约定
 
+## 同候选复验接续
+
+新增 `POST /api/projects/:projectId/runs/:runId/development-executions/:executionId/revalidate-candidate`，只接受 `{candidateCommit,manifestHash,validatorRevision}`。自动工作台使用 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/revalidate-development`，另携带 `{executionId,planRevision,updatedAt}`，恢复原授权，不追加用量授权。返回202及新关联 `execution`，重复请求关联同一执行。客户端不能传入验收结论。
+
+研发记录增加 `validatorRevision`、`manifestHash`、`candidateRevalidation` 和 `actions.canRevalidateCandidate`。实际启动仍重新核对签名、Git、回执、主体、配置、剩余预算及同版冻结；能力标志不代替门禁。复验节点编码为零，后续集成按原额度执行；通过才沿原封签/下载流程发布，旧失败保持不变。错版、未知状态或预算耗尽继续阻止派发。仅支持明确串行失败点，详见 [机制与限制](SAME_CANDIDATE_REVALIDATION.md)。
+
 ## Factory 本机工作流
 
 `GET /api/health` 提供 `factoryWorkbench:{available,version}`，`available` 表示当前单人模式开放入口。项目路由提供可执行文件可用性与运行状态。仅允许回环 Host 和本机请求，团队模式返回 403。
@@ -679,3 +685,15 @@ repair用于当前失败候选具有有效、完整、同代码版本的阻塞Re
 新版计划的任务可携带 `workflowModule: { group, name }`。`group` 为功能板块，最多 40 个字符，`name` 为板块内唯一的模块名，最多 60 个字符。已有任务字段继续保存操作说明、输入输出和验收条件。任务 `dependsOn` 引用直接前置模块的任务编号，可以跨板块。模块元数据进入版本哈希、`plan.json`、验收定义的任务快照及逐任务交付记录。
 
 本地新版规格的需求可含 `workflowGroup` 与显式 `dependsOn` 需求编号。工程方案若声明了这个需求的前置，负责该功能的模块须在自身或上游覆盖相应需求。新生成的多模块工程图在首次计划确认前即设置 `dependencyExecution: true`。计划确认与正式开发分开校验，正式执行目前要求 2 至 20 个模块、一个程序入口、一个最终集成模块，以及各自的已批准 HTTP 和浏览器验收分组。历史计划可继续读取，修订模块沿用现有 `revise_plan` 入口。
+
+## 页面观察位置修订与精确空结果（2026-12-05）
+
+`POST /api/projects/:projectId/runs/:runId/action` 支持 `{action:"revise_view_selectors",revision,changes:[{id,selectors:[{testId,role}]}],feedback?}`。id须为已有视图；仅追加合法且唯一的工程选择器，并要求页面文件存在任务归属，不允许删除原控件、改路由或扩大业务范围。复用revise_plan的负责人权限、当前来源及开发/验收/预览安全检查点，支持awaiting_review和已确认succeeded计划。成功产生新计划版本并作废原计划确认，重新检查、审批和生成同版验收；原规格确认、旧计划和执行记录保留。当前无专用前端编辑表单，可经API使用。
+
+浏览器 `text` 的 `value` 是精确字符串，允许 `""` 检查空结果元素；仅空白字符串仍无效。元素须真实存在并符合原浏览器可见性规则。输入值通过表单value观察，标签使用已声明的可读包含区，不能把原生输入的textContent当标签。该变化影响验证器版本，新结果须实际复验，不能直接继承旧结果。
+
+已交付旧计划经正式修订并确认后，自动交付GET对当前计划撤下旧下载，返回verification恢复动作；继续须确认新用量。旧accepted执行不被改写。新开发不使用旧计划的封包检查点；历史错误遗留的旧计划封包失败可在当前同版候选真实验收后，仅恢复封包，仍核对审批、清单、提交、来源和失败标识，不重新编码或继承旧版通过。
+
+历史封存恢复的 `archiveOnly:true` 定义只可用于核对原已完成Worker及原下载许可，不进入新开发支持列表。网页仅在后端同时确认current、accepted、canDownload且checkpoint.restored时允许匹配已批准同版历史定义的下载；旧计划或错配定义仍不显示入口。
+
+Windows MXC项目测试在受保护工作区内使用当前Node副本，校验副本SHA-256、真实路径及普通文件类型后启动测试子进程；宿主读取与网络权限不扩大，既有封存启动器保持不变。测试仍按进程隔离运行，缺失、跳过、失败或零测试不能成为通过证据。
