@@ -73,7 +73,7 @@ test('已停止自动运行的旧阶段清单可在同一规格和轮次复核�
   const uncertain = currentMeeting(f.run).modelRequests.attempts.at(-1).requests[0];
   const originalUsage = uncertain.usage;
   uncertain.usage = null;
-  await assert.rejects(f.advance(), /用量待核对/u);
+  await assert.rejects(f.advance(), error => error.status === 409 && /尚未终止或通过同版复核/u.test(error.message));
   currentMeeting(f.run).modelRequests.attempts.at(-1).requests[0].usage = originalUsage;
   assert.equal(calls.length, originalCalls);
 
@@ -412,7 +412,10 @@ test('任务看板的五处清单缺陷按原规格和轮次修订，原席复�
   assert.match(stages.tasks.deliverables.at(-1), /writePaths.*重叠写入.*串行依赖/u);
   assert.match(stages.development.inputs.join(' '), /同版已审阅的任务条目.*必须执行的断言.*直接前置任务产物/u);
   assert.match(stages.integration.requiredEvidence, /同一集成提交.*浏览器端到端.*数据一致性.*适用的接口和存储层.*不适用/u);
-  assert.match(stages.delivery.requiredEvidence, /包哈希.*集成提交.*README.*干净目录.*实际执行的启动命令.*实际测试执行结果.*网页功能/u);
+  const confirmedArchiveProof = stages.delivery.requiredEvidence.match(/在干净目录解包实际候选源码 ZIP.*README.*启动.*该 ZIP 启动的网页.*已承诺功能.*冷启动记录和网页功能检查记录均绑定该 ZIP 的 SHA-256。/u)?.[0];
+  assert.ok(confirmedArchiveProof);
+  assert.ok(byRequirement['R-019'].includes(confirmedArchiveProof));
+  assert.match(stages.delivery.requiredEvidence, /实际测试执行记录可来自该包.*追溯至该包对应的已验收集成提交/u);
 });
 
 test('六个阶段的旧清单缺口只在同一规格轮次重新审阅，规则绑定未来同版证据', async t => {
