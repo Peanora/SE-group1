@@ -30,7 +30,7 @@ function approved(definitions = tasks) {
 if (!process.env.TASKFLOW_INTEGRATION_REWORK_CHILD) {
   test('integration rework uses actual private gates and task transactions with inert transports', () => {
     const env = { ...process.env, TASKFLOW_INTEGRATION_REWORK_CHILD: '1', LLM_BASE_URL: '', LLM_MODEL: '', LLM_API_KEY: '' }; delete env.NODE_TEST_CONTEXT;
-    const child = spawnSync(process.execPath, ['--experimental-test-module-mocks', '--test', '--test-reporter=tap', import.meta.filename], { env, encoding: 'utf8', timeout: 180000, maxBuffer: 8 * 1024 * 1024, windowsHide: true });
+    const child = spawnSync(process.execPath, ['--experimental-test-module-mocks', '--test', '--test-reporter=tap', import.meta.filename], { env, encoding: 'utf8', timeout: 300000, maxBuffer: 8 * 1024 * 1024, windowsHide: true });
     assert.equal(child.status, 0, child.stdout + child.stderr); assert.match(child.stdout, /# fail 0/u);
   });
 } else {
@@ -53,12 +53,19 @@ if (!process.env.TASKFLOW_INTEGRATION_REWORK_CHILD) {
   const { inspectPlannedSource, assertPlannedSource, plannedSourceReferenceFiles } = await import('../lib/planned-source.mjs');
   async function execute(mode = 'repair', limit = 3) {
     const parent = path.resolve(import.meta.dirname, '../output/integration-rework-tests'); await mkdir(parent, { recursive: true }); const outputDir = await mkdtemp(path.join(parent, 'case-'));
-    const manifest = approved(), code = [], reviews = []; let live = true, baseAttempts = 0, finalAttempts = 0;
+    const shared = mode.startsWith('shared');
+    const graph = shared ? [{ ...tasks[0], writePaths: ['src/app.mjs', 'public/board.js'] },
+      { ...tasks[0], id: 'PATCH', requirementIds: ['R2'], dependsOn: ['BASE'], writePaths: ['public/board.js'] },
+      { ...tasks[1], requirementIds: ['R1', 'R2', 'R3'], dependsOn: ['PATCH'] }] : tasks;
+    const manifest = approved(graph), code = [], reviews = []; let live = true, baseAttempts = 0, finalAttempts = 0, patchAttempts = 0;
     const provider = async input => {
       const id = JSON.parse(input.task).activeTask.id; code.push(id);
-      const n = id === 'BASE' ? ++baseAttempts : ++finalAttempts;
-      const file = mode === 'use-final-coding-budget' && id === 'FINAL' && n === 1 ? 'docs/outside.md' : tasks.find(item => item.id === id).writePaths[0];
-      const files = [{ path: file, content: id === 'BASE' ? `export const revision=${n};\nexport async function createApp(){return {handle:async()=>({status:200,body:'fixture'})}}\n` : `# Integration round ${n}\n` }];
+      const n = id === 'BASE' ? ++baseAttempts : id === 'PATCH' ? ++patchAttempts : ++finalAttempts;
+      const file = mode === 'use-final-coding-budget' && id === 'FINAL' && n === 1 ? 'docs/outside.md' : graph.find(item => item.id === id).writePaths[0];
+      const originalBoard = 'export const board = true;\n';
+      const files = [{ path: file, content: id === 'BASE' ? `export const revision=${n};\nexport async function createApp(){return {handle:async()=>({status:200,body:'fixture'})}}\n`
+        : id === 'PATCH' ? `${originalBoard}export const refreshAfterRejection = ${n > 1};\n` : `# Integration round ${n}\n` }];
+      if (shared && id === 'BASE') files.push({ path: 'public/board.js', content: originalBoard });
       await input.onReceipt({ model: 'inert-code', finishReason: 'stop', usage: { inputTokens: 2, outputTokens: 3 }, content: JSON.stringify({ files }) }); return { files };
     };
     const reviewer = async input => {
@@ -68,14 +75,16 @@ if (!process.env.TASKFLOW_INTEGRATION_REWORK_CHILD) {
         await input.onReceipt({ model: 'inert-review', finishReason: 'length', usage: { inputTokens: 3, outputTokens: 4096 }, content: '' });
         throw new Error('Review模型输出被截断。');
       }
-      const appSource = input.files.find(file => file.path === 'src/app.mjs').content, fixed = appSource.includes('revision=2');
+      const issueFile = shared ? 'public/board.js' : 'src/app.mjs', issueLine = shared ? 2 : 1;
+      const watched = input.files.find(file => file.path === issueFile).content;
+      const fixed = shared ? watched.includes('refreshAfterRejection = true') : watched.includes('revision=2');
       const upstreamMessage = '上游业务文件存在需修复的阻塞。';
       const previousIssues = input.previousIssues ?? [];
-      const knownUpstream = previousIssues.find(issue => issue.file === 'src/app.mjs' && issue.message === upstreamMessage);
+      const knownUpstream = previousIssues.find(issue => issue.file === issueFile && issue.message === upstreamMessage);
       const upstreamStillOpen = id === 'FINAL' && (!fixed || mode === 'repeat');
-      const issues = upstreamStillOpen && !knownUpstream ? [{ severity: 'blocking', file: 'src/app.mjs', line: 1, message: upstreamMessage, evidence: appSource.split('\n')[0].trim() }] : [];
+      const issues = upstreamStillOpen && !knownUpstream ? [{ severity: 'blocking', file: issueFile, line: issueLine, message: upstreamMessage, evidence: watched.split('\n')[issueLine - 1].trim() }] : [];
       const guide = input.files.find(file => file.path === 'docs/integration.md')?.content;
-      if (id === 'FINAL' && (mode === 'mixed' || mode === 'new-local-blocker' && fixed && guide.includes('round 1'))) {
+      if (id === 'FINAL' && (['mixed', 'shared-mixed'].includes(mode) || mode === 'new-local-blocker' && fixed && guide.includes('round 1'))) {
         issues.push({ severity: 'blocking', file: 'docs/integration.md', line: 1, message: '集成自己负责的说明仍不完整。', evidence: guide.split('\n')[0].trim() });
       }
       const resolutions = previousIssues.map(issue => {
@@ -86,7 +95,7 @@ if (!process.env.TASKFLOW_INTEGRATION_REWORK_CHILD) {
       if (mode === 'native-repair') return createProjectReviewModel({ config: { baseUrl: 'https://native-review.synthetic.invalid/v1', model: 'native-local-review', apiKey: '', thinking: undefined, jsonMode: true }, fetchImpl: async () => new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ ...value, issues: value.issues.map(({ evidence, ...issue }) => issue) }) } }], usage: { prompt_tokens: 3, completion_tokens: 4 } })) })(input);
       await input.onReceipt({ model: 'inert-review', finishReason: 'stop', usage: { inputTokens: 3, outputTokens: 4 }, content: JSON.stringify(value) }); return value;
     };
-    const handle = startPlannedTaskExecution({ outputDir, binding, task: { title: 'Integration rework fixture', tasks }, manifest, provider, reviewer, maxCalls: limit, maxReviewCalls: limit, timeoutMs: 90000, assertCurrent: () => live,
+    const handle = startPlannedTaskExecution({ outputDir, binding, task: { title: 'Integration rework fixture', tasks: graph }, manifest, provider, reviewer, maxCalls: limit, maxReviewCalls: limit, timeoutMs: 90000, assertCurrent: () => live,
       onEvent: event => { if (mode === 'stale' && event.type === 'integration_rework') live = false; } });
     return { record: await handle.done, manifest, code, reviews, outputDir };
   }
@@ -107,6 +116,32 @@ if (!process.env.TASKFLOW_INTEGRATION_REWORK_CHILD) {
   test('remaining original task budget cannot reset when final requests upstream repair', async () => {
     const { record, code } = await execute('repair', 1); assert.equal(record.status, 'failed'); assert.deepEqual(code, ['BASE', 'FINAL']); assert.equal(record.totalModelCalls, 4); assert.equal(record.reworks.length, 0);
     assert.equal(record.transaction.budget.committed.calls, 4); assert.equal(record.attempts.length, 2); assert.equal(record.terminationConfirmed, true);
+  });
+  test('a shared-file Review blocker reopens the task which introduced the exact line', async () => {
+    const { record, manifest, code } = await execute('shared');
+    assert.equal(isPlannedTaskRunAccepted(record, manifest), true, JSON.stringify(record.tasks.map(item => [item.id, item.status, item.record?.error])));
+    assert.deepEqual(code, ['BASE', 'PATCH', 'FINAL', 'PATCH']);
+    const [rework] = record.reworks;
+    assert.deepEqual(rework.taskIds, ['PATCH']);
+    assert.deepEqual(rework.affectedTaskIds, ['FINAL', 'PATCH']);
+    assert.equal(record.tasks[0].history.length, 0);
+    const origin = record.tasks[1].history[0];
+    assert.deepEqual(rework.sharedFileProofs, [{ issueId: rework.issues[0].id, baseCommit: origin.baseCommit,
+      originCommit: origin.candidateCommit, candidateCommit: origin.candidateCommit }]);
+    assert.deepEqual(record.integration.versions.at(-1).acceptance.issues.map(issue => [issue.id, issue.status]), [[rework.issues[0].id, 'resolved']]);
+  });
+  test('mixed shared-file and integration blockers settle for scoped routing without a second final coding call', async () => {
+    const { record, code } = await execute('shared-mixed');
+    assert.equal(record.status, 'failed');
+    assert.deepEqual(code, ['BASE', 'PATCH', 'FINAL']);
+    assert.deepEqual(record.reworks, []);
+    const final = record.tasks.at(-1).record;
+    assert.equal(final.errorCode, 'integration_mixed_rework_required');
+    const blockers = final.versions.at(-1).acceptance.issues;
+    assert.deepEqual(blockers.map(issue => issue.status), ['open', 'open']);
+    assert.equal(final.integrationReviewRouting.taskId, 'PATCH');
+    assert.equal(final.integrationReviewRouting.sharedFileProofs[0].issueId, blockers.find(issue => issue.file === 'public/board.js').id);
+    assert.deepEqual(final.integrationReviewRouting.remainingIntegrationIssueIds, [blockers.find(issue => issue.file === 'docs/integration.md').id]);
   });
   test('native wire v2 blocking opinions retain their fixed source evidence through exact upstream rework', async () => {
     const { record, manifest, code } = await execute('native-repair');

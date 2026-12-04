@@ -10,7 +10,7 @@ import { browserScenarioChecks } from '../lib/browser-scenario-contract.mjs';
 import { integrationReviewRepairTargets } from '../lib/planned-execution-service.mjs';
 import { retryReviewOrigin, unconsumedReviewAdvice, validTaskRepairAdvice } from '../lib/planned-retry-sources.mjs';
 import { reconcilePlannedReviewIssues } from '../lib/planned-review-issues.mjs';
-import { createApprovedWorkerJob, workerBootstrapNonce, inspectWorkerAuthorization } from '../lib/planned-worker-contract.mjs';
+import { createApprovedWorkerJob, workerBootstrapNonce, workerHash, inspectWorkerAuthorization } from '../lib/planned-worker-contract.mjs';
 import { openPlannedWorkerStore } from '../lib/planned-worker-store.mjs';
 import { assertVerifiedWorkerReplay, assertVerifiedWorkerReviewContinuation, createVerifiedWorkerReplayGrant, createWorkerResultSigner, historicalTaskReplayGate, historicalTaskReviewContinuationGate,
   signStoppedWorkerResult, verifyWorkerAuthorization, verifyWorkerOutcome } from '../lib/planned-worker-seals.mjs';
@@ -89,6 +89,19 @@ test('a later completed review, changed receipt, wrong candidate, changed scope 
   altered.tasks[0].record.versions[0].acceptance.test.status = 'failed';
   const [remaining] = integrationReviewRepairTargets(altered, grant);
   assert.deepEqual(remaining.eligibleAncestors.map(target => target.taskId), [altered.tasks[1].id]);
+});
+
+test('signed integration continuation requires the full manifest, task identity and all original review blockers', async () => {
+  const { graph, grant } = await fixture();
+  const integration = graph.tasks.at(-1);
+  const definition = grant.task.tasks.find(task => task.id === integration.id);
+  const taskHash = workerHash(definition);
+  integration.record.taskExecution.taskDefinitionHash = taskHash;
+  assert.equal(historicalTaskReviewContinuationGate(integration, grant.manifest, taskHash), true);
+  assert.equal(historicalTaskReviewContinuationGate(integration, grant.manifest), false);
+  assert.equal(historicalTaskReviewContinuationGate(integration, grant.manifest, '0'.repeat(64)), false);
+  integration.record.versions[0].acceptance.review.openBlockingIssues = 2;
+  assert.equal(historicalTaskReviewContinuationGate(integration, grant.manifest, taskHash), false);
 });
 
 test('a settled graph carries only an authorized integration review instruction whose target and integration never started', async () => {

@@ -47,8 +47,9 @@ if (!process.env.TASKFLOW_TASK_SERVICE_CHILD) {
   });
 } else {
   let active; const stopped = { status: 'stopped', exitCode: 0, terminationConfirmed: true, sourceUnchanged: true, stopAcknowledged: true };
+  const startup = { runner: 'taskflow_controlled_runtime', command: 'node --preserve-symlinks --preserve-symlinks-main .platform/web-worker.cjs', output: '{"type":"ready"}', checkId: 'SYS_START' };
   mock.module(new URL('../lib/windows-sandbox.mjs', import.meta.url).href, { namedExports: { createWindowsSandbox: () => ({ preflight: async () => ({ kind: 'synthetic-infrastructure' }) }) } });
-  mock.module(new URL('../lib/http-scenarios.mjs', import.meta.url).href, { namedExports: { runHttpScenarios: async input => ({ status: 'passed', binding: structuredClone(input.binding), sourceHash: hash(validateProjectFiles(input.files)), manifestHash: input.manifest.manifestHash, policyHash: input.manifest.policyHash, terminationConfirmed: true, processes: [{ ...stopped, pid: 1 }], checks: input.manifest.checks.map(rule => ({ ...rule, passed: true })) }) } });
+  mock.module(new URL('../lib/http-scenarios.mjs', import.meta.url).href, { namedExports: { runHttpScenarios: async input => ({ status: 'passed', binding: structuredClone(input.binding), sourceHash: hash(validateProjectFiles(input.files)), manifestHash: input.manifest.manifestHash, policyHash: input.manifest.policyHash, terminationConfirmed: true, processes: [{ ...stopped, pid: 1 }], checks: input.manifest.checks.map(rule => ({ ...rule, passed: true, actual: rule.id === 'SYS_START' ? '受控应用已启动' : '符合固定断言' })) }) } });
   mock.module(new URL('../lib/browser-scenarios.mjs', import.meta.url).href, { namedExports: {
     browserScenarioPolicyHash,
     runBrowserScenarios: async input => ({ status: 'passed', binding: structuredClone(input.binding), sourceHash: hash(validateProjectFiles(input.files)), manifestHash: input.manifest.manifestHash, browserPolicyHash: browserScenarioPolicyHash, terminationConfirmed: true, browser: { closed: true, version: 'synthetic-edge' }, processes: [{ ...stopped, kind: 'runtime', pid: 2 }, { ...stopped, kind: 'runtime', pid: 3 }, { ...stopped, kind: 'browser', pid: 4 }], checks: browserScenarioChecks(input.manifest.browser).map(rule => ({ ...rule, passed: true })) }),
@@ -92,6 +93,7 @@ if (!process.env.TASKFLOW_TASK_SERVICE_CHILD) {
         dependencies: { startExecution: input => { f.manifest = input.manifest; f.task = input.task; f.maxConcurrency = input.maxConcurrency; const handle = startPlannedTaskExecution({ ...input, maxCalls: 1, maxReviewCalls: 1 });
           return { ...handle, done: handle.done.then(record => { f.originalGraph = record; return record; }) }; }, createProvider: () => async input => {
           const context = JSON.parse(input.task), item = context.activeTask; f.calls.push(item.id); f.models++;
+          if (item.id === 'final') assert.equal(context.deliveryShell.verificationRecord, 'delivery/verification.json');
           assert.equal(query('SELECT reserved_calls FROM budgets')[0].reserved_calls, 24, 'all four tasks reserved before first model');
           if (pause && item.id === 'base') await gate.promise;
           currentCallbacks++;
@@ -101,7 +103,18 @@ if (!process.env.TASKFLOW_TASK_SERVICE_CHILD) {
             const files = [{ path: item.writePaths[0], content: item.id === 'base' ? 'export async function createApp(){return {handle:async()=>({status:200,body:"resources",headers:{}})}}\n' : item.id === 'final' ? '# Integration evidence\n' : `export const ${item.id}=true;\n` }];
             await input.onReceipt({ model: 'synthetic-code', finishReason: 'stop', usage: { inputTokens: 2, outputTokens: 3 }, content: JSON.stringify({ files }) }); return { files };
           } finally { currentCallbacks--; }
-        }, createReviewer: () => async input => { f.models++; const value = { summary: 'synthetic review', issues: [], resolutions: [] }; await input.onReceipt({ model: 'synthetic-review', finishReason: 'stop', usage: { inputTokens: 3, outputTokens: 4 }, content: JSON.stringify(value) }); return value; } } }); services.push(service);
+        }, createReviewer: () => async input => {
+          f.models++;
+          const context = JSON.parse(input.task);
+          if (context.activeTask.id === 'final') assert.deepEqual(context.currentPackageEvidence, {
+            archiveEntry: context.deliveryShell.verificationRecord, candidateCommit: input.runtimeEvidence.candidateCommit,
+            sourceHash: input.runtimeEvidence.sourceHash, manifestHash: input.runtimeEvidence.manifestHash, startup,
+            fields: ['binding', 'startup', 'http', 'browser'], note: context.currentPackageEvidence.note,
+          });
+          const value = { summary: 'synthetic review', issues: [], resolutions: [] };
+          await input.onReceipt({ model: 'synthetic-review', finishReason: 'stop', usage: { inputTokens: 3, outputTokens: 4 }, content: JSON.stringify(value) });
+          return value;
+        } } }); services.push(service);
     };
     await open(); const proposed = (await verification.propose({ ...identity, contractRevision: (await verification.list(identity)).capabilities.contractRevision })).proposal;
     approved = await until(async () => (await verification.list(identity)).proposals.find(item => item.id === proposed.id && item.status === 'draft'));
@@ -162,6 +175,9 @@ if (!process.env.TASKFLOW_TASK_SERVICE_CHILD) {
       assert.deepEqual(restored.reviewHistory, row.reviewHistory);
       const zip = (await f.service.download({ ...ids, executionId: started.id })).buffer, entries = readWebArchiveEntries(zip).entries;
       const history = JSON.parse(entries.get('delivery/task-execution.json').content), summary = JSON.parse(entries.get('delivery/verification.json').content);
+      assert.deepEqual(summary.startup, startup);
+      assert.equal(summary.binding.candidateCommit, restored.candidateCommit);
+      assert.equal(summary.http.find(check => check.id === startup.checkId).actual, '受控应用已启动');
       assert.deepEqual(history.tasks.map(task => task.workflowModule), f.data.run.tasks.map(task => task.workflowModule));
       assert.deepEqual(restored.tasks.map(task => task.workflowModule), history.tasks.map(task => task.workflowModule));
       assert.equal(history.tasks.length, 4); assert.equal(history.totalModelCalls, 8); assert.equal(summary.modelCalls.length, 8); assert.deepEqual(summary.usage, { inputTokens: 20, outputTokens: 28 });

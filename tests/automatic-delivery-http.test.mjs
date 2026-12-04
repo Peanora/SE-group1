@@ -1875,6 +1875,42 @@ test('delivery retains the recovery record after restart and stops when the same
   assert.equal(inspected, 1);
 });
 
+test('restart routes a proven shared-file review blocker despite prior fallback, under the original authorization', async t => {
+  let installedOwnershipProof = false;
+  const f = await fixture(t, { allowSameDevelopmentRetry: true, getRetryEvidence(identity) {
+    const evidence = reviewedRetryEvidence(identity);
+    if (identity.row.workflow.errorCode === 'rework_no_progress') {
+      const blocker = evidence.integrationReviewBlockers[0];
+      blocker.ownerProof = installedOwnershipProof ? 'git_review_line' : 'unresolved';
+      blocker.reviewMessage = '任务确认已删除后应刷新列表和统计。';
+    }
+    return evidence;
+  } });
+  const delivery = await f.start();
+  const started = await waitFor(delivery.status, state => state.executionId, '初次开发');
+  const original = f.persistedRun(delivery.id);
+  settleReviewFailure(f.executions.get(delivery.id));
+  const previous = await waitFor(delivery.status, state => state.executionId && state.executionId !== started.executionId, '普通返工已派发');
+  settleReviewFailure(f.executions.get(delivery.id).at(-1), { workflow: { stage: 'review', errorCode: 'rework_no_progress' } });
+  await waitFor(delivery.status, state => state.status === 'failed', '原共享文件归属未核对');
+  assert.equal(f.calls.start, 2);
+
+  installedOwnershipProof = true;
+  await f.restart();
+  const repaired = await waitFor(delivery.status, state => state.executionId && state.executionId !== previous.executionId, '按 Git 证据定点返工');
+  assert.equal(repaired.proposalId, started.proposalId);
+  assert.equal(f.persistedRun(delivery.id).automaticDelivery.authorizationId, original.automaticDelivery.authorizationId);
+  assert.equal(f.retryAdvice.at(-1).reviewIssueId, recoveryIssueId);
+  assert.match(f.retryAdvice.at(-1).message, /刷新列表和统计/u);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 3 });
+
+  settleReviewFailure(f.executions.get(delivery.id).at(-1), { workflow: { stage: 'review', errorCode: 'rework_no_progress' } });
+  await waitFor(delivery.status, state => state.status === 'failed', '同一问题未关闭，保留回执');
+  await f.restart();
+  assert.equal((await delivery.status()).executionId, repaired.executionId);
+  assert.equal(f.calls.start, 3);
+});
+
 test('stop during recovery evidence checking keeps the original execution and prevents re-dispatch', async t => {
   let releaseInspection;
   const gate = new Promise(resolve => { releaseInspection = resolve; });

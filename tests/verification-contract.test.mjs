@@ -359,6 +359,7 @@ test('真实MXC同版本检查 README 并执行已批准的项目测试，拒绝
   const passed = await verify(candidate);
   complete(passed, manifest);
   assert.equal(passed.status, 'passed', JSON.stringify(passed.checks.filter(item => !item.passed)));
+  assert.equal(passed.checks.find(item => item.id === 'SYS_START').actual, '受控应用已启动');
   assert.equal(passed.checks.find(item => item.id === 'ARTIFACT_README').passed, true);
   assert.equal(passed.checks.find(item => item.id === 'ARTIFACT_suite').passed, true);
   assert.equal(passed.artifactProcesses[0].terminationConfirmed, true);
