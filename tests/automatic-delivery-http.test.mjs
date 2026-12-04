@@ -590,6 +590,33 @@ test('a specification meeting transport error retains unknown usage and is not r
   assert.equal(f.calls.engineering, 0);
 });
 
+test('a completed same-version review releases an interrupted original authorization after restart', async t => {
+  let baselineCalls = 0;
+  const f = await fixture(t, { meeting(input) {
+    if (!input.stage) return meetingProposal(input);
+    if (input.stage === 'baseline' && ++baselineCalls === 1) throw new Error('past transport uncertainty');
+    return reviewPass(input);
+  } });
+  const delivery = await f.start(reviewedConsent);
+  await waitFor(delivery.status, state => state.status === 'interrupted', 'first review response interrupted');
+  const { body: { run: blocked } } = await f.request(delivery.route);
+  const { id: roundId } = blocked.specReview.rounds[0];
+  const advanced = await f.request(delivery.route + '/action', { action: 'advance_spec_meeting', roundId, revision: blocked.specRevision });
+  assert.equal(advanced.status, 200, JSON.stringify(advanced.body));
+  assert.equal(advanced.body.run.specReview.rounds[0].nodes[0].status, 'passed');
+  await f.restart();
+  const recovered = await waitFor(delivery.status, state => state.stage === 'coding' && state.executionId, 'approved original review resumes');
+  const { body: { run: final } } = await f.request(delivery.route);
+  assert.equal(baselineCalls, 2);
+  assert.equal(f.calls.spec, 1);
+  assert.equal(final.specRevision, blocked.specRevision);
+  assert.equal(final.specReview.rounds.length, 1);
+  assert.equal(final.specReview.rounds[0].id, roundId);
+  assert.equal(final.specReview.rounds[0].confirmation.kind, 'authorized_automatic_confirmation_of_model_review');
+  assert.equal(recovered.usageUncertain, true);
+  assert.equal(recovered.usageByStage.specification.uncertainRequests, 1);
+});
+
 test('stopping at clarification is idempotent and survives reopening without spending additional model calls', async t => {
   const f = await fixture(t, { clarify: true });
   const delivery = await f.start();
