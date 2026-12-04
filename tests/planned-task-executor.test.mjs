@@ -28,7 +28,7 @@ function approved(executionTasks = tasks, selectReset, deletion, cardActions, re
       return { taskId: item.id, httpStepIds: scoped, browserStepIds: scoped.map(id => `${id}_visible`) };
     }) };
   if (repositoryLayout) {
-    proposal.steps.push({ id: 'layout', type: 'artifact', dependsOn: [], requirementIds: ['R2'], artifact: repositoryLayout });
+    proposal.steps.push({ id: 'layout', type: 'artifact', dependsOn: [], requirementIds: ['R3'], artifact: repositoryLayout });
     proposal.taskScopes.find(item => item.taskId === 'integration').httpStepIds.push('layout');
   }
   if (numericRework) proposal.steps.push({ id: 'numeric', type: 'request', dependsOn: [], requirementIds: ['R2'],
@@ -95,7 +95,7 @@ function approved(executionTasks = tasks, selectReset, deletion, cardActions, re
     taskScope.httpStepIds.push('delete');
     taskScope.browserStepIds.push('found_edited_alpha', 'deleted_card_stays_gone');
   }
-  const control = createVerificationControl(), input = { proposal, requirements: ['R1', 'R2'], binding: plainBinding, tasks: executionTasks };
+  const control = createVerificationControl(), input = { proposal, requirements: repositoryLayout ? ['R1', 'R2', 'R3'] : ['R1', 'R2'], binding: plainBinding, tasks: executionTasks };
   const approval = control.approve(input), manifest = compileManifest({ ...input, approval }); control.beginCoding(approval); return { control, approval, manifest };
 }
 
@@ -206,6 +206,7 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
     const boardPath = 'public/js/board.js', optionalPath = 'public/js/optional.js';
     executionTasks[1].writePaths.push(boardPath, optionalPath, 'public/index.html');
     executionTasks[2].writePaths.push('README.md');
+    executionTasks[2].requirementIds.push('R3');
     const repositoryLayout = { kind: 'layout', paths: ['src/app.mjs', 'public/index.html', boardPath], readme: 'README.md' };
     const feedback = [];
     const required = [];
@@ -213,9 +214,10 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
       required.push([id, JSON.parse(input.task).requiredRepositoryPaths]);
       if (id === 'feature') {
         const diagnosis = input.feedback ? JSON.parse(input.feedback) : null;
+        const first = feedback.length === 0;
         feedback.push(diagnosis);
-        const files = diagnosis ? [{ path: boardPath, content: 'export const board = true;\n' }]
-          : [{ path: 'src/feature.mjs', content: 'export const feature = true;\n' }];
+        const files = first ? [{ path: 'src/feature.mjs', content: 'export const feature = true;\n' }]
+          : [{ path: boardPath, content: 'export const board = true;\n' }];
         const content = input.literalFiles
           ? `TASKFLOW-FILES/1\nFILE ${files[0].path}\n${files[0].content}END-TASKFLOW-FILE\nEND-TASKFLOW-FILES`
           : JSON.stringify({ files });
@@ -238,7 +240,7 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
       assert.equal(f.record.status, 'accepted', f.record.error);
       assert.equal(isPlannedTaskRunAccepted(f.record, f.manifest), true);
       assert.equal(feedback.length, 2);
-      assert.equal(feedback[0], null);
+      assert.equal(feedback[0]?.missingRepositoryPaths, undefined);
       assert.deepEqual(feedback[1].missingRepositoryPaths, [boardPath]);
       assert.equal(feedback[1].failedCandidate.candidateCommit, feature.record.versions[0].commit);
       assert.equal(feature.record.versions[1].selfCheck.status, 'passed');
