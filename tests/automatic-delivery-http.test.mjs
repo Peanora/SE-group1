@@ -61,6 +61,7 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
   const calls = { spec: 0, engineering: 0, verification: 0, start: 0 };
   const executions = new Map();
   const retryAdvice = [];
+  const retryRestorations = [];
   const checkpoints = new Map();
   let app, verification, pauseVerification = pauseAfterFirstVerificationStage;
   t.after(async () => {
@@ -133,8 +134,9 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
         ...(allowSameDevelopmentRetry ? { budget: { ...retryBudget }, executionRecipes: [retryRecipe] } : {}) },
         executions: structuredClone(rows) };
     },
-    start: async ({ projectId, runId, proposalId, revision, contractRevision: selected, executionRecipeId }, { subject, repairAdvice, retryOf }) => {
+    start: async ({ projectId, runId, proposalId, revision, contractRevision: selected, executionRecipeId }, { subject, repairAdvice, retryOf, restoreScope, preserveCompleted }) => {
       if (repairAdvice) retryAdvice.push(repairAdvice);
+      if (restoreScope) retryRestorations.push({ ...restoreScope, preserveCompleted });
       assert.equal(selected, contractRevision);
       assert.equal(describeExecutionSubject(subject).kind, teamEnabled ? 'team' : 'local');
       const { run } = getPlanning(projectId, runId);
@@ -249,7 +251,7 @@ async function fixture(t, { clarify = false, verificationDefinition = definition
   const created = await request('/api/projects', { name: '资源项目', filename: 'r.md', content: projectSource });
   assert.equal(created.status, 201);
   const runsRoute = `/api/projects/${created.body.project.id}/runs`;
-  return { request, runsRoute, calls, executions, checkpoints, retryAdvice, teamOwnerId, useCookie: cookie => { defaultCookie = cookie; },
+  return { request, runsRoute, calls, executions, checkpoints, retryAdvice, retryRestorations, teamOwnerId, useCookie: cookie => { defaultCookie = cookie; },
     persistedRun: runId => store.getPersistedRunSnapshot(created.body.project.id, runId),
     verificationActivity(runId) {
       const db = new DatabaseSync(path.join(directory, 'verification-planning', 'verification.sqlite'), { readOnly: true });
@@ -1971,6 +1973,29 @@ test('automatic development can repair a different failed task and will not repe
   assert.deepEqual(current.automaticDelivery.automaticDevelopmentRepairs.map(item => JSON.parse(item.scope)),
     [['task_review', 'foundation'], ['task_review', 'feature']]);
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 3 });
+});
+
+test('a verified previous scope supersedes an earlier task unnecessarily regenerated during targeted retry', async t => {
+  let originalExecutionId;
+  const f = await fixture(t, { allowSameDevelopmentRetry: true, getRetryEvidence({ row, manifestHash }) {
+    if (row.id !== originalExecutionId) return { executionId: row.id, manifestHash, reviewedExecutionId: originalExecutionId,
+      restoredScope: { executionId: originalExecutionId, taskId: 'feature', completedTaskIds: ['foundation'] } };
+    return { executionId: row.id, manifestHash, tasks: [{ taskId: 'feature', reason: 'verified', sourceExecutionId: row.id,
+      candidateCommit: recoveryOwnerCommit, historicalTaskStatus: 'failed', replayAvailable: false, fileCount: 1,
+      reviewContinuationAvailable: true, reviewBlockingIssueIds: [recoveryIssueId] }] };
+  } });
+  const delivery = await f.start();
+  const started = await waitFor(delivery.status, state => state.executionId, '开始开发');
+  originalExecutionId = started.executionId;
+  const stored = f.persistedRun(delivery.id);
+  const issue = { id: recoveryIssueId, severity: 'blocking', status: 'open' };
+  const failed = id => ({ id, status: 'failed', candidateCommit: recoveryOwnerCommit, checks: { review: 'completed', issues: [issue] } });
+  settleReviewFailure(f.executions.get(delivery.id), { tasks: [failed('feature'), { id: 'delivery', status: 'pending' }] });
+  const retry = await waitFor(delivery.status, state => state.executionId && state.executionId !== originalExecutionId, '返工执行');
+  settleReviewFailure(f.executions.get(delivery.id).at(-1), { tasks: [failed('foundation'), { id: 'feature', status: 'pending' }] });
+  await waitFor(delivery.status, state => state.executionId && ![originalExecutionId, retry.executionId].includes(state.executionId), '恢复原失败任务');
+  assert.deepEqual(f.retryRestorations, [{ executionId: originalExecutionId, taskId: 'feature', preserveCompleted: true }]);
+  assert.equal(f.persistedRun(delivery.id).automaticDelivery.authorizationId, stored.automaticDelivery.authorizationId);
 });
 
 test('a verified local interruption keeps its missing token usage while a new same-plan execution is authorized', async t => {
