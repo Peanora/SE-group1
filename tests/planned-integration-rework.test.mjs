@@ -15,12 +15,16 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 const binding = { projectId: 'rework', runId: 'same-plan', specRevision: 'a'.repeat(64), planRevision: 'b'.repeat(64) };
 const tasks = [{ id: 'BASE', title: '基础', description: '基础程序', requirementIds: ['R1'], dependsOn: [], inputs: ['规格'], outputs: ['程序'], acceptance: ['程序可用'], writePaths: ['src/app.mjs'] },
   { id: 'FINAL', title: '集成', description: '完整独立验证', requirementIds: ['R1', 'R2'], dependsOn: ['BASE'], inputs: ['基础程序'], outputs: ['说明'], acceptance: ['完整通过'], writePaths: ['docs/integration.md'] }];
-function approved() {
+function approved(definitions = tasks) {
+  const nodes = definitions.length === 2 ? ['base', 'final'] : ['base', 'patch', 'final'];
   const proposal = { version: 1, id: 'rework-observations', name: '返工机制观察', sessions: [],
-    steps: ['base', 'final'].map((id, i) => ({ id, type: 'request', dependsOn: i ? ['base'] : [], requirementIds: [`R${i + 1}`], request: { id: `${id}_request`, method: 'GET', path: `/${id}`, assertions: [{ id: `${id}_ok`, op: 'status', value: 200 }] } })),
-    browser: { version: 1, sessions: ['base', 'final'], steps: ['base', 'final'].flatMap((id, i) => [{ id: `${id}_go`, op: 'goto', session: id, requirementIds: [`R${i + 1}`], path: '/' }, { id: `${id}_visible`, op: 'visible', session: id, requirementIds: [`R${i + 1}`], testId: id, value: true }]) },
-    taskScopes: [{ taskId: 'BASE', httpStepIds: ['base'], browserStepIds: ['base_visible'] }, { taskId: 'FINAL', httpStepIds: ['base', 'final'], browserStepIds: ['base_visible', 'final_visible'] }] };
-  const control = createVerificationControl(), value = { proposal, tasks, requirements: ['R1', 'R2'], binding }, approval = control.approve(value);
+    steps: nodes.map((id, i) => ({ id, type: 'request', dependsOn: i ? [nodes[i - 1]] : [], requirementIds: [`R${i + 1}`], request: { id: `${id}_request`, method: 'GET', path: `/${id}`, assertions: [{ id: `${id}_ok`, op: 'status', value: 200 }] } })),
+    browser: { version: 1, sessions: nodes, steps: nodes.flatMap((id, i) => [{ id: `${id}_go`, op: 'goto', session: id, requirementIds: [`R${i + 1}`], path: '/' }, { id: `${id}_visible`, op: 'visible', session: id, requirementIds: [`R${i + 1}`], testId: id, value: true }]) },
+    taskScopes: nodes.map(id => {
+      const steps = id === 'final' ? nodes : [id];
+      return { taskId: id.toUpperCase(), httpStepIds: steps, browserStepIds: steps.map(item => `${item}_visible`) };
+    }) };
+  const control = createVerificationControl(), value = { proposal, tasks: definitions, requirements: nodes.map((_, i) => `R${i + 1}`), binding }, approval = control.approve(value);
   const manifest = compileManifest({ ...value, approval }); control.beginCoding(approval); return manifest;
 }
 if (!process.env.TASKFLOW_INTEGRATION_REWORK_CHILD) {
@@ -162,17 +166,23 @@ if (!process.env.TASKFLOW_INTEGRATION_REWORK_CHILD) {
   test('same-plan retry patches the original failed source and requires fresh resolution of every original review ID', async () => {
     await mkdir(path.resolve(import.meta.dirname, '../output/integration-rework-tests'), { recursive: true });
     const root = await mkdtemp(path.resolve(import.meta.dirname, '../output/integration-rework-tests/continuation-'));
-    const manifest = approved(), allPaths = tasks.flatMap(task => task.writePaths);
+    const graphTasks = [{ ...tasks[0], writePaths: ['src/app.mjs', 'src/shared.mjs', 'public/landing.js'] },
+      { ...tasks[0], id: 'PATCH', requirementIds: ['R2'], dependsOn: ['BASE'], writePaths: ['src/shared.mjs', 'public/landing.js'] },
+      { ...tasks[1], requirementIds: ['R1','R2','R3'], dependsOn: ['PATCH'] }];
+    const manifest = approved(graphTasks), allPaths = [...new Set(graphTasks.flatMap(task => task.writePaths))];
     const paid = [], reviewed = [], sourceLine = 'export const revision = 1;';
     async function start(id, retrySource, verifiedRetryGrant) {
       const outputDir = path.join(root, 'workers', 'jobs', id); await mkdir(outputDir, { recursive: true });
       const provider = async input => {
         const task = JSON.parse(input.task).activeTask.id;
         paid.push({ id, task, input: structuredClone({ feedback: input.feedback, referenceFiles: input.referenceFiles }) });
-        const files = [task === 'BASE' ? { path: 'src/app.mjs', content: `${sourceLine}\nexport async function createApp(){return {handle:async()=>({status:200})}}\n` }
-          : { path: 'docs/integration.md', content: '# Integrated\n' }];
+        const files = task === 'BASE' ? [{ path: 'src/app.mjs', content: '\nexport async function createApp(){return {handle:async()=>({status:200})}}\n' },
+          { path: 'src/shared.mjs', content: `export const upstream = '${id === 'original' ? 'old' : 'new'}';\n` }]
+          : task === 'PATCH' ? [{ path: 'public/landing.js', content: `${sourceLine}\nexport const ready = true;\n` }]
+            : [{ path: 'docs/integration.md', content: '# Integrated\n' }];
+        if (id === 'conflict' && task === 'BASE') files.push({ path: 'public/landing.js', content: 'export const upstreamConflict = true;\n' });
         let content = JSON.stringify({ files });
-        if (retrySource && task === 'BASE') {
+        if (retrySource && task === 'PATCH') {
           const reference = input.referenceFiles[0];
           files[0].content = reference.content.replace(sourceLine, 'export const revision = 2;');
           const replacement = 'export const revision = 2;';
@@ -182,38 +192,46 @@ if (!process.env.TASKFLOW_INTEGRATION_REWORK_CHILD) {
       };
       const reviewer = async input => {
         const task = JSON.parse(input.task).activeTask.id, files = input.files;
-        const issues = id === 'original' ? files[0].content.trimEnd().split('\n').map((evidence, index) => ({ severity: 'blocking', file: 'src/app.mjs', line: index + 1,
+        const landing = files.find(file => file.path === 'public/landing.js');
+        const issues = id === 'original' && task === 'PATCH' ? landing.content.trimEnd().split('\n').map((evidence, index) => ({ severity: 'blocking', file: landing.path, line: index + 1,
           evidence, message: `Original blocker ${index + 1}.` })) : [];
         const resolutions = input.previousIssues.map(issue => ({ id: issue.id, status: 'resolved', reason: 'Fixed candidate checked.' }));
-        reviewed.push({ id, task, resolutions });
+        reviewed.push({ id, task, resolutions, shared: files.find(file => file.path === 'src/shared.mjs')?.content });
         const result = { summary: 'Inert review', issues, resolutions };
         const content = JSON.stringify({ ...result, issues: issues.map(({ evidence, ...issue }) => issue) });
         await input.onReceipt({ model: 'inert-review', finishReason: 'stop', usage: { inputTokens: 3, outputTokens: 4 }, content, reviewWireVersion: 2 }); return result;
       };
-      return startPlannedTaskExecution({ outputDir, binding, task: { tasks }, manifest, provider, reviewer, ...(retrySource ? { retrySources: [retrySource], verifiedRetryGrant } : {}),
+      return startPlannedTaskExecution({ outputDir, binding, task: { tasks: graphTasks }, manifest, provider, reviewer, ...(retrySource ? { retrySources: [retrySource], verifiedRetryGrant } : {}),
         maxCalls: 1, maxReviewCalls: 1, timeoutMs: 60000, assertCurrent: () => true }).done;
     }
-    const original = await start('original'), record = original.tasks[0].record;
+    const original = await start('original'), record = original.tasks.find(task => task.id === 'PATCH').record;
     assert.equal(original.status, 'failed');
     const oldGate = record.versions.at(-1).acceptance;
     const originalIds = oldGate.issues.map(issue => issue.id); assert.equal(originalIds.length, 2);
     const handle = await inspectPlannedSource({ rootDir: root, reportPath: record.reportPath, binding, writablePaths: allPaths, expectedRecord: record });
     const old = assertPlannedSource(handle, binding, allPaths);
-    const reference = { taskId: 'BASE', sourceExecutionId: 'original', candidateCommit: record.candidateCommit, files: plannedSourceReferenceFiles(handle, tasks[0].writePaths),
-      reviewContinuation: { baseSourceHash: record.taskSeed.sourceHash, sourceHash: old.provenance.sourceHash, shellHash: record.shellHash,
+    const reference = { taskId: 'PATCH', sourceExecutionId: 'original', candidateCommit: record.candidateCommit, files: plannedSourceReferenceFiles(handle, graphTasks[1].writePaths),
+      reviewContinuation: { baseSourceHash: record.initialSource.sourceHash, sourceHash: old.provenance.sourceHash, shellHash: record.shellHash,
         sourceReportHash: old.provenance.sourceReportHash, sourceTaskManifestHash: record.manifestHash,
         sourceReportPath: path.relative(root, record.reportPath).split(path.sep).join('/'), sourceEvidenceHash: retryReviewEvidenceHash(old) } };
     const cap = Object.freeze({}); boundReview.set(cap, { record, sourceRootDir: root, sourceReportPath: record.reportPath });
     const tampered = structuredClone(reference); tampered.reviewContinuation.sourceEvidenceHash = '0'.repeat(64);
     const stopped = await start('tampered', tampered, cap);
-    assert.equal(stopped.status, 'failed'); assert.equal(stopped.totalModelCalls, 0);
+    assert.equal(stopped.status, 'failed'); assert.equal(stopped.tasks.find(task => task.id === 'PATCH').record.totalModelCalls, 0);
+    const conflict = await start('conflict', reference, cap);
+    assert.equal(conflict.status, 'failed'); assert.equal(conflict.tasks.find(task => task.id === 'PATCH').record.totalModelCalls, 0);
+    assert.equal(conflict.tasks.find(task => task.id === 'PATCH').record.errorCode, 'review_continuation_conflict');
     const retry = await start('retry', reference, cap);
     assert.equal(retry.status, 'accepted', JSON.stringify(retry.tasks.map(item => [item.id, item.status, item.record?.errorCode])));
     assert.equal(isPlannedTaskRunAccepted(retry, manifest), true);
-    const coding = paid.find(call => call.id === 'retry' && call.task === 'BASE');
+    const coding = paid.find(call => call.id === 'retry' && call.task === 'PATCH');
     assert.deepEqual(JSON.parse(coding.input.feedback).previousIssues.map(issue => issue.id), originalIds);
     assert.match(coding.input.referenceFiles[0].content, /revision = 1/u);
-    assert.deepEqual(reviewed.find(call => call.id === 'retry' && call.task === 'BASE').resolutions.map(issue => issue.id), originalIds);
-    assert.deepEqual(retry.tasks[0].record.versions.at(-1).acceptance.issues.map(issue => [issue.id, issue.status]), originalIds.map(id => [id, 'resolved']));
+    const fresh = reviewed.find(call => call.id === 'retry' && call.task === 'PATCH');
+    assert.deepEqual(fresh.resolutions.map(issue => issue.id), originalIds);
+    assert.match(fresh.shared, /'new'/u);
+    const retained = retry.tasks.find(task => task.id === 'PATCH').record;
+    assert.notEqual(retained.reviewContinuation.currentBaseSourceHash, reference.reviewContinuation.baseSourceHash);
+    assert.deepEqual(retained.versions.at(-1).acceptance.issues.map(issue => [issue.id, issue.status]), originalIds.map(id => [id, 'resolved']));
   });
 }

@@ -8,7 +8,7 @@ import { preflightPlannedTasks } from '../scripts/check-planned-tasks.mjs';
 import { createVerificationControl, compileManifest, compileTaskManifest } from '../lib/verification-contract.mjs';
 import { browserScenarioChecks } from '../lib/browser-scenario-contract.mjs';
 import { integrationReviewRepairTargets } from '../lib/planned-execution-service.mjs';
-import { unconsumedReviewAdvice, validTaskRepairAdvice } from '../lib/planned-retry-sources.mjs';
+import { retryReviewOrigin, unconsumedReviewAdvice, validTaskRepairAdvice } from '../lib/planned-retry-sources.mjs';
 import { reconcilePlannedReviewIssues } from '../lib/planned-review-issues.mjs';
 import { createApprovedWorkerJob, workerBootstrapNonce, inspectWorkerAuthorization } from '../lib/planned-worker-contract.mjs';
 import { openPlannedWorkerStore } from '../lib/planned-worker-store.mjs';
@@ -121,6 +121,24 @@ test('a settled graph carries only an authorized integration review instruction 
     const changed = structuredClone(graph); mutate(changed);
     assert.deepEqual(unconsumedReviewAdvice(changed, authorization, 'retry'), []);
   }
+});
+
+test('a known no-candidate, no-dispatch stop can recover the newest earlier reviewed candidate', () => {
+  const stopped = { id: 'latest', task_status: 'failed', candidate_commit: null, has_earlier_candidate: 0 };
+  const reviewed = { id: 'previous', task_status: 'failed', candidate_commit: 'a'.repeat(40), has_earlier_candidate: 0 };
+  const older = { ...reviewed, id: 'older' };
+  const record = { status: 'failed', terminationConfirmed: true, candidateCommit: null, versions: [], modelCalls: [] };
+  const inspect = row => row.id === stopped.id ? { record } : { reviewed: true };
+  assert.equal(retryReviewOrigin([stopped, reviewed, older], 'latest', inspect), reviewed);
+  assert.equal(retryReviewOrigin([reviewed, older], 'latest', inspect), null);
+  assert.equal(retryReviewOrigin([stopped, reviewed], 'latest', row => row === stopped ? null : inspect(row)), null);
+  for (const changes of [{ candidate_commit: 'b'.repeat(40) }, { has_earlier_candidate: 1 }, { task_status: 'completed' }]) {
+    assert.equal(retryReviewOrigin([{ ...stopped, ...changes }, reviewed], 'latest', inspect), null);
+  }
+  record.modelCalls.push({ dispatched: false, requestState: 'not_dispatched', terminationConfirmed: true, receiptConfirmed: false });
+  assert.equal(retryReviewOrigin([stopped, reviewed], 'latest', inspect), reviewed);
+  record.modelCalls[0].dispatched = true;
+  assert.equal(retryReviewOrigin([stopped, reviewed], 'latest', inspect), null);
 });
 
 test('exact source replay requires a live signed worker lease and its settled accepted ancestor', async t => {

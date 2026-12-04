@@ -142,6 +142,14 @@ test('coding failure help preserves checked causes and missing receipts without 
   assert.match(plannedFailureHelp({ record }).detail, /连接或响应读取中断.*回执和用量仍待核对/u);
 });
 
+test('a rejected Review continuation reports the task and unsent model call', () => {
+  const record = { status: 'failed', taskId: 'TASK-002', errorCode: 'review_continuation_conflict', versions: [], modelCalls: [] };
+  const help = plannedFailureHelp({ record });
+  assert.equal(help.title, '原审查候选无法直接续接');
+  assert.match(help.detail, /TASK-002.*尚未发起模型调用/u);
+  assert.equal(help.action, 'inspect');
+});
+
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 async function until(read, label = '服务状态') { const end = Date.now() + 5000; for (;;) { const value = await read(); if (value) return value; assert.ok(Date.now() < end, `${label}超时`); await new Promise(done => setTimeout(done, 5)); } }
 function definition() { return { version: 1, id: 'resources', name: '资源定义', sessions: [], steps: [{ id: 'read', type: 'request', requirementIds: ['R1'], dependsOn: [], request: { id: 'get', method: 'GET', path: '/resources', assertions: [{ id: 'ok', op: 'status', value: 200 }] } }], browser: { version: 1, sessions: ['visitor'], steps: [{ id: 'home', session: 'visitor', requirementIds: ['R1'], op: 'goto', path: '/' }, { id: 'list', session: 'visitor', requirementIds: ['R1'], op: 'visible', testId: 'resources', value: true }] } }; }
