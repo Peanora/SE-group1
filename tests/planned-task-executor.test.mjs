@@ -129,6 +129,13 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
     const numericRework = mode === 'numeric-rework';
     const accepted = approved(executionTasks, selectReset, deletion, cardActions, readback, numericRework); seen = { code: [], review: [], http: [], readonly: [], sharedIngress: [], priorDiagnostics: [], operatorDiagnoses: [], reviewPriorDiagnostics: [], selectContext: [], deleteContext: [], cardContext: [], reviewScopes: [] };
     function captureDelete(role, context) {
+      if (context.activeTask.id === 'integration') {
+        assert.equal(context.deliveryShell.command, 'npm start');
+        assert.equal(context.deliveryShell.entry, 'node server.mjs');
+        assert.ok(context.deliveryShell.platformOwnedFiles.includes('server.mjs'));
+        assert.ok(context.deliveryShell.platformOwnedFiles.includes('package.json'));
+        assert.match(context.deliveryShell.sha256, /^[a-f0-9]{64}$/u);
+      } else assert.equal(context.deliveryShell, undefined);
       if (deletion) seen.deleteContext.push({ role, taskId: context.activeTask.id, contract: context.browserDeleteConfirmation,
         clicks: context.acceptedVerification.browser.steps.filter(step => step.op === 'click').map(step => step.id) });
       if (cardActions) seen.cardContext.push({ role, taskId: context.activeTask.id, actions: context.browserCardActions });
@@ -163,7 +170,7 @@ if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
       await input.onReceipt({ model: 'synthetic-review', finishReason: 'stop', usage: { inputTokens: 5, outputTokens: 6 }, content: JSON.stringify(value) }); return value;
     };
     const execution = startPlannedTaskExecution({ outputDir, binding, task: { title: '任务图工程', tasks: executionTasks,
-      reviewScope: { laterTaskIds: ['untrusted'] },
+      reviewScope: { laterTaskIds: ['untrusted'] }, deliveryShell: { command: 'untrusted' },
       ...(readback ? { httpReadbackExamples: ['spoofed'], engineeringContract: { routes: [{ method: 'GET', path: '/api/stats', requirementIds: ['R2'] }] } } : {}),
       ...(selectReset === undefined ? {} : { browserSelectOptions: [{ testId: 'untrusted', values: ['spoof'] }] }),
       ...(deletion ? { browserDeleteConfirmation: { testId: 'untrusted' } } : {}),
