@@ -104,7 +104,7 @@ test('signed integration continuation requires the full manifest, task identity 
   assert.equal(historicalTaskReviewContinuationGate(integration, grant.manifest, taskHash), false);
 });
 
-test('the worker grant admits final review history only with a matching upstream repair from the same settled execution', async () => {
+test('the worker grant carries final review history with the full manifest and rejects final source replay', async () => {
   const { graph, grant } = await fixture();
   const owner = graph.tasks[0], final = graph.tasks.at(-1);
   const from = 'previous-execution';
@@ -122,9 +122,11 @@ test('the worker grant admits final review history only with a matching upstream
     sourceRevision: hash, sourceGeneration: 0, rootIdentity: hash, configRevision: hash, deadlineAt: Date.now() + 20000,
     assertCurrent: () => true, retryDiagnostics: [{ taskId: owner.id, message: 'Repair fixed review issue.', repairAdvice }], retrySources: [source] };
   assert.doesNotThrow(() => createApprovedWorkerJob(options));
-  assert.throws(() => createApprovedWorkerJob({ ...options, retryDiagnostics: undefined }), { code: 'worker_retry_sources_invalid' });
+  assert.doesNotThrow(() => createApprovedWorkerJob({ ...options, retryDiagnostics: undefined }));
   assert.throws(() => createApprovedWorkerJob({ ...options, retrySources: [{ ...source,
     reviewContinuation: { ...source.reviewContinuation, sourceTaskManifestHash: hash } }] }), { code: 'worker_retry_sources_invalid' });
+  const { reviewContinuation: { sourceEvidenceHash: _evidence, ...replay }, ...reference } = source;
+  assert.throws(() => createApprovedWorkerJob({ ...options, retrySources: [{ ...reference, replay }] }), { code: 'worker_retry_sources_invalid' });
 });
 
 test('a settled graph carries only an authorized integration review instruction whose target and integration never started', async () => {

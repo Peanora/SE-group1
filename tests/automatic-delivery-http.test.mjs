@@ -1946,6 +1946,33 @@ test('stop during recovery evidence checking keeps the original execution and pr
   assert.equal(f.calls.start, 1);
 });
 
+test('automatic development can repair a different failed task and will not repeat the same scoped repair', async t => {
+  const f = await fixture(t, { allowSameDevelopmentRetry: true, getRetryEvidence({ row, manifestHash }) {
+    const failed = row.tasks.find(task => task.status === 'failed');
+    return { executionId: row.id, manifestHash, tasks: [{ taskId: failed.id, reason: 'verified',
+      sourceExecutionId: row.id, candidateCommit: failed.candidateCommit, historicalTaskStatus: 'failed',
+      replayAvailable: false, fileCount: 1, reviewContinuationAvailable: true, reviewBlockingIssueIds: [recoveryIssueId] }] };
+  } });
+  const delivery = await f.start();
+  const started = await waitFor(delivery.status, state => state.executionId, '开始开发');
+  const original = f.persistedRun(delivery.id);
+  const issue = { id: recoveryIssueId, severity: 'blocking', status: 'open' };
+  const failedTask = id => ({ id, status: 'failed', candidateCommit: recoveryOwnerCommit, checks: { review: 'completed', issues: [issue] } });
+  const pending = { id: 'delivery-notes', status: 'pending' };
+  settleReviewFailure(f.executions.get(delivery.id), { tasks: [failedTask('foundation'), pending] });
+  const first = await waitFor(delivery.status, state => state.executionId && state.executionId !== started.executionId, '续修首个任务');
+  settleReviewFailure(f.executions.get(delivery.id).at(-1), { tasks: [failedTask('feature'), pending] });
+  const second = await waitFor(delivery.status, state => state.executionId && state.executionId !== first.executionId, '单独续修另一个任务');
+  settleReviewFailure(f.executions.get(delivery.id).at(-1), { tasks: [failedTask('feature'), pending] });
+  const terminal = await waitFor(delivery.status, state => state.status === 'failed', '相同任务再次失败');
+  assert.equal(terminal.executionId, second.executionId);
+  const current = f.persistedRun(delivery.id);
+  assert.equal(current.automaticDelivery.authorizationId, original.automaticDelivery.authorizationId);
+  assert.deepEqual(current.automaticDelivery.automaticDevelopmentRepairs.map(item => JSON.parse(item.scope)),
+    [['task_review', 'foundation'], ['task_review', 'feature']]);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 3 });
+});
+
 test('a verified local interruption keeps its missing token usage while a new same-plan execution is authorized', async t => {
   const f = await fixture(t, { allowSameDevelopmentRetry: true });
   const delivery = await f.start();
