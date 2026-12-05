@@ -29,3 +29,13 @@
 ## 查看本地结果
 
 测试服务为`http://127.0.0.1:4324`，最终项目可从顶栏选择“字符计数·最终完整流程复测”。进入“执行验收 → 候选与证据”下载已验收源码。隔离数据位于`output/real-auto-smoke-20261205`，最终ZIP为`output/real-auto-count-fresh-delivery.zip`，冷启动证据为`output/real-auto-count-fresh-cold-start.json`，独立业务证据为`output/count-fresh-independent-business.json`，重启检查为`output/count-fresh-restart-check.json`。本轮不推送、不更新PR；旧常驻服务及其数据未修改。
+
+## 再次真实测试：点击计数器
+
+2026-12-05，基线4ccf01e。新建“点击计数器·新需求自动交付测试”，项目`022b4479-13f3-43dc-8ae9-259d180c89a6`，运行`db414db6-5197-4eda-97c5-e4d44ba466e6`。要求中文页面、增加/减少/重置、不能减到负数、连续操作及刷新归零。从需求输入自动走到完成，没有人工编辑规格、任务、清单或手动重试；两轮清单自动修复的失败记录保留。工作台真实Edge下载及刷新后下载入口可用。
+
+实际候选`8608a6ef9cf3787d5c25cd37c1dcefc20b45246a`。累计确认模型74次：规格68、工程1、验收清单3、开发与审查2，终态无待核对请求；金额未配置。此次没有修改平台实现，规格评审调用较多的限制依旧存在。
+
+真实下载ZIP冷启动HTTP8/8、Edge59/59，确认测试进程停止。再次从ZIP解包后npm start，独立Edge在1440及390视口验证26/26：初值0、连续增加20次、连续减少7次、零值边界、正数重置、重复重置、重置后继续增加、刷新归零；无页面脚本异常，启动进程退出0。零值时若减少按钮禁用，核对计数保持0；按钮可用时实际点击并核对0，均不得出现负数。
+
+源码ZIP：`output/real-auto-counter-new-delivery.zip`，SHA256为`50263449bbfa16831d3fa29cbe98e2a6774a4d9e018e0f33c75c1bab33ee5acd`。运行状态、冷启动、独立业务和启动退出证据分别为`output/real-auto-counter-new-status.json`、`output/real-auto-counter-new-cold-start.json`、`output/counter-new-independent-business.json`及`output/counter-new-download-independent-final.json`；脚本与数据留在忽略目录。本次未重跑全仓库回归、未额外重启常驻服务、未推送或更新PR。结果只证明此单模块计数器场景，不扩展为复杂业务已验收。
