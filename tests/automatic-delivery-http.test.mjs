@@ -3077,3 +3077,29 @@ for (const legacyCheckpoint of [false, true]) test('completed delivery stays his
   assert.equal(completed.downloadAvailable, true);
   assert.equal(completed.candidateCommit, 'b'.repeat(40));
 });
+
+for (const location of ['execution', 'task']) test(`普通运行的${location}基础设施失败不进入收费重开发恢复`, async t => {
+  let inspections = 0;
+  const f = await fixture(t, { allowSameDevelopmentRetry: true, engineeringFixture: smallDependencyEngineering(),
+    getRetryEvidence: () => { inspections++; throw new Error('Infrastructure must not be inspected for coding repair'); } });
+  const delivery = await f.start();
+  await waitFor(delivery.status, state => state.executionId, 'first development');
+  const row = f.executions.get(delivery.id), original = f.persistedRun(delivery.id);
+  const classification = { category: 'test_infrastructure_error', route: 'retry_verification', diagnosticCodes: ['test_environment_unavailable'] };
+  Object.assign(row, { status: 'failed', active: false, totalModelCalls: 0, modelCalls: [],
+    executionEngine: 'persistent_worker', executionMode: 'task_dag', workflow: { stage: 'self_check', errorCode: 'verification_infrastructure_failed' },
+    ...(location === 'execution' ? { failureClassification: classification } : {}),
+    tasks: [{ id: original.tasks[0].id, status: 'failed', ...(location === 'task' ? { failureClassification: classification } : {}) },
+      { id: 'delivery-notes', status: 'pending' }] });
+  row.budget.attemptModelCalls = 2; row.budget.originalAuthorizationContinuation = true;
+  const failed = await waitFor(delivery.status, state => state.status === 'failed', 'park infrastructure failure');
+  assert.equal(failed.retryDevelopment, undefined);
+  assert.equal(inspections, 0);
+  assert.equal((await f.request(`${delivery.route}/automatic-delivery/retry-development`, {
+    modelUsageConfirmed: true, executionId: row.id, planRevision: original.planRevision, updatedAt: failed.updatedAt,
+  })).status, 409);
+  await f.restart();
+  assert.equal((await delivery.status()).executionId, row.id);
+  assert.equal((await delivery.status()).retryDevelopment, undefined);
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 1 });
+});

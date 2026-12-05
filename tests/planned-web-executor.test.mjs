@@ -262,6 +262,23 @@ if (!process.env.TASKFLOW_PLANNED_CORE_CHILD) {
         }
       }
     }
+    if (active.mode.startsWith('artifact-feedback-infrastructure-')) {
+      report.status = 'passed';
+      report.artifactProcesses = [{ ...stopped, stepId: 'node-suite' }];
+      for (const check of report.checks) { check.passed = true; check.executed = true; }
+      const first = active.mode.includes('-independent-') ? 2 : 1;
+      if (active.http >= first && (!active.mode.endsWith('-transient') || active.http === first)) {
+        report.status = 'failed';
+        const reason = active.mode.endsWith('-unconfirmed') ? 'test_process_unconfirmed'
+          : active.mode.endsWith('-snapshot') ? 'test_snapshot_changed' : 'test_environment_unavailable';
+        Object.assign(report.checks.find(check => check.id === 'ARTIFACT_node-suite'), {
+          passed: false, actual: JSON.stringify({ reason }),
+        });
+        if (active.mode.endsWith('-unconfirmed')) report.artifactProcesses[0].terminationConfirmed = false;
+        if (active.mode.endsWith('-snapshot')) report.artifactProcesses[0].sourceUnchanged = false;
+        if (active.mode.endsWith('-foreign')) report.binding.candidateCommit = '1'.repeat(40);
+      }
+    }
     if (active.mode === 'missing-http-checks') report.checks = [];
     if (active.mode.startsWith('request-exit-') && (active.mode === 'request-exit-independent' ? active.http === 2
       : active.http === 1 || active.mode === 'request-exit-repeated' && active.http === 2)) {
@@ -994,6 +1011,35 @@ export async function load() {
     assert.equal(f.record.status, 'accepted');
     assert.equal(f.seen.code, 3);
     assert.equal(f.seen.review, 1);
+  });
+  for (const phase of ['self', 'independent']) {
+    for (const recovery of ['transient', 'persistent']) test(`artifact infrastructure ${phase} ${recovery} never spends a coding repair`, async t => {
+      const f = await execute(t, `artifact-feedback-infrastructure-${phase}-${recovery}`, { maxCalls: 3, maxReviewCalls: 2 });
+      assert.equal(f.seen.code, 1);
+      assert.equal(f.record.versions.length, 1);
+      assert.equal(f.record.events.filter(event => event.type === 'verification_infrastructure_retry').length, 1);
+      assert.equal(f.record.versions[0].verificationRetries[0].first.checks.find(check => check.id === 'ARTIFACT_node-suite').passed, false);
+      if (recovery === 'transient') {
+        assert.equal(f.record.status, 'accepted');
+        assert.equal(f.seen.review, 1);
+        assert.equal(f.record.failureClassification, undefined);
+      } else {
+        assert.equal(f.record.status, 'failed');
+        assert.equal(f.record.errorCode, 'verification_infrastructure_failed');
+        assert.equal(f.record.failureClassification.route, 'retry_verification');
+        assert.deepEqual(f.record.failureClassification.checkIds, ['ARTIFACT_node-suite']);
+        assert.equal(f.seen.review, 0);
+        assert.equal(f.seen.http, phase === 'self' ? 2 : 3);
+      }
+    });
+  }
+  for (const fault of ['unconfirmed', 'snapshot', 'foreign']) test(`artifact infrastructure ${fault} cannot trigger a retry or another coding request`, async t => {
+    const f = await execute(t, `artifact-feedback-infrastructure-self-${fault}`, { maxCalls: 3, maxReviewCalls: 2 });
+    assert.equal(f.seen.code, 1); assert.equal(f.seen.review, 0); assert.equal(f.seen.http, 1);
+    assert.equal(f.record.events.some(event => event.type === 'verification_infrastructure_retry'), false);
+    assert.equal(f.record.status, fault === 'unconfirmed' ? 'reconciliation_required' : 'failed');
+    if (fault === 'unconfirmed') assert.equal(f.record.terminationConfirmed, false);
+    if (fault === 'snapshot') assert.equal(f.record.failureClassification.retrySameCandidate, false);
   });
   test('an unconfirmed project diagnostic process must be reconciled before another request', async t => {
     const f = await execute(t, 'artifact-feedback-node-unknown', { maxCalls: 3, maxReviewCalls: 1 });

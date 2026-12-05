@@ -83,3 +83,42 @@ test('guard skips rework for resolved scope and deduplicates a no-evidence infra
   assert.equal(guard(unavailable, [unavailable]).code, 'rework_no_progress');
   assert.throws(() => guard(unavailable, [], { remainingBudget: -1 }), /budget or history/u);
 });
+
+test('approved project test runner errors route to verification, not business repair', async () => {
+  const { classifyArtifactVerificationFailure: classify } = await import('../lib/verification-failure-routing.mjs');
+  const definition = { steps: [{ id: 'suite', type: 'artifact', artifact: { kind: 'node-tests' } }] };
+  const report = reason => ({ status: 'failed', terminationConfirmed: true, checks: [
+    { id: 'ARTIFACT_suite', passed: false, executed: true, actual: JSON.stringify({ reason }) },
+  ] });
+  for (const reason of ['test_environment_unavailable', 'test_report_missing', 'test_snapshot_changed', 'test_cancelled_or_timed_out', 'test_process_unconfirmed']) {
+    const result = classify({ scope, definition, report: report(reason) });
+    assert.equal(result.route, 'retry_verification');
+    assert.deepEqual(result.checkIds, ['ARTIFACT_suite']);
+    assert.deepEqual(result.diagnosticCodes, [reason]);
+    assert.equal(result.retrySameCandidate, ['test_environment_unavailable', 'test_report_missing'].includes(reason));
+    assert.equal(result.requiresSettlement, reason === 'test_process_unconfirmed');
+    assert.ok(Object.isFrozen(result.diagnosticCodes));
+  }
+  const unknown = report('test_environment_unavailable'); unknown.artifactProcesses = [{ terminationConfirmed: false }];
+  assert.equal(classify({ scope, definition, report: unknown }).requiresSettlement, true);
+  for (const change of [r => { r.checks[0].executed = false; }, r => { r.checks[0].passed = true; },
+    r => { r.checks[0].id = 'HTTP_app_response'; }, r => { r.checks[0].actual = 'test_environment_unavailable'; },
+    r => { r.checks[0].actual = '{"files":1,"tests":2,"failed":1}'; }, r => { r.status = 'passed'; }]) {
+    const r = report('test_environment_unavailable'); change(r);
+    assert.equal(classify({ scope, definition, report: r }), null);
+  }
+  assert.equal(classify({ scope, definition: { steps: [] }, report: report('test_environment_unavailable') }), null);
+});
+
+test('infrastructure help distinguishes settlement and does not expose arbitrary diagnostics', async () => {
+  const { plannedFailureHelp } = await import('../lib/planned-failure-help.mjs');
+  const record = { status: 'failed', errorCode: 'verification_infrastructure_failed', versions: [],
+    failureClassification: { route: 'retry_verification', diagnosticCodes: ['test_environment_unavailable', 'private-untrusted-content'] } };
+  const help = plannedFailureHelp({ record });
+  assert.match(help.detail, /项目测试环境不可用/u);
+  assert.doesNotMatch(JSON.stringify(help), /private-untrusted-content/u);
+  assert.match(help.nextStep, /复验同一候选/u);
+  assert.equal(help.action, 'inspect');
+  record.failureClassification.requiresSettlement = true;
+  assert.match(plannedFailureHelp({ record }).nextStep, /状态确认前不会重新派发/u);
+});
