@@ -199,3 +199,16 @@ test('rejects candidate changes in the check snapshot and refuses a missing desi
   assert.equal(changed.passed, false);
   assert.equal(changed.process.sourceUnchanged, false);
 });
+
+test('changed workspace runtime copy cannot execute or satisfy project tests', { skip: process.platform !== 'win32' }, async t => {
+  const f = await fixture(t);
+  f.sandbox.preflight = async ({ workspace }) => {
+    const target = path.join(workspace, '.platform', 'node.exe');
+    await (await import('node:fs/promises')).chmod(target, 0o600);
+    await writeFile(target, 'changed runtime');
+  };
+  const checked = await verifyArtifact({ ...f, artifact: nodeTests, files: [...files, { path: 'tests/core.test.mjs', content: normalTest }], timeoutMs: 10000 });
+  assert.equal(checked.passed, false);
+  assert.equal(checked.actual.reason, 'test_snapshot_changed');
+  assert.equal(f.launches.length, 0);
+});

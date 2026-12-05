@@ -14,6 +14,7 @@ import { getModelRequestEvidence, runModelRequestWithEvidence } from '../lib/mod
 import { assertExecutionSubjectCurrent } from '../lib/team-access.mjs';
 import { inspectPlannedSource, assertPlannedSource } from '../lib/planned-source.mjs';
 import { openWorkerEvolution } from '../lib/planned-worker-evolution.mjs';
+import { verifyWorkerCandidateRevalidation } from '../lib/planned-worker-seals.mjs';
 
 async function main() {
   workerNeed(process.argv.length === 4 && process.argv[2] === '--job' && WORKER_ID.test(process.argv[3])); const jobId = process.argv[3];
@@ -165,12 +166,15 @@ async function main() {
     }
     const completedPrefixPermit = grant.completedPrefix
       ? await verifyWorkerCompletedPrefix({ store, lease, manifest, signal: preparation.signal }) : undefined;
+    const candidateRevalidationPermit = grant.candidateRevalidation
+      ? await verifyWorkerCandidateRevalidation({ store, lease, manifest, signal: preparation.signal }) : undefined;
     current();
     const options = { outputDir, binding: grant.binding, task: grant.task, manifest, provider, reviewer, executable: bootstrap.executable, maxCalls: grant.budget.maxCalls,
       maxReviewCalls: grant.budget.maxReviewCalls, maxConcurrency: grant.budget.maxConcurrency, timeoutMs: Math.max(1, grant.deadlineAt - Date.now()), deadlineAt: grant.deadlineAt, ...(resumePermit ? { resumePermit } : {}), assertCurrent: current,
       ...(grant.retryDiagnostics ? { retryDiagnostics: grant.retryDiagnostics } : {}),
       ...(grant.retrySources ? { retrySources: grant.retrySources } : {}),
       ...(completedPrefixPermit ? { completedPrefixPermit } : {}),
+      ...(candidateRevalidationPermit ? { candidateRevalidationPermit } : {}),
       ...(grant.retrySources?.some(source => source.replay || source.reviewContinuation) ? { verifiedRetryGrant: createVerifiedWorkerReplayGrant({ store, lease, manifest }) } : {}),
       onEvent: event => { try { store.event(lease, event); } catch {} } };
     handle = grant.mode === 'graph' ? startPlannedTaskExecution(options) : startPlannedWebExecution({ ...options, binding: { ...grant.binding, taskId: 'whole' }, initialSource, repairNote,
@@ -185,7 +189,7 @@ async function main() {
   } catch (error) {
     finished = true; clearTimeout(timer);
     try {
-      if (!handle && (grant.repair || grant.evolution) && error?.reconciliationRequired !== true && error?.result?.terminationConfirmed !== false) {
+      if (!handle && (grant.repair || grant.evolution || grant.candidateRevalidation) && error?.reconciliationRequired !== true && error?.result?.terminationConfirmed !== false) {
         if (grant.evolution) {
           const code = typeof error?.code === 'string' && /^[a-z0-9_]{1,64}$/u.test(error.code) ? error.code : 'invalid_evolution_seed';
           try { store.event(lease, { type: 'evolution_preparation_failed', code }); } catch { /* Preserve the independent stop proof. */ }

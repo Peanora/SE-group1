@@ -195,6 +195,9 @@ function syncExecutionPanel() {
       onFailure: ({ message, context }) => notices.error(message, { source: 'planned', context }),
       onUpdate: () => { renderDeliveryProgress(); updateTaskExecutionView(); }, openVerification: () => openDeliveryStage('verification'), reviseChecklist: prepareChecklistRevision,
       automated: automaticOwnsRun,
+      revalidateAutomaticCandidate: (execution, body) => api(`/api/projects/${encodeURIComponent(state.project.id)}/runs/${encodeURIComponent(state.run.id)}/automatic-delivery/revalidate-development`, {
+        method: 'POST', body: JSON.stringify({ ...body, executionId: execution.id, planRevision: state.run.planRevision, updatedAt: state.run.automaticDelivery.updatedAt }),
+      }),
       canReviseChecklist: () => !state.busy && !state.selectionPending && (!state.health?.teamAccess?.enabled || state.actorRole === 'owner') });
     plannedContextKey = next; void plannedPanel.mount($('#planned-execution-host'));
   } else if (plannedPanel && next !== plannedContextKey) { plannedContextKey = next; void plannedPanel.refresh(); }
@@ -1602,7 +1605,7 @@ function showAutomaticConsent(retry = null) {
   $('#automatic-delivery-title').textContent = checklist ? '复验阶段清单' : replacing ? '继续清单修复'
     : compiling || repairFrozen ? '核对原清单继续' : development ? developmentRetryLabel : planning ? '从规划检查点继续' : retry ? '从验收清单继续' : '启动自动交付';
   $('#automatic-delivery-form .dialog-body > p').textContent = checklist ? '从当前规格评审轮次继续，保留原规格和已通过节点。阶段清单复验通过后继续自动开发。' : repairPlan
-    ? '沿用已确认的规格，修复工程计划后按新计划重新准备验收。原计划、提案和用量记录可查阅。' : replacing
+    ? '沿用已确认的规格，修复工程计划后按新计划重新准备验收。原时限过期时，本次确认会开启新的有界修复时限，剩余调用额度不重置。原计划、提案和用量记录可查阅。' : replacing
     ? '清单修复 Agent 会依据已核验的问题继续返工，沿用当前规格和计划。修复后自动复验。' : compiling
     ? '平台会核对原模型回执，编译各任务可执行的验收步骤，并在校验通过后继续开发。' : repairFrozen
     ? '平台会依据原失败证据自动修订验收版本，再继续开发和复验。原规格、任务图、清单及执行记录可查阅。' : development

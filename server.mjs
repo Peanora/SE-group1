@@ -1,3 +1,5 @@
+import { inspectPreviouslyFrozenDefinition } from './lib/verification-planning-service.mjs';
+import { compileBrowserMultiplicityProofs } from './lib/verification-browser-item-text.mjs';
 import http from 'node:http';
 import { createHmac, randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -169,8 +171,8 @@ export async function createApp(options = {}) {
         && row.binding?.planRevision === prior.revision && row.binding.specRevision === run.specRevision
         && row.binding.sourceRevision === run.sourceRevision && row.binding.sourceGeneration === (run.sourceGeneration ?? 0));
       if (!source) return null;
-      const checked = inspectVerificationProposal({ proposal: source.proposal, binding: identity, requirements: run.spec.requirements.map(({ id }) => id),
-        tasks: prior.tasks.map(executionWorkflowTask) });
+      const checked = inspectPreviouslyFrozenDefinition({ proposal: source.proposal, binding: identity, requirements: run.spec.requirements.map(({ id }) => id),
+        tasks: prior.tasks.map(executionWorkflowTask) }, { planningPolicyHash: source.binding.policyHash, manifestHash: source.manifestHash });
       return checked.manifestHash === source.manifestHash ? { definition: source.proposal, browser: checked.browser } : null;
     } catch { return null; }
   }
@@ -273,10 +275,11 @@ export async function createApp(options = {}) {
         }
         if (dependencies().length) return null;
         const domProof = compileHttpDomProofs(proposal, contract);
-        if (!missing.length && !domProof.corrections.length) return null;
+        const membership = compileBrowserMultiplicityProofs(domProof.definition);
+        if (!missing.length && !domProof.corrections.length && !membership.corrections.length) return null;
         const details = [...missing.map(item => `${item.dependencyStepId} 补齐 ${item.missingDependencyIds.join('、')} 前置。`),
           ...domProof.corrections.map(item => `${item.assertionId} 使用 ${item.browserStepId} 的真实页面结果。`)];
-        return { proposal: domProof.definition, feedback: `已核对原清单 ${sourceProposalId}。${details.join('')}` };
+        return { proposal: membership.definition, feedback: `已核对原清单 ${sourceProposalId}。${details.join('')}${membership.corrections.map(item => `${item.stepId} 采用原批准 ${item.operationStepId} 的精确同名数量 ${item.expectedItemCount}。`).join('')}` };
       },
       getSettingsRevision: () => agentSettings.view().revision,
       getSettingsFingerprint: authorizationId => createHmac('sha256', authorizationId)
@@ -589,7 +592,8 @@ export async function createApp(options = {}) {
           const stoppingExecution = segments[3] === 'runs' && segments[5] === 'development-executions' && segments.length === 8 && segments[7] === 'cancel';
           const stoppingAutomatic = segments[3] === 'runs' && segments[5] === 'automatic-delivery' && segments.length === 7 && segments[6] === 'stop' && method === 'POST';
           const planningAction = segments[3] === 'runs' && segments.length === 6 && segments[5] === 'action' && method === 'POST';
-          if (!savingInput && !stoppingExecution && !stoppingAutomatic && !planningAction) throw new HttpError(409, '当前项目正在自动交付，操作将在本次运行结束后开放。');
+          const candidateContinuation = segments[3] === 'runs' && segments.length === 7 && segments[5] === 'automatic-delivery' && segments[6] === 'revalidate-development' && method === 'POST';
+          if (!savingInput && !stoppingExecution && !stoppingAutomatic && !planningAction && !candidateContinuation) throw new HttpError(409, '当前项目正在自动交付，操作将在本次运行结束后开放。');
         }
         if (segments[3] === 'local-releases') {
           requireLocalExecutionRequest(request, server); store.get(projectId);
@@ -730,6 +734,12 @@ export async function createApp(options = {}) {
           const subject = teamAccess ? teamAccess.executionSubject(request.headers.cookie) : createLocalExecutionSubject();
           return respond(response, 202, await automaticDelivery.retryVerification(projectId, runId, input, subject));
         }
+        if (segments.length === 7 && segments[5] === 'automatic-delivery' && segments[6] === 'revalidate-development' && method === 'POST') {
+          requireLocalExecutionRequest(request, server);
+          const input = exactFields(await readJson(request), ['executionId', 'candidateCommit', 'manifestHash', 'validatorRevision', 'planRevision', 'updatedAt']);
+          const subject = teamAccess ? teamAccess.executionSubject(request.headers.cookie) : createLocalExecutionSubject();
+          return respond(response, 202, await automaticDelivery.revalidateDevelopment(projectId, runId, input, subject));
+        }
         if (segments.length === 7 && segments[5] === 'automatic-delivery' && segments[6] === 'retry-development' && method === 'POST') {
           requireLocalExecutionRequest(request, server);
           const body = await readJson(request);
@@ -786,6 +796,13 @@ export async function createApp(options = {}) {
           if (!plannedExecutionService) throw new HttpError(404, '当前服务尚未开放按规划研发。');
           const identity = { projectId, runId };
           if (segments.length === 6 && method === 'GET') return respond(response, 200, await plannedExecutionService.list(identity));
+          if (segments.length === 8 && segments[7] === 'revalidate-candidate' && method === 'POST') {
+            const body = exactFields(await readJson(request), ['candidateCommit', 'manifestHash', 'validatorRevision']);
+            const subject = teamAccess ? teamAccess.executionSubject(request.headers.cookie) : createLocalExecutionSubject();
+            if (run.automaticDelivery) throw new HttpError(409, '请从原自动工作台的同候选接续入口继续，以核对原授权。');
+            return respond(response, 202, await plannedExecutionService.revalidateCandidate({ ...identity, executionId: segments[6], ...body },
+              { subject, assertAccess: () => { requestChecks.get(request)?.(); return true; } }));
+          }
           if (segments.length === 8 && segments[7] === 'retry-evidence' && method === 'GET') {
             const assertAccess = () => { requestChecks.get(request)?.(); return true; };
             assertAccess();
@@ -1004,7 +1021,7 @@ export async function createApp(options = {}) {
           }
           const apply = () => orchestrator.action(projectId, runId, input, { assertAccess: () => { requestChecks.get(request)?.(); } });
           let updated;
-          if (input.action === 'revise_plan' && run.status === 'succeeded') {
+          if (['revise_plan', 'revise_view_selectors'].includes(input.action) && run.status === 'succeeded') {
             updated = await atPlanRevisionCheckpoint(projectId, apply);
           } else updated = await apply();
           const issueAction = ['explain_planning_issue', 'answer_planning_issue', 'start_spec_meeting', 'advance_spec_meeting', 'repair_spec_meeting'].includes(input.action);

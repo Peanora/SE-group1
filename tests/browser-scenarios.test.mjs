@@ -229,28 +229,30 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
     }`;
     const button = label => `<button data-testid="edit" data-label="${label}">Edit</button>`;
     const card = (label, contents, hidden = '') => `<article ${hidden} data-testid="task-card"><strong>${label}</strong><p>Task metadata</p>${contents}</article>`;
-    for (const mode of ['exact', 'duplicate_card', 'duplicate_control']) {
+    for (const mode of ['exact', 'duplicate_card', 'duplicate_control', 'indexed', 'wrong_count']) {
       const markup = `<!doctype html><meta name="viewport" content="width=device-width">
         ${card('Task [A]', button('first') + (mode === 'duplicate_control' ? button('ambiguous') : '<button hidden data-testid="edit">Hidden</button>'))}
-        ${card(mode === 'duplicate_card' ? 'Task [A]' : 'Task [AB]', button('second'))}
+        ${card(['duplicate_card', 'indexed', 'wrong_count'].includes(mode) ? 'Task [A]' : 'Task [AB]', button('second'))}
         ${card('Task [A]', button('hidden'), 'hidden')}${button('outside')}
         <p data-testid="result">waiting</p><script src="/edit.js"></script>`;
       const files = validateProjectFiles([{ path: 'src/app.mjs', content: app }, { path: 'public/index.html', content: markup }, { path: 'public/edit.js', content: script }]);
       const browser = { ...dragDefinition(), steps: [dragDefinition().steps[0], cardClick(),
         { id: 'result', session: 'writer', requirementIds: ['R1'], op: 'text', testId: 'result', value: 'first' }] };
+      const indexed = ['indexed', 'wrong_count'].includes(mode);
+      if (indexed) { Object.assign(browser.steps[1], { itemIndex: 1, expectedItemCount: mode === 'wrong_count' ? 3 : 2 }); browser.steps[2].value = 'second'; }
       const report = await nativeBrowserScenario(`scoped-click-${mode}`, files, browser);
-      assert.equal(report.status, mode === 'exact' ? 'passed' : 'failed', JSON.stringify(report));
+      assert.equal(report.status, ['exact', 'indexed'].includes(mode) ? 'passed' : 'failed', JSON.stringify(report));
       assert.equal(report.terminationConfirmed, true);
       for (const view of ['DESKTOP', 'MOBILE']) {
         const check = id => report.checks.find(item => item.id === `BROWSER-${view}-${id}`);
-        const evidence = { control: 'edit', item: 'task-card', label: 'Task [A]' };
+        const evidence = { control: 'edit', item: 'task-card', label: 'Task [A]', ...(indexed ? { itemIndex: 1, expectedItemCount: mode === 'wrong_count' ? 3 : 2 } : {}) };
         assert.deepEqual(check('edit-card').expected, evidence);
-        if (mode === 'exact') {
+        if (['exact', 'indexed'].includes(mode)) {
           assert.deepEqual(JSON.parse(check('edit-card').actual), evidence);
-          assert.equal(check('result').actual, 'first');
+          assert.equal(check('result').actual, indexed ? 'second' : 'first');
         } else {
           const failure = JSON.parse(check('edit-card').actual);
-          assert.equal(failure.observed[mode === 'duplicate_card' ? 'itemCount' : 'controlCount'], 2);
+          assert.equal(failure.observed[['duplicate_card', 'wrong_count'].includes(mode) ? 'itemCount' : 'controlCount'], 2);
           assert.equal(check('result').passed, false);
         }
       }
@@ -371,7 +373,7 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
     }
   });
   test('browser input rejects unsupported operations, JavaScript, arbitrary selectors and malformed references', () => {
-    for (const mutate of [raw => { raw.steps[0].op = 'evaluate'; }, raw => { raw.steps[2].selector = 'input'; }, raw => { raw.steps[2].testId = 'input[name=x]'; }, raw => { raw.steps[0].session = 'unknown'; }, raw => { raw.steps[0].requirementIds = ['UNKNOWN']; }, raw => { raw.steps[0].id = 'GUARD'; }, raw => { raw.steps[1].id = raw.steps[0].id; }, raw => { raw.sessions = []; }, raw => { raw.steps = raw.steps.slice(0, 1); }, raw => { raw.steps[6].value = ''; }, raw => { raw.steps[7].value = 1; }, raw => { raw.steps[8].value = 1001; }, raw => { raw.steps[3].value = {}; }, raw => { raw.limits = { timeoutMs: null }; }, raw => { raw.limits = { timeoutMs: 120001 }; }, raw => { raw.limits = { actionTimeoutMs: 10001 }; }]) {
+    for (const mutate of [raw => { raw.steps[0].op = 'evaluate'; }, raw => { raw.steps[2].selector = 'input'; }, raw => { raw.steps[2].testId = 'input[name=x]'; }, raw => { raw.steps[0].session = 'unknown'; }, raw => { raw.steps[0].requirementIds = ['UNKNOWN']; }, raw => { raw.steps[0].id = 'GUARD'; }, raw => { raw.steps[1].id = raw.steps[0].id; }, raw => { raw.sessions = []; }, raw => { raw.steps = raw.steps.slice(0, 1); }, raw => { raw.steps[6].value = '   '; }, raw => { raw.steps[7].value = 1; }, raw => { raw.steps[8].value = 1001; }, raw => { raw.steps[3].value = {}; }, raw => { raw.limits = { timeoutMs: null }; }, raw => { raw.limits = { timeoutMs: 120001 }; }, raw => { raw.limits = { actionTimeoutMs: 10001 }; }]) {
       const raw = definition(); mutate(raw); assert.throws(() => normalizeBrowserScenario(raw, ['R1']));
     }
   });
@@ -391,9 +393,21 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
   });
   test('trusted infrastructure mocks are isolated from the production manifest module', () => {
     const environment = { ...process.env, TASKFLOW_BROWSER_MOCK_CHILD: '1' }; delete environment.NODE_TEST_CONTEXT;
-    const result = spawnSync(process.execPath, ['--experimental-test-module-mocks', '--test', import.meta.filename], { env: environment, encoding: 'utf8', timeout: 30000, windowsHide: true });
+    const result = spawnSync(process.execPath, ['--experimental-test-module-mocks', '--test', '--test-reporter=tap', import.meta.filename], { env: environment, encoding: 'utf8', timeout: 30000, windowsHide: true });
     assert.equal(result.status, 0, result.stdout + result.stderr); assert.match(result.stdout, /# fail 0/u);
   });
+test('native duplicate membership checks explicit matching quantity and rejects wrong quantity or an outside duplicate', {skip:process.env.TASKFLOW_TEST_REAL_SANDBOX!=='1'||!process.env.EXECUTION_SANDBOX_EXE,timeout:75000}, async()=>{
+ const {validateProjectFiles}=await import('../lib/project-files.mjs');
+ const app=`import{readFile}from'node:fs/promises';export async function createApp(){return{async handle({path}){return path==='/'?{status:200,headers:{'content-type':'text/html'},body:await readFile(new URL('../public/index.html',import.meta.url),'utf8')}:{status:204,headers:{},body:''};}};}`;
+ for(const mode of ['exact','wrong_count','outside']){
+  const row='<article data-testid="row"><strong>苹果</strong><button>删除</button></article>';
+  const files=validateProjectFiles([{path:'src/app.mjs',content:app},{path:'public/index.html',content:'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><section data-testid="list">'+row+(mode==='outside'?'':row)+'</section>'+(mode==='outside'?row:'')}]);
+  const raw={version:1,sessions:['u'],steps:[{id:'open',session:'u',requirementIds:['R1'],op:'goto',path:'/'},{id:'members',session:'u',requirementIds:['R1'],op:'containsItem',testId:'list',itemTestId:'row',value:'苹果',expectedItemCount:mode==='wrong_count'?3:2}]};
+  const report=await nativeBrowserScenario('duplicate-member-'+mode,files,raw);assert.equal(report.status,mode==='exact'?'passed':'failed',JSON.stringify(report));assert.equal(report.terminationConfirmed,true);
+  for(const view of ['DESKTOP','MOBILE'])assert.equal(report.checks.find(check=>check.id===`BROWSER-${view}-members`).passed,mode==='exact');
+ }
+});
+
 } else {
   // Only this child process brands synthetic manifests. Production still imports
   // the real WeakMap verifier and has no API for injected verdicts or adapters.
@@ -761,3 +775,10 @@ if (!process.env.TASKFLOW_BROWSER_MOCK_CHILD) {
     release(); await new Promise(done => setTimeout(done, 20)); assert.equal(JSON.stringify(report), serialized); assert.equal(f.seen.stops, 1);
   });
 }
+
+test('ordinal card clicks bind an exact matching count and reject partial, unscoped or out-of-range coordinates',()=>{
+ const raw=definition();raw.steps[5]={...raw.steps[5],itemTestId:'row',sourceText:'苹果',itemIndex:1,expectedItemCount:2};
+ const result=normalizeBrowserScenario(raw,['R1']);assert.deepEqual(browserScenarioChecks(result).find(check=>check.id==='BROWSER-DESKTOP-click').expected,{control:'submit',item:'row',label:'苹果',itemIndex:1,expectedItemCount:2});
+ for(const change of[{itemIndex:-1},{itemIndex:2},{itemIndex:0.5},{itemIndex:100,expectedItemCount:101},{expectedItemCount:0},{expectedItemCount:1001},{sourceText:undefined},{itemIndex:undefined},{expectedItemCount:undefined}]){const bad=structuredClone(raw);Object.assign(bad.steps[5],change);assert.throws(()=>normalizeBrowserScenario(bad,['R1']));}
+ const unscoped=structuredClone(raw);delete unscoped.steps[5].itemTestId;delete unscoped.steps[5].sourceText;assert.throws(()=>normalizeBrowserScenario(unscoped,['R1']));
+});

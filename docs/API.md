@@ -1,5 +1,23 @@
 # 本地原型接口约定
 
+## 有界清单修复与重复条目检查
+
+行为返工的模型回包可使用 `{tagAdditions,assertionCopies,replacements,assertionAdditions?}`：标签补充含 `stepId,requirementIds,reason`；只读副本含 `sourceStepId,id`；替换含 `behaviorId,mappings`，仅限服务指定的失败行为；新增观察含 `afterStepId,step`，只准同会话的纯断言。原稿由后端保存，禁止修改原动作或精确期望。原始回执、补丁及编译结果分别留存，结构通过仍须独立复核和批准，不能声明软件通过。
+
+浏览器 `click` 的条目范围定位可额外同时提供 `itemIndex`（0–99）与 `expectedItemCount`（1–1000），必须有 `itemTestId`、`sourceText`，且索引小于精确数量。运行时先核对真实同名条目数量，选定条目中的控件仍须唯一；缺字段、错数量或歧义均失败。未声明时仍要求唯一条目。`containsItem` 可提供 `expectedItemCount`，缺省为1；全部同名匹配必须可见并属于同一指定列表。
+
+已冻结清单的有证据缺陷使用正式计划修订和新清单确认；`browser_item_text_mismatch`、`browser_item_locator_ambiguous`、`browser_item_membership_ambiguous` 在研发记录中提示 `review_checklist`。单任务整项目和已核对的逐任务失败沿原授权接续；不继承旧验收状态。同一范围不得重复自动返工。仅当紧邻的同会话原批准点击已明确声明同名数量时，成员观察才可在新版本清单中补入相同数量，不能自动猜测或放宽结果。
+
+既有失败恢复入口在 `recovery.renewsEngineeringWindow` 为真时，确认提示明确说明续开有界工程修复窗口；仍须 `modelUsageConfirmed:true`。窗口历史保留原规格、来源、计划、时间和剩余调用；后台重试及重启不得自行续期，不重置原调用上限。
+
+已完成交付升级后可按精确历史策略、已结算签名 Worker 和原封签恢复查看及下载。`checkpoint.restored` 表示本次会话完成核对；核对前下载继续关闭。此恢复不授权新执行或新结果发布，也不代表旧清单已满足新版验收。恢复失败保留原记录与预算，允许显示无敏感内容的核对代码。
+
+## 同候选复验接续
+
+新增 `POST /api/projects/:projectId/runs/:runId/development-executions/:executionId/revalidate-candidate`，只接受 `{candidateCommit,manifestHash,validatorRevision}`。自动工作台使用 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/revalidate-development`，另携带 `{executionId,planRevision,updatedAt}`，恢复原授权，不追加用量授权。返回202及新关联 `execution`，重复请求关联同一执行。客户端不能传入验收结论。
+
+研发记录增加 `validatorRevision`、`manifestHash`、`candidateRevalidation` 和 `actions.canRevalidateCandidate`。实际启动仍重新核对签名、Git、回执、主体、配置、剩余预算及同版冻结；能力标志不代替门禁。复验节点编码为零，后续集成按原额度执行；通过才沿原封签/下载流程发布，旧失败保持不变。错版、未知状态或预算耗尽继续阻止派发。仅支持明确串行失败点，详见 [机制与限制](SAME_CANDIDATE_REVALIDATION.md)。
+
 ## Factory 本机工作流
 
 `GET /api/health` 提供 `factoryWorkbench:{available,version}`，`available` 表示当前单人模式开放入口。项目路由提供可执行文件可用性与运行状态。仅允许回环 Host 和本机请求，团队模式返回 403。
@@ -65,6 +83,8 @@
 `GET /api/projects/:projectId/runs/:runId/automatic-delivery` 返回 `enabled`，启用时还返回 `status`、`stage`、`message`、`updatedAt` 和 `downloadAvailable`。阶段使用首页节点 ID，状态为 `queued`、`running`、`needs_clarification`、`failed`、`interrupted` 或 `completed`。已启动的清单和开发分别返回 `proposalId`、`executionId`。业务澄清使用原有规划动作，提交后继续当前运行。下载仍走原研发下载接口，并核对当前执行的交付授权。
 
 同版失败点可继续时，负责人 GET 得到 `recovery:{action,stage,preserves,requiresModelApproval,revision}`。使用 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/retry-from-failure` 提交 `{revision,modelUsageConfirmed}`。`revision` 绑定运行、需求代次、规格、计划和当前可用的检查点。来源、清单、失败状态或占用变化返回 409。开发失败后的恢复直接进入编码，沿用原批准清单，并核对可复用的同任务候选和失败证据。收费阶段须确认用量。封包重试使用同一验收提交且不调用模型。
+
+验收清单只有浏览器断言共享编号冲突时，自动推进先核对原私有回执并尝试编译独立观察：保留原步骤、会话、控件及精确期望，为各行为增加分别执行的结果步骤，重新检查覆盖及预算，并在`assertionCorrections`记录`independent_behavior_observation`。原失败保留在历史，清单仍须原审批；编译不代表目标软件通过，不直接放行下载。错误需求归属、角色、顺序、未知引用或业务预期不由此编译修正。浏览器返工反馈提供本阶段实际引用索引，结构错误与引用错误可同时反馈，避免无依据重写有效检查。
 
 新自动交付在独立验收通过后进入 `delivery`，封包和版本校验完成后才可下载。封包失败时 `archiveStatus:"failed"`，保留同版验收，可重试封包。原专用恢复接口仍可调用。
 
@@ -679,3 +699,23 @@ repair用于当前失败候选具有有效、完整、同代码版本的阻塞Re
 新版计划的任务可携带 `workflowModule: { group, name }`。`group` 为功能板块，最多 40 个字符，`name` 为板块内唯一的模块名，最多 60 个字符。已有任务字段继续保存操作说明、输入输出和验收条件。任务 `dependsOn` 引用直接前置模块的任务编号，可以跨板块。模块元数据进入版本哈希、`plan.json`、验收定义的任务快照及逐任务交付记录。
 
 本地新版规格的需求可含 `workflowGroup` 与显式 `dependsOn` 需求编号。工程方案若声明了这个需求的前置，负责该功能的模块须在自身或上游覆盖相应需求。新生成的多模块工程图在首次计划确认前即设置 `dependencyExecution: true`。计划确认与正式开发分开校验，正式执行目前要求 2 至 20 个模块、一个程序入口、一个最终集成模块，以及各自的已批准 HTTP 和浏览器验收分组。历史计划可继续读取，修订模块沿用现有 `revise_plan` 入口。
+
+## 页面观察位置修订与精确空结果（2026-12-05）
+
+`POST /api/projects/:projectId/runs/:runId/action` 支持 `{action:"revise_view_selectors",revision,changes:[{id,selectors:[{testId,role}]}],feedback?}`。id须为已有视图；仅追加合法且唯一的工程选择器，并要求页面文件存在任务归属，不允许删除原控件、改路由或扩大业务范围。复用revise_plan的负责人权限、当前来源及开发/验收/预览安全检查点，支持awaiting_review和已确认succeeded计划。成功产生新计划版本并作废原计划确认，重新检查、审批和生成同版验收；原规格确认、旧计划和执行记录保留。当前无专用前端编辑表单，可经API使用。
+
+浏览器 `text` 的 `value` 是精确字符串，允许 `""` 检查空结果元素；仅空白字符串仍无效。元素须真实存在并符合原浏览器可见性规则。输入值通过表单value观察，标签使用已声明的可读包含区，不能把原生输入的textContent当标签。该变化影响验证器版本，新结果须实际复验，不能直接继承旧结果。
+
+已交付旧计划经正式修订并确认后，自动交付GET对当前计划撤下旧下载，返回verification恢复动作；继续须确认新用量。旧accepted执行不被改写。新开发不使用旧计划的封包检查点；历史错误遗留的旧计划封包失败可在当前同版候选真实验收后，仅恢复封包，仍核对审批、清单、提交、来源和失败标识，不重新编码或继承旧版通过。
+
+历史封存恢复的 `archiveOnly:true` 定义只可用于核对原已完成Worker及原下载许可，不进入新开发支持列表。网页仅在后端同时确认current、accepted、canDownload且checkpoint.restored时允许匹配已批准同版历史定义的下载；旧计划或错配定义仍不显示入口。
+
+Windows MXC项目测试在受保护工作区内使用当前Node副本，校验副本SHA-256、真实路径及普通文件类型后启动测试子进程；宿主读取与网络权限不扩大，既有封存启动器保持不变。测试仍按进程隔离运行，缺失、跳过、失败或零测试不能成为通过证据。
+
+## 项目测试基础设施失败分流（2026-12-05）
+
+对当前候选、任务、来源、清单及校验策略绑定均匹配的HTTP/产物报告，只从已批准node-tests步骤的ARTIFACT检查读取控制器产生的结构化reason。test_environment_unavailable、test_report_missing、test_process_unconfirmed、test_snapshot_changed和test_cancelled_or_timed_out归入test_infrastructure_error/retry_verification，不能仅因报告status为failed而当作业务不符。
+
+环境不可用或报告缺失，且原应用/测试进程已确认停止、源码未变、预算未过期时，当前候选的每个验收阶段最多复跑一次。version.verificationRetries保存首份失败报告，事件verification_infrastructure_retry记录阶段和原提交。复跑不产生新编码候选、不调用编码/Review模型；只有完整检查通过后才进入原来的Review流程。再次失败记录verification_infrastructure_failed和failureClassification，保留候选；未确认停止进入待核对，快照变化和错版报告不自动复跑。
+
+普通自动交付与同候选复验都不会把明确分流到retry_verification、tooling_block或checklist_repair的失败送入自动编码返工或通用收费retry-development，后者返回409。修复验证环境后应使用适用的复验入口；现有同候选跨执行接续仍限已支持的串行任务图，不新增整体计划的跨执行复验能力。真实业务断言或有效Review阻塞仍按原流程返工，认可、发布和费用门禁不变。

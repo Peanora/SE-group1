@@ -9,6 +9,23 @@ import { createEngineeringModel } from '../lib/engineering-model.mjs';
 import * as planner from '../lib/planner.mjs';
 import { inspectPlannedTaskGraph } from '../lib/planned-task-executor.mjs';
 import { engineeringBrowserIssue } from '../lib/engineering-browser-readiness.mjs';
+
+test('frontend-only per-item deletion requires independent item and action selectors', () => {
+  const requirement = { id: 'DELETE', title: '逐条删除', sourceQuote: '每个条目有删除按钮，只删除该条目，其他条目和顺序不变。' };
+  const view = { path: '/', requirementIds: ['DELETE'], selectors: [{ testId: 'items', role: 'list' }] };
+  const proposal = { views: [view], routes: [], tasks: [] };
+  const issue = () => engineeringBrowserIssue({ requirements: [requirement] }, proposal);
+  assert.match(issue(), /独立的条目选择器/); assert.match(issue(), /删除入口/);
+  view.selectors.push({ testId: 'item', role: 'listitem' });
+  assert.doesNotMatch(issue(), /独立的条目选择器/); assert.match(issue(), /删除入口/);
+  view.selectors.push({ testId: 'delete-item', role: 'button' });
+  assert.equal(issue(), '');
+  requirement.sourceQuote = '每个条目只读，不允许删除。';
+  view.selectors = [{ testId: 'items', role: 'list' }];
+  assert.equal(issue(), '');
+  requirement.sourceQuote = '点击清空列表，一次删除全部条目。';
+  assert.equal(issue(), '');
+});
 import { source, spec, proposal, until } from './helpers/engineering-role-case.mjs';
 
 const config = { baseUrl: 'https://model.invalid/v1', model: 'automatic-plan-fixture' };
@@ -303,4 +320,46 @@ test('explicit browser record edits and deletions require separate approved item
   proposal.routes.push({ method: 'DELETE', path: '/api/tasks/:parameter', requirementIds });
   view.selectors = [{ testId: 'task-form', role: 'form' }];
   assert.equal(issue(), '', 'backend-only or non-item views do not imply item controls');
+});
+
+// The single-task path must apply the same readiness gate as a multi-module graph.
+test('automatic single-task mobile plan repairs missing layout before plan approval', async t => {
+  const mobileSpec=structuredClone(spec);mobileSpec.requirements[0].title='中文界面与多设备可操作';
+  mobileSpec.requirements[0].description='桌面和手机浏览器均可操作';
+  mobileSpec.requirements[0].acceptance.push('在手机浏览器中可查看资源列表');
+  const invalid=structuredClone(proposal);invalid.views[0].selectors=[{testId:'resource-row',role:'status'}];
+  const fixed=structuredClone(invalid);fixed.views[0].selectors.push({testId:'resource-main',role:'main'});
+  const {run,requests,approvePlan,approvedSpec,specRevision}=await setup(t,[invalid,fixed],{specification:mobileSpec});
+  await until(()=>run.status==='awaiting_review');assert.equal(requests.length,2);
+  assert.match(requests[1].messages.at(-1).content,/布局区域/);
+  assert.deepEqual(run.spec,approvedSpec);assert.equal(run.specRevision,specRevision);
+  assert.equal(run.approvals.plan,null);assert.ok(run.engineeringPlan.proposal.views[0].selectors.some(s=>s.role==='main'));
+  await approvePlan({automatic:true});await until(()=>run.status==='succeeded');
+});
+
+
+test('a historical approved single-task plan exposes the engineering repair checkpoint', async t => {
+  const mobileSpec=structuredClone(spec);mobileSpec.requirements[0].description='桌面和手机浏览器可操作';
+  const old=structuredClone(proposal);old.views[0].selectors=[{testId:'resources',role:'status'}];
+  const {run,orchestrator,approvePlan,requests}=await setup(t,[old],{automatic:false,specification:mobileSpec});
+  await until(()=>run.status==='awaiting_review');await approvePlan();await until(()=>run.status==='succeeded');
+  assert.notEqual(run.dependencyExecution,true);
+  run.automaticDelivery={status:'failed',stage:'verification'};
+  const revision=run.planRevision;assert.match(orchestrator.automaticEngineeringRepairIssue(run),/布局区域/);
+  assert.equal(run.planRevision,revision);assert.equal(requests.length,1);
+  const exhausted={...run,engineeringCalls:3,engineeringBudget:{...run.engineeringBudget,maxCalls:3}};assert.equal(orchestrator.engineeringRemaining(exhausted),0);
+});
+
+test('approved page observability revision preserves old controls and invalidates approval', async t => {
+ const draft=structuredClone(proposal);draft.tasks[0].writePaths.push('public/index.html');
+ const {run,orchestrator,project,approvePlan,specRevision}=await setup(t,[draft]);
+ await until(()=>run.status==='awaiting_review');await approvePlan({automatic:true});await until(()=>run.status==='succeeded');
+ const revision=run.planRevision, oldSelectors=structuredClone(run.engineeringPlan.proposal.views[0].selectors);
+ await orchestrator.action(project.id,run.id,{action:'revise_view_selectors',revision,changes:[{id:'view-list',selectors:[{testId:'resource-label-region',role:'group'}]}],feedback:'Add a real readable label region'});
+ await until(()=>run.status==='awaiting_review');assert.notEqual(run.planRevision,revision);assert.equal(run.specRevision,specRevision);assert.equal(run.approvals.plan,null);
+ assert.deepEqual(run.engineeringPlan.proposal.views[0].selectors.slice(0,oldSelectors.length),oldSelectors);
+ assert.equal(run.revisionHistory.plan.at(-1).revision,revision);
+ assert.match(run.tasks[0].description,/resource-label-region/);
+ await assert.rejects(orchestrator.action(project.id,run.id,{action:'revise_view_selectors',revision,changes:[{id:'view-list',selectors:[{testId:'another',role:'group'}]}]}),/变化|版本/);
+ await assert.rejects(orchestrator.action(project.id,run.id,{action:'revise_view_selectors',revision:run.planRevision,changes:[{id:'view-list',selectors:[oldSelectors[0]]}]}),/观察修订无效/);
 });

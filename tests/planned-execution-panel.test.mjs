@@ -55,6 +55,26 @@ const acceptedRow = execution({ status: 'accepted', accepted: true, active: fals
 const failedRow = execution({ status: 'failed', active: false, error: '原候选仍有阻塞问题', actions: { canCancel: false, canDownload: false, canRepair: true } });
 const unlimitedBudget = { unlimited: true, maxAttempts: null, remainingAttempts: null, totalModelCalls: null, remainingModelCalls: null };
 
+test('桌面/窄屏同候选复验只提交当前候选版本，不提交通过结论，原失败保留', async t => {
+  for (const width of [1440, 390]) {
+    const page = await pageFor(t, width);
+    await page.evaluate(() => {
+      window.states.a.dev.executions = [{ ...structuredClone(window.template), status: 'failed', active: false,
+        manifestHash: 'b'.repeat(64), validatorRevision: 'd'.repeat(64),
+        actions: { canRevalidateCandidate: true, canDownload: false } }];
+    });
+    await refresh(page);
+    const button = page.getByRole('button', { name: '同候选复验并接续', exact: true });
+    assert.equal(await button.isVisible(), true); await button.click();
+    await page.waitForFunction(() => window.requests.some(request => request.url.endsWith('/revalidate-candidate')));
+    const request = await page.evaluate(() => window.requests.find(request => request.url.endsWith('/revalidate-candidate')));
+    assert.deepEqual(request.body, { candidateCommit: 'e'.repeat(40), manifestHash: 'b'.repeat(64), validatorRevision: 'd'.repeat(64) });
+    assert.equal(await page.evaluate(() => window.states.a.dev.executions.find(row => row.id === 'execution-1').status), 'failed');
+    assert.equal(await download(page).count(), 0);
+    await page.close();
+  }
+});
+
 test('unlimited plans keep per-execution confirmation and accept only the explicit unlimited contract', async t => {
   const page = await pageFor(t);
   await page.evaluate(budget => { Object.assign(window.states.a.dev.capabilities.budget, budget); }, unlimitedBudget);
@@ -414,4 +434,36 @@ test('test evidence includes errors for the selected candidate even without comp
   assert.deepEqual(evidence.http, []);
   assert.deepEqual(evidence.browser, []);
   assert.deepEqual(evidence.errors, [browserError]);
+});
+
+test('已封存历史交付恢复后可下载但不能用历史清单启动新开发', async t => {
+  for (const width of [1440, 390]) {
+    const page = await pageFor(t, width);
+    await page.evaluate(row => {
+      window.states.a.dev.executions = [{ ...row, checkpoint: { sealed: true, restored: true } }];
+      window.states.a.dev.capabilities.supportedProposalIds = [];
+      window.states.a.dev.capabilities.canStart = false;
+      window.states.a.definitions.proposals[0].archiveOnly = true;
+    }, acceptedRow);
+    await refresh(page);
+    assert.equal(await download(page).isVisible(), true);
+    assert.equal(await start(page).isDisabled(), true);
+    assert.equal(await consent(page).isDisabled(), true);
+    assert.equal(await page.evaluate(() => window.requests.some(request => request.method === 'POST')), false);
+    for (const mutation of ['unrestored', 'stale', 'unapproved', 'mismatched-revision']) {
+      await page.evaluate(({ row, mutation }) => {
+        const item = { ...row, checkpoint: { sealed: true, restored: true } };
+        const proposal = window.states.a.definitions.proposals[0];
+        proposal.approved = true; proposal.revision = row.revision;
+        if (mutation === 'unrestored') item.checkpoint.restored = false;
+        if (mutation === 'stale') item.current = false;
+        if (mutation === 'unapproved') proposal.approved = false;
+        if (mutation === 'mismatched-revision') proposal.revision = '0'.repeat(64);
+        window.states.a.dev.executions = [item];
+      }, { row: acceptedRow, mutation });
+      await refresh(page);
+      assert.equal(await download(page).count(), 0, mutation);
+    }
+    await page.close();
+  }
 });

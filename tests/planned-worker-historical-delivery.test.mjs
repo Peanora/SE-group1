@@ -81,8 +81,11 @@ test('historical delivery verifies a consumed accepted seal without granting res
     assert.throws(() => assertWorkerGenerationEvidence(original), { code: 'worker_historical_settlement_required' });
   }
 
-  for (const [index, policy] of previousWorkerDeliveryPolicies.entries()) {
-    const other = previousWorkerDeliveryPolicies[(index + 1) % previousWorkerDeliveryPolicies.length];
+  for (const policy of previousWorkerDeliveryPolicies) {
+    // Several guidance releases legitimately share one executor policy. Choose
+    // a worker that is not an approved pair for this executor.
+    const other = previousWorkerDeliveryPolicies.find(candidate => !previousWorkerDeliveryPolicies.some(pair => pair.worker === candidate.worker && pair.executor === policy.executor));
+    assert.ok(other);
     const mismatched = installSignedHistory({ ...policy, worker: other.worker });
     await assert.rejects(verifyHistoricalWorkerResult(mismatched), { code: 'worker_historical_settlement_required' });
     assert.throws(() => assertWorkerGenerationEvidence(mismatched), { code: 'worker_historical_settlement_required' });
