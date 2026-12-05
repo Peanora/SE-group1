@@ -197,6 +197,77 @@ test('saved complete joint model draft is compiled in place from its original re
   assert.equal((await f.service.list(ids)).proposals.length, 1);
 });
 
+test('shared observations compile from authenticated receipt without another model call and remain unapproved after restart', async t => {
+  const data = planning(), { run } = data;
+  run.verificationBehaviorVersion = 1;
+  run.spec.requirements[0].acceptance.push('列表可观察');
+  run.specRevision = contentRevision(run.spec); run.approvals.spec.revision = run.specRevision;
+  const engineering = structuredClone(run.engineeringPlan.proposal); engineering.routes = [];
+  run.engineeringPlan = validateEngineeringPlan({ spec: run.spec, proposal: engineering, binding: { ...ids, specRevision: run.specRevision } });
+  run.tasks = engineeringTasks(run.engineeringPlan); run.planRevision = planningRevision(run); run.approvals.plan = { revision: run.planRevision, specRevision: run.specRevision };
+  const joint = proposal(); joint.steps[0].request.path = '/';
+  joint.browser = { version: 1, sessions: ['visitor'], steps: [
+    { id: 'open', op: 'goto', path: '/', session: 'visitor', requirementIds: ['R1'] },
+    { id: 'items', op: 'count', testId: 'resources', session: 'visitor', requirementIds: ['R1'], value: 0 },
+  ] };
+  joint.behaviorMappings = ['R1-B1', 'R1-B2'].map(behaviorId => ({ behaviorId, scenarioId: 'browser', operationStepIds: ['open'], assertionStepIds: ['items'] }));
+  let calls = 0;
+  const f = await fixture(t, { getPlanning: () => data, dependencies: { createModel: fakeModel(async request => {
+    calls++; await request.onReceipt(receipt(joint)); return result(joint);
+  }) } });
+  const failed = await wait(f.service, (await propose(f.service)).id, 'failed');
+  const bytes = await readFile(path.join(f.rootDir, 'receipts', `${failed.id}.json`));
+  const identity = { ...ids, proposalId: failed.id };
+  const { proposal: compiled } = await f.service.compileSavedBehaviorReferences(identity);
+  assert.equal(compiled.status, 'draft'); assert.equal(compiled.approved, false);
+  assert.equal(compiled.proposal.browser.steps.length, 3);
+  assert.ok(compiled.assertionCorrections.some(item => item.kind === 'independent_behavior_observation'));
+  assert.ok(compiled.history.some(item => item.status === 'failed'));
+  assert.deepEqual(await readFile(path.join(f.rootDir, 'receipts', `${failed.id}.json`)), bytes);
+  assert.equal(await f.service.compileSavedBehaviorReferences(identity), null);
+  await f.service.shutdown(); const restored = await f.open();
+  const saved = (await restored.list(ids)).proposals.find(item => item.id === failed.id);
+  assert.equal(saved.status, 'draft'); assert.equal(saved.approved, false); assert.equal(calls, 1);
+});
+
+test('behavior repair retains mappings and exact diagnostics across joint and native browser drafts', async t => {
+  const data = planning(), { run } = data;
+  run.verificationBehaviorVersion = 1;
+  const engineering = structuredClone(run.engineeringPlan.proposal);
+  engineering.routes = [];
+  run.engineeringPlan = validateEngineeringPlan({ spec: run.spec, proposal: engineering,
+    binding: { ...ids, specRevision: run.specRevision } });
+  run.tasks = engineeringTasks(run.engineeringPlan);
+  run.planRevision = planningRevision(run); run.approvals.plan.revision = run.planRevision;
+  const browser = { version: 1, sessions: ['visitor'], steps: [
+    { id: 'open', op: 'goto', path: '/', session: 'visitor', requirementIds: ['R1'] },
+    { id: 'items', op: 'count', testId: 'resources', session: 'visitor', requirementIds: ['R1'], value: 0 },
+  ] };
+  const bad = { behaviorId: 'R1-B1', scenarioId: 'browser', operationStepIds: ['open'], assertionStepIds: ['absent'] };
+  const joint = proposal(); joint.steps[0].request.path = '/';
+  Object.assign(joint, { browser, behaviorMappings: [bad] });
+  let calls = 0;
+  const f = await fixture(t, { getPlanning: () => data, dependencies: { createModel: fakeModel(async request => {
+    calls++;
+    let body = joint;
+    if (calls > 1) {
+      assert.equal(request.generationStage, 'browser');
+      assert.match(request.retryFeedback, /unknown_step/u);
+      assert.match(request.retryFeedback, /"id":"items","position":1,"role":"assertion"/u);
+      assert.deepEqual(request.repair.proposal.behaviorMappings, [bad]);
+      body = { ...browser, behaviorMappings: [{ ...bad, assertionStepIds: [calls === 2 ? 'absent' : 'items'] }] };
+    }
+    await request.onReceipt(receipt(body)); return result(body);
+  }) } });
+  const first = await wait(f.service, (await propose(f.service)).id, 'failed');
+  const second = await wait(f.service, (await propose(f.service)).id, 'failed');
+  const third = await wait(f.service, (await propose(f.service)).id, 'draft');
+  assert.equal(second.repairOf, first.id); assert.equal(third.repairOf, second.id);
+  assert.deepEqual(third.proposal.steps, joint.steps);
+  assert.deepEqual(third.proposal.browser, normalizeBrowserScenario(browser, ['R1']));
+  assert.equal(third.approved, false); assert.equal(calls, 3);
+});
+
 test('a malformed browser section keeps the same joint HTTP checks for a browser-only repair', async t => {
   const joint = proposal();
   joint.steps.push({ id: 'entry', type: 'request', dependsOn: [], requirementIds: ['R1'],

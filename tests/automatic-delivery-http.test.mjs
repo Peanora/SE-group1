@@ -1142,6 +1142,22 @@ test('a small real dependency plan compiles the joint model response and dispatc
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 1 });
 });
 
+test('automatic delivery compiles shared observations before paying for a checklist rewrite', async t => {
+  const specFixture = structuredClone(spec);
+  specFixture.requirements[0].acceptance.push('页面可以读取资源');
+  const shared = structuredClone(definition);
+  shared.behaviorMappings.push(browserMapping('R-001-B2', ['open'], ['see']));
+  const f = await fixture(t, { specFixture, verificationDefinition: shared });
+  const delivery = await f.start();
+  await waitFor(delivery.status, item => item.executionId, '独立观察编译并审批后派发');
+  const { body: { proposals } } = await f.request(`${delivery.route}/verification-plans`);
+  assert.equal(proposals.length, 1); assert.equal(proposals[0].status, 'approved');
+  assert.equal(proposals[0].proposal.browser.steps.length, 3);
+  assert.ok(proposals[0].history.some(item => item.status === 'failed'));
+  assert.ok(proposals[0].assertionCorrections.some(item => item.kind === 'independent_behavior_observation'));
+  assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 1 });
+});
+
 test('automatic delivery stops when a repeated incomplete definition does not make progress', async t => {
   const { browser, ...httpOnly } = definition;
   const f = await fixture(t, { verificationDefinition: httpOnly });
