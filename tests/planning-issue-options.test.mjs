@@ -30,3 +30,15 @@ test('suggestQuestionOptions preserves explicit model-supplied options when prov
   assert.equal(explicit[0].label, '本地 SQLite');
   assert.equal(explicit[0].recommended, true);
 });
+
+test('suggestQuestionOptions splits either-or parenthetical and 还是 questions into separate choices', () => {
+  const cookie = suggestQuestionOptions('会话Cookie的有效期如何设定（例如关闭浏览器即失效，或固定7天）？');
+  assert.equal(cookie[0].recommended, true);
+  assert.equal(cookie[0].label, '关闭浏览器即失效');
+  assert.equal(cookie[1].label, '固定7天');
+
+  const reg = suggestQuestionOptions('是否需要提供注册新账号功能，还是首版仅使用2个内置演示账号？');
+  assert.equal(reg[0].recommended, true);
+  assert.match(reg[0].label, /首版仅使用2个内置演示账号/u);
+  assert.match(reg[1].label, /提供注册新账号功能/u);
+});

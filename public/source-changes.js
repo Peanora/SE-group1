@@ -12,7 +12,7 @@ const STYLE = `
 .source-changes .sc-note{padding:10px 12px;border-left:3px solid #90b6dc;background:#f3f7fc}.source-changes .sc-error{border-color:#c25b4f;color:#983c35;background:#fff4f2}
 .source-changes pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;padding:10px;background:#f4f6f9;font:12px/1.7 monospace}.source-changes details{margin:12px 0}.source-changes summary{cursor:pointer;font-weight:600}
 .source-changes .sc-feature{margin:18px 0;padding:16px;border:1px solid #b7cde5;border-radius:8px;background:#f8fbff}.source-changes .sc-feature h3{margin-top:0}.source-changes .sc-feature-actions{display:flex;flex-wrap:wrap;gap:4px}.source-changes .sc-feature-steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:14px 0;padding:0;list-style:none}.source-changes .sc-feature-steps li{padding:9px 10px;border-bottom:3px solid #d3dfed;background:#f4f7fb;overflow-wrap:anywhere}.source-changes .sc-feature-steps strong,.source-changes .sc-feature-steps small{display:block}.source-changes .sc-feature-steps [data-confirmed="true"]{border-color:#408365;background:#eff7f2}.source-changes .sc-feature-help{margin:8px 0;color:#536b87}.source-changes .sc-feature-replan{margin-top:12px}
-.source-changes .sc-mode-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}.source-changes .sc-full-editor{border:1px solid #d8e3ef;border-radius:8px;background:#fff}.source-changes .sc-full-editor>summary{padding:12px 14px;color:#405e80}.source-changes .sc-full-editor form{padding:0 14px 12px}.source-changes .sc-save-bar{position:sticky;bottom:12px;z-index:3;display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;padding:12px 14px;margin:12px 0 20px;border:1px solid #ccdbea;border-radius:8px;background:#fff;box-shadow:0 4px 16px #344c6d12}.source-changes .sc-save-bar>p{flex-basis:100%;margin:0}.source-changes .sc-save-bar .sc-note{padding:7px 10px}.source-changes .sc-save-bar .sc-step-hint{flex:1;min-width:180px;color:#536b87;font-size:12px}.source-changes .sc-feature-actions button{margin-bottom:0}.source-changes :is(button,summary,input,textarea,select):focus-visible{outline:3px solid #94aaf3;outline-offset:2px}
+.source-changes .sc-mode-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}.source-changes .sc-v0-banner{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin:0 0 14px;padding:12px 15px;border:1px solid #bbf7d0;border-left:4px solid #16a34a;border-radius:10px;background:#f0fdf4;color:#14532d}.source-changes .sc-v0-banner strong{display:block;font-size:13.5px;margin-bottom:2px}.source-changes .sc-v0-banner p{margin:0;font-size:12.5px;color:#166534}.source-changes .sc-v0-actions{display:flex;flex-wrap:wrap;gap:6px}.source-changes .sc-v0-actions button{margin:0;background:#fff;border-color:#86efac;color:#166534;font-weight:500}.source-changes .sc-v0-actions button:hover:not(:disabled){background:#dcfce7}.source-changes .sc-full-editor{border:1px solid #d8e3ef;border-radius:8px;background:#fff}.source-changes .sc-full-editor>summary{padding:12px 14px;color:#405e80}.source-changes .sc-full-editor form{padding:0 14px 12px}.source-changes .sc-save-bar{position:sticky;bottom:12px;z-index:3;display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;padding:12px 14px;margin:12px 0 20px;border:1px solid #ccdbea;border-radius:8px;background:#fff;box-shadow:0 4px 16px #344c6d12}.source-changes .sc-save-bar>p{flex-basis:100%;margin:0}.source-changes .sc-save-bar .sc-note{padding:7px 10px}.source-changes .sc-save-bar .sc-step-hint{flex:1;min-width:180px;color:#536b87;font-size:12px}.source-changes .sc-feature-actions button{margin-bottom:0}.source-changes :is(button,summary,input,textarea,select):focus-visible{outline:3px solid #94aaf3;outline-offset:2px}
 @media(max-width:600px){.source-changes{padding:16px 12px}.source-changes button{width:100%;margin:5px 0}}
 @media(max-width:600px){.source-changes .sc-feature{padding:12px}.source-changes .sc-feature-steps{grid-template-columns:repeat(2,minmax(0,1fr))}}
 `;
@@ -23,7 +23,7 @@ export function createSourceChanges({ api, getContext, onApplied = () => {}, onE
   let root, refs, mounted = false, destroyed = false, timer, projectId = '', epoch = 0, readId = 0;
   let data = null, dataRead = 0, draft = emptyDraft(), action = null, error = '', notice = '', loading = false, edits = 0, detailSignature = '', selectedProcess = -1, foldedChange = '';
   const drafts = new Map(), applications = new Map();
-  function emptyDraft() { return { baseRevision: null, baseGeneration: null, filename: '', content: '', reason: '', kind: 'other', requestKey: null, requestBody: null, uncertain: false, selectedId: '', featureName: '', featureDescription: '', featureAcceptance: '', featureOpen: false, featureCollapsed: false, sourceOpen: true }; }
+  function emptyDraft() { return { baseRevision: null, baseGeneration: null, filename: '', content: '', reason: '', kind: 'other', requestKey: null, requestBody: null, uncertain: false, selectedId: '', featureName: '', featureDescription: '', featureAcceptance: '', featureOpen: false, featureCollapsed: false, sourceOpen: false }; }
   function node(tag, text, className) { const el = document.createElement(tag); if (text != null) el.textContent = text; if (className) el.className = className; return el; }
   function button(text, handler, primary = false) { const el = node('button', text, primary ? 'sc-primary' : ''); el.type = 'button'; el.addEventListener('click', handler); return el; }
   function field(title, control) { const label = node('label'); label.append(node('span', title), control); return label; }
@@ -64,7 +64,7 @@ export function createSourceChanges({ api, getContext, onApplied = () => {}, onE
       if (result.featureName.length > 200 || result.featureDescription.length > 10000 || result.featureAcceptance.length > 10000) return emptyDraft();
       result.featureOpen = value.featureOpen === true;
       result.featureCollapsed = value.featureCollapsed === true;
-      result.sourceOpen = typeof value.sourceOpen === 'boolean' ? value.sourceOpen : !result.featureOpen;
+      result.sourceOpen = typeof value.sourceOpen === 'boolean' ? value.sourceOpen : Boolean(!result.featureOpen && (result.reason.trim() || result.requestKey));
       if (typeof value.baseRevision === 'string' && HASH.test(value.baseRevision)) result.baseRevision = value.baseRevision;
       if (Number.isSafeInteger(value.baseGeneration) && value.baseGeneration >= 0) result.baseGeneration = value.baseGeneration;
       if (typeof value.requestKey === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value.requestKey) && typeof value.requestBody === 'string' && value.requestBody.length < 1024 * 1024) {
@@ -83,7 +83,7 @@ export function createSourceChanges({ api, getContext, onApplied = () => {}, onE
     if (syncContext()) { render(); void refresh(); return; }
     if (action || !validCurrent(current())) return;
     draft = { ...emptyDraft(), baseRevision: current().revision, baseGeneration: current().generation, filename: current().source.filename, content: current().source.content, selectedId: draft.selectedId,
-      featureName: draft.featureName, featureDescription: draft.featureDescription, featureAcceptance: draft.featureAcceptance, featureOpen: draft.featureOpen, sourceOpen: draft.sourceOpen };
+      featureName: draft.featureName, featureDescription: draft.featureDescription, featureAcceptance: draft.featureAcceptance, featureOpen: draft.featureOpen, sourceOpen: !draft.featureOpen };
     edits++; error = ''; notice = '已载入当前输入。请编辑并保存为待应用变更。'; fillForm(); persist(); render();
   }
   function schedule() { clearTimeout(timer); if (mounted && !destroyed && projectId) timer = setTimeout(() => { void refresh(); }, 3000); }
@@ -163,21 +163,26 @@ export function createSourceChanges({ api, getContext, onApplied = () => {}, onE
     });
     steps.setAttribute('aria-label', '需求变更流程'); process.setAttribute('aria-label', '需求变更步骤'); process.append(steps);
     const processContext = node('div', null, 'sc-process-context'), processDescription = node('p'), processNext = button('开始添加功能', () => locateNextAction());
-    processNext.className = 'sc-process-next'; processContext.append(processDescription, processNext); body.append(process, processContext, staleBox);
+    processNext.className = 'sc-process-next'; processContext.append(processDescription, processNext);
+    const v0Banner = node('div', null, 'sc-v0-banner'), v0Copy = node('div'), v0Actions = node('div', null, 'sc-v0-actions');
+    v0Copy.append(node('strong', '当前第 0 版需求已生效，可直接运行'), node('p', '首次运行无需在此填写「变更原因」或点击保存，可直接前往顶部「自动开发并交付」或切到「规格与计划」。下方仅用于后续需要修改或追加需求时使用。'));
+    const v0StartEdit = button('发起需求变更', () => closeFeature({ focus: true })), v0StartFeature = button('追加新功能', () => openFeature({ focus: true }));
+    v0Actions.append(v0StartEdit, v0StartFeature); v0Banner.append(v0Copy, v0Actions); v0Banner.hidden = true;
+    body.append(process, processContext, staleBox);
     const layout = node('div', null, 'sc-process-layout'), editor = node('div', null, 'sc-edit-column'), inspector = node('aside', null, 'sc-inspector');
     inspector.setAttribute('aria-label', '需求版本与变更记录'); layout.append(editor, inspector); body.append(layout);
     const currentCard = node('section', null, 'sc-current-card'), currentPreview = node('pre');
     const currentTitle = button('当前已生效需求', () => { currentPreview.hidden = !currentPreview.hidden; currentTitle.setAttribute('aria-expanded', String(!currentPreview.hidden)); });
-    currentTitle.setAttribute('aria-expanded', 'false'); currentPreview.hidden = true;
-    currentPreview.setAttribute('aria-label', '当前已生效需求正文'); currentCard.append(currentTitle, currentPreview); editor.append(currentCard, modeActions);
+    currentTitle.setAttribute('aria-expanded', 'true'); currentPreview.hidden = false;
+    currentPreview.setAttribute('aria-label', '当前已生效需求正文'); currentCard.append(currentTitle, currentPreview); editor.append(v0Banner, currentCard, modeActions);
     const form = node('form'), filename = node('input'), content = node('textarea', '', 'sc-source'), reason = node('textarea'), kind = node('select');
     filename.maxLength = 160; content.maxLength = 100000; reason.maxLength = 5000; reason.rows = 3;
     for (const [value, title] of Object.entries(KINDS)) { const option = node('option', title); option.value = value; kind.append(option); }
     form.append(field('需求文件名', filename), field('需求正文', content), field('变更原因', reason), field('变更分类（仅标签）', kind));
     const file = node('input'); file.type = 'file'; file.accept = '.md,.txt,.docx';
     const importButton = button('导入文件到草稿', () => { void perform('parse'); }); form.append(field('导入 MD / TXT / DOCX（最大 3 MiB）', file), importButton);
-    const fullEditor = node('details', null, 'sc-full-editor'); fullEditor.append(node('summary', '编辑完整需求'), form);
-    fullEditor.addEventListener('toggle', () => { if (syncContext()) { render(); void refresh(); return; } if (draft.sourceOpen !== fullEditor.open) { draft.sourceOpen = fullEditor.open; persist(); } });
+    const fullEditor = node('details', null, 'sc-full-editor'); fullEditor.append(node('summary', '编辑完整需求（后续变更时展开）'), form);
+    fullEditor.addEventListener('toggle', () => { if (syncContext()) { render(); void refresh(); return; } if (draft.sourceOpen !== fullEditor.open) { draft.sourceOpen = fullEditor.open; persist(); render(); } });
     const save = button('保存为待应用变更', () => { void perform('save'); }, true), saveHint = node('p', '', 'sc-note'), saveBar = node('div', null, 'sc-save-bar'), stepHint = node('span', '', 'sc-step-hint');
     stepHint.setAttribute('role', 'status'); saveBar.append(stepHint, save, saveHint, errorBox, noticeBox);
     form.addEventListener('submit', event => event.preventDefault());
@@ -213,7 +218,7 @@ export function createSourceChanges({ api, getContext, onApplied = () => {}, onE
     inspector.append(recordsHeading, version, load, field('选择变更记录', history), historyList, versions, boundaries); root.append(body); element.append(root);
     refs = { refreshButton, status, errorBox, noticeBox, body, version, staleBox, load, filename, content, reason, kind, file, importButton, save, saveHint, history, detail, detailBody, apply, versionsBody,
       featureToggle, sourceToggle, feature, featureName, featureDescription, featureAcceptance, featurePreview, featureHint, featureAdd, featureNext, steps, stepStates, fullEditor, saveBar, stepHint, applyHint, replanArea, replanButton, replanHint,
-      editor, inspector, currentCard, currentTitle, currentPreview, draftPreview, previewCard, processDescription, processNext, publishCard, historyList, featureEditor, featureFold, featureSummary };
+      editor, inspector, v0Banner, v0StartEdit, v0StartFeature, currentCard, currentTitle, currentPreview, draftPreview, previewCard, processDescription, processNext, publishCard, historyList, featureEditor, featureFold, featureSummary };
   }
   function showProcess(index) {
     if (!refs || destroyed) return; selectedProcess = index; renderProcess();
@@ -240,9 +245,19 @@ export function createSourceChanges({ api, getContext, onApplied = () => {}, onE
     const saved = savedDraft(), applied = appliedCurrent(), added = featureAdded(), valid = validCurrent(current());
     const editing = unappendedFeature() || valid && (draft.content !== current().source.content || draft.filename !== current().source.filename || !!draft.reason.trim());
     const pending = saved?.status === 'pending';
-    const actual = applied ? 3 : pending ? 2 : editing || draft.featureOpen ? 1 : 0;
+    const actual = applied ? 3 : pending ? 2 : editing || draft.featureOpen || draft.sourceOpen ? 1 : 0;
     const viewed = selectedProcess >= 0 ? selectedProcess : actual;
-    const states = [valid ? `已发布 · 第 ${current().generation} 版` : '读取中或待核对', added ? '功能已加入草稿' : editing ? '本地填写中' : '填写说明与验收条件', pending || applied ? '后端已确认保存' : saved ? '记录状态待核对' : '草稿尚未保存', applied ? '后端已确认新版本' : '等待安全检查点应用'];
+    const idleV0 = valid && current().generation === 0 && !changes().length && !editing && !draft.featureOpen && !draft.sourceOpen;
+    refs.v0Banner.hidden = !idleV0;
+    refs.v0StartEdit.disabled = !!action || !valid;
+    refs.v0StartFeature.disabled = !!action || !valid;
+    refs.saveBar.hidden = !draft.featureOpen && !draft.sourceOpen && !editing && !error && !notice && !draft.uncertain;
+    const states = [
+      valid ? (current().generation === 0 ? '已发布 · 第 0 版（可直接运行）' : `已发布 · 第 ${current().generation} 版`) : '读取中或待核对',
+      added ? '功能已加入草稿' : editing ? '本地填写中' : actual === 0 ? '后续改需求时填写（可选）' : '填写说明与验收条件',
+      pending || applied ? '后端已确认保存' : saved ? '记录状态待核对' : actual === 0 ? '暂无待应用变更' : '草稿尚未保存',
+      applied ? '后端已确认新版本' : actual === 0 ? '后续变更生效后更新' : '等待安全检查点应用',
+    ];
     refs.steps.setAttribute('aria-label', draft.featureOpen ? '新增功能流程' : '需求变更流程');
     refs.stepStates.forEach(({ item, state, trigger }, index) => {
       state.textContent = states[index]; item.dataset.confirmed = String(index === 2 ? pending || !!applied : index === 3 ? !!applied : false);
@@ -343,7 +358,7 @@ export function createSourceChanges({ api, getContext, onApplied = () => {}, onE
     refs.applyHint.textContent = '当前功能尚未保存到所选变更，请先加入草稿并保存，再核对差异后应用。';
     refs.feature.hidden = !draft.featureOpen; refs.steps.hidden = false;
     refs.featureToggle.disabled = !projectId || !!action; refs.sourceToggle.hidden = false; refs.sourceToggle.disabled = !!action;
-    refs.featureToggle.setAttribute('aria-pressed', String(draft.featureOpen)); refs.sourceToggle.setAttribute('aria-pressed', String(!draft.featureOpen));
+    refs.featureToggle.setAttribute('aria-pressed', String(draft.featureOpen)); refs.sourceToggle.setAttribute('aria-pressed', String(!draft.featureOpen && draft.sourceOpen));
     if (refs.fullEditor.open !== draft.sourceOpen) refs.fullEditor.open = draft.sourceOpen;
     for (const name of ['featureName', 'featureDescription', 'featureAcceptance']) refs[name].disabled = !projectId || !!action || added;
     refs.featureAdd.disabled = !!featureProblem(); refs.featureAdd.textContent = added ? '已加入需求草稿' : '加入需求草稿'; refs.featureNext.hidden = !added; refs.featureNext.disabled = !!action;

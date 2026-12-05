@@ -1,6 +1,7 @@
 import { summarizeTaskChanges, unavailableDependencies } from './task-plan-view.js';
 import { createEngineeringRouteRoles } from './engineering-route-roles.js';
 import { specificationMeetingBundle } from './specification-meeting.js';
+import { suggestQuestionOptions, ensureChoiceStyles } from './planning-issue.js';
 
 const escape = (value = '') => String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const copy = (value) => structuredClone(value);
@@ -18,6 +19,7 @@ export function canEditPlanTasks(run) {
 
 // This editor owns its inputs. Polling updates status without replacing live drafts or focus.
 export function createPlanningReview({ container, getState, submit, refresh, showArtifact, toast, addFeature = () => {}, onPlanDraft = () => {}, inspectIssue = () => {}, onPlanRevised = () => {} }) {
+  ensureChoiceStyles();
   const drafts = new Map();
   const reviewModes = new Map();
   let viewKey = '';
@@ -53,27 +55,39 @@ export function createPlanningReview({ container, getState, submit, refresh, sho
     drafts.set(key, draft);
     return draft;
   }
-  function field(label, name, value, { multiline = false, rows = 2, help = '', max = 10000 } = {}) {
+  function field(label, name, value, { multiline = false, rows = 2, help = '', max = 10000, placeholder = '' } = {}) {
     const id = `review-${name.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+    const ph = placeholder ? ` placeholder="${escape(placeholder)}"` : '';
     return `<label class="review-field" for="${escape(id)}"><span>${escape(label)}</span>${multiline
-      ? `<textarea id="${escape(id)}" data-review-field="${escape(name)}" rows="${rows}" maxlength="${max}">${escape(value)}</textarea>`
-      : `<input id="${escape(id)}" data-review-field="${escape(name)}" type="text" maxlength="${max}" value="${escape(value)}">`}${help ? `<small>${escape(help)}</small>` : ''}</label>`;
+      ? `<textarea id="${escape(id)}" data-review-field="${escape(name)}" rows="${rows}" maxlength="${max}"${ph}>${escape(value)}</textarea>`
+      : `<input id="${escape(id)}" data-review-field="${escape(name)}" type="text" maxlength="${max}" value="${escape(value)}"${ph}>`}${help ? `<small>${escape(help)}</small>` : ''}</label>`;
+  }
+  function renderQuestionItem(q, index, draft, { rows = 2, blocking = false, showSuggest = true } = {}) {
+    const labelText = `${q.id}　${q.question}${q.inherited ? '（继承自上一版，可修改）' : blocking ? '（必须回答）' : ''}`;
+    const name = `answer.${q.id}`;
+    const id = `review-${name.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+    const currentValue = draft.answers[q.id] || '';
+    const trimmed = currentValue.trim();
+    const options = suggestQuestionOptions(q.question, q.options ?? q.choices ?? null);
+    const pills = options.map((opt) => `<button type="button" class="planning-issue-choice" data-review-choice-answer="${escape(q.id)}" data-review-choice-value="${escape(opt.value)}" aria-pressed="${String(trimmed === opt.value)}"><span>${escape(opt.label)}</span>${opt.recommended ? '<span class="planning-issue-choice-rec">推荐</span>' : ''}</button>`).join('');
+    return `<div class="review-question"><div class="review-field"><label for="${escape(id)}"><span>${escape(labelText)}</span></label><div class="planning-issue-shortcuts" data-review-choice-group="${escape(q.id)}" role="group" aria-label="${escape(q.question)} 快捷选项">${pills}</div><textarea id="${escape(id)}" data-review-field="${escape(name)}" rows="${rows}" maxlength="4000" placeholder="点选上方快捷选项，或在此输入自定义说明…">${escape(currentValue)}</textarea></div>${showSuggest ? `<button type="button" class="text-button" data-suggest-answer="${index}">填入推荐回答</button>` : ''}</div>`;
   }
   function list(items) { return (items || []).length ? `<ul>${items.map((item) => `<li>${escape(item)}</li>`).join('')}</ul>` : '<p>无</p>'; }
   function specEditor(run, draft) {
     const spec = draft.spec;
     const formatList = requirement => Array.isArray(requirement.formatAcceptance) ? requirement.formatAcceptance.join('\n') : '';
     const inheritedNote = run.inheritedFrom ? `<p class="review-help">已从上一版运行继承 ${run.inheritedFrom.answerCount} 条已保存回答；新版需求正文优先。带“继承自上一版”的问题已预填，可直接核对或修改。</p>` : '';
-    const questionLabel = (q, fallback) => `${q.id}　${q.question}${q.inherited ? '（继承自上一版，可修改）' : fallback ? '（必须回答）' : ''}`;
+    const hasQuestions = (run.specQuestions || []).length > 0;
+    const fillAllButton = hasQuestions ? '<button type="button" class="planning-issue-choice" data-suggest-all-answers>一键填入全部推荐</button>' : '';
     if (run.spec?.clarificationRequired) {
-      return `${inheritedNote}<p class="review-help">你已提供项目想法，但具体范围还不明确。请补充以下信息；不确定的项目可以写明“首版暂不包含”。回答会保留，原始需求不会被覆盖。</p><section class="review-questions"><h4>需要补充的信息</h4><span id="review-question-count"></span>${(run.specQuestions || []).map(q => `<div class="review-question">${field(questionLabel(q, true), `answer.${q.id}`, draft.answers[q.id] || '', { multiline: true, rows: 3, max: 4000 })}</div>`).join('')}</section><p class="review-help">“保存修订”会保存回答。“根据回答整理规格”会新增一次模型请求，整理后需要确认规格。</p>`;
+      return `${inheritedNote}<p class="review-help">你已提供项目想法，但具体范围还不明确。可直接点选快捷选项，或补充自定义说明；不确定的项目可选择“首版暂不包含”。回答会保留，原始需求不会被覆盖。</p><section class="review-questions"><div class="review-section-heading"><h4>需要补充的信息</h4><span id="review-question-count"></span>${fillAllButton}</div>${(run.specQuestions || []).map((q, index) => renderQuestionItem(q, index, draft, { rows: 3, blocking: true, showSuggest: false })).join('')}<p class="review-help" id="review-suggestion-note" hidden>推荐回答来自本地规则，只是一项建议。请核对并修改，再自行保存和确认。</p></section><p class="review-help">“保存修订”会保存回答。“根据回答整理规格”会新增一次模型请求，整理后需要确认规格。</p>`;
     }
     return `${inheritedNote}<div class="review-form-grid">${field('规格标题', 'spec.title', spec.title, { max: 200 })}${field('需求摘要', 'spec.summary', spec.summary, { multiline: true, rows: 3, max: 10000 })}</div>
       <section class="review-stack"><strong>${spec.platformDefaults ? '平台默认方案（无需填写）' : '旧版技术配置（请采用平台默认方案）'}</strong><p>${escape(spec.platformDefaults?.description || '当前仅支持平台统一的网页方案；采用后会重新生成规格版本并保留回答。')}</p><details><summary>查看技术配置</summary><p>前端：${escape(spec.stack?.frontend || '待确定')}；服务端：${escape(spec.stack?.backend || '待确定')}；存储：${escape(spec.stack?.storage || '待确定')}</p></details></section>
       <details class="review-context" data-review-details="context"><summary>目标、角色与其他规格内容（只读）</summary><div class="review-context-grid"><div><h4>项目目标</h4>${list(spec.goals)}<h4>用户角色</h4>${list(spec.roles)}</div><div><h4>约束</h4>${list(spec.constraints)}<h4>假设</h4>${list(spec.assumptions)}<h4>验收场景</h4>${list(spec.acceptanceScenarios)}</div></div></details>
       <div class="review-section-heading"><h4>需求与验收</h4><span>${spec.requirements?.length || 0} 项；原文引用保留</span></div>
       <div class="review-item-list">${(spec.requirements || []).map((requirement, index) => `<details class="review-item" data-review-details="requirement-${index}" ${index === 0 ? 'open' : ''}><summary><span>${escape(requirement.id)}</span><strong>${escape(requirement.title)}</strong></summary><div class="review-item-body">${field('需求标题', `requirement.${index}.title`, requirement.title, { max: 200 })}${field('需求描述', `requirement.${index}.description`, requirement.description, { multiline: true, rows: 3 })}${field('验收条件', `requirement.${index}.acceptance`, (requirement.acceptance || []).join('\n'), { multiline: true, rows: 3, help: '每行一条可检查的条件。' })}${run.specReview?.required ? field('格式验收', `requirement.${index}.formatAcceptance`, formatList(requirement), { multiline: true, rows: 2, help: '每行一项，填写需要核对的字段、状态值或界面反馈。' }) : ''}<div class="review-source"><strong>原文引用（只读）</strong><blockquote>${escape(requirement.sourceQuote)}</blockquote></div></div></details>`).join('')}</div>
-      <section class="review-questions" aria-labelledby="review-questions-title"><div class="review-section-heading"><h4 id="review-questions-title">待确认问题</h4><span id="review-question-count"></span></div><p class="review-help">逐项写明决定，再点击“保存修订”。保存回答后，仍需单独确认规格。</p>${(run.specQuestions || []).length ? run.specQuestions.map((q, index) => `<div class="review-question">${field(questionLabel(q, q.blocking), `answer.${q.id}`, draft.answers[q.id] || '', { multiline: true, rows: 2, max: 4000 })}<button type="button" class="text-button" data-suggest-answer="${index}">填入推荐回答</button></div>`).join('') : '<p class="review-help">本版没有待确认问题。</p>'}<p class="review-help" id="review-suggestion-note" hidden>推荐回答来自本地规则，只是一项建议。请核对并修改，再自行保存和确认。</p></section>`;
+      <section class="review-questions" aria-labelledby="review-questions-title"><div class="review-section-heading"><h4 id="review-questions-title">待确认问题</h4><span id="review-question-count"></span>${fillAllButton}</div><p class="review-help">可直接点选快捷选项或在下方微调，再点击“保存修订”。保存回答后，仍需单独确认规格。</p>${hasQuestions ? run.specQuestions.map((q, index) => renderQuestionItem(q, index, draft, { rows: 2, blocking: q.blocking, showSuggest: true })).join('') : '<p class="review-help">本版没有待确认问题。</p>'}<p class="review-help" id="review-suggestion-note" hidden>推荐回答来自本地规则，只是一项建议。请核对并修改，再自行保存和确认。</p></section>`;
   }
   function planEditor(run, draft) {
     const selectedIndex = Math.max(0, draft.tasks.findIndex(task => task.id === draft.selectedTask));
@@ -153,7 +167,14 @@ export function createPlanningReview({ container, getState, submit, refresh, sho
     const meetingBlocked = meetingRequired && !specificationMeetingBundle(run);
     const blocked = !legacy && rejected(run, draft.kind, revision);
     const lock = busy || pending;
-    $$('input, textarea, [data-suggest-answer]').forEach((element) => { element.disabled = lock || !waiting; });
+    $$('input, textarea, [data-suggest-answer], [data-review-choice-answer], [data-suggest-all-answers]').forEach((element) => { element.disabled = lock || !waiting; });
+    $$('[data-review-choice-group]').forEach((group) => {
+      const id = group.dataset.reviewChoiceGroup;
+      const currentValue = String(draft.answers?.[id] || '').trim();
+      group.querySelectorAll('[data-review-choice-answer]').forEach((btn) => {
+        btn.setAttribute('aria-pressed', String(currentValue === btn.dataset.reviewChoiceValue));
+      });
+    });
     const unavailable = new Map();
     $$('[data-review-choice="dependsOn"]').forEach(element => {
       const index = Number(element.dataset.taskIndex);
@@ -394,6 +415,39 @@ export function createPlanningReview({ container, getState, submit, refresh, sho
     const documentButton = event.target.closest('[data-review-document]');
     if (documentButton) { showArtifact(documentButton.dataset.reviewDocument); return; }
     if (event.target.closest('#review-load-current') && currentDraft && !pending) { clearDraft(currentDraft); viewKey = ''; render(); onPlanDraft(); return; }
+    const choiceBtn = event.target.closest('[data-review-choice-answer]');
+    if (choiceBtn && !choiceBtn.disabled && currentDraft) {
+      const qId = choiceBtn.dataset.reviewChoiceAnswer;
+      const value = choiceBtn.dataset.reviewChoiceValue || '';
+      const input = $$('[data-review-field]').find((element) => element.dataset.reviewField === `answer.${qId}`);
+      if (!input) return;
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      const note = $('#review-suggestion-note');
+      if (note) note.hidden = false;
+      return;
+    }
+    const suggestAll = event.target.closest('[data-suggest-all-answers]');
+    if (suggestAll && !suggestAll.disabled && currentDraft) {
+      const questions = getState().run?.specQuestions || [];
+      let filled = 0;
+      for (const q of questions) {
+        const input = $$('[data-review-field]').find((element) => element.dataset.reviewField === `answer.${q.id}`);
+        if (!input || input.value.trim()) continue;
+        const options = suggestQuestionOptions(q.question, q.options ?? q.choices ?? null);
+        const recommended = options.find((opt) => opt.recommended) ?? options[0];
+        const answer = recommended?.value || suggestion(q.question, currentDraft);
+        if (!answer) continue;
+        input.value = answer;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        filled += 1;
+      }
+      const note = $('#review-suggestion-note');
+      if (note && filled > 0) note.hidden = false;
+      if (filled > 0) toast(`已为 ${filled} 项未答问题填入推荐选项，可继续微调后保存修订`);
+      else toast('所有问题均已填写回答');
+      return;
+    }
     const suggest = event.target.closest('[data-suggest-answer]');
     if (suggest && !suggest.disabled && currentDraft) {
       const q = getState().run.specQuestions[Number(suggest.dataset.suggestAnswer)];
@@ -402,7 +456,9 @@ export function createPlanningReview({ container, getState, submit, refresh, sho
       const answer = suggestion(q.question, currentDraft);
       if (!answer) { currentDraft.error = '负责人、优先级、交付时间和业务依赖需要项目团队确认。请填写已确认的安排。'; persist(currentDraft); syncControls(); input.focus(); return; }
       input.value = answer; input.dispatchEvent(new Event('input', { bubbles: true }));
-      $('#review-suggestion-note').hidden = false; input.focus();
+      const note = $('#review-suggestion-note');
+      if (note) note.hidden = false;
+      input.focus();
     }
   });
   function openTask(id) {
