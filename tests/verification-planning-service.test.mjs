@@ -12,6 +12,7 @@ import { createVerificationModel, verificationModelPolicy } from '../lib/verific
 import { createVerificationRepairRoutingModel } from '../lib/verification-model-repair-routing.mjs';
 import { canonicalJSON, compileManifest, compileTaskManifest, inspectVerificationProposal, verificationPolicyHash } from '../lib/verification-contract.mjs';
 import { normalizeBrowserScenario } from '../lib/browser-scenario-contract.mjs';
+import { decodeBehaviorReferencePatch } from '../lib/verification-behavior-patch.mjs';
 import { contentRevision, planningRevision } from '../lib/planning-review.mjs';
 import { validateEngineeringPlan } from '../lib/engineering-plan.mjs';
 import { engineeringTasks } from '../lib/engineering-planner.mjs';
@@ -255,9 +256,14 @@ test('behavior repair retains mappings and exact diagnostics across joint and na
       assert.match(request.retryFeedback, /unknown_step/u);
       assert.match(request.retryFeedback, /"id":"items","position":1,"role":"assertion"/u);
       assert.deepEqual(request.repair.proposal.behaviorMappings, [bad]);
-      body = { ...browser, behaviorMappings: [{ ...bad, assertionStepIds: [calls === 2 ? 'absent' : 'items'] }] };
+      assert.ok(request.behaviorRepair);
+      body = { tagAdditions: [], assertionCopies: [], replacements: [{ behaviorId: 'R1-B1', mappings: [{
+        scenarioId: 'browser', operationStepIds: ['open'], assertionStepIds: [calls === 2 ? 'absent' : 'items'],
+      }] }] };
     }
-    await request.onReceipt(receipt(body)); return result(body);
+    await request.onReceipt(receipt(body));
+    try { return result(request.behaviorRepair ? decodeBehaviorReferencePatch(JSON.stringify(body), request.behaviorRepair) : body); }
+    catch (error) { throw Object.assign(error, { code: 'invalid_model_response' }); }
   }) } });
   const first = await wait(f.service, (await propose(f.service)).id, 'failed');
   const second = await wait(f.service, (await propose(f.service)).id, 'failed');
@@ -508,32 +514,19 @@ test('a UI-only coverage gap adds an entry-page check and preserves all original
   assert.equal(suggestVerificationDraft(input, context), null, 'an absence check cannot show the entry page is usable');
 });
 
-test('a list-item selector and a visible numeric counter are split before approval', () => {
-  const { run } = planning();
-  const input = proposal();
-  const race = { id: 'create', op: 'createWithDelayedLoad', path: '/', loadPath: '/resources', session: 'visitor',
-    requirementIds: ['R1'], inputTestId: 'input', submitTestId: 'submit', listTestId: 'list', countTestId: 'item', value: '新资源', expectedCount: 1 };
+test('a repeated item counter cannot be repaired by inventing a selector or changing actions', () => {
+  const { run } = planning(), input = proposal();
   input.browser = { version: 1, sessions: ['visitor'], steps: [
     { id: 'open', op: 'goto', path: '/', session: 'visitor', requirementIds: ['R1'] },
-    { id: 'empty', op: 'count', testId: 'item', value: 0, session: 'visitor', requirementIds: ['R1'] }, race,
-    { id: 'created', op: 'visible', testId: 'item', value: true, session: 'visitor', requirementIds: ['R1'] },
+    { id: 'empty', op: 'count', testId: 'item', value: 0, session: 'visitor', requirementIds: ['R1'] },
+    { id: 'create', op: 'createWithDelayedLoad', path: '/', loadPath: '/resources', session: 'visitor',
+      requirementIds: ['R1'], inputTestId: 'input', submitTestId: 'submit', listTestId: 'list', countTestId: 'item', value: '新资源', expectedCount: 1 },
   ] };
+  const saved = structuredClone(input);
   const context = { binding: { ...ids, specRevision: run.specRevision, planRevision: run.planRevision }, task: { tasks: run.tasks },
     requirements: [{ id: 'R1' }], engineeringContract: { views: [{ path: '/', selectors: [{ testId: 'item', role: 'listitem' }] }] } };
-  const saved = structuredClone(input);
-  const repaired = suggestVerificationDraft(input, context);
-  assert.ok(repaired);
-  assert.deepEqual(input, saved);
-  assert.deepEqual(repaired.draft.steps, saved.steps);
-  assert.deepEqual(repaired.draft.browser.steps.slice(0, 2), saved.browser.steps.slice(0, 2));
-  assert.deepEqual(repaired.draft.browser.steps[2], { ...race, countTestId: 'taskflow-visible-total' });
-  assert.deepEqual(repaired.draft.browser.steps.slice(3, 5).map(({ op, testId, value, session }) => ({ op, testId, value, session })), [
-    { op: 'fill', testId: 'input', value: '新资源', session: 'visitor' }, { op: 'click', testId: 'submit', value: undefined, session: 'visitor' },
-  ]);
-  assert.deepEqual(repaired.draft.browser.steps.at(-1), saved.browser.steps.at(-1));
-  assert.equal(suggestVerificationDraft(repaired.draft, context), null);
-  context.engineeringContract.views[0].selectors[0].role = 'status';
   assert.equal(suggestVerificationDraft(input, context), null);
+  assert.deepEqual(input, saved);
 });
 const receipt = (body = proposal(), extra = {}) => ({ model: config.model, finishReason: 'stop', usage: { inputTokens: 7, outputTokens: 11 }, content: JSON.stringify(body), ...extra });
 const result = (body = proposal(), extra = {}) => ({ proposal: body, model: config.model, usage: { inputTokens: 7, outputTokens: 11 }, policyHash: verificationModelPolicy.hash, coverage: 'structural_only', ...extra });
@@ -1747,6 +1740,37 @@ test('predecessor definition keeps its original identity and only authorizes exe
   assert.throws(() => restored.assertFrozenExecution(input), code('stale_revision'));
 });
 
+test('a small joint HTTP coverage failure switches to the bounded HTTP stage before browser generation', async t => {
+  const data = planning(ids.projectId, ids.runId, 2);
+  const http = proposal(); http.steps[0].request.assertions.push({ id: 'content', op: 'jsonLength', path: '$', value: 0 });
+  const browser = { version: 1, sessions: ['visitor'], steps: [
+    { id: 'open', session: 'visitor', requirementIds: ['R1', 'R2'], op: 'goto', path: '/' },
+    { id: 'items', session: 'visitor', requirementIds: ['R1', 'R2'], op: 'visible', testId: 'resources', value: true },
+  ] };
+  const completed = structuredClone(http); completed.steps[0].requirementIds.push('R2');
+  const requests = [];
+  const f = await fixture(t, { getPlanning: () => data, dependencies: { createModel: options => createVerificationModel({ ...options,
+    fetchImpl: async (_url, input) => {
+      const request = JSON.parse(JSON.parse(input.body).messages[1].content); requests.push(request);
+      const body = [{ ...http, browser }, completed, browser][requests.length - 1];
+      return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(body) } }],
+        usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+    } }) } });
+  const failed = await wait(f.service, (await propose(f.service)).id, 'failed');
+  assert.equal(failed.errorCode, 'invalid_model_response');
+  const partial = await wait(f.service, (await propose(f.service)).id, row => row.status !== 'generating');
+  assert.equal(partial.generationStage, 'http', JSON.stringify(requests.map(item => ({ stage: item.generationStage, feedback: item.retryFeedback }))));
+  assert.equal(partial.status, 'draft'); assert.equal(partial.repairOf, failed.id);
+  assert.equal(requests[1].repair.proposal.browser, undefined);
+  assert.ok(requests[1].httpObligations.some(item => item.requirementIds.includes('R2')));
+  const joint = await wait(f.service, (await propose(f.service)).id, 'draft');
+  assert.equal(joint.generationStage, 'browser'); assert.equal(joint.approved, false);
+  assert.deepEqual(joint.proposal.steps[0].requirementIds, ['R1', 'R2']);
+  assert.equal(requests.length, 3);
+  assert.equal(requests[0].httpObligations, undefined);
+  assert.ok(requests[2].browserObligations.length);
+});
+
 test('an unfinished HTTP stage reopens and adds only missing checks before browser generation', async t => {
   const large = planning(ids.projectId, ids.runId, 16);
   const requirements = large.run.spec.requirements.map(value => value.id);
@@ -2251,4 +2275,63 @@ test('staged executable plans freeze real repository checks and post-drag task e
   const scoped = compileTaskManifest({ manifest: grant.manifest, taskId: 'BASE', tasks: grant.task.tasks });
   const ordering = ['open', 'order-before', 'sort', 'order-after', 'layout-fit'];
   assert.deepEqual(scoped.browser.steps.map(step => step.id).filter(id => ordering.includes(id)), ordering);
+});
+
+test('exact pre-ordinal frozen manifests can be read without granting current approval', async () => {
+  const { inspectPreviouslyFrozenDefinition } = await import('../lib/verification-planning-service.mjs');
+  const data = planning();
+  const input = { proposal: proposal(), requirements: ['R1'], binding: { ...ids, specRevision: data.run.specRevision, planRevision: data.run.planRevision }, tasks: data.run.tasks };
+  const current = inspectVerificationProposal(input);
+  const { policyHash: ignoredPolicy, manifestHash: ignoredHash, checks: ignoredChecks, ...body } = current;
+  for (const [planningPolicyHash, policyHash] of [
+    ['95f142ca7e7f28723d959314306a8ef227a2b54dc5558668668fe5cd3540e6db', '4cba1306b053bcf9c34a44e2188bb15b0ffed895d5594246a8e4a4d60d0457df'],
+    ['972f07deab815886412b68cadba510d51d885f8a5d4976d536d1fee30203598b', 'b4ccb7ed61418397e806e90e3d90e5e9d541f35005417369a7825f23a68cae6a'],
+    ['21f01949b279eb3c46d21d3298b899bcdf01cc00660b5873c8a565d6903d6ab9', verificationPolicyHash],
+  ]) {
+    const manifestHash = createHash('sha256').update(canonicalJSON({ ...body, policyHash })).digest('hex');
+    const identity = { planningPolicyHash, manifestHash };
+    assert.equal(inspectPreviouslyFrozenDefinition(input, identity).manifestHash, manifestHash);
+    if (policyHash === verificationPolicyHash) {
+      assert.equal(current.manifestHash, manifestHash);
+      continue; // The caller compares the current manifest; there is no historical override.
+    }
+    assert.notEqual(current.manifestHash, manifestHash);
+    assert.throws(() => inspectPreviouslyFrozenDefinition({ ...input, binding: { ...input.binding, planRevision: 'e'.repeat(64) } }, identity));
+    const changed = structuredClone(input); changed.proposal.steps[0].request.assertions[0].value = 201;
+    assert.throws(() => inspectPreviouslyFrozenDefinition(changed, identity));
+    assert.throws(() => inspectPreviouslyFrozenDefinition(input, { ...identity, manifestHash: '0'.repeat(64) }));
+  }
+});
+
+test('completed frozen Worker restoration takes precedence over planning compatibility and never grants new dispatch', async t => {
+  for (const mode of ['complete', 'missing freeze', 'active worker', 'changed approval', 'changed source']) await t.test(mode, async child => {
+    const data = planning(); const f = await fixture(child, { getPlanning: () => data, getPlanningSync: () => data });
+    const imported = await importManual(f.service); const approved = (await f.service.approve(edit(imported))).proposal;
+    await f.service.shutdown();
+    const database = new DatabaseSync(path.join(f.rootDir, 'verification.sqlite'));
+    const row = database.prepare('SELECT * FROM proposals WHERE id=?').get(approved.id);
+    const snapshot = JSON.parse(row.snapshot), definition = JSON.parse(row.proposal), approval = JSON.parse(row.approval);
+    snapshot.binding.policyHash = '95f142ca7e7f28723d959314306a8ef227a2b54dc5558668668fe5cd3540e6db';
+    snapshot.key = contentRevision(snapshot.binding);
+    const revision = contentRevision({ proposal: definition, binding: snapshot.binding, policyHash: snapshot.binding.policyHash });
+    approval.revision = revision;
+    const inspected = inspectVerificationProposal({proposal:definition,binding:snapshot.context.binding,requirements:['R1'],tasks:data.run.tasks});
+    const { policyHash: ignoredPolicy, manifestHash: ignoredManifest, checks: ignoredChecks, ...body } = inspected;
+    const manifestHash = createHash('sha256').update(canonicalJSON({...body,policyHash:'4cba1306b053bcf9c34a44e2188bb15b0ffed895d5594246a8e4a4d60d0457df'})).digest('hex');
+    const history = JSON.parse(row.history).map(entry => entry.status === 'approve' ? {...entry,revision,manifestHash} : entry);
+    const serializedApproval = JSON.stringify(approval);
+    database.prepare('UPDATE proposals SET snapshot=?,context_key=?,revision=?,manifest_hash=?,approval=?,history=? WHERE id=?').run(JSON.stringify(snapshot),snapshot.key,revision,manifestHash,serializedApproval,JSON.stringify(history),row.id);
+    if (mode !== 'missing freeze') database.prepare('INSERT INTO execution_freezes VALUES(?,?,?,?,?)').run(row.id,snapshot.key,revision,manifestHash,new Date().toISOString());
+    database.prepare('INSERT INTO worker_executions VALUES(?,?,?,?,?,?,?,?,?)').run('original-job','original-execution',row.id,snapshot.key,revision,manifestHash,createHash('sha256').update(serializedApproval).digest('hex'),mode === 'active worker'?'active':'completed',new Date().toISOString());
+    if (mode === 'changed approval') database.prepare('UPDATE proposals SET approval=? WHERE id=?').run(JSON.stringify({...approval,feedback:'changed'}),row.id);
+    database.close();
+    if (mode === 'changed source') {data.project.sourceGeneration=1;data.run.sourceGeneration=1;}
+    const restored = await f.open();
+    const input = {...ids,proposalId:row.id,revision,jobId:'original-job',executionId:'original-execution'};
+    if (mode === 'complete') {
+      const grant = restored.workerExecution(input,{historical:true});assert.equal(grant.manifest.manifestHash,manifestHash);assert.equal(grant.assertCurrent(),true);
+      assert.throws(()=>restored.workerExecution(input));
+      assert.throws(()=>restored.workerExecution({...input,jobId:'another-job',executionId:'another-execution'},{historical:true}));
+    } else assert.throws(()=>restored.workerExecution(input,{historical:true}));
+  });
 });

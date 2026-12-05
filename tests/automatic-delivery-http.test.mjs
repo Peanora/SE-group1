@@ -3119,3 +3119,86 @@ for (const location of ['execution', 'task']) test(`普通运行的${location}�
   assert.equal((await delivery.status()).retryDevelopment, undefined);
   assert.deepEqual(f.calls, { spec: 1, engineering: 1, verification: 1, start: 1 });
 });
+
+test('expired engineering repair needs explicit consent and keeps its deadline, call ceiling and history across restart', async t => {
+  const { priorPlan, newPlan, badDefinition, fixedDefinition, diagnostic } = engineeringReturnCase();
+  const f = await fixture(t, {
+    engineeringMaxCalls: 2,
+    engineeringRepairDiagnostic: run => run.engineeringPlan?.proposal.title === priorPlan.title
+      && (run.automaticDelivery.status === 'failed' || run.automaticDelivery.engineeringRepairFrom) ? diagnostic : '',
+    engineeringFixture: attempt => attempt === 1 ? priorPlan : newPlan,
+    verificationDefinition: (_attempt, input) => input.engineeringContract.views[0].selectors[0].testId === 'resource-results' ? fixedDefinition : badDefinition,
+  });
+  const delivery = await f.start();
+  await waitFor(delivery.status, state => state.status === 'failed', '工程失败检查点');
+  await f.restart({ async afterClose(directory) {
+    const before = f.persistedRun(delivery.id);
+    const filename = path.join(directory, `${before.projectId}.json`);
+    const project = JSON.parse(await readFile(filename, 'utf8'));
+    project.runs.find(run => run.id === delivery.id).engineeringStartedAt = '2000-01-01T00:00:00.000Z';
+    await writeFile(filename, JSON.stringify(project));
+  } });
+  const expired = await delivery.status(), old = f.persistedRun(delivery.id), calls = { ...f.calls };
+  assert.equal(expired.retryVerification.mode, 'plan');
+  assert.equal(expired.retryVerification.renewsEngineeringWindow, true);
+  assert.equal(old.engineeringRepairWindows, undefined);
+  const route = `${delivery.route}/automatic-delivery/retry-from-failure`;
+  const payload = { revision: expired.recovery.revision, modelUsageConfirmed: true };
+  assert.equal((await f.request(route, { ...payload, modelUsageConfirmed: false })).status, 400);
+  assert.equal((await f.request(route, { ...payload, revision: '0'.repeat(64) })).status, 409);
+  assert.deepEqual(f.calls, calls);
+  assert.equal((await f.request(route, payload)).status, 202);
+  assert.equal((await f.request(route, payload)).status, 409);
+  await waitFor(delivery.status, state => state.executionId, '有界工程修复接续');
+  const next = f.persistedRun(delivery.id), window = next.engineeringRepairWindows.at(-1);
+  assert.equal(next.engineeringStartedAt, old.engineeringStartedAt);
+  assert.deepEqual(next.engineeringBudget, old.engineeringBudget);
+  assert.deepEqual(next.engineeringHistory.slice(0, old.engineeringHistory.length), old.engineeringHistory);
+  assert.equal(next.engineeringCalls, 2);
+  assert.equal(next.engineeringRepairWindows.length, 1);
+  assert.equal(window.remainingCalls, 1);
+  assert.equal(Date.parse(window.deadline) - Date.parse(window.startedAt), next.engineeringBudget.totalTimeoutMs);
+  const settledCalls = { ...f.calls };
+  await f.restart();
+  assert.deepEqual(f.persistedRun(delivery.id).engineeringRepairWindows, next.engineeringRepairWindows);
+  assert.deepEqual(f.calls, settledCalls);
+});
+
+test('a single-task whole-project checklist defect gets one formal revision, preserving old approval and refusing duplicate recovery', async t => {
+  const options = frozenChecklistDependencyFixture();
+  let releaseRebuild, rebuilding = false, proposalCalls = 0;
+  const gate = new Promise(resolve => { releaseRebuild = resolve; });
+  options.wrapVerificationService = service => ({ ...service, async propose(...args) {
+    if (++proposalCalls === 2) { rebuilding = true; await gate; }
+    return service.propose(...args);
+  } });
+  const engineering = options.engineeringFixture;
+  engineering.tasks[0].requirementIds = ['R-001', 'R-002'];
+  engineering.tasks[0].writePaths.push(...engineering.tasks[1].writePaths);
+  engineering.tasks.splice(1);
+  const f = await fixture(t, options), delivery = await f.start();
+  const started = await waitFor(delivery.status, state => state.executionId || state.status === 'failed', '原整项目清单冻结');
+  assert.ok(started.executionId, JSON.stringify(started));
+  const before = f.persistedRun(delivery.id);
+  const row = f.executions.get(delivery.id);
+  settleReviewFailure(row, { executionMode:'whole_project', tasks:[], workflow:{stage:'testing'}, budget:{}, reviewHistory:[],
+    failureHelp:{action:'review_checklist',code:'browser_item_text_mismatch',checkId:'state-persisted',detail:'已核对的条目全文缺陷'} });
+  try {
+    const rebuildingState = await waitFor(delivery.status, () => rebuilding, '清单模型重建停点');
+    assert.equal(rebuildingState.stage, 'verification');
+    assert.equal(rebuildingState.usageByStage.development.confirmedCalls, 1, 'retained development usage cannot become zero during checklist rebuild');
+  } finally { releaseRebuild(); }
+  const repaired = await waitFor(delivery.status, state => state.status === 'failed' || state.executionId && state.executionId !== started.executionId, '正式修订');
+  assert.notEqual(repaired.status, 'failed', JSON.stringify(repaired));
+  const next = f.persistedRun(delivery.id);
+  assert.notEqual(next.planRevision, before.planRevision);
+  assert.equal(next.specRevision, before.specRevision);
+  assert.equal(next.automaticDelivery.automaticDevelopmentRepairs.length,1);
+  assert.equal(next.automaticDelivery.authorizationId,before.automaticDelivery.authorizationId);
+  const {body:{proposals}} = await f.request(`${delivery.route}/verification-plans`);
+  assert.equal(proposals[0].status,'superseded');assert.equal(proposals[0].frozenForCoding,true);
+  assert.equal(proposals[1].status,'approved');
+  const oldCalls={...f.calls};await f.restart();assert.deepEqual(f.calls,oldCalls);
+  const again = await f.request(`${delivery.route}/automatic-delivery/retry-from-failure`,{revision:'0'.repeat(64),modelUsageConfirmed:true});
+  assert.equal(again.status,409);assert.deepEqual(f.calls,oldCalls);
+});

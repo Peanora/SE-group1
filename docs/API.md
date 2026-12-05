@@ -1,5 +1,17 @@
 # 本地原型接口约定
 
+## 有界清单修复与重复条目检查
+
+行为返工的模型回包可使用 `{tagAdditions,assertionCopies,replacements,assertionAdditions?}`：标签补充含 `stepId,requirementIds,reason`；只读副本含 `sourceStepId,id`；替换含 `behaviorId,mappings`，仅限服务指定的失败行为；新增观察含 `afterStepId,step`，只准同会话的纯断言。原稿由后端保存，禁止修改原动作或精确期望。原始回执、补丁及编译结果分别留存，结构通过仍须独立复核和批准，不能声明软件通过。
+
+浏览器 `click` 的条目范围定位可额外同时提供 `itemIndex`（0–99）与 `expectedItemCount`（1–1000），必须有 `itemTestId`、`sourceText`，且索引小于精确数量。运行时先核对真实同名条目数量，选定条目中的控件仍须唯一；缺字段、错数量或歧义均失败。未声明时仍要求唯一条目。`containsItem` 可提供 `expectedItemCount`，缺省为1；全部同名匹配必须可见并属于同一指定列表。
+
+已冻结清单的有证据缺陷使用正式计划修订和新清单确认；`browser_item_text_mismatch`、`browser_item_locator_ambiguous`、`browser_item_membership_ambiguous` 在研发记录中提示 `review_checklist`。单任务整项目和已核对的逐任务失败沿原授权接续；不继承旧验收状态。同一范围不得重复自动返工。仅当紧邻的同会话原批准点击已明确声明同名数量时，成员观察才可在新版本清单中补入相同数量，不能自动猜测或放宽结果。
+
+既有失败恢复入口在 `recovery.renewsEngineeringWindow` 为真时，确认提示明确说明续开有界工程修复窗口；仍须 `modelUsageConfirmed:true`。窗口历史保留原规格、来源、计划、时间和剩余调用；后台重试及重启不得自行续期，不重置原调用上限。
+
+已完成交付升级后可按精确历史策略、已结算签名 Worker 和原封签恢复查看及下载。`checkpoint.restored` 表示本次会话完成核对；核对前下载继续关闭。此恢复不授权新执行或新结果发布，也不代表旧清单已满足新版验收。恢复失败保留原记录与预算，允许显示无敏感内容的核对代码。
+
 ## 同候选复验接续
 
 新增 `POST /api/projects/:projectId/runs/:runId/development-executions/:executionId/revalidate-candidate`，只接受 `{candidateCommit,manifestHash,validatorRevision}`。自动工作台使用 `POST /api/projects/:projectId/runs/:runId/automatic-delivery/revalidate-development`，另携带 `{executionId,planRevision,updatedAt}`，恢复原授权，不追加用量授权。返回202及新关联 `execution`，重复请求关联同一执行。客户端不能传入验收结论。

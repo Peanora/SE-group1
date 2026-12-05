@@ -183,4 +183,45 @@ if (process.env.TASKFLOW_CHECKPOINT_INDEPENDENT_CHILD !== '1') {
       assert.equal(actual.error.reconciliationRequired, !confirmed); if (!confirmed) assert.equal(actual.error.result.terminationConfirmed, false);
     }
   });
+  test('signed Worker history uses its original browser policy and still requires complete same-version checks', async () => {
+    const { previousWorkerDeliveryPolicies } = await import('../lib/planned-worker-delivery-policy.mjs');
+    const f = await store('worker-old-browser'), key = await readFile(f.keyFile), current = compiled();
+    const sort = value => Array.isArray(value) ? value.map(sort) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(name => [name, sort(value[name])])) : value;
+    const encode = value => JSON.stringify(sort(value));
+    function historical(mutate = () => {}) {
+      const record = structuredClone(original.record), gate = record.versions.at(-1).acceptance;
+      record.executorPolicyHash = previousWorkerDeliveryPolicies[0].executor;
+      record.browserPolicyHash = '8'.repeat(64);
+      gate.binding.browserPolicyHash = record.browserPolicyHash;
+      gate.browser.browserPolicyHash = record.browserPolicyHash;
+      gate.browser.binding.browserPolicyHash = record.browserPolicyHash;
+      gate.review.binding.browserPolicyHash = record.browserPolicyHash;
+      mutate(record);
+      const settlement = { actualCalls: record.totalModelCalls, usage: record.usage, releasedReservation: JSON.parse(row.budget).maxCalls + JSON.parse(row.budget).maxReviewCalls };
+      const worker = { executionId: row.id, manifestHash: current.manifest.manifestHash, settlement: { ...settlement, terminationConfirmed: true } };
+      const payload = { purpose: 'taskflow/planned-worker-accepted/v1', version: 1, instanceId: f.instance.instanceId,
+        identity: { executionId: row.id, projectId: row.project_id, runId: row.run_id, proposalId: row.proposal_id, definitionRevision: row.definition_revision,
+          createdAt: row.created_at, binding: JSON.parse(row.binding), budget: JSON.parse(row.budget), coreId: record.id, attemptId: record.attemptId, candidateCommit: record.candidateCommit,
+          manifestHash: record.manifestHash, browserPolicyHash: record.browserPolicyHash, reviewPolicyHash: record.reviewPolicyHash, executorPolicyHash: record.executorPolicyHash },
+        recordHash: hash(encode(record)), settlement, worker };
+      // Synthetic private-key checkpoint probe; the controller must independently
+      // verify a real consumed Worker signature before accepting this capability.
+      payload.instanceId = hash(key).slice(0,32);
+      const seal = { version: 2, purpose: payload.purpose, instanceId: payload.instanceId, recordHash: payload.recordHash, worker,
+        signature: createHmac('sha256',key).update(encode(payload)).digest('hex') };
+      const checkpoint = f.instance.verifyWorker({row,record,seal,policyHash:record.executorPolicyHash,manifest:current.manifest});
+      return {record,manifest:current.manifest,checkpoint,executionId:row.id};
+    }
+    const valid = historical();assert.equal(isPlannedWebDeliveryAccepted(valid),true);assert.equal(isPlannedWebTaskAccepted(valid.record,valid.manifest),false);
+    assert.equal(isPlannedWebDeliveryAccepted({...valid,checkpoint:undefined}),false);
+    assert.equal(isPlannedWebDeliveryAccepted({...valid,record:structuredClone(valid.record)}),false);
+    for (const mutate of [
+      record => {record.versions[0].acceptance.browser.checks[0].passed=false;},
+      record => {record.versions[0].acceptance.browser.binding.browserPolicyHash='7'.repeat(64);},
+      record => {record.versions[0].acceptance.browser.checks.pop();},
+      record => {record.versions[0].acceptance.review.openBlockingIssues=1;},
+      record => {record.executorPolicyHash='0'.repeat(64);},
+    ]) assert.equal(isPlannedWebDeliveryAccepted(historical(mutate)),false);
+  });
+
 }

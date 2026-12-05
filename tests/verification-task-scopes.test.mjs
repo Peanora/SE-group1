@@ -1119,3 +1119,17 @@ test('manual definition import and approval enforce the same exact browser busin
   const approvedRow = (await service.approve({ ...ids, proposalId: row.id, revision: row.revision, feedback: '核对完整验收定义' })).proposal;
   assert.equal(approvedRow.approved, true);
 });
+
+test('delayed REST creation cannot use a page URL or repeated item as a counter', () => {
+  const step = { id: 'delayed', session: 'visitor', requirementIds: ['R1'], op: 'createWithDelayedLoad', path: '/', loadPath: '/', inputTestId: 'input', submitTestId: 'add', listTestId: 'list', countTestId: 'row', value: '苹果', expectedCount: 1 };
+  const browser = { version: 1, sessions: ['visitor'], steps: [step] };
+  const contract = { views: [{ path: '/', requirementIds: ['R1'], selectors: [{testId:'input',role:'textbox'},{testId:'add',role:'button'},{testId:'list',role:'list'},{testId:'row',role:'listitem'},{testId:'total',role:'status'}] }], routes: [] };
+  const before = structuredClone(browser);
+  assert.match(browserEngineeringIssues(browser, contract, [], [])[0].message, /不能发明计数选择器/u);
+  assert.deepEqual(browser, before);
+  step.loadPath = '/api/items';step.countTestId = 'total';
+  contract.routes = ['GET', 'POST'].map(method => ({method,path:'/api/items'}));
+  assert.deepEqual(browserEngineeringIssues(browser, contract, [], []), []);
+  contract.routes.pop();
+  assert.match(browserEngineeringIssues(browser, contract, [], [])[0].message, /GET\/POST/u);
+});

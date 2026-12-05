@@ -9,6 +9,23 @@ import { createEngineeringModel } from '../lib/engineering-model.mjs';
 import * as planner from '../lib/planner.mjs';
 import { inspectPlannedTaskGraph } from '../lib/planned-task-executor.mjs';
 import { engineeringBrowserIssue } from '../lib/engineering-browser-readiness.mjs';
+
+test('frontend-only per-item deletion requires independent item and action selectors', () => {
+  const requirement = { id: 'DELETE', title: '逐条删除', sourceQuote: '每个条目有删除按钮，只删除该条目，其他条目和顺序不变。' };
+  const view = { path: '/', requirementIds: ['DELETE'], selectors: [{ testId: 'items', role: 'list' }] };
+  const proposal = { views: [view], routes: [], tasks: [] };
+  const issue = () => engineeringBrowserIssue({ requirements: [requirement] }, proposal);
+  assert.match(issue(), /独立的条目选择器/); assert.match(issue(), /删除入口/);
+  view.selectors.push({ testId: 'item', role: 'listitem' });
+  assert.doesNotMatch(issue(), /独立的条目选择器/); assert.match(issue(), /删除入口/);
+  view.selectors.push({ testId: 'delete-item', role: 'button' });
+  assert.equal(issue(), '');
+  requirement.sourceQuote = '每个条目只读，不允许删除。';
+  view.selectors = [{ testId: 'items', role: 'list' }];
+  assert.equal(issue(), '');
+  requirement.sourceQuote = '点击清空列表，一次删除全部条目。';
+  assert.equal(issue(), '');
+});
 import { source, spec, proposal, until } from './helpers/engineering-role-case.mjs';
 
 const config = { baseUrl: 'https://model.invalid/v1', model: 'automatic-plan-fixture' };

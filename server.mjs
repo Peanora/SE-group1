@@ -1,3 +1,5 @@
+import { inspectPreviouslyFrozenDefinition } from './lib/verification-planning-service.mjs';
+import { compileBrowserMultiplicityProofs } from './lib/verification-browser-item-text.mjs';
 import http from 'node:http';
 import { createHmac, randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -169,8 +171,8 @@ export async function createApp(options = {}) {
         && row.binding?.planRevision === prior.revision && row.binding.specRevision === run.specRevision
         && row.binding.sourceRevision === run.sourceRevision && row.binding.sourceGeneration === (run.sourceGeneration ?? 0));
       if (!source) return null;
-      const checked = inspectVerificationProposal({ proposal: source.proposal, binding: identity, requirements: run.spec.requirements.map(({ id }) => id),
-        tasks: prior.tasks.map(executionWorkflowTask) });
+      const checked = inspectPreviouslyFrozenDefinition({ proposal: source.proposal, binding: identity, requirements: run.spec.requirements.map(({ id }) => id),
+        tasks: prior.tasks.map(executionWorkflowTask) }, { planningPolicyHash: source.binding.policyHash, manifestHash: source.manifestHash });
       return checked.manifestHash === source.manifestHash ? { definition: source.proposal, browser: checked.browser } : null;
     } catch { return null; }
   }
@@ -273,10 +275,11 @@ export async function createApp(options = {}) {
         }
         if (dependencies().length) return null;
         const domProof = compileHttpDomProofs(proposal, contract);
-        if (!missing.length && !domProof.corrections.length) return null;
+        const membership = compileBrowserMultiplicityProofs(domProof.definition);
+        if (!missing.length && !domProof.corrections.length && !membership.corrections.length) return null;
         const details = [...missing.map(item => `${item.dependencyStepId} 补齐 ${item.missingDependencyIds.join('、')} 前置。`),
           ...domProof.corrections.map(item => `${item.assertionId} 使用 ${item.browserStepId} 的真实页面结果。`)];
-        return { proposal: domProof.definition, feedback: `已核对原清单 ${sourceProposalId}。${details.join('')}` };
+        return { proposal: membership.definition, feedback: `已核对原清单 ${sourceProposalId}。${details.join('')}${membership.corrections.map(item => `${item.stepId} 采用原批准 ${item.operationStepId} 的精确同名数量 ${item.expectedItemCount}。`).join('')}` };
       },
       getSettingsRevision: () => agentSettings.view().revision,
       getSettingsFingerprint: authorizationId => createHmac('sha256', authorizationId)
