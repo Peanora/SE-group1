@@ -488,3 +488,15 @@ test('修订验收清单允许追加新场景，禁止删除步骤、移除需�
   relaxedBrowser.browser.steps[1].value = 'Anything';
   assert.throws(() => assertNoAssertionRelaxation(base, relaxedBrowser), /不得放宽已有浏览器断言/u);
 });
+
+test('HTTP 契约字段校验指明出错步骤、断言编号及未知字段以便精准修复', () => {
+  const bad = proposal();
+  bad.steps[0].request.assertions.push({ id: 'bad_exists', op: 'jsonExists', path: '$.result', value: false });
+  assert.throws(
+    () => inspectVerificationProposal({ proposal: bad, requirements: ['REQ1', 'REQ2'], binding: baseBinding }),
+    error => error.code === 'invalid_contract'
+      && error.message.includes('契约对象包含未知字段或缺少必要字段')
+      && error.message.includes('bad_exists')
+      && error.message.includes('value'),
+  );
+});
