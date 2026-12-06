@@ -249,3 +249,19 @@ test('real grouped Edge verifies SQLite state after process replacement and inde
     assert.equal(check('clean-runtime').actual, 'empty');
   }
 });
+
+test('browser contract validation reports exact failing step id and field for repair diagnostics', () => {
+  assert.throws(
+    () => normalizeBrowserScenario({
+      version: 1,
+      sessions: ['user'],
+      steps: [
+        { id: 'b1-home', session: 'user', requirementIds: ['REQ-1'], op: 'goto', path: '/' },
+        { id: 'b2-result-3.5', session: 'user', requirementIds: ['REQ-1'], op: 'text', testId: 'result', value: '3.5' },
+      ],
+    }, ['REQ-1']),
+    error => error.code === 'invalid_browser_scenario'
+      && error.message.includes('浏览器声明式清单结构、路径或预算无效')
+      && error.message.includes('b2-result-3.5'),
+  );
+});
