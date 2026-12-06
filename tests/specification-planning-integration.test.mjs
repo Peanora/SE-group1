@@ -92,7 +92,7 @@ test('run budget is durable, failures do not refund attempts and exhausted retry
   const x = await setup(t, { fetchImpl: async () => reply('{'), options: { specificationMaxCalls: 2 } }); await terminal(x); const first = structuredClone(x.run.specificationHistory[0]);
   await retry(x); await terminal(x); assert.equal(x.run.specificationCalls, 2); assert.equal(x.calls(), 2); assert.deepEqual(x.run.specificationHistory[0], first);
   await assert.rejects(retry(x), /次数已用尽/); await terminal(x); assert.equal(x.calls(), 2); assert.equal(x.run.specificationHistory.length, 2); assert.match(x.run.stages.find(item => item.id === 'spec').error, /JSON/); assert.equal((await x.orchestrator.describeRun(x.project,x.run)).specificationFailure.canRetry,false);
-  const disk = JSON.parse(await readFile(path.join(x.directory, x.project.id + '.json'), 'utf8')); assert.equal(disk.runs[0].specificationCalls, 2);
+  const disk = JSON.parse(await readFile(x.store.runPath(x.project.id, x.run.id), 'utf8')); assert.equal(disk.specificationCalls, 2);
   assert.deepEqual(x.run.specificationBudget, { maxCalls: 2, timeoutMs: 90000 }); await x.orchestrator.shutdown();
   const restoredStore = await new ProjectStore(x.directory).init(), restored = new Orchestrator(restoredStore, x.trusted, { stepDelayMs: 0, specificationMaxCalls: 5 }); x.register(restored); await restored.init();
   const restoredRun = restoredStore.get(x.project.id).runs[0]; await assert.rejects(restored.action(x.project.id, restoredRun.id, { action: 'retry', stageId: 'spec' }), /次数已用尽/);

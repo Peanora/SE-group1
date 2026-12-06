@@ -47,7 +47,7 @@ test('同项目旧运行不能把当前待决审批写盘，失败后磁盘和�
     release.resolve(); await assert.rejects(approving, { code: 'persistence_failed' });
     assert.equal(current.approvals.plan, null);
     assert.equal(app.store.getPersistedRun(project.id, current.id).run.approvals.plan, null);
-    assert.equal(JSON.parse(await readFile(path.join(directory, `${project.id}.json`), 'utf8')).runs.find(run => run.id === current.id).approvals.plan, null);
+    assert.equal(JSON.parse(await readFile(app.store.runPath(project.id, current.id), 'utf8')).approvals.plan, null);
     assert.equal((await app.executionService.list(identity)).capabilities.canStart, false);
     await assert.rejects(app.orchestrator.action(project.id, old.id, { action: 'retry' }), { status: 409 });
     app.store.save = save;
