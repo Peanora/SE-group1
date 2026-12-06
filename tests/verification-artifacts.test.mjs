@@ -113,6 +113,9 @@ test('README startup and technology evidence must be present in visible document
   assert.equal(checked.actual.command, false);
   assert.equal(checked.actual.technology, false);
   assert.equal(checked.actual.projectStructure, false);
+  const providedLink = files.map(file => file.path === 'README.md'
+    ? { ...file, content: file.content.replace('打开终端输出的访问地址。', '使用终端提供的本机链接访问首页 /。') } : file);
+  assert.equal((await verifyArtifact({ artifact: readme, files: providedLink })).passed, true);
   const hardcoded = files.map(file => file.path === 'README.md'
     ? { ...file, content: file.content.replace('打开终端输出的访问地址。', '启动后访问 http://localhost:12345。') } : file);
   const brokenAddress = await verifyArtifact({ artifact: readme, files: hardcoded });
