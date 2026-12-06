@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { assertCompiledManifest, canonicalJSON, createVerificationControl, compileManifest, compileTaskManifest, inspectVerificationProposal, restoreFrozenWorkerManifest, readJsonPath, resolveScenarioPath, resolveScenarioValue, HTTP_LIMITS } from '../lib/verification-contract.mjs';
+import { assertCompiledManifest, assertNoAssertionRelaxation, canonicalJSON, createVerificationControl, compileManifest, compileTaskManifest, inspectVerificationProposal, restoreFrozenWorkerManifest, readJsonPath, resolveScenarioPath, resolveScenarioValue, HTTP_LIMITS } from '../lib/verification-contract.mjs';
 import { runHttpScenarios } from '../lib/http-scenarios.mjs';
 import { inspectStagedHttp } from '../lib/staged-http-verification.mjs';
 import { browserExpectedRejections, verificationBehaviorResults } from '../lib/verification-behavior-witnesses.mjs';
@@ -456,4 +456,35 @@ test('真实MXC响应1e400不能冒充null，整份JSON和标量捕获拒绝溢�
     assert.equal(result.checks.find(check => check.id === 'CAP_number_amount').passed, false);
     for (const check of result.checks.filter(item => item.id === 'number_equals' || item.id === 'number_exists')) assert.equal(check.passed, false);
   }
+});
+
+test('修订验收清单允许追加新场景，禁止删除步骤、移除需求覆盖或放宽已有断言', () => {
+  const base = proposal();
+  base.browser = {
+    version: 1,
+    sessions: ['main'],
+    steps: [
+      { id: 'open', op: 'goto', session: 'main', path: '/', requirementIds: ['REQ1'] },
+      { id: 'seen', op: 'text', session: 'main', testId: 'undeclared-heading', value: 'Ready', requirementIds: ['REQ1', 'REQ2'] },
+    ],
+  };
+  const extended = structuredClone(base);
+  extended.browser.steps.push({ id: 'extra-check', op: 'visible', session: 'main', testId: 'extra-panel', value: true, requirementIds: ['REQ2'] });
+  assert.doesNotThrow(() => assertNoAssertionRelaxation(base, extended));
+
+  const deletedHttp = structuredClone(base);
+  deletedHttp.steps.pop();
+  assert.throws(() => assertNoAssertionRelaxation(base, deletedHttp), /不得删除已有验收步骤/u);
+
+  const relaxedHttp = structuredClone(base);
+  relaxedHttp.steps[0].request.assertions[0] = { id: 'login_a_status', op: 'statusIn', value: [200, 400, 500] };
+  assert.throws(() => assertNoAssertionRelaxation(base, relaxedHttp), /不得删除或放宽已有断言/u);
+
+  const deletedBrowser = structuredClone(base);
+  deletedBrowser.browser.steps.pop();
+  assert.throws(() => assertNoAssertionRelaxation(base, deletedBrowser), /不得删除已有浏览器断言/u);
+
+  const relaxedBrowser = structuredClone(base);
+  relaxedBrowser.browser.steps[1].value = 'Anything';
+  assert.throws(() => assertNoAssertionRelaxation(base, relaxedBrowser), /不得放宽已有浏览器断言/u);
 });

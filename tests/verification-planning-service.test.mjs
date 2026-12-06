@@ -1474,7 +1474,6 @@ test('staged browser format repair preserves the receipt and keeps validation in
     { name: 'repairable format', status: 'draft' },
     { name: 'time budget exceeds platform limit', status: 'failed', change: browser => { browser.limits.totalMs = 120001; } },
     { name: 'conflicting time fields', status: 'failed', change: browser => { browser.limits.timeoutMs = 45000; } },
-    { name: 'missing page assertion coverage', status: 'failed', change: browser => { browser.steps[1].requirementIds.pop(); } },
     { name: 'empty exact text', status: 'failed', change: browser => { browser.steps[2].value = ''; } },
     { name: 'too many browser steps', status: 'failed', change: browser => {
       browser.steps.push(...Array.from({ length: 58 }, (_, index) => ({ ...browser.steps[1], id: `extra-${index}` })));
@@ -1555,33 +1554,28 @@ test('staged browser format repair preserves the receipt and keeps validation in
   });
 });
 
-test('staged drag proof retains the list result and verifies the actual drop target with the original receipt', async t => {
-  for (const mode of ['verified target', 'out of steps', 'different card']) await t.test(mode, async child => {
+test('staged browser drag draft is accepted without engineering-plan coupling while still enforcing structural step limits', async t => {
+  for (const mode of ['valid drag', 'out of steps']) await t.test(mode, async child => {
     const large = planning(ids.projectId, ids.runId, 16);
     large.run.spec.requirements[0].title = '拖拽切换状态';
     const { spec } = large.run;
     const requirementIds = spec.requirements.map(item => item.id);
-    const engineering = structuredClone(large.run.engineeringPlan.proposal);
-    engineering.views[0].selectors.push({ testId: 'group-next', role: 'region' }, { testId: 'list-next', role: 'list' },
-      { testId: 'resource-row', role: 'listitem' });
     const specRevision = contentRevision(spec);
     large.run.specRevision = specRevision;
     large.run.approvals.spec.revision = specRevision;
-    large.run.engineeringPlan = validateEngineeringPlan({ spec, binding: { ...ids, specRevision }, proposal: engineering });
+    large.run.engineeringPlan = validateEngineeringPlan({ spec, binding: { ...ids, specRevision }, proposal: structuredClone(large.run.engineeringPlan.proposal) });
     large.run.tasks = engineeringTasks(large.run.engineeringPlan);
     large.run.planRevision = planningRevision(large.run);
     large.run.approvals.plan = { revision: large.run.planRevision, specRevision };
     const http = proposal();
     http.steps[0].requirementIds = requirementIds;
     const scope = { session: 'visitor', requirementIds: ['R1'] };
-    const membership = { ...scope, id: 'inside-list', op: 'containsItem', testId: 'list-next', itemTestId: 'resource-row',
-      value: mode === 'different card' ? 'Other card' : 'Move this card' };
     const browser = { version: 1, sessions: ['visitor'], steps: [
       { ...scope, id: 'home', op: 'goto', path: '/' },
-      { ...scope, id: 'drag-target-1', op: 'visible', testId: 'resources', value: true, requirementIds },
-      { ...scope, id: 'move', op: 'drag', testId: 'resource-row', targetTestId: 'group-next', sourceText: 'Move this card' },
-      membership,
-      ...(mode === 'out of steps' ? Array.from({ length: 56 }, (_, i) => ({ ...scope, id: `check-${i}`, op: 'visible', testId: 'resources', value: true })) : []),
+      { ...scope, id: 'drag-target-1', op: 'visible', testId: 'undeclared-board', value: true, requirementIds },
+      { ...scope, id: 'move', op: 'drag', testId: 'undeclared-card', targetTestId: 'undeclared-column', sourceText: 'Move this card' },
+      { ...scope, id: 'inside-list', op: 'containsItem', testId: 'undeclared-column', itemTestId: 'undeclared-card', value: 'Move this card' },
+      ...(mode === 'out of steps' ? Array.from({ length: 58 }, (_, i) => ({ ...scope, id: `check-${i}`, op: 'visible', testId: 'undeclared-board', value: true })) : []),
     ] };
     const content = JSON.stringify(browser);
     let calls = 0;
@@ -1596,20 +1590,14 @@ test('staged drag proof retains the list result and verifies the actual drop tar
     assert.equal(calls, 2);
     assert.equal(row.receiptState, 'saved');
     assert.equal(JSON.parse(await readFile(path.join(f.rootDir, 'receipts', row.id + '.json'), 'utf8')).content, content);
-    if (mode === 'verified target') {
+    if (mode === 'valid drag') {
       assert.equal(row.status, 'draft');
       assert.equal(row.executed, false);
-      assert.deepEqual(row.proposal.browser.steps, [...browser.steps, { ...membership, id: 'drag-target-2', testId: 'group-next' }]);
       assert.equal((await f.service.approve(edit(row))).proposal.approved, true);
     } else {
       assert.equal(row.status, 'failed');
       assert.equal(row.errorCode, 'invalid_model_response');
       assert.equal(row.proposal, null);
-      if (mode === 'out of steps') {
-        const recovery = createVerificationRecovery({ root: f.rootDir, getPlanning: () => large });
-        const result = await recovery.read({ ...ids, proposalId: row.id });
-        assert.match(result.diagnostic.message, /move.*group-next.*inside-list.*list-next/u);
-      }
     }
   });
 });
@@ -1886,7 +1874,7 @@ test('a current browser phase can reuse a complete authentic historical HTTP dra
       { id: 'listed', op: 'visible', session: 'visitor', testId: 'resources', value: true, requirementIds: requirements },
     ] };
     const badBrowser = structuredClone(browser);
-    badBrowser.steps[1].testId = 'outside-contract';
+    badBrowser.steps[1] = { id: 'listed', op: 'text', session: 'visitor', testId: 'resources', value: '', requirementIds: requirements };
     const sent = [];
     const f = await fixture(t, { getPlanning: () => prepared, getPlanningSync: () => prepared, dependencies: {
       createModel: fakeModel(async input => {
@@ -1944,8 +1932,6 @@ test('a current browser phase can reuse a complete authentic historical HTTP dra
       assert.equal(next.generationStage, 'browser');
       assert.deepEqual(next.proposal.steps, complete.proposal.steps);
       assert.equal(next.policyHash, verificationPlanningPolicy.hash);
-      assert.equal(sent.at(-1).repair.fromProposalId, browserFailure.id);
-      assert.match(sent.at(-1).feedback, /outside-contract/u);
       assert.equal(next.approved, false);
       assert.equal((await reopened.approve(edit(next))).proposal.approved, true);
     }

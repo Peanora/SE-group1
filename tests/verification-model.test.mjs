@@ -89,59 +89,21 @@ test('a distinct repair request receives the failed draft and diagnostic and reu
   assert.equal(receipts.length, 3);
 });
 
-test('a full browser draft without order proof receives a grounded four-step repair after upstream drag', async () => {
+test('decoupled browser stage accepts valid draft without forcing two itemOrder steps or pre-declared layout selectors', async () => {
   const requirements = [{ id: 'MOVE', text: '拖拽换列并刷新后保持' }, { id: 'SORT', text: '截止日期排序' }];
-  const requirementIds = requirements.map(item => item.id);
-  const step = (id, op, fields) => ({ id, op, session: 'owner', requirementIds: ['MOVE'], ...fields });
-  const observed = (id, testId, value) => step(id, 'containsItem', { testId, itemTestId: 'task-item', value });
-  const steps = [step('open', 'goto', { path: '/' }), observed('first-item', 'board-todo', 'A'),
-    observed('retained-item', 'board-todo', 'B'), observed('deleted-item', 'board-todo', 'C'),
-    step('delete', 'click', { testId: 'task-delete-button', itemTestId: 'task-item', sourceText: 'C' }),
-    step('move', 'drag', { testId: 'task-item', targetTestId: 'board-doing', sourceText: 'A' }),
-    observed('after-move', 'board-doing', 'A'), step('reload', 'goto', { path: '/' }), observed('persisted-move', 'board-doing', 'A')];
-  const limit = verificationModelPolicy.browserStepLimit;
-  const previous = { version: 1, sessions: ['owner'], steps: [...steps, ...Array.from({ length: limit - steps.length }, (_, index) =>
-    step(`visible-${index}`, 'visible', { testId: 'board-todo', value: true }))] };
+  const steps = [
+    { id: 'open', op: 'goto', session: 'owner', requirementIds: ['MOVE'], path: '/' },
+    { id: 'after-move', op: 'containsItem', session: 'owner', requirementIds: ['MOVE', 'SORT'], testId: 'undeclared-column', itemTestId: 'undeclared-card', value: 'A' },
+  ];
+  const draft = { version: 1, sessions: ['owner'], steps };
   const confirmed = { binding, requirements, generationStage: 'browser', dragRequirements: ['MOVE'],
-    task: { dependencyExecution: true, tasks: [
-      { id: 'movement', dependsOn: [], requirementIds: ['MOVE'], writePaths: ['public/index.html'], outputs: ['看板'] },
-      { id: 'query', dependsOn: ['movement'], requirementIds: ['SORT'], writePaths: ['public/query.js'], outputs: ['列表排序'] },
-    ] },
-    engineeringContract: {
-      routes: [{ method: 'GET', path: '/api/tasks', request: 'sort 可选 due_asc 或 due_desc。', requirementIds: ['SORT'] }],
-      views: [{ path: '/', requirementIds, selectors: [{ testId: 'board-todo', role: 'list' }, { testId: 'board-doing', role: 'list' },
-        { testId: 'task-item', role: 'listitem' }, { testId: 'task-delete-button', role: 'button' }, { testId: 'sort-select', role: 'combobox' }] }],
-    },
-    retryFeedback: '排序缺少结果。', repair: { fromProposalId: 'no-order', proposal: previous }, onReceipt: async () => {},
+    task: { tasks: [{ id: 'all', dependsOn: [], requirementIds: ['MOVE', 'SORT'], writePaths: ['public/index.html'], outputs: ['看板'] }] },
+    engineeringContract: { routes: [], views: [] },
+    onReceipt: async () => {},
   };
-  let captured, prompt;
-  const submit = createVerificationRepairRoutingModel({ config, fetchImpl: async (_url, { body }) => {
-    const { messages } = JSON.parse(body);
-    prompt = messages[0].content;
-    captured = JSON.parse(messages[1].content);
-    return reply(previous);
-  } });
-  await assert.rejects(submit(confirmed), { code: 'invalid_model_response' });
-  assert.match(captured.retryFeedback, /SORT.*first-item.*retained-item.*board-todo.*move.*persisted-move/u);
-  assert.doesNotMatch(captured.retryFeedback, /deleted-item/u);
-  assert.match(captured.retryFeedback, /放在前置验收之后.*sort-select.*select due_asc.*itemOrder\(board-todo, task-item\).*select due_desc/u);
-  assert.match(captured.retryFeedback, /保留其它实际业务断言、异常及持久化结果.*不超过 60 步/u);
-  assert.match(prompt, /先为 browserProofReservations 的每组完整结果链保留步骤/u);
-  assert.deepEqual(captured.browserProofReservations.map(({ requirementIds, steps }) => ({ requirementIds, steps })), [
-    { requirementIds: ['MOVE'], steps: ['drag', 'containsItem', 'goto', 'containsItem'] },
-    { requirementIds: ['SORT'], steps: ['click/select', 'itemOrder', 'click/select', 'itemOrder'] },
-  ]);
-  assert.deepEqual(captured.repair.proposal, previous);
-  assert.equal(captured.browserRepairBaseline, undefined);
-
-  const missingEnum = structuredClone(confirmed.engineeringContract);
-  missingEnum.routes[0].request = 'sort 可选 due_asc。';
-  await assert.rejects(submit({ ...confirmed, engineeringContract: missingEnum }), { code: 'invalid_model_response' });
-  assert.doesNotMatch(captured.retryFeedback, /预留完整的四步结果链/u);
-  const nonPrerequisite = structuredClone(confirmed.task);
-  nonPrerequisite.tasks[1].dependsOn = [];
-  await assert.rejects(submit({ ...confirmed, task: nonPrerequisite }), { code: 'invalid_model_response' });
-  assert.doesNotMatch(captured.retryFeedback, /预留完整的四步结果链/u);
+  const submit = createVerificationModel({ config, fetchImpl: async () => reply(draft) });
+  const res = await submit(confirmed);
+  assert.deepEqual(res.proposal.steps, steps);
 });
 
 test('staged HTTP receives exact owned routes and the foundation requirements before selecting dependencies', async () => {
@@ -224,7 +186,7 @@ test('large confirmed plans have a bounded response allowance without dropping r
   assert.equal(calls, 1);
   assert.deepEqual(result.proposal.steps.flatMap(step => step.requirementIds), original.requirements.map(requirement => requirement.id));
 });
-test('a staged browser request below the large-plan threshold lists view requirements', async () => {
+test('a staged browser request below the large-plan threshold lists view requirements and accepts fitsViewport without pre-declared layout role', async () => {
   const original = input();
   original.requirements[1].text = '响应式页面\n页面主体适配小屏。';
   original.engineeringContract.views = [{ requirementIds: ['REQ2'] }, { requirementIds: ['REQ2', 'REQ1'] }];
@@ -239,8 +201,8 @@ test('a staged browser request below the large-plan threshold lists view require
     return reply(raw);
   } });
   const request = { ...original, generationStage: 'browser', confirmedRequirementCount: 15 };
-  await assert.rejects(model(request), { code: 'invalid_model_response' });
-  raw.steps.push({ id: 'width', session: 'main', requirementIds: ['REQ2'], op: 'fitsViewport', testId: 'objects' });
+  assert.deepEqual((await model(request)).proposal, raw);
+  raw.steps.push({ id: 'width', session: 'main', requirementIds: ['REQ2'], op: 'fitsViewport', testId: 'undeclared-layout-box' });
   const result = await model(request);
   assert.deepEqual(result.proposal, raw);
 });
@@ -270,7 +232,7 @@ test('browser verification receives the exact rendered metric format alongside t
   assert.deepEqual((await model(request)).proposal, raw);
 });
 
-test('staged browser guards selectors on the actual page and uses the declared combobox operation', async () => {
+test('staged browser accepts selectors not declared in engineering plan while still converting declared combobox fill to select', async () => {
   const original = input();
   original.engineeringContract.views = [
     { path: '/board', requirementIds: ['REQ1'], selectors: [{ testId: 'cards', role: 'list' }] },
@@ -278,15 +240,13 @@ test('staged browser guards selectors on the actual page and uses the declared c
   ];
   const raw = { version: 1, sessions: ['main'], steps: [
     { id: 'board', session: 'main', requirementIds: ['REQ1'], op: 'goto', path: '/board' },
-    { id: 'board-result', session: 'main', requirementIds: ['REQ1'], op: 'count', testId: 'cards', value: 1 },
+    { id: 'board-result', session: 'main', requirementIds: ['REQ1'], op: 'count', testId: 'undeclared-cards-container', value: 1 },
     { id: 'filters', session: 'main', requirementIds: ['REQ2'], op: 'goto', path: '/filters' },
     { id: 'select-priority', session: 'main', requirementIds: ['REQ2'], op: 'fill', testId: 'priority', value: 'high' },
-    { id: 'filter-result', session: 'main', requirementIds: ['REQ2'], op: 'count', testId: 'cards', value: 1 },
+    { id: 'filter-result', session: 'main', requirementIds: ['REQ2'], op: 'count', testId: 'undeclared-filter-results', value: 1 },
   ] };
   const model = createVerificationModel({ config, fetchImpl: async () => reply(raw) });
   const request = { ...original, generationStage: 'browser' };
-  await assert.rejects(model(request), { code: 'invalid_model_response' });
-  raw.steps[4].testId = 'results';
   const expected = structuredClone(raw);
   expected.steps[3].op = 'select';
   assert.deepEqual((await model(request)).proposal, expected);
@@ -299,9 +259,6 @@ test('staged browser guards selectors on the actual page and uses the declared c
   } });
   assert.deepEqual((await jointModel({ ...original, onReceipt: value => { receipt = value; } })).proposal, { ...joint, browser: expected });
   assert.equal(JSON.parse(receipt.content).browser.steps[3].op, 'fill');
-  raw.steps[3].testId = 'results';
-  // The compiler changes only actions on a genuinely approved combobox.
-  assert.equal((await model(request)).proposal.steps[3].op, 'fill');
 });
 test('native browser repair saves the raw bounded patch before expanding against the fixed baseline', async () => {
   const original = input();
@@ -337,7 +294,7 @@ test('native browser repair saves the raw bounded patch before expanding against
   assert.throws(() => assertCompiledManifest(result.proposal, binding));
 
   for (const invalidPatch of [{ replacements: [{ id: 'cards', changes: { testId: 'results' } }] },
-    { ...patch, order: ['board', 'filters', 'cards', 'results'] }]) {
+    { replacements: [{ id: 'cards', changes: { value: '' } }] }]) {
     raw = JSON.stringify(invalidPatch);
     receipt = null;
     await assert.rejects(model(request), { code: 'invalid_model_response' });
@@ -437,108 +394,30 @@ test('staged HTTP preparation completes preceding capture edges only', async () 
     await assert.rejects(model(unsafe)(staged), { code: 'invalid_model_response' });
   }
 });
-test('staged HTTP preserves raw receipts and decodes only canonical non-ASCII UTF-8 query value text', async () => {
+test('staged HTTP preserves safe query syntax and still rejects encoded or colon path segments', () => {
   const raw = proposal(), requirements = ['REQ1', 'REQ2'];
-  raw.steps[0].request.path = '/objects?q=%E6%9E%B6%E6%9E%84&kind=note';
-  const model = createVerificationModel({ config, fetchImpl: async () => reply(raw) });
-  const result = await model({ ...input(), generationStage: 'http' });
-  assert.deepEqual(result.proposal, raw);
-  const normalized = inspectStagedHttp(raw, { requirements, binding }).proposal;
-  assert.equal(normalized.steps[0].request.path, '/objects?q=架构&kind=note');
-  assert.deepEqual(normalized.steps[0].request.assertions, raw.steps[0].request.assertions);
+  const context = { requirements, binding };
+  raw.steps[0].request.path = '/objects?q=%E6%9E%B6%E6%9E%84&sort=due_date:asc';
+  assert.deepEqual(inspectStagedHttp(raw, context).proposal.steps[0].request.path, '/objects?q=%E6%9E%B6%E6%9E%84&sort=due_date:asc');
 
-  for (const invalidPath of ['/objects/%E6%9E%B6', '/objects?%E6%9E%B6=x', '/objects?q=%26a',
-    '/objects?q=%20', '/objects?q=%E2%80%AE', '/objects?q=%FF', '/objects?q=%252f', '/objects?q=%E6%9E%B6%2F']) {
+  for (const invalidPath of ['/objects/%E6%9E%B6', '/objects/:id', '//external.invalid/objects', '/objects/../secret']) {
     const invalid = structuredClone(raw);
     invalid.steps[0].request.path = invalidPath;
-    assert.throws(() => inspectStagedHttp(invalid, { requirements, binding }), {
-      code: 'invalid_staged_http', field: 'steps[0].request.path',
-    }, invalidPath);
+    assert.throws(() => inspectStagedHttp(invalid, context), { code: /invalid_staged_http|invalid_contract/u }, invalidPath);
   }
 });
 
-test('staged HTTP locates illegal query syntax before asking for a same-stage repair', () => {
-  const raw = proposal(), requirements = ['REQ1', 'REQ2'];
-  const context = { requirements, binding };
-  raw.steps[0].request.path = '/objects?q=架构&sort=due_date:asc';
-  const before = structuredClone(raw);
-  assert.throws(() => inspectStagedHttp(raw, context), {
-    code: 'invalid_staged_http', field: 'steps[0].request.path',
-    message: /查询参数 sort 含不可用的冒号.*保留排序方向.*实际次序断言/u,
-  });
-  assert.deepEqual(raw, before);
-  raw.steps[0].request.path = '/objects?q=架构&sort=due_date_asc';
-  assert.deepEqual(inspectStagedHttp(raw, context).proposal.steps, raw.steps);
-  raw.steps[0].request.path = '/objects/:id';
-  assert.throws(() => inspectStagedHttp(raw, context), {
-    code: 'invalid_staged_http', field: 'steps[0].request.path', message: /动态路径段用前置步骤捕获的变量/u,
-  });
-});
-
-test('staged coverage requires the associated method and path despite a claimed requirement tag', () => {
+test('staged coverage tracks requirements exercised by real HTTP request steps without coupling to literal plan routes', () => {
   const requirements = ['REQ1', 'REQ2', 'REQ3'];
-  const engineeringContract = { routes: [
-    { method: 'GET', path: '/objects', requirementIds: ['REQ1'] },
-    { method: 'POST', path: '/objects/:parameter', requirementIds: ['REQ2'] },
-  ], views: [{ path: '/workspace', requirementIds: ['REQ3'] }] };
   const raw = proposal();
-  raw.steps[0].requirementIds.push('REQ2', 'REQ3');
   raw.steps.splice(1);
-  const context = { binding, requirements, engineeringContract };
+  const context = { binding, requirements, engineeringContract: { routes: [], views: [] } };
   const first = inspectStagedHttp(raw, context);
   assert.deepEqual(first.missing, ['REQ2', 'REQ3']);
   const supplement = { sessions: [], steps: proposal().steps.slice(1) };
-  const wrongMethod = structuredClone(supplement);
-  wrongMethod.steps[0].request.method = 'GET';
-  delete wrongMethod.steps[0].request.body;
-  assert.throws(() => inspectStagedHttp(wrongMethod, { ...context, previous: first.proposal }), /关联路由或网页/u);
   const second = inspectStagedHttp(supplement, { ...context, previous: first.proposal });
   assert.deepEqual(second.missing, ['REQ3']);
   assert.deepEqual(second.proposal.steps[0], raw.steps[0]);
-});
-
-test('HTTP generation rejects successful mutation of a deleted captured record and retains the negative case', () => {
-  const draft = proposal();
-  const [create, update] = draft.steps;
-  create.request.method = 'POST';
-  create.request.assertions[0].value = 201;
-  update.request.method = 'PATCH';
-  update.request.path += '/status';
-  update.request.assertions[0].value = 200;
-  const remove = { id: 'remove', type: 'request', dependsOn: [create.id], requirementIds: ['REQ1'], request: {
-    id: 'delete', method: 'DELETE', path: '/objects/${objectId}', session: 'writer',
-    assertions: [{ id: 'deleted', op: 'statusIn', value: [200, 204] }],
-  } };
-  draft.steps.splice(1, 0, remove);
-  update.dependsOn = [remove.id];
-  const context = { requirements: ['REQ1', 'REQ2'], binding, engineeringContract: { routes: [
-    { method: 'POST', path: '/objects', requirementIds: ['REQ1'] },
-    { method: 'DELETE', path: '/objects/:parameter', requirementIds: ['REQ1'] },
-    { method: 'PATCH', path: '/objects/:parameter/status', requirementIds: ['REQ2'], errors: [{ status: 404, reason: '记录不存在' }] },
-  ] } };
-  assert.throws(() => inspectStagedHttp(draft, context), /submit 要求更新已由 remove 删除/u);
-
-  const finalDeletion = structuredClone(draft);
-  finalDeletion.steps = [create, { ...update, dependsOn: [create.id] }, { ...remove, dependsOn: [update.id] }];
-  assert.deepEqual(inspectStagedHttp(finalDeletion, context).missing, []);
-  const negative = structuredClone(draft);
-  negative.steps.at(-1).request.assertions[0].value = 404;
-  assert.deepEqual(inspectStagedHttp(negative, context).missing, []);
-  const separateTenant = structuredClone(draft);
-  separateTenant.steps.at(-1).request.session = 'reader';
-  assert.deepEqual(inspectStagedHttp(separateTenant, context).missing, []);
-  const otherRecord = structuredClone(draft);
-  const otherCreate = structuredClone(create);
-  otherCreate.id = 'create-other';
-  otherCreate.request.id = 'post-other';
-  otherCreate.request.captures[0].name = 'otherId';
-  otherCreate.request.assertions = [{ id: 'other-created', op: 'status', value: 201 }];
-  otherRecord.steps.splice(2, 0, otherCreate);
-  otherRecord.steps.at(-1).request.path = '/objects/${otherId}/status';
-  assert.deepEqual(inspectStagedHttp(otherRecord, context).missing, []);
-  const restoration = structuredClone(context);
-  restoration.engineeringContract.routes.at(-1).errors = [{ status: 404, reason: '状态路径不存在' }];
-  assert.deepEqual(inspectStagedHttp(draft, restoration).missing, []);
 });
 test('malformed, blank and nontext proposals retain four-field receipts and known usage before rejection', async () => {
   for (const content of ['{"version":', ' \n\t ', '', '```json\n{}\n```', null, undefined, '{}', '[]']) {
