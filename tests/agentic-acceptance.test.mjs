@@ -301,3 +301,70 @@ test('failing tests cannot be overridden by a lenient review verdict and route t
     await rm(rootDir, { recursive: true, force: true });
   }
 });
+
+test('independent acceptance runs real Edge Desktop + Mobile browser verification cleanly', async () => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-acc-edge-'));
+  try {
+    const httpScript = [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'import { requestJson } from "./harness.mjs";',
+      'test("homepage responds 200", async () => {',
+      '  const res = await requestJson("/");',
+      '  assert.equal(res.status, 200);',
+      '});',
+    ].join('\n');
+    const browserScript = [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'import { openPage, closeAllPages } from "./harness.mjs";',
+      'test("desktop and mobile viewports render cleanly with zero overflow", async () => {',
+      '  try {',
+      '    const desktop = await openPage({ viewport: "desktop" });',
+      '    assert.match(await desktop.page.getByTestId("app").textContent(), /Items/u);',
+      '    await desktop.assertNoOverflow();',
+      '    desktop.assertClean();',
+      '    const mobile = await openPage({ viewport: "mobile" });',
+      '    assert.match(await mobile.page.getByTestId("app").textContent(), /Items/u);',
+      '    await mobile.assertNoOverflow();',
+      '    mobile.assertClean();',
+      '  } finally {',
+      '    await closeAllPages();',
+      '  }',
+      '});',
+    ].join('\n');
+
+    const llm = {
+      async chat({ role }) {
+        if (role === 'verification') {
+          return {
+            content: JSON.stringify({ coverageSummary: 'edge desktop+mobile', httpTestCode: httpScript, browserTestCode: browserScript }),
+            receipt: { role, purpose: 'ver', model: 'mock', finishReason: 'stop', inputTokens: 50, outputTokens: 50, usageKnown: true, durationMs: 5, error: null },
+          };
+        }
+        return {
+          content: JSON.stringify({ verdict: 'pass', summary: 'Edge desktop and mobile passed.', issues: [] }),
+          receipt: { role, purpose: 'rev', model: 'mock', finishReason: 'stop', inputTokens: 50, outputTokens: 20, usageKnown: true, durationMs: 5, error: null },
+        };
+      },
+    };
+
+    const result = await runAgenticAcceptance({
+      llm,
+      requirements: 'Simple items page.',
+      candidateFiles: SAMPLE_SQLITE_APP,
+      candidateCommit: 'd'.repeat(40),
+      rootDir,
+      startRuntime: createLocalSqliteRuntime(),
+      runBrowser: true,
+    });
+
+    assert.equal(result.status, 'passed');
+    assert.equal(result.execution.browserSuite.passed, 1);
+    assert.equal(result.execution.browser.closed, true);
+    assert.equal(result.execution.terminationConfirmed, true);
+    assert.equal(result.execution.sourceUnchanged, true);
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
