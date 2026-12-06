@@ -54,7 +54,7 @@ test('an explicit final dismissal conflicts with a fresh blocking severity', () 
 
 test('wire v2 derives literal evidence from the selected fixed source and keeps the strict normalized validator', () => {
   const result = decode({ ...clear, issues: [issue] });
-  assert.deepEqual(result, { ...clear, issues: [{ ...issue, evidence: 'return "quoted\\value";' }], evidenceOrigin: projectReviewEvidenceOrigin });
+  assert.deepEqual(result, { ...clear, issues: [{ ...issue, category: 'code_defect', evidence: 'return "quoted\\value";' }], evidenceOrigin: projectReviewEvidenceOrigin });
   assert.deepEqual(validateProjectReviewResponse(result, { files }), { ...clear, issues: result.issues });
   assert.throws(() => validateProjectReviewResponse({ ...result, issues: [{ ...result.issues[0], evidence: 'invented' }] }, { files }), /证据/u);
   // The location remains the model's choice, not a claim that it copied a line.

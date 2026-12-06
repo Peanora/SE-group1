@@ -174,6 +174,7 @@ async function main() {
       ...(grant.retrySources?.some(source => source.replay || source.reviewContinuation) ? { verifiedRetryGrant: createVerifiedWorkerReplayGrant({ store, lease, manifest }) } : {}),
       onEvent: event => { try { store.event(lease, event); } catch {} } };
     handle = grant.mode === 'graph' ? startPlannedTaskExecution(options) : startPlannedWebExecution({ ...options, binding: { ...grant.binding, taskId: 'whole' }, initialSource, repairNote,
+      ...(grant.repair?.revalidateBase === true ? { revalidateBase: true } : {}),
       ...(evolution ? { evolutionSeed: evolution.seed } : {}) });
     timer = setTimeout(() => handle.cancel(), Math.max(1, grant.deadlineAt - Date.now()));
     const actual = await handle.done; finished = true; clearTimeout(timer); const graph = grant.mode === 'graph' ? actual : undefined, record = graph?.status === 'accepted' ? plannedTaskIntegration(graph, manifest) : actual;

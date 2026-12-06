@@ -55,7 +55,7 @@ test('Review distinguishes HTML module roots and their transitive imports while 
     return reply({ ...clear, issues: [issue], resolutions });
   } });
   const result = await model({ task: '审查两个页面。', files, previousIssues });
-  assert.deepEqual(result.issues, [{ ...issue, evidence: files[3].content }]); assert.deepEqual(result.resolutions, resolutions);
+  assert.deepEqual(result.issues, [{ ...issue, category: 'code_defect', evidence: files[3].content }]); assert.deepEqual(result.resolutions, resolutions);
 });
 
 test('incomplete static module facts are omitted for unresolved roots, imports, import maps and base URLs', () => {
@@ -106,7 +106,7 @@ test('scoped Review describes later-owned work and still preserves findings and 
     return reply({ ...clear, issues: [issue], resolutions });
   } });
   const result = await model({ task: JSON.stringify(task), files, previousIssues });
-  assert.deepEqual(result.issues, [{ ...issue, evidence: files[1].content }]);
+  assert.deepEqual(result.issues, [{ ...issue, category: 'code_defect', evidence: files[1].content }]);
   assert.deepEqual(result.resolutions, resolutions);
 });
 
@@ -129,7 +129,7 @@ test('project Review binds evidence to actual lines and explicitly resolves ever
   const previousIssues = [{ id: 'old-1', severity: 'blocking', file: 'src/app.mjs', line: 2, message: '缺少handle' }];
   const issue = { severity: 'blocking', file: 'src/app.mjs', line: 2, evidence: 'return {};', message: '没有实现HTTP处理器。' };
   const raw = { ...clear, issues: [issue], resolutions: [{ id: 'old-1', status: 'open', reason: '仍未实现handle。' }] };
-  assert.deepEqual(validateProjectReviewResponse(raw, { files, previousIssues }), raw);
+  assert.deepEqual(validateProjectReviewResponse(raw, { files, previousIssues }), { ...raw, issues: [{ ...issue, category: 'code_defect' }] });
   assert.throws(() => validateProjectReviewResponse({ ...raw, resolutions: [] }, { files, previousIssues }));
   assert.throws(() => validateProjectReviewResponse({ ...raw, issues: [{ ...issue, evidence: 'invented' }] }, { files, previousIssues }));
 });
@@ -241,7 +241,7 @@ test('Review receipt callbacks are not request data and cannot mutate the saved 
       lines: content.split(/\r?\n/u).map((text, index) => ({ line: index + 1, text })) })), previousIssues });
     return envelopeFor(JSON.stringify(wire(raw)), { usage: { prompt_tokens: 8, completion_tokens: 5 } });
   } });
-  assert.deepEqual(await model({ task: '检查', files, previousIssues, onReceipt: sink }), { ...raw, evidenceOrigin: projectReviewEvidenceOrigin, model: config.model, usage: { inputTokens: 8, outputTokens: 5 } });
+  assert.deepEqual(await model({ task: '检查', files, previousIssues, onReceipt: sink }), { ...raw, issues: [{ ...raw.issues[0], category: 'code_defect' }], evidenceOrigin: projectReviewEvidenceOrigin, model: config.model, usage: { inputTokens: 8, outputTokens: 5 } });
   assert.equal(called, true);
 });
 
@@ -404,7 +404,7 @@ test('numbering and strict validation share the original snapshot when caller fi
     files[0].path = 'src/replaced.mjs'; files[0].content = '\n'.repeat(10_000); previousIssues[0].id = 'replaced-id';
     return reply(wire(raw));
   } })({ task: '检查原快照', files, previousIssues });
-  assert.deepEqual(result.issues, raw.issues);
+  assert.deepEqual(result.issues, [{ ...raw.issues[0], category: 'code_defect' }]);
   assert.deepEqual(result.resolutions, raw.resolutions);
 });
 
@@ -425,7 +425,7 @@ test('a misplaced advisory is still rejected even when its evidence appears at o
   assert.equal(receipt.content, JSON.stringify(misplaced));
   assert.throws(() => validateProjectReviewResponse(misplaced, { files }), /证据与候选代码不一致/u);
   const correct = { ...misplaced, issues: [{ ...misplaced.issues[0], line: 207 }] };
-  assert.deepEqual(validateProjectReviewResponse(correct, { files }).issues, correct.issues, 'valid advisories survive unchanged; no relocation or filtering');
+  assert.deepEqual(validateProjectReviewResponse(correct, { files }).issues, [{ ...correct.issues[0], category: 'code_defect' }], 'valid advisories survive unchanged; no relocation or filtering');
 });
 
 test('more than 10000 total source lines reject before a model request or receipt, including newline-only input', async () => {
