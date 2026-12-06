@@ -153,9 +153,9 @@ if (!process.env.TASKFLOW_CHECKPOINT_SERVICE_CHILD) {
     assert.equal(stored.budgets[0].used_calls + stored.budgets[0].reserved_calls, 2, 'actual two calls must settle exactly once or remain reserved if unknown');
   });
 
-  test('unknown in-flight records retain their active slot and six-call reservation through restart', async t => {
+  test('unknown in-flight records retain their active slot and eight-call reservation through restart', async t => {
     const f = await fixture(t, { mode: 'unknown' }), { row } = await f.start(); assert.equal(row.status, 'reconciliation_required'); const before = f.snapshot();
-    assert.equal(before.budgets[0].reserved_calls, 6); assert.equal(before.seals.length, 0); await f.reopen();
+    assert.equal(before.budgets[0].reserved_calls, 8); assert.equal(before.seals.length, 0); await f.reopen();
     const state = await f.service.list(ids); assert.equal(state.executions[0].status, 'reconciliation_required'); assert.equal(state.executions[0].active, true); assert.equal(state.capabilities.canStart, false);
     assert.deepEqual(f.snapshot().budgets, before.budgets); assert.equal(f.snapshot().seals.length, 0);
   });

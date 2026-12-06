@@ -272,7 +272,7 @@ test('HTTP start crash windows preserve the exact execution and permit only an u
     assert.deepEqual(queryExecution('SELECT id FROM executions').map(row => row.id), [executionId]);
     assert.deepEqual(queryExecution('SELECT evolution_id,evolution_revision,execution_id FROM evolution_starts').map(row => [...Object.values(row)]),
       fault === 'legacy-linked' ? [] : [[evolutionId, revision, executionId]]);
-    assert.deepEqual(queryExecution('SELECT attempts,used_calls,reserved_calls FROM budgets').map(row => [...Object.values(row)]), [[1, 0, 6]]);
+    assert.deepEqual(queryExecution('SELECT attempts,used_calls,reserved_calls FROM budgets').map(row => [...Object.values(row)]), [[1, 0, 8]]);
     await assert.rejects(stat(path.join(directory, 'unexpected-model-call')), { code: 'ENOENT' });
   });
 });
