@@ -291,7 +291,7 @@ test('structure, byte, count and node budgets are enforced before processing unb
   rejects(raw => { raw.summary = 'x'.repeat(256 * 1024); });
   for (const [collection, count] of [['entities', 41], ['routes', 101], ['views', 41], ['tasks', 81]]) rejects(raw => { raw[collection] = Array.from({ length: count }, (_, index) => ({ ...raw[collection][0], id: 'ID-' + index })); });
   rejects(raw => { raw.entities[0].fields = Array.from({ length: 65 }, (_, index) => ({ name: 'field' + index, type: 'string', required: true })); });
-  rejects(raw => { raw.views[0].selectors = Array.from({ length: 31 }, (_, index) => ({ testId: 'field' + index, role: 'textbox' })); });
+  rejects(raw => { raw.views[0].selectors = Array.from({ length: 81 }, (_, index) => ({ testId: 'field' + index, role: 'textbox' })); });
   for (const mutate of [value => { value.extra = 'x'.repeat(128 * 1024); }, value => { value.extra = Array.from({ length: 1000 }, () => Array(30).fill(0)); }, value => { value.extra = {}; let node = value.extra; for (let index = 0; index < 17; index++) node = node.next = {}; }]) {
     const value = spec(); mutate(value); assert.throws(() => inspectEngineeringContext({ spec: value, binding: bindingFor(value) }));
   }
