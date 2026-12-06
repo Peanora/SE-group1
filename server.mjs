@@ -336,6 +336,7 @@ export async function createApp(options = {}) {
     });
     orchestrator.assertAutomaticDispatch = automaticDelivery.assertDispatch;
     await candidateDelivery.init();
+    await agenticDelivery.init();
     await automaticDelivery.init();
   } catch (cause) { await Promise.allSettled([automaticDelivery?.shutdown(), candidateDelivery?.shutdown(), agenticDelivery?.shutdown()]); await Promise.allSettled([evolutionService?.shutdown(), localReleasesService?.shutdown(), plannedDatasetService?.close(), simulationService.shutdown(), orchestrator.shutdown(), executionService?.shutdown(), verificationPlanningService?.shutdown(), plannedExecutionService?.shutdown(), teamAccess?.close()]); throw cause; }
   const fixedAdmission = (projectId, work) => {
