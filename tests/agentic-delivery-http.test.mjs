@@ -1,0 +1,355 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { createApp } from '../server.mjs';
+import { readWebArchiveEntries } from '../lib/web-archive.mjs';
+
+function createLocalSqliteRuntime() {
+  return async function startRuntime({ workspace }) {
+    const appPath = path.join(workspace, 'src', 'app.mjs');
+    const mod = await import(`${pathToFileURL(appPath).href}?t=${Date.now()}-${Math.random()}`);
+    const tmpDir = path.join(workspace, '.platform', 'tmp');
+    await mkdir(tmpDir, { recursive: true });
+    const dbPath = path.join(tmpDir, 'app.sqlite');
+    const app = await mod.createApp({ databasePath: dbPath });
+    const server = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = Buffer.concat(chunks).toString('utf8');
+      const headers = {};
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (typeof value === 'string') headers[key.toLowerCase()] = value;
+      }
+      const out = await app.handle({ method: req.method, path: req.url, headers, body });
+      res.writeHead(out.status, out.headers || {});
+      res.end(out.body);
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    return {
+      url: `http://127.0.0.1:${port}`,
+      pid: process.pid,
+      async stop() {
+        await new Promise(resolve => server.close(resolve));
+        if (typeof app.close === 'function') await app.close();
+        return { status: 'stopped', exitCode: 0, stopAcknowledged: true, sourceUnchanged: true, terminationConfirmed: true };
+      },
+    };
+  };
+}
+
+async function pollUntilDone(baseUrl, projectId, runId, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const res = await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/automatic-delivery`);
+    const body = await res.json();
+    if (['completed', 'failed', 'stopped'].includes(body.status)) return body;
+    await new Promise(r => setTimeout(r, 80));
+  }
+  throw new Error('Timed out waiting for agentic delivery completion');
+}
+
+const VALID_BROWSER_SCRIPT = [
+  'import test from "node:test";',
+  'import assert from "node:assert/strict";',
+  'import { openPage } from "./harness.mjs";',
+  'test("desktop and mobile render", async () => {',
+  '  const d = await openPage({ viewport: "desktop" });',
+  '  assert.ok(d);',
+  '  const m = await openPage({ viewport: "mobile" });',
+  '  assert.ok(m);',
+  '});',
+].join('\n');
+
+const HTTP_TEST_SCRIPT = [
+  'import test from "node:test";',
+  'import assert from "node:assert/strict";',
+  'import { requestJson, restartApp } from "./harness.mjs";',
+  'test("notes CRUD + persistence across restart", async () => {',
+  '  const bad = await requestJson("/api/notes", { method: "POST", body: { text: "" } });',
+  '  assert.equal(bad.status, 400);',
+  '  const created = await requestJson("/api/notes", { method: "POST", body: { text: "Hello" } });',
+  '  assert.equal(created.status, 201);',
+  '  await restartApp();',
+  '  const listed = await requestJson("/api/notes");',
+  '  assert.equal(listed.status, 200);',
+  '  assert.equal(listed.json.notes.length, 1);',
+  '  assert.equal(listed.json.notes[0].text, "Hello");',
+  '});',
+].join('\n');
+
+test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-verifies clean archive', async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-http-test-'));
+  let codingTurn = 0;
+  let reviewCalls = 0;
+
+  const llmForRole = role => ({
+    async chat({ purpose }) {
+      const receipt = { role, purpose, model: 'mock-agentic', finishReason: 'stop', inputTokens: 100, outputTokens: 60, usageKnown: true, durationMs: 5, error: null };
+      if (role === 'spec') {
+        return {
+          content: JSON.stringify({
+            title: 'Notes App',
+            summary: 'Persistent notes with validation.',
+            persistenceRequired: true,
+            features: ['Create note', 'List notes', 'Reject empty note'],
+            dataModel: ['notes(id, text)'],
+            apiRoutes: ['GET /api/notes', 'POST /api/notes'],
+            uiFlows: ['Add note and reload'],
+            edgeCases: ['Empty note returns 400'],
+          }),
+          toolCalls: [],
+          finishReason: 'stop',
+          usage: { inputTokens: 100, outputTokens: 60, usageKnown: true },
+          receipt,
+        };
+      }
+      if (role === 'coding') {
+        codingTurn += 1;
+        if (codingTurn === 1) {
+          // Attempt 1: forgets empty text validation (returns 201 instead of 400)
+          return {
+            content: '',
+            toolCalls: [
+              {
+                id: 'c1',
+                name: 'write_file',
+                arguments: {
+                  path: 'src/app.mjs',
+                  content: [
+                    'import { DatabaseSync } from "node:sqlite";',
+                    'export async function createApp({ databasePath }) {',
+                    '  const db = new DatabaseSync(databasePath);',
+                    '  db.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL)");',
+                    '  return {',
+                    '    async handle(req) {',
+                    '      const url = new URL(req.path, "http://localhost");',
+                    '      if (req.method === "GET" && url.pathname === "/") return { status: 200, headers: { "content-type": "text/html" }, body: "<main>Notes</main>" };',
+                    '      if (req.method === "GET" && url.pathname === "/api/notes") return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ notes: db.prepare("SELECT id, text FROM notes").all() }) };',
+                    '      if (req.method === "POST" && url.pathname === "/api/notes") {',
+                    '        const body = JSON.parse(req.body || "{}");',
+                    '        const info = db.prepare("INSERT INTO notes (text) VALUES (?)").run(String(body.text || ""));',
+                    '        return { status: 201, headers: { "content-type": "application/json" }, body: JSON.stringify({ id: Number(info.lastInsertRowid), text: String(body.text || "") }) };',
+                    '      }',
+                    '      return { status: 404, headers: { "content-type": "application/json" }, body: "{}" };',
+                    '    },',
+                    '    close() { db.close(); },',
+                    '  };',
+                    '}',
+                  ].join('\n'),
+                },
+                argumentsText: '{}',
+                parseError: null,
+              },
+              { id: 'c2', name: 'finish', arguments: { summary: 'Initial notes app.' }, argumentsText: '{}', parseError: null },
+            ],
+            finishReason: 'tool_calls',
+            usage: { inputTokens: 100, outputTokens: 60, usageKnown: true },
+            receipt,
+          };
+        }
+        // Attempt 2: targeted edit_file adds 400 validation
+        return {
+          content: '',
+          toolCalls: [
+            {
+              id: 'c3',
+              name: 'edit_file',
+              arguments: {
+                path: 'src/app.mjs',
+                target: 'const body = JSON.parse(req.body || "{}");',
+                replacement: 'const body = JSON.parse(req.body || "{}");\n        if (!String(body.text || "").trim()) return { status: 400, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: "text required" }) };',
+              },
+              argumentsText: '{}',
+              parseError: null,
+            },
+            { id: 'c4', name: 'finish', arguments: { summary: 'Added empty text validation.' }, argumentsText: '{}', parseError: null },
+          ],
+          finishReason: 'tool_calls',
+          usage: { inputTokens: 100, outputTokens: 60, usageKnown: true },
+          receipt,
+        };
+      }
+      if (role === 'verification') {
+        return {
+          content: JSON.stringify({
+            coverageSummary: 'Notes CRUD + validation + restart persistence',
+            httpTestCode: HTTP_TEST_SCRIPT,
+            browserTestCode: VALID_BROWSER_SCRIPT,
+          }),
+          toolCalls: [],
+          finishReason: 'stop',
+          usage: { inputTokens: 100, outputTokens: 60, usageKnown: true },
+          receipt,
+        };
+      }
+      // review
+      reviewCalls += 1;
+      if (reviewCalls === 1) {
+        return {
+          content: JSON.stringify({
+            verdict: 'fail',
+            summary: 'Empty note validation missing.',
+            issues: [{ category: 'code_defect', severity: 'blocking', key: 'empty_note_400', title: 'Reject empty note', detail: 'POST /api/notes must return 400 for empty text.', target: 'src/app.mjs' }],
+          }),
+          toolCalls: [],
+          finishReason: 'stop',
+          usage: { inputTokens: 100, outputTokens: 60, usageKnown: true },
+          receipt,
+        };
+      }
+      return {
+        content: JSON.stringify({
+          verdict: 'pass',
+          summary: 'All checks passed.',
+          issues: [{ category: 'documentation_evidence', severity: 'advisory', key: 'readme_hint', title: 'Optional README note', detail: 'Document curl examples.', target: 'README.md' }],
+        }),
+        toolCalls: [],
+        finishReason: 'stop',
+        usage: { inputTokens: 100, outputTokens: 60, usageKnown: true },
+        receipt,
+      };
+    },
+  });
+
+  const app = await createApp({
+    dataDir,
+    agenticLlmForRole: llmForRole,
+    agenticUseSandbox: false,
+    agenticStartRuntime: createLocalSqliteRuntime(),
+    agenticRunBrowser: false,
+    agenticColdStartCheck: false,
+    agenticVerifyArchive: true,
+  });
+
+  try {
+    await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+    const { port } = app.server.address();
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const health = await (await fetch(`${baseUrl}/api/health`)).json();
+    assert.equal(health.agenticDelivery.ready, true);
+
+    const createdProj = await (await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Notes', filename: 'requirements.md', content: 'Build a persistent Notes app with GET/POST /api/notes rejecting empty text.' }),
+    })).json();
+    const projectId = createdProj.project.id;
+
+    const started = await (await fetch(`${baseUrl}/api/projects/${projectId}/runs`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'model', automaticDelivery: { modelUsageConfirmed: true, engine: 'agentic' } }),
+    })).json();
+    const runId = started.run.id;
+    assert.equal(started.run.automaticDelivery.engine, 'agentic');
+
+    const status = await pollUntilDone(baseUrl, projectId, runId);
+    assert.equal(status.status, 'completed', `Unexpected error: ${status.error}`);
+    assert.equal(status.attempts.length, 2);
+    assert.equal(status.attempts[0].routing, 'rework_code');
+    assert.equal(status.attempts[1].routing, 'accepted');
+    assert.equal(status.releaseVerification.status, 'checks_passed');
+    assert.equal(status.downloadReady, true);
+    assert.equal(status.usage.calls, 6); // 1 spec + 2 coding + 1 test gen + 2 review
+
+    const zipRes = await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/automatic-delivery/download`);
+    assert.equal(zipRes.status, 200);
+    const zipBytes = Buffer.from(await zipRes.arrayBuffer());
+    const { entries } = readWebArchiveEntries(zipBytes);
+    assert.ok(entries.has('src/app.mjs'));
+    assert.ok(entries.has('server.mjs'));
+    assert.ok(entries.has('delivery/manifest.json'));
+    assert.ok(entries.has('delivery/evidence-index.md'));
+    assert.ok(entries.has('delivery/acceptance/http.test.mjs'));
+    assert.ok(entries.has('delivery/acceptance/browser.test.mjs'));
+
+    const verifyRes = await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/automatic-delivery/verify-archive`, { method: 'POST' });
+    assert.equal(verifyRes.status, 200);
+    const verified = await verifyRes.json();
+    assert.equal(verified.status, 'checks_passed');
+    assert.equal(verified.terminationConfirmed, true);
+    assert.equal(verified.sourceUnchanged, true);
+  } finally {
+    await app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('agentic delivery stops after 2 consecutive attempts with identical blocking defects', async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-stall-http-'));
+  const llmForRole = role => ({
+    async chat({ purpose }) {
+      const receipt = { role, purpose, model: 'mock-stall', finishReason: 'stop', inputTokens: 50, outputTokens: 30, usageKnown: true, durationMs: 5, error: null };
+      if (role === 'spec') {
+        return { content: JSON.stringify({ title: 'Stall', summary: 'x', persistenceRequired: false, features: [], dataModel: [], apiRoutes: [], uiFlows: [], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
+      }
+      if (role === 'coding') {
+        return {
+          content: '',
+          toolCalls: [
+            { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>stub</main>" }; }, close(){} }; }' }, argumentsText: '{}', parseError: null },
+            { id: 'c2', name: 'finish', arguments: { summary: 'stub' }, argumentsText: '{}', parseError: null },
+          ],
+          finishReason: 'tool_calls',
+          receipt,
+        };
+      }
+      if (role === 'verification') {
+        return {
+          content: JSON.stringify({ coverageSummary: 'check', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }),
+          toolCalls: [],
+          finishReason: 'stop',
+          receipt,
+        };
+      }
+      return {
+        content: JSON.stringify({
+          verdict: 'fail',
+          summary: 'Still missing /api/notes.',
+          issues: [{ category: 'code_defect', severity: 'blocking', key: 'missing_api_notes', title: 'Missing API', detail: 'Implement /api/notes.', target: 'src/app.mjs' }],
+        }),
+        toolCalls: [],
+        finishReason: 'stop',
+        receipt,
+      };
+    },
+  });
+
+  const app = await createApp({
+    dataDir,
+    agenticLlmForRole: llmForRole,
+    agenticUseSandbox: false,
+    agenticStartRuntime: createLocalSqliteRuntime(),
+    agenticRunBrowser: false,
+    agenticColdStartCheck: false,
+    agenticBudget: { maxCodeAttempts: 5 },
+  });
+
+  try {
+    await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${app.server.address().port}`;
+    const createdProj = await (await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Stall', filename: 'requirements.md', content: 'Notes app.' }),
+    })).json();
+    const started = await (await fetch(`${baseUrl}/api/projects/${createdProj.project.id}/runs`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'model', automaticDelivery: { modelUsageConfirmed: true, engine: 'agentic' } }),
+    })).json();
+    const status = await pollUntilDone(baseUrl, createdProj.project.id, started.run.id);
+    assert.equal(status.status, 'failed');
+    assert.equal(status.attempts.length, 2);
+    assert.match(status.error, /Stalled: identical blocking defects/u);
+  } finally {
+    await app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

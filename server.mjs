@@ -25,6 +25,7 @@ import { createAgentPlanner } from './lib/agent-planner.mjs';
 import { createSpecificationMeetingModels, meetingModelReadiness } from './lib/specification-meeting-model.mjs';
 import { requiresPackagedBrowserEvidence } from './lib/specification-meeting.mjs';
 import { AUTOMATIC_BUDGET, createAutomaticDelivery } from './lib/automatic-delivery.mjs';
+import { createAgenticDeliveryService } from './lib/agentic-delivery.mjs';
 import { createCandidateDeliveryWorkbench } from './lib/candidate-delivery-workbench.mjs';
 import { createLightweightModel } from './lib/lightweight-model.mjs';
 import { repeatedCounterSteps } from './public/verification-draft.js';
@@ -153,7 +154,7 @@ export async function createApp(options = {}) {
     const config = agentSettings.resolve(role);
     return role === 'verification' && verificationWire && !config.codexExecutable ? { ...config, wireFormat: verificationWire } : config;
   }
-  let sourceChangeService, verificationPlanningService, plannedExecutionService, teamAccess, localReleasesService, plannedDatasetService, evolutionService, automaticDelivery, candidateDelivery;
+  let sourceChangeService, verificationPlanningService, plannedExecutionService, teamAccess, localReleasesService, plannedDatasetService, evolutionService, automaticDelivery, candidateDelivery, agenticDelivery;
   async function readPriorVerificationDefinition(binding, sourceProposalId) {
     try {
       const run = store.getPersistedRunSnapshot(binding.projectId, binding.runId);
@@ -318,10 +319,25 @@ export async function createApp(options = {}) {
         return check(0);
       }),
     });
+    agenticDelivery = createAgenticDeliveryService({
+      store,
+      dataDir: store.directory,
+      agentSettings,
+      llmForRole: options.agenticLlmForRole ?? null,
+      executable: options.agenticExecutable ?? process.env.EXECUTION_SANDBOX_EXE,
+      ...(options.agenticUseSandbox !== undefined ? { useSandbox: options.agenticUseSandbox } : {}),
+      ...(options.agenticStartRuntime ? { startRuntime: options.agenticStartRuntime } : {}),
+      ...(options.agenticLaunchBrowser ? { launchBrowser: options.agenticLaunchBrowser } : {}),
+      ...(options.agenticRunTests ? { runTests: options.agenticRunTests } : {}),
+      ...(options.agenticRunBrowser !== undefined ? { runBrowser: options.agenticRunBrowser } : {}),
+      ...(options.agenticVerifyArchive !== undefined ? { verifyArchive: options.agenticVerifyArchive } : {}),
+      ...(options.agenticColdStartCheck !== undefined ? { coldStartCheck: options.agenticColdStartCheck } : {}),
+      ...(options.agenticBudget ? { budget: options.agenticBudget } : {}),
+    });
     orchestrator.assertAutomaticDispatch = automaticDelivery.assertDispatch;
     await candidateDelivery.init();
     await automaticDelivery.init();
-  } catch (cause) { await Promise.allSettled([automaticDelivery?.shutdown(), candidateDelivery?.shutdown()]); await Promise.allSettled([evolutionService?.shutdown(), localReleasesService?.shutdown(), plannedDatasetService?.close(), simulationService.shutdown(), orchestrator.shutdown(), executionService?.shutdown(), verificationPlanningService?.shutdown(), plannedExecutionService?.shutdown(), teamAccess?.close()]); throw cause; }
+  } catch (cause) { await Promise.allSettled([automaticDelivery?.shutdown(), candidateDelivery?.shutdown(), agenticDelivery?.shutdown()]); await Promise.allSettled([evolutionService?.shutdown(), localReleasesService?.shutdown(), plannedDatasetService?.close(), simulationService.shutdown(), orchestrator.shutdown(), executionService?.shutdown(), verificationPlanningService?.shutdown(), plannedExecutionService?.shutdown(), teamAccess?.close()]); throw cause; }
   const fixedAdmission = (projectId, work) => {
     if (typeof verificationPlanningService?.withProjectCheckpoint !== 'function' || typeof plannedExecutionService?.withProjectCheckpoint !== 'function') throw new HttpError(409, '尚不能核对测试提案和研发执行状态。');
     return verificationPlanningService.withProjectCheckpoint(projectId, () => plannedExecutionService.withProjectCheckpoint(projectId, work));
@@ -480,6 +496,7 @@ export async function createApp(options = {}) {
             automaticDelivery: options.candidateDeliveryEnabled === true ? candidateDelivery.readiness()
               : { available: automaticDelivery.available, ...automaticDelivery.readiness(), ...AUTOMATIC_BUDGET,
                 developmentTimeoutMs: plannedExecutionService?.timeoutMs },
+            agenticDelivery: agenticDelivery.readiness(),
             modelPlanning: { engineeringMaxCalls: orchestrator.engineeringMaxCalls, engineeringCallLimit: orchestrator.engineeringMaxCalls !== null, engineeringTimeoutMs: orchestrator.engineeringTimeoutMs,
               engineeringTotalTimeoutMs: orchestrator.engineeringTotalTimeoutMs,
               specificationMaxCalls: orchestrator.specificationMaxCalls, specificationCallLimit: orchestrator.specificationMaxCalls !== null, specificationTimeoutMs: orchestrator.specificationTimeoutMs },
@@ -638,7 +655,7 @@ export async function createApp(options = {}) {
         }
         if (segments.length === 3 && method === 'GET') {
           const project = store.get(projectId);
-          const runs = await Promise.all(project.runs.map(run => run.automaticDelivery?.engine === 'candidate' ? run : orchestrator.describeRun(project, run)));
+          const runs = await Promise.all(project.runs.map(run => ['candidate', 'agentic'].includes(run.automaticDelivery?.engine) ? run : orchestrator.describeRun(project, run)));
           return respond(response, 200, { project: { ...project, ...projectSourceVersion(project.id), runs } });
         }
         if (segments[3] === 'changes') {
@@ -671,11 +688,38 @@ export async function createApp(options = {}) {
           if (!Object.hasOwn(input, 'automaticDelivery')) return respond(response, 201, { run: await orchestrator.createRun(projectId, input) });
           requireLocalExecutionRequest(request, server);
           const subject = teamAccess ? teamAccess.executionSubject(request.headers.cookie) : createLocalExecutionSubject();
-          const workflow = options.candidateDeliveryEnabled === true ? candidateDelivery : automaticDelivery;
+          const useAgentic = input.automaticDelivery?.engine === 'agentic'
+            || options.agenticDeliveryEnabled === true
+            || process.env.TASKFLOW_AGENTIC_DELIVERY === '1';
+          const workflow = useAgentic ? agenticDelivery : options.candidateDeliveryEnabled === true ? candidateDelivery : automaticDelivery;
           return respond(response, 201, { run: await workflow.start(projectId, input, subject) });
         }
         const runId = segments[4];
         const { project, run } = store.getRun(projectId, runId);
+        if (run.automaticDelivery?.engine === 'agentic') {
+          if (segments.length === 5 && method === 'GET') return respond(response, 200, { run });
+          if (segments[5] === 'automatic-delivery') {
+            requireLocalExecutionRequest(request, server);
+            if (segments.length === 6 && method === 'GET') {
+              const mayStop = !teamAccess || teamAccess.identity(request.headers.cookie)?.role === 'owner';
+              return respond(response, 200, await agenticDelivery.status(project, run, { mayStop }));
+            }
+            if (segments.length === 7 && segments[6] === 'stop' && method === 'POST') {
+              dataFields(await readJson(request), []);
+              const subject = teamAccess ? teamAccess.executionSubject(request.headers.cookie) : createLocalExecutionSubject();
+              return respond(response, 202, await agenticDelivery.stop(projectId, runId, subject));
+            }
+            if (segments.length === 7 && segments[6] === 'download' && method === 'GET') {
+              const file = await agenticDelivery.download(project, run);
+              return respond(response, 200, file.bytes, 'application/zip', { 'Content-Disposition':
+                "attachment; filename=\"delivery.zip\"; filename*=UTF-8''" + encodeURIComponent(file.filename) });
+            }
+            if (segments.length === 7 && segments[6] === 'verify-archive' && method === 'POST') {
+              return respond(response, 200, await agenticDelivery.verifyArchive(project, run));
+            }
+          }
+          throw new HttpError(404, '该 Agentic 自动交付运行只提供进度、停止、归档复验和正式源码下载。');
+        }
         if (run.automaticDelivery?.engine === 'candidate') {
           if (segments.length === 5 && method === 'GET') return respond(response, 200, { run });
           if (segments[5] === 'automatic-delivery') {
@@ -1041,7 +1085,7 @@ export async function createApp(options = {}) {
   server.headersTimeout = 15_000;
   const close = () => {
     if (!closing) closing = (async () => {
-      await Promise.all([automaticDelivery.shutdown(), candidateDelivery.shutdown()]);
+      await Promise.all([automaticDelivery.shutdown(), candidateDelivery.shutdown(), agenticDelivery.shutdown()]);
       const lifecycle = await Promise.allSettled([evolutionService?.shutdown(), localReleasesService?.shutdown(), plannedDatasetService?.close(), factoryWorkbench.close()]);
       const results = [...lifecycle, ...await Promise.allSettled([simulationService.shutdown(), orchestrator.shutdown(), executionService?.shutdown(), sourceChangeService?.shutdown(), verificationPlanningService?.shutdown(), plannedExecutionService?.shutdown()])];
       if (server.listening) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
