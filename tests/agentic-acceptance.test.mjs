@@ -1,0 +1,303 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import {
+  assertNoScriptRelaxation,
+  runAgenticAcceptance,
+  validateAcceptanceScript,
+} from '../lib/agentic-acceptance.mjs';
+
+function createLocalSqliteRuntime() {
+  return async function startRuntime({ workspace }) {
+    const appPath = path.join(workspace, 'src', 'app.mjs');
+    const mod = await import(`${pathToFileURL(appPath).href}?t=${Date.now()}-${Math.random()}`);
+    const tmpDir = path.join(workspace, '.platform', 'tmp');
+    await mkdir(tmpDir, { recursive: true });
+    const dbPath = path.join(tmpDir, 'app.sqlite');
+    const app = await mod.createApp({ databasePath: dbPath });
+    const server = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = Buffer.concat(chunks).toString('utf8');
+      const headers = {};
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (typeof value === 'string') headers[key.toLowerCase()] = value;
+      }
+      const out = await app.handle({ method: req.method, path: req.url, headers, body });
+      res.writeHead(out.status, out.headers || {});
+      res.end(out.body);
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    return {
+      url: `http://127.0.0.1:${port}`,
+      pid: process.pid,
+      async stop() {
+        await new Promise(resolve => server.close(resolve));
+        if (typeof app.close === 'function') await app.close();
+        return { status: 'stopped', exitCode: 0, stopAcknowledged: true, sourceUnchanged: true, terminationConfirmed: true };
+      },
+    };
+  };
+}
+
+const SAMPLE_SQLITE_APP = [
+  {
+    path: 'src/app.mjs',
+    content: [
+      'import { DatabaseSync } from "node:sqlite";',
+      'export async function createApp({ databasePath }) {',
+      '  const db = new DatabaseSync(databasePath);',
+      '  db.exec("CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)");',
+      '  return {',
+      '    async handle(req) {',
+      '      const url = new URL(req.path, "http://localhost");',
+      '      if (req.method === "GET" && url.pathname === "/") {',
+      '        return { status: 200, headers: { "content-type": "text/html" }, body: "<main data-testid=\\"app\\">Items</main>" };',
+      '      }',
+      '      if (req.method === "GET" && url.pathname === "/api/items") {',
+      '        const rows = db.prepare("SELECT id, title FROM items ORDER BY id ASC").all();',
+      '        return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ items: rows }) };',
+      '      }',
+      '      if (req.method === "POST" && url.pathname === "/api/items") {',
+      '        const body = JSON.parse(req.body || "{}");',
+      '        if (!body.title || !String(body.title).trim()) {',
+      '          return { status: 400, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: "title required" }) };',
+      '        }',
+      '        const info = db.prepare("INSERT INTO items (title) VALUES (?)").run(String(body.title).trim());',
+      '        return { status: 201, headers: { "content-type": "application/json" }, body: JSON.stringify({ id: Number(info.lastInsertRowid), title: String(body.title).trim() }) };',
+      '      }',
+      '      return { status: 404, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: "not found" }) };',
+      '    },',
+      '    close() { db.close(); },',
+      '  };',
+      '}',
+    ].join('\n'),
+  },
+];
+
+const VALID_BROWSER_SCRIPT = [
+  'import test from "node:test";',
+  'import assert from "node:assert/strict";',
+  'import { openPage } from "./harness.mjs";',
+  'test("desktop and mobile render", async () => {',
+  '  const d = await openPage({ viewport: "desktop" });',
+  '  assert.ok(d);',
+  '  const m = await openPage({ viewport: "mobile" });',
+  '  assert.ok(m);',
+  '});',
+].join('\n');
+
+test('validateAcceptanceScript blocks unsafe imports, skipped tests, and single-viewport browser scripts', () => {
+  const badFs = validateAcceptanceScript('import fs from "node:fs"; import test from "node:test"; import assert from "node:assert/strict"; test("x", () => assert.ok(true));', 'http');
+  assert.equal(badFs.ok, false);
+  assert.ok(badFs.errors.some(e => /filesystem|Disallowed import/u.test(e)));
+
+  const skipped = validateAcceptanceScript('import test from "node:test"; import assert from "node:assert/strict"; test.skip("x", () => assert.ok(true));', 'http');
+  assert.equal(skipped.ok, false);
+
+  const missingMobile = validateAcceptanceScript('import test from "node:test"; import assert from "node:assert/strict"; import { openPage } from "./harness.mjs"; test("d", async () => { const s = await openPage({ viewport: "desktop" }); assert.ok(s); });', 'browser');
+  assert.equal(missingMobile.ok, false);
+  assert.ok(missingMobile.errors.some(e => /desktop.*mobile/iu.test(e)));
+
+  const prev = 'import test from "node:test"; import assert from "node:assert/strict"; test("a",()=>{assert.equal(1,1);assert.equal(2,2);}); test("b",()=>{assert.equal(3,3);assert.equal(4,4);}); test("c",()=>{assert.equal(5,5);});';
+  const relaxed = 'import test from "node:test"; import assert from "node:assert/strict"; test("a",()=>{assert.equal(1,1);});';
+  assert.throws(() => assertNoScriptRelaxation(prev, relaxed, 'http'), /relaxation/u);
+});
+
+test('independent acceptance verifies real SQLite restart persistence and downgrades documentation_evidence to advisory', async () => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-acc-pass-'));
+  try {
+    const httpScript = [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'import { requestJson, restartApp } from "./harness.mjs";',
+      'test("creates item, validates empty title, and persists across restart", async () => {',
+      '  const bad = await requestJson("/api/items", { method: "POST", body: { title: "   " } });',
+      '  assert.equal(bad.status, 400);',
+      '  const created = await requestJson("/api/items", { method: "POST", body: { title: "Buy milk" } });',
+      '  assert.equal(created.status, 201);',
+      '  await restartApp();',
+      '  const listed = await requestJson("/api/items");',
+      '  assert.equal(listed.status, 200);',
+      '  assert.equal(listed.json.items.length, 1);',
+      '  assert.equal(listed.json.items[0].title, "Buy milk");',
+      '});',
+    ].join('\n');
+
+    let calls = 0;
+    const llm = {
+      async chat({ role }) {
+        calls += 1;
+        if (role === 'verification') {
+          return {
+            content: JSON.stringify({ coverageSummary: 'CRUD + restart', httpTestCode: httpScript, browserTestCode: VALID_BROWSER_SCRIPT }),
+            receipt: { role, purpose: 'gen', model: 'mock', finishReason: 'stop', inputTokens: 100, outputTokens: 100, usageKnown: true, durationMs: 5, error: null },
+          };
+        }
+        return {
+          content: JSON.stringify({
+            verdict: 'fail',
+            summary: 'App works well; minor README note missing.',
+            issues: [
+              { category: 'documentation_evidence', severity: 'blocking', key: 'missing_readme', title: 'Add README notes', detail: 'Include API examples in README.', target: 'README.md' },
+            ],
+          }),
+          receipt: { role, purpose: 'review', model: 'mock', finishReason: 'stop', inputTokens: 80, outputTokens: 40, usageKnown: true, durationMs: 5, error: null },
+        };
+      },
+    };
+
+    const result = await runAgenticAcceptance({
+      llm,
+      requirements: 'Item tracker with SQLite persistence.',
+      candidateFiles: SAMPLE_SQLITE_APP,
+      candidateCommit: 'a'.repeat(40),
+      rootDir,
+      startRuntime: createLocalSqliteRuntime(),
+      runBrowser: false,
+    });
+
+    assert.equal(result.status, 'passed');
+    assert.equal(result.routing, 'accepted');
+    assert.equal(result.execution.sourceUnchanged, true);
+    assert.equal(result.execution.terminationConfirmed, true);
+    assert.equal(result.execution.http.passed, 1);
+    assert.equal(result.review.openBlockingIssues, 0);
+    assert.equal(result.review.advisories.length, 1);
+    assert.equal(result.review.advisories[0].severity, 'advisory');
+    assert.match(result.evidenceIndex, /Add README notes/u);
+    assert.equal(calls, 2);
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('verification_gap routes back to Test Agent and re-verifies the exact same candidate commit', async () => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-acc-gap-'));
+  try {
+    const brokenTest = [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'import { requestJson } from "./harness.mjs";',
+      'test("wrong endpoint typo", async () => {',
+      '  const res = await requestJson("/api/wrong-route");',
+      '  assert.equal(res.status, 200);',
+      '});',
+    ].join('\n');
+    const fixedTest = [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'import { requestJson } from "./harness.mjs";',
+      'test("correct endpoint", async () => {',
+      '  const res = await requestJson("/api/items");',
+      '  assert.equal(res.status, 200);',
+      '  assert.ok(Array.isArray(res.json.items));',
+      '});',
+    ].join('\n');
+
+    let verCalls = 0;
+    let revCalls = 0;
+    const llm = {
+      async chat({ role }) {
+        if (role === 'verification') {
+          verCalls += 1;
+          return {
+            content: JSON.stringify({
+              coverageSummary: verCalls === 1 ? 'initial' : 'fixed route',
+              httpTestCode: verCalls === 1 ? brokenTest : fixedTest,
+              browserTestCode: VALID_BROWSER_SCRIPT,
+            }),
+            receipt: { role, purpose: `ver_${verCalls}`, model: 'mock', finishReason: 'stop', inputTokens: 100, outputTokens: 100, usageKnown: true, durationMs: 5, error: null },
+          };
+        }
+        revCalls += 1;
+        if (revCalls === 1) {
+          return {
+            content: JSON.stringify({
+              verdict: 'fail',
+              summary: 'Test called /api/wrong-route instead of /api/items.',
+              issues: [{ category: 'verification_gap', severity: 'blocking', key: 'wrong_route_in_test', title: 'Test used wrong path', detail: 'Use /api/items.', target: 'http.test.mjs' }],
+            }),
+            receipt: { role, purpose: 'rev_1', model: 'mock', finishReason: 'stop', inputTokens: 80, outputTokens: 40, usageKnown: true, durationMs: 5, error: null },
+          };
+        }
+        return {
+          content: JSON.stringify({ verdict: 'pass', summary: 'All checks passed.', issues: [] }),
+          receipt: { role, purpose: 'rev_2', model: 'mock', finishReason: 'stop', inputTokens: 80, outputTokens: 40, usageKnown: true, durationMs: 5, error: null },
+        };
+      },
+    };
+
+    const result = await runAgenticAcceptance({
+      llm,
+      requirements: 'Item tracker API.',
+      candidateFiles: SAMPLE_SQLITE_APP,
+      candidateCommit: 'b'.repeat(40),
+      rootDir,
+      startRuntime: createLocalSqliteRuntime(),
+      runBrowser: false,
+      maxTestRounds: 2,
+    });
+
+    assert.equal(result.status, 'passed');
+    assert.equal(result.routing, 'accepted');
+    assert.equal(result.rounds.length, 2);
+    assert.equal(verCalls, 2);
+    assert.equal(revCalls, 2);
+    assert.equal(result.candidateCommit, 'b'.repeat(40));
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('failing tests cannot be overridden by a lenient review verdict and route to rework_code', async () => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-acc-fail-'));
+  try {
+    const failingTest = [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'import { requestJson } from "./harness.mjs";',
+      'test("delete item must return 200", async () => {',
+      '  const res = await requestJson("/api/items/1", { method: "DELETE" });',
+      '  assert.equal(res.status, 200);',
+      '});',
+    ].join('\n');
+
+    const llm = {
+      async chat({ role }) {
+        if (role === 'verification') {
+          return {
+            content: JSON.stringify({ coverageSummary: 'delete check', httpTestCode: failingTest, browserTestCode: VALID_BROWSER_SCRIPT }),
+            receipt: { role, purpose: 'ver', model: 'mock', finishReason: 'stop', inputTokens: 50, outputTokens: 50, usageKnown: true, durationMs: 5, error: null },
+          };
+        }
+        return {
+          content: JSON.stringify({ verdict: 'pass', summary: 'Looks fine to me!', issues: [] }),
+          receipt: { role, purpose: 'rev', model: 'mock', finishReason: 'stop', inputTokens: 50, outputTokens: 20, usageKnown: true, durationMs: 5, error: null },
+        };
+      },
+    };
+
+    const result = await runAgenticAcceptance({
+      llm,
+      requirements: 'Item tracker with DELETE /api/items/:id.',
+      candidateFiles: SAMPLE_SQLITE_APP,
+      candidateCommit: 'c'.repeat(40),
+      rootDir,
+      startRuntime: createLocalSqliteRuntime(),
+      runBrowser: false,
+    });
+
+    assert.equal(result.status, 'failed');
+    assert.equal(result.routing, 'rework_code');
+    assert.equal(result.review.verdict, 'fail');
+    assert.ok(result.review.openBlockingIssues >= 1);
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
