@@ -9,9 +9,9 @@ const specification = ['source', 'spec', 'spec-approval'];
 const plan = [...specification, 'plan', 'plan-approval'];
 
 test('existing stage routes preserve only evidence safe for their continuation', () => {
+  assert.equal(projectAutomaticDeliveryRecovery(run, { ...failed, stage: 'spec',
+    retryStageChecklist: { specRevision: run.specRevision, roundId: 'round' } }), null);
   const cases = [
-    [{ stage: 'spec', retryStageChecklist: { specRevision: run.specRevision, roundId: 'round' } },
-      'stage_checklist', 'spec', ['source', 'spec']],
     [{ stage: 'verification', retryVerification: { mode: 'generate', agentRole: 'verification_repair' } },
       'verification', 'verification', plan],
     [{ stage: 'verification', retryVerification: { mode: 'plan' } },

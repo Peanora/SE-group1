@@ -15,42 +15,18 @@ const stop = server => new Promise((resolve, reject) => server.close(error => er
 const start = server => new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`)));
 const upstreamEnvelope = (content, usage) => ({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(content) } }], usage });
 
-test('configured roles use independent requests and persist admission and exact-version conclusions before joint approval', { timeout: 60000 }, async t => {
+test('consolidated model review completes in one call without checklist review gate and enforces configurable call cap', { timeout: 60000 }, async t => {
   const calls = [];
   let persisted;
-  let leaveUsageUnknown = true;
-  let firstUniquenessProposal = true;
-  let firstChecklistReview = true;
   const upstream = http.createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
     const context = JSON.parse(body.messages[1].content);
     calls.push({ context, model: body.model, reservation: await persisted?.() });
-    const isProposal = Array.isArray(context.requirements);
-    const reply = isProposal ? { rules: context.requirements.map(requirement => ({
-      requirementId: requirement.id, rule: `${context.role} · ${requirement.description}`, exception: '拒绝不符合当前条款的操作。', observable: requirement.acceptance,
-      formatAcceptance: ['界面反馈可关联对应条款。'],
-    })), issues: [], reservations: [] } : { evidence: '对应版本逐项核对已给定条款及可观察条件。', findings: [], resolutions: [] };
-    if (context.role === 'business:R-CANCEL' && isProposal) {
-      reply.rules = { ...reply.rules[0], observable: reply.rules[0].observable[0] };
-      delete reply.reservations;
-    }
-    if (context.role === 'business:R-UNIQUE' && isProposal && firstUniquenessProposal) {
-      reply.rules[0].observable = { text: reply.rules[0].observable[0] };
-      firstUniquenessProposal = false;
-    }
-    if (context.stage === 'checklist' && context.role === 'architect' && firstChecklistReview) {
-      firstChecklistReview = false;
-      reply.evidence = 'architecture.rules 中发现额外需求规则。';
-      reply.findings = [{ stageId: 'architecture', definitionField: 'rules',
-        location: 'architecture.rules 中 requirementId 为 "spec_confirmation" 的条目',
-        impact: '该编号不属于规格需求，导致规则包含额外条目。',
-        condition: '仅保留同版需求和对应的 featureReviews。', blocking: true }];
-    }
+    const reply = { evidence: '合并审阅全部条款的原文依据与可观察验收条件，无阻塞问题。', findings: [], resolutions: [] };
     response.setHeader('Content-Type', 'application/json');
-    response.end(JSON.stringify(upstreamEnvelope(reply, leaveUsageUnknown ? {} : { prompt_tokens: 52, completion_tokens: 18 })));
-    leaveUsageUnknown = false;
+    response.end(JSON.stringify(upstreamEnvelope(reply, { prompt_tokens: 52, completion_tokens: 18 })));
   });
   const upstreamOrigin = await start(upstream);
   t.after(() => stop(upstream));
@@ -65,6 +41,7 @@ test('configured roles use independent requests and persist admission and exact-
   assert.equal(run.status, 'awaiting_spec');
   const health = await (await fetch(origin + '/api/health')).json();
   assert.equal(health.specificationMeeting.modelReview.available, true);
+  assert.equal(health.specificationMeeting.modelReview.maxCalls <= 10, true);
   const operation = payload => fetch(`${origin}/api/projects/${project.id}/runs/${run.id}/action`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
   });
@@ -80,71 +57,20 @@ test('configured roles use independent requests and persist admission and exact-
   const bypass = await operation({ action: 'approve_spec', revision: run.specRevision });
   assert.equal(bypass.status, 409);
   persisted = async () => currentMeeting((await app.store.getPersistedRun(project.id, run.id)).run).modelRequests.attempts.at(-1).reserved;
-  for (let index = 0; index < 8; index++) {
-    const advanced = await operation({ action: 'advance_spec_meeting', roundId: currentMeeting(run).id, revision: run.specRevision });
-    assert.equal(advanced.status, 200, await advanced.text());
-    if (index === 1) {
-      const partial = currentMeeting(run);
-      assert.equal(partial.status, 'waiting');
-      assert.deepEqual(partial.discussion.awaitingProposals, ['business:R-UNIQUE']);
-      const attempt = partial.nodes.find(node => node.id === 'proposals').attempts.at(-1);
-      assert.deepEqual(attempt.proposalFailures, [{ seat: 'business:R-UNIQUE', message: 'R-UNIQUE.observable 须为不超过 10 项的数组。', retryable: true }]);
-      assert.equal(attempt.retryable, true);
-    }
-    if (index === 5) {
-      const partial = currentMeeting(run);
-      const checklist = partial.nodes.find(node => node.id === 'checklist');
-      assert.equal(partial.status, 'waiting');
-      assert.equal(checklist.status, 'awaiting_review');
-      assert.equal(checklist.attempts.at(-1).retryable, true);
-      assert.equal(checklist.blocking.length, 0);
-      assert.equal(run.stages.find(stage => stage.id === 'architecture').attempt, 0);
-      const premature = await operation({ action: 'approve_spec', revision: run.specRevision, meetingRevision: 'unchecked' });
-      assert.equal(premature.status, 409);
-    }
-  }
+  const advanced = await operation({ action: 'advance_spec_meeting', roundId: currentMeeting(run).id, revision: run.specRevision });
+  assert.equal(advanced.status, 200, await advanced.text());
   const round = currentMeeting(run);
   assert.equal(round.status, 'awaiting_confirmation');
-  assert.equal(round.reviewProtocol, 3);
-  assert.ok(round.featureReviews.some(feature => feature.checks.some(check => check.definitionSource === 'reviewed_business_proposal')));
-  assert.ok(calls.some(call => call.context.role === 'access' && call.context.requirements));
-  assert.ok(calls.some(call => call.context.role === 'independent' && call.context.proposalSeat === 'access'));
-  const firstChallenge = calls.findIndex(call => call.context.artifact?.discussion);
-  const proposals = calls.filter(call => call.context.requirements);
-  assert.equal(proposals.filter(call => call.context.role === 'business:R-CANCEL').length, 1);
-  assert.deepEqual(proposals.filter(call => call.context.retryFeedback).map(call => [call.context.role, call.context.retryFeedback]),
-    [['business:R-UNIQUE', 'R-UNIQUE.observable 须为不超过 10 项的数组。']]);
-  assert.ok(proposals.length >= 2 && firstChallenge > 0 && proposals.every(call => calls.indexOf(call) < firstChallenge));
-  const issue = proposals.find(call => call.context.role === 'business:R-CANCEL').context.topics[0];
-  assert.ok(issue.id && issue.requirementId === 'R-CANCEL' && issue.sourceQuote);
-  for (const call of proposals) {
-    assert.ok(Array.isArray(call.context.topics));
-    assert.equal(call.context.artifact, undefined);
-    for (const topic of call.context.topics) assert.equal(topic.positions, undefined);
-    if (call.context.requirements.some(requirement => requirement.id === 'R-CANCEL')) {
-      assert.deepEqual(call.context.topics.find(topic => topic.requirementId === 'R-CANCEL'), issue);
-    }
-  }
-  const comparison = calls.find(call => call.context.proposalSeat === 'business:R-CANCEL' && call.context.artifact?.discussion)?.context
-    .artifact.discussion.topics.find(topic => topic.id === issue.id);
-  assert.ok(comparison.positions.some(position => position.seat === 'business:R-CANCEL'
-    && position.proposalRevision && position.rule.startsWith('business:R-CANCEL · ')));
-  assert.ok(comparison.positions.some(position => position.seat !== 'business:R-CANCEL'
-    && position.proposalRevision && position.rule.startsWith(position.seat + ' · ')));
-  assert.ok(calls.every(call => call.reservation > 0));
-  const architectReviews = calls.filter(call => call.context.stage === 'checklist' && call.context.role === 'architect');
-  assert.equal(architectReviews.length, 2);
-  assert.match(architectReviews[1].context.retryFeedback, /findings\[0\]\.location.*spec_confirmation.*architecture\.dependsOn/u);
-  assert.deepEqual(architectReviews[0].context.artifact, architectReviews[1].context.artifact);
-  const identifiers = architectReviews[0].context.checklistIdentifiers;
-  assert.deepEqual(identifiers.stages[0], { stageId: 'architecture', dependencyStageIds: ['spec_confirmation'],
-    ruleRequirementIds: architectReviews[0].context.allowedRequirementIds,
-    checkDefinitionIds: architectReviews[0].context.artifact.checklist[0].rules.flatMap(rule => rule.checkDefinitionIds) });
-  assert.deepEqual(identifiers.featureReviewRequirementIds, architectReviews[0].context.allowedRequirementIds);
-  assert.equal(round.nodes.find(node => node.id === 'checklist').attempts[0].retryable, true);
-  assert.equal(round.modelRequests.attempts.reduce((sum, attempt) => sum + attempt.used, 0), calls.length);
-  assert.equal(round.modelRequests.attempts[0].requests[0].usage.inputTokens, null);
-  assert.ok(round.modelRequests.attempts.flatMap(attempt => attempt.requests).some(call => call.usage.outputTokens === 18));
+  assert.equal(round.reviewProtocol, 4);
+  // Only one consolidated review call on the specification node; zero checklist-definition review calls.
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].context.stage, 'specification');
+  assert.equal(calls[0].context.role, 'independent');
+  assert.equal(calls.some(call => call.context.stage === 'checklist'), false);
+  assert.ok(Array.isArray(round.featureReviews) && round.featureReviews.length > 0);
+  assert.ok(Array.isArray(round.checklist) && round.checklist.length > 0);
+  assert.equal(round.modelRequests.limit <= 10, true);
+  assert.equal(round.modelRequests.attempts.reduce((sum, attempt) => sum + attempt.used, 0), 1);
   assert.equal(run.stages.find(stage => stage.id === 'architecture').attempt, 0);
   const confirmed = await operation({ action: 'approve_spec', revision: run.specRevision, meetingRevision: round.bundleRevision });
   assert.equal(confirmed.status, 200, await confirmed.text());
