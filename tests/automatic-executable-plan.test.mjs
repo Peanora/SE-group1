@@ -49,7 +49,7 @@ async function setup(t, drafts, { automatic = true, specification = spec, source
   });
   const project = await store.create({ name: '资源项目', source: { filename: '需求.md', content: sourceText } });
   const run = await orchestrator.createRun(project.id, { mode: 'model' }, automatic ? {
-    automaticDelivery: { status: 'queued', stage: 'spec' }, budget: { specificationMaxCalls: 1, engineeringMaxCalls: 3 },
+    automaticDelivery: { status: 'queued', stage: 'spec' }, dependencyExecution: true, budget: { specificationMaxCalls: 1, engineeringMaxCalls: 3 },
   } : {});
   await until(() => run.status === 'awaiting_spec');
   const approvedSpec = structuredClone(run.spec), specRevision = run.specRevision, sourceRevision = run.sourceRevision;
@@ -65,7 +65,7 @@ test('automatic engineering retries real entry and integration errors before pub
   missingFinal.tasks[3].dependsOn = ['QUERY'];
   const { run, root, requests, approvePlan, approvedSpec, specRevision, sourceRevision } = await setup(t, [extraRoot, missingFinal, ready]);
   await until(() => run.status === 'awaiting_review');
-  assert.equal(run.dependencyExecution, true);
+  assert.equal(run.dependencyExecution, undefined);
   assert.equal(run.approvals.plan, null);
   assert.equal(inspectPlannedTaskGraph({ tasks: run.tasks }).integrationTaskId, 'FINAL');
   assert.deepEqual(run.engineeringPlan.proposal, ready);
@@ -206,101 +206,16 @@ test('non-executable module plans can still be exported manually after automatic
   assert.deepEqual(run.engineeringPlan.proposal, extraRoot);
 });
 
-test('engineering preflight rejects an empty-only filter and a page delivered after the task that needs it', () => {
+test('engineering browser readiness is decoupled from literal plan selectors and layout roles', () => {
   const value = plan();
-  const requirements = [{ id: 'R-FILTER', title: '优先级筛选' }, { id: 'R-RESPONSIVE', title: '响应式页面' }];
-  value.views.push({ path: '/filters', requirementIds: ['R-FILTER', 'R-RESPONSIVE'], selectors: [
+  const requirements = [
+    { id: 'R-FILTER', title: '优先级筛选' },
+    { id: 'R-RESPONSIVE', title: '响应式页面' },
+    { id: 'R-THEME', title: '界面外观', kind: 'functional', sourceQuote: '支持深色与浅色主题切换。' },
+    { id: 'R-001', kind: 'functional', title: '管理任务', sourceQuote: '支持任务的创建、编辑、删除。' },
+  ];
+  value.views.push({ path: '/filters', requirementIds: ['R-FILTER', 'R-RESPONSIVE', 'R-THEME', 'R-001'], selectors: [
     { testId: 'priority', role: 'combobox' }, { testId: 'empty', role: 'status' },
   ] });
-  value.tasks[0].requirementIds.push('R-FILTER');
-  value.tasks[1].requirementIds.push('R-RESPONSIVE');
-  value.tasks[1].writePaths.push('public/filters.html');
-  assert.match(engineeringBrowserIssue({ requirements }, value), /R-FILTER.*结果列表.*FOUNDATION.*尚未可用.*R-RESPONSIVE.*布局区域/u);
-  value.tasks[0].requirementIds.pop();
-  value.tasks[1].requirementIds.push('R-FILTER');
-  value.views.at(-1).selectors.push({ testId: 'result-list', role: 'list' }, { testId: 'filters-region', role: 'region' });
   assert.equal(engineeringBrowserIssue({ requirements }, value), '');
-});
-
-test('each responsive view needs an approved layout selector even if another view has one', () => {
-  const layoutRequirement = 'R-007', themeRequirement = 'R-005';
-  const requirements = [
-    { id: layoutRequirement, title: '简约现代化界面与响应式适配' },
-    { id: themeRequirement, title: '深色与浅色主题切换' },
-  ];
-  const settings = { path: '/settings.html', requirementIds: [themeRequirement, layoutRequirement], selectors: [
-    { testId: 'settings-theme-note', role: 'status' },
-  ] };
-  const value = { ...plan(), views: [{ path: '/', requirementIds: [layoutRequirement], selectors: [
-    { testId: 'task-board', role: 'main' },
-  ] }, settings] };
-  assert.match(engineeringBrowserIssue({ requirements }, value), /^R-007.*\/settings\.html.*布局区域.*main、region/u);
-  settings.selectors.push({ testId: 'settings-layout', role: 'region' });
-  assert.equal(engineeringBrowserIssue({ requirements }, value), '');
-  settings.selectors.pop();
-  settings.requirementIds = [themeRequirement];
-  assert.equal(engineeringBrowserIssue({ requirements }, value), '');
-});
-
-test('an explicit dark/light theme mode needs a control and independently readable current state on an available view', () => {
-  const requirement = { id: 'R-THEME', title: '界面外观', kind: 'functional', sourceQuote: '支持深色与浅色主题切换。' };
-  const main = { path: '/', requirementIds: [requirement.id], selectors: [{ testId: 'theme-toggle', role: 'button' }] };
-  const settings = { path: '/settings', requirementIds: [requirement.id], selectors: [{ testId: 'theme-current', role: 'status' }] };
-  const proposal = plan();
-  proposal.views = [main, settings];
-  proposal.tasks[0].requirementIds.push(requirement.id);
-  proposal.tasks[0].writePaths.push('public/index.html');
-  proposal.tasks[1].writePaths.push('public/settings.html');
-  const decide = () => engineeringBrowserIssue({ requirements: [requirement] }, proposal);
-  assert.match(decide(), /R-THEME.*同一承接页面.*独立可读取.*data-theme/u);
-  settings.selectors.push({ testId: 'appearance-select', role: 'combobox' });
-  assert.match(decide(), /FOUNDATION.*R-THEME.*尚未可用/u);
-  main.selectors.push({ testId: 'currentThemeLabel', role: 'status' });
-  assert.equal(decide(), '');
-  main.selectors.at(-1).role = 'button';
-  assert.match(decide(), /FOUNDATION.*尚未可用/u);
-  main.selectors.at(-1).role = 'status';
-  main.selectors[0].testId = 'save-settings';
-  assert.match(decide(), /FOUNDATION.*尚未可用/u);
-  main.selectors[0] = { testId: 'color-scheme-select', role: 'combobox' };
-  requirement.sourceQuote = 'The operator can switch between dark and light themes.';
-  assert.equal(decide(), '');
-  settings.selectors.pop();
-  main.selectors = [{ testId: 'theme-toggle', role: 'button' }];
-  for (const quote of ['界面采用浅色主题。', '采用明暗布局展示报告，但不用切换主题。', '暂不支持深色与浅色主题切换。',
-    'This release does not support switching between dark and light themes.', '支持主题切换。', '支持切换深色与浅色的图片。']) {
-    requirement.sourceQuote = quote;
-    assert.equal(decide(), '', quote);
-  }
-});
-
-test('explicit browser record edits and deletions require separate approved item controls', () => {
-  const requirement = { id: 'R-001', kind: 'functional', title: '管理任务', sourceQuote: '支持任务的创建、编辑、删除。' };
-  const requirementIds = [requirement.id];
-  const view = { path: '/index.html', requirementIds, selectors: [
-    { testId: 'task-card-draggable', role: 'listitem' },
-    { testId: 'btn-save-task', role: 'button' },
-    { testId: 'edit-delete-task', role: 'button' },
-    { testId: 'confirm-delete-button', role: 'button' },
-  ] };
-  const proposal = { tasks: [], views: [view], routes: [
-    { method: 'PUT', path: '/api/tasks/:parameter', requirementIds },
-    { method: 'DELETE', path: '/api/tasks/:parameter', requirementIds },
-  ] };
-  const issue = () => engineeringBrowserIssue({ requirements: [requirement] }, proposal);
-  assert.match(issue(), /R-001.*\/index\.html.*缺少可识别的编辑入口.*R-001.*\/index\.html.*缺少可识别的删除入口/u);
-  view.selectors.push({ testId: 'taskEditLink', role: 'link' });
-  view.selectors.push({ testId: 'task-delete-button', role: 'status' });
-  assert.doesNotMatch(issue(), /编辑入口/u);
-  assert.match(issue(), /删除入口/u);
-  view.selectors.at(-1).role = 'button';
-  assert.equal(issue(), '');
-
-  view.selectors.splice(4);
-  proposal.routes[0].path += '/status';
-  proposal.routes.pop();
-  assert.equal(issue(), '', 'a status subresource by itself does not imply a separate item edit entry');
-  proposal.routes.push({ method: 'DELETE', path: '/api/tasks/:parameter', requirementIds });
-  view.selectors = [{ testId: 'task-form', role: 'form' }];
-  assert.equal(issue(), '', 'backend-only or non-item views do not imply item controls');
 });

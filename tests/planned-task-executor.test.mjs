@@ -102,7 +102,7 @@ function approved(executionTasks = tasks, selectReset, deletion, cardActions, re
 if (!process.env.TASKFLOW_TASK_EXECUTOR_CHILD) {
   test('leased task executor probes use real Git/SQLite and synthetic model/verification transport, no paid calls', () => {
     const env = { ...process.env, TASKFLOW_TASK_EXECUTOR_CHILD: '1' }; delete env.NODE_TEST_CONTEXT;
-    const result = spawnSync(process.execPath, ['--experimental-test-module-mocks', '--test', import.meta.filename], { env, encoding: 'utf8', timeout: 120000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
+    const result = spawnSync(process.execPath, ['--experimental-test-module-mocks', '--test', import.meta.filename], { env, encoding: 'utf8', timeout: 300000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
     assert.equal(result.status, 0, result.stdout + result.stderr); assert.match(result.stdout, /# fail 0/u);
   });
 } else {

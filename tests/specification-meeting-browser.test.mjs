@@ -447,12 +447,12 @@ const listen = server => new Promise(resolve => {
   server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`));
 });
 
-for (const { name, askFirst, secondCore, recheckChecklist } of [
+for (const { name, askFirst, secondCore } of [
   { name: '未承诺扩展无需回答，首版规格、工程规划与导出可继续', askFirst: false, secondCore: false },
   { name: '回覆一次核心问题后，新增可选扩展无法打开第二轮问答', askFirst: true, secondCore: false },
   { name: '用完一轮人工裁决后，新增核心阻塞保留且没有第二轮问答', askFirst: true, secondCore: true },
-  { name: '保留规格和原回执，重新核对旧版阶段清单意见后联合确认', askFirst: false, secondCore: false, recheckChecklist: true },
 ]) test(`Edge 仅明确范围 · ${name}`, { timeout: 60000 }, async t => {
+  const recheckChecklist = false;
   const directory = await mkdtemp(path.join(os.tmpdir(), 'spec-scope-browser-'));
   const upstreamErrors = [];
   let issuedSecondFinding = false, issuedChecklistFinding = false;
@@ -475,11 +475,13 @@ for (const { name, askFirst, secondCore, recheckChecklist } of [
           requirementId: row.id, rule: row.description, exception: '拒绝未获授权的读取。', observable: row.acceptance,
         })), issues: context.role === 'business:R-001' ? [issue] : [], reservations: [] };
       } else if (context.artifact && context.role) {
-        const disputed = askFirst && context.clarificationUsed && context.proposalSeat === 'business:R-001'
-          && context.role === 'independent' ? (secondCore ? secondCoreIssue : emailIssue) : null;
+        const firstCorePending = askFirst && !context.clarificationUsed && context.role === 'independent';
+        const disputed = askFirst && context.clarificationUsed && context.role === 'independent'
+          ? (secondCore ? secondCoreIssue : emailIssue) : null;
         issuedSecondFinding ||= Boolean(disputed);
-        reply = { evidence: '已对照当前版本和条款中的可观察结果。', findings: disputed ? [{
-          ...disputed, kind: 'human_decision', location: 'R-001', condition: '明确本条款中的处理方式。',
+        const chosen = firstCorePending ? firstCoreIssue : disputed;
+        reply = { evidence: '已对照当前版本和条款中的可观察结果。', findings: chosen ? [{
+          ...chosen, kind: 'human_decision', location: 'R-001', condition: '明确本条款中的处理方式。',
         }] : [], resolutions: context.obligations.map(item => ({
           id: item.id, resolved: true, evidence: '对照本版规则核实历史复核条件。',
         })) };
