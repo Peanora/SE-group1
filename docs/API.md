@@ -1,5 +1,16 @@
 # 本地原型接口约定
 
+## Agentic 自动交付引擎（Phase-2）
+
+`GET /api/health` 新增 `agenticDelivery:{engine:"agentic",ready,modelConfigured,sandboxConfigured,budget}`。单次授权启动入口复用 `POST /api/projects/:projectId/runs`，提交 `{mode:"model",automaticDelivery:{modelUsageConfirmed:true,engine:"agentic"}}`（或设置环境变量 `TASKFLOW_AGENTIC_DELIVERY=1`）即可触发新版 Agentic 闭环：精简规格（1 次调用）→ 受控工具循环编码（`lib/agentic-coder.mjs`）→ 独立 `node:test`/Playwright 脚本验收与三分类审查（`lib/agentic-acceptance.mjs`）→ ZIP 封存与干净目录复验（`lib/agentic-delivery.mjs`）。原有默认 `automaticDelivery` 与 `candidate` 引擎接口保持兼容。
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/projects/:projectId/runs/:runId/automatic-delivery` | 返回 `engine:"agentic"`、当前阶段（`spec`/`coding`/`acceptance`/`sealing`/`verifying_archive`/`completed`/`failed`/`interrupted`）、实时 `progress`、各轮 `attempts`、按角色统计的真实 `usage`（未知用量标 `null` 且统计 `unknownUsageCalls`，不补零）、`delivery` 摘要与 `releaseVerification` 结果。 |
+| `POST /api/projects/:projectId/runs/:runId/automatic-delivery/stop` | 请求中止当前运行中的 Agentic 交付；服务重启时由 `agenticDelivery.init()` 将遗留 `running`/`stopping` 状态显式标为 `interrupted`。 |
+| `GET /api/projects/:projectId/runs/:runId/automatic-delivery/download` | 仅当 `status === "completed"` 且封存复验 `checks_passed`、文件 SHA-256 与记录一致时返回正式交付 ZIP（`format:"taskflow-agentic-delivery-v1"`，含源码、受保护启动外壳、`delivery/manifest.json`、`delivery/evidence-index.md` 及冻结独立测试脚本 `delivery/acceptance/http.test.mjs` 与 `browser.test.mjs`）。 |
+| `POST /api/projects/:projectId/runs/:runId/automatic-delivery/verify-archive` | 对已封存 ZIP 执行独立的干净目录解包复验：核对所有文件 SHA-256 与受保护外壳一致性、以 `npm start` 冷启动并验证首页 HTTP 与 `STOP_CONFIRMED` / 端口关闭、重跑归档内冻结的独立 HTTP 与桌面（1280×800）/ 窄屏（390×844）Edge 脚本，返回 `checks_passed`/`checks_failed`、`terminationConfirmed` 和 `sourceUnchanged`。 |
+
 ## Factory 本机工作流
 
 `GET /api/health` 提供 `factoryWorkbench:{available,version}`，`available` 表示当前单人模式开放入口。项目路由提供可执行文件可用性与运行状态。仅允许回环 Host 和本机请求，团队模式返回 403。

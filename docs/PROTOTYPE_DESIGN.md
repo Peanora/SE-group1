@@ -4,6 +4,15 @@
 
 项目页的顶栏提供项目菜单、导入入口及设置，标题区选择运行。「流程总览」在栏目导航上方按需求与规格、工程规划、开发与验收显示可点击的节点。窄屏按单列显示流程节点和运行操作。各栏目共用同一份总览，切换时保留展开状态。
 
+## Phase-2 Agentic 工具循环交付引擎
+
+为突破旧版编码前私有 JSON DSL 与单次盲写文件数组在中等复杂度业务上的结构上限，系统新增并接入 `engine:"agentic"` 交付路径（保留旧版 `automaticDelivery` 与 `candidate` 兼容），核心由四个模块组成：
+
+- `lib/agentic-llm.mjs`：统一 OpenAI 兼容 `chat/completions` 工具调用与 JSON 响应适配，严格记录每角色真实 token 用量（缺失记 `unknownUsageCalls` 不补零）与凭据防泄漏守卫。
+- `lib/agentic-coder.mjs`：受控工具循环 Coding Agent，在隔离工作区 + 受保护 Web 外壳 + Git 提交边界内提供白名单工具（`list_files`、`read_file`、`write_file`、`edit_file`、`delete_file`、`run_self_check`、`finish`），硬拦截对平台文件（`server.mjs`、`package.json`、`runtime/*`、`.env`、越界路径）的写入；`run_self_check` 依次执行 `node --check`、Windows MXC 沙盒内的 `tests/*.test.mjs` 与 `startWebRuntime` 的 `GET /` 冒烟，将真实 stderr/堆栈回传模型自修，拒绝未过自检的 `finish`，并内置连续无进展与 3 次同错止损，最终固定逐字节校验的 Git 提交。
+- `lib/agentic-acceptance.mjs`：在独立只读候选副本上运行，由独立 Test Agent 基于原始需求与只读源码（仅用于发现真实路由与 `data-testid`，不得放宽业务要求）生成标准可执行 `http.test.mjs`（`node:test` + 经平台桥接执行的 `restartApp()` 真实 SQLite 重启持久化）和 `browser.test.mjs`（真实 Microsoft Edge 桌面 1280×800 与窄屏 390×844 视口）；脚本执行前通过静态安全与反放宽校验（禁 `node:fs`/`child_process`/`test.skip` 等），平台托管 MXC 运行时与 Edge 进程并核对 `sourceHash` 前后未变与 `terminationConfirmed`；若联合脚本因 8192 token 上限截断则自动拆分为 HTTP/Browser 两次独立生成；独立 Review Agent 按 `code_defect`（返工代码）、`verification_gap`（同一候选提交重验测试脚本，零编码调用）、`documentation_evidence`（强制降级非阻塞 `advisory` 并自动生成 `delivery/evidence-index.md`）三分类路由，测试失败时平台强制阻止放行。
+- `lib/agentic-delivery.mjs`：串联精简规格（1 次调用）、编码 ↔ 独立验收循环（含连续两轮同缺陷止损）、ZIP 封存（`taskflow-agentic-delivery-v1`）与干净目录 `npm start` + 冻结独立脚本复验，临时工作区隔离在 `os.tmpdir()/taskflow-agentic-work`。
+
 ## 自动研发与交付
 
 工作台默认沿用原有规格评审、工程规划、联合清单与分任务开发。新版候选交付可从 CLI 启动，历史试验由工作台运行选择器进入。试验执行器从原始需求冻结设计，按设计依赖逐项形成带父提交的 Git 候选。平台先运行独立业务验收，再将通过执行的同版源码、原文与可信测试摘要交独立 Review。返工以具体实测或当前审查证据为输入。封存包进入空目录冷启动及全套复验，完成才开放下载。

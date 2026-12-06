@@ -1,5 +1,33 @@
 # 首版验证记录
 
+## 2026-12-07 Phase-2 Agentic 单次授权实测与基线对比
+
+- **实测环境与预算核算**：在本地常规 Windows 桌面（`WinSta0\Default`）运行 `http://127.0.0.1:4318`（Windows MXC + 本机 Microsoft Edge + `.env` `deepseek-flash`）。全程实测总计消耗 **349 / 350** 次模型调用（所有调用 `unknownUsageCalls = 0`）：Phase-1 旧流水线实测累计 178 次（A 3 次通过，B 8 次均失败，C 3 次均失败），Phase-2 新 Agentic 引擎实测累计 159 次（含早先因 `node --watch` 与截断修复前的试跑及 A/B/C 正式实测），B 通用 Coding Agent 基线 12 次。
+- **需求 A（本地整数四则计算器，`examples/calculator-delivery/requirements.md`）**：
+  - 提交 `62139fa` 上单次授权运行 `1ee3717b-d041-4c6b-846f-eb594fdcacad`，状态 `completed`，总耗时 **78.1s**，共 **14 次调用**（Spec 1 / Coding 9 / Verification 2 / Review 2，输入 130,516 / 输出 19,143 token，0 unknown usage）。首轮独立测试失败被 Review 准确分流为 `verification_gap`，测试 Agent 在同一候选提交上自修并重验通过（0 新增编码调用）。
+  - 下载正式 ZIP（`120,014` 字节，SHA-256 `6abc1b8ca10ef1190407c77e6894229ef49477c20d1e8784b399699fb0db7bbc`）并经 `POST .../verify-archive` 执行干净目录独立复验：`status = checks_passed`，`npm start` 冷启动 HTTP `200` + `STOP_CONFIRMED` + 端口关闭，独立 HTTP **15/15**、桌面（1280×800）+ 窄屏（390×844）Edge **2/2**，`terminationConfirmed = true`，`sourceUnchanged = true`。
+- **需求 B（个人任务管理，原 Run 31 同文 429 字）**：
+  - 提交 `62139fa` 上单次授权运行 `e770e4c2-7493-4736-b941-58bda4a3f4c1`，状态 `completed`（首轮零返工），候选提交 `f911d4969d0699b1e3a53df99f84d76c6a766e8b`，总耗时 **211.7s**，共 **15 次调用**（Spec 1 / Coding 12 / Verification 1 / Review 1，输入 243,132 / 输出 30,276 token，0 unknown usage）。
+  - 下载正式 ZIP（`181,574` 字节，SHA-256 `7b4abc0abc682cfc76e552332c5b4f7b064496bbd4726a2c0d72312c3c334f4c`）并经干净目录独立复验：`status = checks_passed`，`npm start` 冷启动 HTTP `200` + `STOP_CONFIRMED` + 端口关闭，独立 HTTP **16/16**（含真实 SQLite 重启持久化）、桌面+窄屏 Edge **22/22**，`terminationConfirmed = true`，`sourceUnchanged = true`。
+- **需求 C（实验室设备借用预约管理，全新中等复杂度 CRUD + 状态流转 + 时间冲突 + SQLite）**：
+  - 提交 `71257df` 上单次授权运行 `34f008d9-cc25-4dea-bdc5-1b533b5d6d00`，最终状态 `failed`（`Exceeded delivery call budget (36)`，耗时 265.9s，36 次调用：Spec 1 / Coding 32 / Verification 1 / Review 2，0 unknown usage，未生成交付 ZIP）。
+  - 真实进展证据：Attempt 1（`28b2c845`）与 Attempt 2（`26a74c42`）均通过全部独立后端 HTTP **5/5**（CRUD、唯一校验、维护中拦截、时间冲突 409、终态保护、删除保护、SQLite 持久化）；独立 Review 在桌面+窄屏 Edge 准确捕获两个真实前端 UI 缺陷——Attempt 1 首屏空状态未展示（Attempt 2 已实际修复）、Attempt 2 提交成功提示条被 `loadAll()` 覆盖；Attempt 3 在第 4 轮修复中触及单次 36 次调用上限而停止。
+- **需求 B 通用 Coding Agent 单循环基线对比（同模型 `deepseek-flash`、同 429 字原文）**：
+
+| 方案（需求 B） | 调用次数 | 输入 / 输出 Token | 未知用量 | 耗时 | 验收与交付结果 |
+| --- | --- | --- | --- | --- | --- |
+| 历史旧流水线 Run 30（`4a2fa537`） | 40+ 次（4 轮） | — | — | ~72 min | 旧 DSL 交付通过 |
+| 历史旧流水线 Run 31（`5927df28`） | 63+ 次（6 轮） | — | — | ~43 min | 旧 DSL 测试/审查失败 |
+| Phase-1 旧 DSL 瘦身版（`50f61a7`，8 轮） | 15–19 次/轮 | — | 0 | 3–5 min | **0/8 通过**（受限于旧私有 DSL 与单次盲写 JSON） |
+| 通用 Coding Agent 单循环基线（无平台编排） | **12 次** | 187,974 / 20,583 | 0 | **53.6s** | 自测 7/7、中立桌面+窄屏 Edge 渲染与零溢出通过；无独立业务 E2E、无独立代码审查、无 MXC 封包与冷启复验（直接套用 B 冻结路由测试 3/16 因路由/状态码命名差异不直接可比） |
+| **Taskflow Phase-2 Agentic 引擎（`62139fa`）** | **15 次（+3 编排开销）** | 243,132 / 30,276 | 0 | **211.7s** | **首轮通过**：独立 HTTP 16/16（含 SQLite 重启）、桌面+窄屏 Edge 22/22、独立审查通过、干净目录 `npm start` ZIP 复验 `checks_passed` |
+
+- **自动化检查与回归测试结果**：
+  - `npm run check`：`tsc --noEmit` 通过，429 个脚本语法检查通过。
+  - 新增 Phase-2 Agentic 专项测试（`tests/agentic-coder.test.mjs`、`tests/agentic-acceptance.test.mjs`、`tests/agentic-delivery-http.test.mjs`）：**11/11 通过**（含真实 Edge 桌面+窄屏浏览器验证与 SQLite 重启持久化）。
+  - 全量 `npm test`（`node --test --test-concurrency=4 tests/*.test.mjs`，在 `71257df` 上执行）：共 **2037 项**，**1911 通过**、**118 跳过**（既有可选 MXC/环境项）、**8 失败**（全部集中在 `planned-checkpoint-service.test.mjs`、`planned-evolution-controller.test.mjs` 的 `6→8` 预留额度断言和 `planned-web-executor.test.mjs` 的旧查询串脱敏断言）。
+  - 提交 `578aff4` 修复上述 3 个文件后，定向复跑 `node --test --test-concurrency=2 tests/planned-checkpoint-service.test.mjs tests/planned-evolution-controller.test.mjs tests/planned-web-executor.test.mjs`：**16/16 通过、0 失败、1 跳过**（既有可选环境项）。
+
 ## 2026-12-04 默认端口原运行复验
 
 - 使用 `4317` 原项目 `个人任务管理系统` 的原运行 `1b462f71`。第 15–18 次浏览器回执的内容 SHA-256 相同。初次换版后，实际工作台前端从失败点发起恢复。原持久状态仍指向第 17 次，导致服务漏掉第 18 次并发起第 19–23 次。确认这 5 次均已结算后停住重发。第 20、21 次为同一逐任务缺口，模型重新编号断言后旧判重无法识别。
@@ -147,6 +175,8 @@
 - `47254ad5` 从原需求单次正式启动。六个规格节点通过，工程计划自动确认。修复 Agent 在 60 步原限制内生成 57 步浏览器清单，通过联合校验。任务一、二自动返工后分别通过接口 20/20、47/47 和双视口 Edge 31/31、97/97，独立审查完成。任务三 HTTP 23/23，两个视口共用第 49 步精确文本检查失败，预期 `25`、实测 `25%`。任务二只运行到第 46 步，未执行之后的自有完成率检查。任务四、五未派发。原冻结清单、各次回执和结算证据保留。 按同一历史清单重新推导分组后，统计任务直接包含原先的第 49 步，搜索任务仍执行原排序与相同断言。工程生成现要求分别写清 API 数值和页面显示格式。分组和模型四个定向文件合计 157 项通过。
 
 - `b943d3cf` 完成规格和工程计划，统计页面文本格式同批准接口的数值契约分别记录。模型两份浏览器回执均填满原有 60 步，均无实际顺序断言。第一份在最后一步才选择升序，第二份在清空搜索后用尽步数。工程计划的排序控件及升降序参数已明确，但删卡、拖拽后原列只剩一张卡。清单未获批准，未启动编码。 用私有回执校验后的同一数据重放生成适配器，返工反馈从批准工程契约定位升降序字面值、原列存活卡片、真实拖拽和刷新前置。测试确认旧失败稿仍拒收。主题工程预检准确报出同一计划缺少可读状态。相关四个测试文件共 144 项通过。
+
+- `7b09a0e1` 完成规格、工程确认和接口阶段。两份浏览器草案均为 60 步，第 60 步真实拖拽草案以 `Beta 设计` 定位卡片，但没有后续目标列或刷新读回。排序前后两次顺序对照已经存在。清单被拒绝，未派发编码。浏览器生成输入现携带分组保留步骤，先为完整拖拽、排序、主题和视口检查安排预算，再安排前置数据，原上限不变。 两份私有回执的 SHA-256 与字节数核对后离线重放。诊断能定位原卡片、目标和同会话刷新，并计算还缺 3 步，原失败仍拒绝。合计 201 项分组、生成、服务及验收规则回归通过。
 
 ## 2026-12-02 任务看板同版恢复
 
