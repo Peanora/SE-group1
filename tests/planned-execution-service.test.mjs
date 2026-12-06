@@ -182,7 +182,7 @@ async function fixture(t, options = {}) {
       return legacy;
     } finally { db.close(); }
   };
-  const verifyReservation = () => { const [budget] = query('SELECT * FROM budgets'); assert.equal(budget.reserved_calls, data.run.dependencyExecution ? options.expectedGraphReservation ?? 12 : 6); assert.equal(budget.attempts, coreCalls + 1); ledger.push('reserved-before-core'); };
+  const verifyReservation = () => { const [budget] = query('SELECT * FROM budgets'); assert.equal(budget.reserved_calls, data.run.dependencyExecution ? options.expectedGraphReservation ?? 12 : 8); assert.equal(budget.attempts, coreCalls + 1); ledger.push('reserved-before-core'); };
   async function openVerification() {
     verification = await createVerificationPlanningService({ rootDir: path.join(directory, 'verification'), getPlanning: () => data, getPlanningSync: () => data, config, timeoutMs: 2000, cleanupMs: 30,
       dependencies: { createModel: () => async input => { const proposal = definition(), usage = { inputTokens: 1, outputTokens: 1 }; await input.onReceipt({ model: config.model, finishReason: 'stop', usage, content: JSON.stringify(proposal) }); return { proposal, usage, model: config.model, policyHash: verificationModelPolicy.hash, coverage: 'structural_only' }; } } });
@@ -583,7 +583,7 @@ test('service freezes absent model controls, binds explicit changes in contract 
 
 test('before any native core admission the run budget and six-call reservation are durable', async t => {
   const f = await fixture(t); const before = await f.service.list(ids);
-  assert.deepEqual(before.capabilities.budget, { maxCalls: 3, maxReviewCalls: 3, timeoutMs: 3_600_000, unlimited: true,
+  assert.deepEqual(before.capabilities.budget, { maxCalls: 5, maxReviewCalls: 3, timeoutMs: 3_600_000, unlimited: true,
     maxAttempts: null, remainingAttempts: null, totalModelCalls: null, remainingModelCalls: null });
   await f.service.start(await f.input()); const state = await f.finished();
   assert.equal(f.coreCalls(), 1); assert.equal(f.ledger.length, 2);
@@ -609,7 +609,7 @@ for (const fault of ['before-authorization', 'dispatch-intent', 'existing-worker
     assert.equal(execution.status, 'reserved');
     assert.deepEqual(f.query('SELECT job_id,phase,grant_hash,settled FROM worker_outbox').map(row => ({ ...row })), [{ job_id: id, phase: 'reserved', grant_hash: null, settled: 0 }]);
     const ledger = () => f.query('SELECT attempts,used_calls,reserved_calls FROM budgets').map(row => ({ ...row }));
-    assert.deepEqual(ledger(), [{ attempts: 2, used_calls: 2, reserved_calls: 6 }]);
+    assert.deepEqual(ledger(), [{ attempts: 2, used_calls: 2, reserved_calls: 8 }]);
     const bound = fault.startsWith('bound-');
     const workerInput = { ...ids, proposalId: f.row.id, revision: f.row.revision, executionId: id, jobId: id };
     let binding;
@@ -673,7 +673,7 @@ for (const fault of ['before-authorization', 'dispatch-intent', 'existing-worker
     }
     assert.equal((await read()).capabilities.canStart, settled);
     assert.deepEqual(f.query('SELECT id,status,record FROM executions WHERE id NOT IN (SELECT execution_id FROM worker_outbox)'), previous);
-    const budget = [{ attempts: 2, used_calls: 2, reserved_calls: settled ? 0 : fault === 'ledger-disagrees' ? 7 : 6 }];
+    const budget = [{ attempts: 2, used_calls: 2, reserved_calls: settled ? 0 : fault === 'ledger-disagrees' ? 7 : 8 }];
     assert.deepEqual(ledger(), budget);
     const [outbox] = f.query('SELECT * FROM worker_outbox');
     assert.equal(outbox.phase, settled ? 'stopped_before_dispatch' : fault === 'dispatch-intent' ? 'dispatch_intent' : 'reserved');
@@ -759,7 +759,7 @@ test('unapproved, obsolete, foreign or malformed definition requests do not cons
 for (const mode of ['foreign', 'malformed', 'bad-role', 'negative-calls', 'missing-calls', 'mismatch-calls', 'unknown']) test(`unattributable or unknown core result keeps the original reservation: ${mode}`, async t => {
   const f = await fixture(t, { mode }); await f.service.start(await f.input()); const state = await f.finished();
   assert.equal(state.executions[0].status, 'reconciliation_required'); assert.equal(state.executions[0].active, true); assert.equal(state.capabilities.canStart, false);
-  const [budget] = f.query('SELECT * FROM budgets'); assert.equal(budget.reserved_calls, 6); assert.equal(budget.used_calls, 0); assert.equal(state.capabilities.budget.remainingModelCalls, null);
+  const [budget] = f.query('SELECT * FROM budgets'); assert.equal(budget.reserved_calls, 8); assert.equal(budget.used_calls, 0); assert.equal(state.capabilities.budget.remainingModelCalls, null);
   await assert.rejects(f.service.cancel({ ...ids, executionId: state.executions[0].id }), error => error.status === 409);
   await assert.rejects(f.service.withProjectCheckpoint(ids.projectId, () => assert.fail('unknown cannot release project checkpoint')), error => error.status === 409);
   await assert.rejects(f.service.withProjectCheckpoint(ids.projectId, () => assert.fail('unknown core cannot release source/delete checkpoint')));
@@ -845,12 +845,12 @@ test('shutdown during uncooperative core preserves unknown ownership and reserva
   await f.service.shutdown(); const before = f.query('SELECT * FROM executions'); assert.equal(before[0].status, 'reconciliation_required'); assert.equal(before[0].active, 1);
   f.release(); await new Promise(resolve => setTimeout(resolve, 20)); assert.deepEqual(f.query('SELECT * FROM executions'), before);
   await f.reopen({}, true); const state = await f.service.list(ids); assert.equal(state.executions[0].status, 'reconciliation_required'); assert.equal(state.capabilities.canStart, false);
-  assert.equal(f.query('SELECT * FROM budgets')[0].reserved_calls, 6);
+  assert.equal(f.query('SELECT * FROM budgets')[0].reserved_calls, 8);
 });
 
 test('cancellation while waiting for the common checkpoint performs no coding and releases only its reservation', async t => {
   const f = await fixture(t, { holdCheckpoint: true }); const started = await f.service.start(await f.input());
-  assert.equal(f.coreCalls(), 0); assert.equal(f.query('SELECT * FROM budgets')[0].reserved_calls, 6);
+  assert.equal(f.coreCalls(), 0); assert.equal(f.query('SELECT * FROM budgets')[0].reserved_calls, 8);
   assert.equal((await f.service.cancel({ ...ids, executionId: started.execution.id })).execution.status, 'cancel_requested');
   f.checkpoint.resolve(); const done = await f.finished(); assert.equal(done.executions[0].status, 'stopped'); assert.equal(f.coreCalls(), 0);
   const [budget] = f.query('SELECT * FROM budgets'); assert.equal(budget.used_calls, 0); assert.equal(budget.reserved_calls, 0);

@@ -31,6 +31,6 @@ test('consolidated model specification review skips the stage-checklist definiti
   const node = round.nodes.find(item => item.id === 'checklist');
   assert.equal(node.status, 'passed');
   assert.deepEqual(reviewedNodes, ['specification:independent']);
-  assert.equal(round.status, 'passed');
-  assertSpecificationMeeting(run, { revision: run.specRevision });
+  assert.equal(round.status, 'awaiting_confirmation');
+  assertSpecificationMeeting(run, round.bundleRevision);
 });
