@@ -1,0 +1,255 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { runAgenticCoder } from '../lib/agentic-coder.mjs';
+import { verifyWebShell } from '../lib/web-delivery.mjs';
+
+function createLocalMockRuntime() {
+  return async function startRuntime({ workspace }) {
+    const appPath = path.join(workspace, 'src', 'app.mjs');
+    const mod = await import(`${pathToFileURL(appPath).href}?t=${Date.now()}-${Math.random()}`);
+    const dbPath = path.join(workspace, '.platform', 'tmp', 'test.sqlite');
+    const app = await mod.createApp({ databasePath: dbPath });
+    const server = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = Buffer.concat(chunks).toString('utf8');
+      const headers = {};
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (typeof value === 'string') headers[key.toLowerCase()] = value;
+      }
+      const out = await app.handle({ method: req.method, path: req.url, headers, body });
+      res.writeHead(out.status, out.headers || {});
+      res.end(out.body);
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    return {
+      url: `http://127.0.0.1:${port}`,
+      pid: process.pid,
+      async stop() {
+        await new Promise(resolve => server.close(resolve));
+        if (typeof app.close === 'function') await app.close();
+        return { status: 'stopped', exitCode: 0, stopAcknowledged: true, sourceUnchanged: true, terminationConfirmed: true };
+      },
+    };
+  };
+}
+
+function scriptedLlm(turns) {
+  let index = 0;
+  return {
+    async chat({ messages, purpose }) {
+      const step = turns[index++];
+      assert.ok(step, `Unexpected LLM turn ${index} (${purpose})`);
+      const response = typeof step === 'function' ? step(messages) : step;
+      const usageKnown = response.usageKnown !== false;
+      const inputTokens = usageKnown ? (response.inputTokens ?? 100) : null;
+      const outputTokens = usageKnown ? (response.outputTokens ?? 50) : null;
+      return {
+        content: response.content ?? '',
+        toolCalls: (response.toolCalls ?? []).map((call, i) => ({
+          id: `call_${index}_${i + 1}`,
+          name: call.name,
+          arguments: call.arguments ?? {},
+          argumentsText: JSON.stringify(call.arguments ?? {}),
+          parseError: null,
+        })),
+        finishReason: response.toolCalls?.length ? 'tool_calls' : 'stop',
+        usage: { inputTokens, outputTokens, usageKnown },
+        receipt: {
+          role: 'coding',
+          purpose,
+          model: 'mock-coder',
+          finishReason: response.toolCalls?.length ? 'tool_calls' : 'stop',
+          inputTokens,
+          outputTokens,
+          usageKnown,
+          durationMs: 10,
+          error: null,
+        },
+      };
+    },
+  };
+}
+
+test('agentic coder self-debugs a failing unit test via tool loop and freezes verified git commit', async () => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-coder-test-'));
+  try {
+    const llm = scriptedLlm([
+      {
+        // Turn 1: write buggy src/app.mjs + public/index.html + tests/app.test.mjs
+        toolCalls: [
+          {
+            name: 'write_file',
+            arguments: {
+              path: 'src/app.mjs',
+              content: [
+                'export async function createApp() {',
+                '  return {',
+                '    async handle(req) {',
+                '      if (req.path === "/") return { status: 200, headers: { "content-type": "text/html" }, body: "<h1>Counter</h1>" };',
+                '      if (req.path === "/api/add") return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ sum: 999 }) };',
+                '      return { status: 404, headers: { "content-type": "application/json" }, body: "{}" };',
+                '    },',
+                '    close() {},',
+                '  };',
+                '}',
+              ].join('\n'),
+            },
+          },
+          {
+            name: 'write_file',
+            arguments: {
+              path: 'tests/app.test.mjs',
+              content: [
+                'import test from "node:test";',
+                'import assert from "node:assert/strict";',
+                'import { createApp } from "../src/app.mjs";',
+                'test("add returns 3", async () => {',
+                '  const app = await createApp({ databasePath: ":memory:" });',
+                '  const res = await app.handle({ method: "GET", path: "/api/add", headers: {}, body: "" });',
+                '  assert.equal(JSON.parse(res.body).sum, 3);',
+                '  app.close();',
+                '});',
+              ].join('\n'),
+            },
+          },
+          { name: 'run_self_check', arguments: {} },
+        ],
+      },
+      // Turn 2: verify tool output contains the real assertion failure, then fix with edit_file + re-check
+      messages => {
+        const checkMsg = messages.filter(m => m.role === 'tool').at(-1);
+        const parsed = JSON.parse(checkMsg.content);
+        assert.equal(parsed.ok, false);
+        assert.equal(parsed.tests.failed, 1);
+        assert.match(parsed.tests.failures[0].message, /999|3/u);
+        return {
+          usageKnown: false,
+          toolCalls: [
+            {
+              name: 'edit_file',
+              arguments: { path: 'src/app.mjs', target: 'sum: 999', replacement: 'sum: 3' },
+            },
+            { name: 'run_self_check', arguments: {} },
+          ],
+        };
+      },
+      // Turn 3: self-check passed, call finish
+      messages => {
+        const checkMsg = messages.filter(m => m.role === 'tool').at(-1);
+        const parsed = JSON.parse(checkMsg.content);
+        assert.equal(parsed.ok, true);
+        assert.equal(parsed.tests.passed, 1);
+        assert.equal(parsed.smoke.ok, true);
+        return {
+          toolCalls: [{ name: 'finish', arguments: { summary: 'Fixed /api/add to return 3.' } }],
+        };
+      },
+    ]);
+
+    const result = await runAgenticCoder({
+      llm,
+      requirements: 'Build a simple endpoint /api/add returning sum: 3.',
+      rootDir,
+      useSandbox: false,
+      startRuntime: createLocalMockRuntime(),
+      maxTurns: 6,
+    });
+
+    assert.equal(result.status, 'completed');
+    assert.match(result.candidateCommit, /^[a-f0-9]{40}$/u);
+    assert.match(result.sourceHash, /^[a-f0-9]{64}$/u);
+    assert.equal(result.turns, 3);
+    assert.equal(result.usage.calls, 3);
+    assert.equal(result.usage.unknownUsageCalls, 1);
+    assert.equal(result.usage.inputTokens, 200);
+    await verifyWebShell({ workspace: result.workspace });
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('agentic coder blocks protected shell writes and rejects premature finish()', async () => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-coder-guard-'));
+  try {
+    const llm = scriptedLlm([
+      {
+        // Attempt to overwrite server.mjs, package.json, and escape path, plus write broken syntax
+        toolCalls: [
+          { name: 'write_file', arguments: { path: 'server.mjs', content: 'hacked' } },
+          { name: 'write_file', arguments: { path: 'package.json', content: '{}' } },
+          { name: 'write_file', arguments: { path: '../outside.mjs', content: 'x' } },
+          { name: 'write_file', arguments: { path: 'src/app.mjs', content: 'export function broken( {' } },
+          { name: 'finish', arguments: { summary: 'Pretend done' } },
+        ],
+      },
+      messages => {
+        const toolResults = messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content));
+        assert.equal(toolResults[0].ok, false);
+        assert.match(toolResults[0].error, /platform-owned/u);
+        assert.equal(toolResults[1].ok, false);
+        assert.equal(toolResults[2].ok, false);
+        // finish() was rejected because syntax check failed
+        assert.equal(toolResults[4].ok, false);
+        assert.equal(toolResults[4].accepted, false);
+        assert.equal(toolResults[4].selfCheck.syntax.ok, false);
+        return {
+          toolCalls: [
+            {
+              name: 'write_file',
+              arguments: {
+                path: 'src/app.mjs',
+                content: 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>ok</main>" }; }, close(){} }; }\n',
+              },
+            },
+            { name: 'finish', arguments: { summary: 'Actually fixed now.' } },
+          ],
+        };
+      },
+    ]);
+
+    const result = await runAgenticCoder({
+      llm,
+      requirements: 'Minimal page.',
+      rootDir,
+      useSandbox: false,
+      startRuntime: createLocalMockRuntime(),
+      maxTurns: 5,
+    });
+
+    assert.equal(result.status, 'completed');
+    assert.equal(result.turns, 2);
+    await verifyWebShell({ workspace: result.workspace });
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('agentic coder stops cleanly after 2 consecutive no-progress turns', async () => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-coder-stall-'));
+  try {
+    const llm = scriptedLlm([
+      { content: 'Thinking about it...', toolCalls: [] },
+      { content: 'Still thinking...', toolCalls: [] },
+    ]);
+    const result = await runAgenticCoder({
+      llm,
+      requirements: 'Minimal page.',
+      rootDir,
+      useSandbox: false,
+      startRuntime: createLocalMockRuntime(),
+      maxTurns: 6,
+    });
+    assert.equal(result.status, 'failed');
+    assert.equal(result.turns, 2);
+    assert.match(result.error, /2 consecutive turns/u);
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
