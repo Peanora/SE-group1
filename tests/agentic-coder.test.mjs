@@ -253,3 +253,31 @@ test('agentic coder stops cleanly after 2 consecutive no-progress turns', async 
     await rm(rootDir, { recursive: true, force: true });
   }
 });
+
+test('agentic coder allows inspecting multiple files before editing during rework', async () => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-coder-rework-read-'));
+  try {
+    const initialFiles = [
+      { path: 'src/app.mjs', content: 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>old</main>" }; }, close(){} }; }\n' },
+      { path: 'public/index.html', content: '<main>old</main>\n' },
+    ];
+    const llm = scriptedLlm([
+      { toolCalls: [{ name: 'read_file', arguments: { path: 'src/app.mjs' } }] },
+      { toolCalls: [{ name: 'read_file', arguments: { path: 'public/index.html' } }] },
+      { toolCalls: [{ name: 'edit_file', arguments: { path: 'src/app.mjs', target: 'old', replacement: 'fixed' } }, { name: 'finish', arguments: { summary: 'Fixed after reading both files.' } }] },
+    ]);
+    const result = await runAgenticCoder({
+      llm,
+      requirements: 'Render fixed.',
+      rootDir,
+      initialFiles,
+      useSandbox: false,
+      startRuntime: createLocalMockRuntime(),
+      maxTurns: 6,
+    });
+    assert.equal(result.status, 'completed');
+    assert.equal(result.turns, 3);
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
