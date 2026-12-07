@@ -3,6 +3,7 @@ import {
   Background,
   BackgroundVariant,
   BaseEdge,
+  EdgeLabelRenderer,
   getBezierPath,
   getSmoothStepPath,
   Handle,
@@ -21,9 +22,13 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import {
+  Activity,
+  AlertCircle,
   ArrowDownUp,
   ArrowLeftRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Circle,
   Clock,
   Database,
@@ -41,40 +46,67 @@ import {
   Maximize2,
   Minus,
   Move,
+  PackageCheck,
   Palette,
   Plus,
   RotateCcw,
   Server,
+  ShieldCheck,
   Sparkles,
+  Workflow,
   X,
   XCircle,
 } from 'lucide-react';
-import { renderMarkdownHtml } from './api';
+import { formatTime, renderMarkdownHtml } from './api';
 import type { AutomaticDeliveryStatus, PlanTask, RunArtifact, RunRecord } from './types';
 
 type TaskStatusKind = 'passed' | 'running' | 'failed' | 'planned';
+type NodeSemanticKind = 'task' | 'qa_audit' | 'checkpoint' | 'done' | 'collapsed_stage';
 type LayoutMode = 'smart' | 'vertical' | 'horizontal';
 type ResolvedLayout = 'tb' | 'folded' | 'lr';
 
-type DagNodeData = {
-  task: PlanTask;
+type GraphItem = {
+  id: string;
+  title: string;
+  description?: string;
+  phase?: string;
+  owner?: string;
+  dependsOn: string[];
+  requirementIds: string[];
+  acceptance?: string[];
+  writePaths?: string[];
+  kind: NodeSemanticKind;
   status: TaskStatusKind;
   statusLabel: string;
+  metricText?: string;
+  sourceTask?: PlanTask;
+  collapsedStageId?: string;
+  collapsedCount?: number;
+};
+
+type DagNodeData = {
+  item: GraphItem;
   selected: boolean;
   dimmed: boolean;
   httpSummary: string;
   browserSummary: string;
   activeHandles: { top: boolean; bottom: boolean; left: boolean; right: boolean };
   onSelect: (id: string) => void;
+  onExpandStage?: (stageId: string) => void;
 };
 
 type StageBandData = {
+  bandId: string;
   index: number;
   title: string;
-  count: number;
+  doneCount: number;
+  totalCount: number;
   parallel: boolean;
+  collapsed: boolean;
+  isGateStage?: boolean;
   bandWidth: number;
   bandHeight: number;
+  onToggleCollapse: (bandId: string) => void;
 };
 
 type DagNode = Node<DagNodeData, 'dagTask'>;
@@ -82,24 +114,47 @@ type StageBandNode = Node<StageBandData, 'stageBand'>;
 type AnyDagNode = DagNode | StageBandNode;
 
 type DagEdgeData = {
-  routeKind: 'bezier' | 'step' | 'skip-h' | 'skip-v';
+  routeKind: 'bezier' | 'step' | 'skip-h' | 'skip-v' | 'loop';
   rankSpan?: number;
   arcDir?: 1 | -1;
+  labelText?: string;
+  labelTone?: 'indigo' | 'green' | 'teal' | 'amber' | 'red';
 };
 
 type DagEdge = Edge<DagEdgeData, 'dagEdge'>;
 
 const NODE_WIDTH = 276;
-const NODE_HEIGHT = 140;
-const BAND_PAD_X = 20;
+const NODE_HEIGHT = 138;
+const BAND_PAD_X = 18;
 const BAND_HEAD_H = 42;
-const BAND_PAD_BOTTOM = 18;
+const BAND_PAD_BOTTOM = 14;
 const FOLD_COLS = 3;
 
-function pickTaskRoleMeta(task: PlanTask): { icon: typeof Layers; tone: string } {
-  const text = `${task.phase || ''} ${task.title || ''} ${task.owner || ''}`.toLowerCase();
+const STAGE_LABELS: Record<string, string> = {
+  intake: '需求录入',
+  spec: '设计规格',
+  architecture: '架构设计',
+  tasks: '任务编排',
+  review: '计划核对',
+  export: '编码与交付',
+};
+
+const KIND_LABELS: Record<NodeSemanticKind, string> = {
+  task: '执行任务',
+  qa_audit: '独立门禁',
+  checkpoint: '物理检查点',
+  done: '交付终态',
+  collapsed_stage: '已折叠阶段',
+};
+
+function pickItemRoleMeta(item: GraphItem): { icon: typeof Layers; tone: string } {
+  if (item.kind === 'qa_audit') return { icon: ShieldCheck, tone: 'amber' };
+  if (item.kind === 'checkpoint') return { icon: PackageCheck, tone: 'teal' };
+  if (item.kind === 'done') return { icon: Download, tone: 'emerald' };
+  if (item.kind === 'collapsed_stage') return { icon: Layers, tone: 'indigo' };
+  const text = `${item.phase || ''} ${item.title || ''} ${item.owner || ''}`.toLowerCase();
   if (/数据|存储|sqlite|db|schema|model|持久/.test(text)) return { icon: Database, tone: 'amber' };
-  if (/接口|api|后端|服务|路由|server|http/.test(text)) return { icon: Server, tone: 'blue' };
+  if (/接口|api|后端|服务|路由|server|http/.test(text)) return { icon: Server, tone: 'indigo' };
   if (/测试|验收|集成|联调|test|qa|verify/.test(text)) return { icon: FlaskConical, tone: 'emerald' };
   if (/样式|主题|视觉|动画|css|theme|style/.test(text)) return { icon: Palette, tone: 'violet' };
   if (/前端|页面|视图|看板|交互|ui|组件/.test(text)) return { icon: LayoutGrid, tone: 'sky' };
@@ -128,23 +183,112 @@ function resolveRunTaskStatus(run: RunRecord | null, automatic: AutomaticDeliver
   return { kind: 'planned', label: '待执行', httpSummary: '', browserSummary: '' };
 }
 
-function computeTopologicalRanks(tasks: PlanTask[]) {
-  const byId = new Map(tasks.map(t => [t.id, t]));
+function buildGateItems(
+  tasks: PlanTask[],
+  run: RunRecord | null,
+  automatic: AutomaticDeliveryStatus | null,
+): GraphItem[] {
+  const ad = automatic ?? run?.automaticDelivery ?? null;
+  const attempts = ad?.attempts ?? [];
+  const last = attempts.at(-1);
+  const rv = ad?.releaseVerification;
+  const status = ad?.status ?? run?.status ?? 'idle';
+  const stage = ad?.stage ?? '';
+  const phase = ad?.phase ?? '';
+  const isRunning = ['queued', 'running', 'stop_requested'].includes(status);
+  const isCompleted = status === 'completed' || status === 'succeeded';
+  const isFailed = ['failed', 'stopped', 'interrupted'].includes(status);
+  const accepted = attempts.some(a => a.routing === 'accepted' && a.status === 'passed');
+  const downloadReady = Boolean(ad?.downloadReady || (isCompleted && ad?.delivery?.sha256));
+
+  // Terminal tasks (no downstream task depends on them) feed into QA Audit Gate
+  const referenced = new Set<string>();
+  for (const t of tasks) {
+    for (const d of t.dependsOn ?? []) referenced.add(d);
+  }
+  const terminals = tasks.filter(t => !referenced.has(t.id)).map(t => t.id);
+  const gateDeps = terminals.length ? terminals : (tasks.length ? [tasks[tasks.length - 1].id] : []);
+
+  const qaStatus: TaskStatusKind = accepted || isCompleted
+    ? 'passed'
+    : (attempts.length > 0 && isFailed && phase !== 'verifying_archive' ? 'failed'
+      : ((stage === 'verification' || stage === 'testing') && isRunning ? 'running' : 'planned'));
+  const httpTxt = last?.http ? `HTTP ${last.http.passed}/${last.http.passed + last.http.failed}` : '';
+  const edgeTxt = last?.browser ? `Edge ${last.browser.passed}/${last.browser.passed + last.browser.failed}` : '';
+  const reviewTxt = last?.review ? (last.review.verdict === 'pass' ? 'Review 0 阻塞' : `${last.review.openBlockingIssues} 阻塞`) : '';
+
+  const zipStatus: TaskStatusKind = rv
+    ? (rv.status === 'checks_passed' ? 'passed' : 'failed')
+    : (isCompleted ? 'passed' : ((phase === 'sealing' || phase === 'verifying_archive') && isRunning ? 'running' : 'planned'));
+
+  const doneStatus: TaskStatusKind = downloadReady ? 'passed' : (zipStatus === 'failed' ? 'failed' : 'planned');
+
+  const statusText = (s: TaskStatusKind, failText = '未通过') => (
+    s === 'passed' ? '已通过' : s === 'running' ? '执行中' : s === 'failed' ? failText : '待执行'
+  );
+
+  return [
+    {
+      id: 'GATE-QA',
+      title: '同版本三路独立验收门禁',
+      description: '绑定固定候选提交，并行执行 HTTP & SQLite、真实 Edge 双视口与独立代码审查。',
+      phase: '质量门禁',
+      owner: '独立测试 & 审查 Agent',
+      dependsOn: gateDeps,
+      requirementIds: [],
+      kind: 'qa_audit',
+      status: qaStatus,
+      statusLabel: statusText(qaStatus, '触发返工'),
+      metricText: [httpTxt, edgeTxt, reviewTxt].filter(Boolean).join(' · ') || '等待三路验收',
+    },
+    {
+      id: 'CKPT-ZIP',
+      title: '空目录解包冷启 ZIP 复验',
+      description: '将正式交付 ZIP 解压至全新临时目录，实测 npm start 冷启动与冻结验收脚本复验。',
+      phase: '物理检查点',
+      owner: '独立封存复验器',
+      dependsOn: ['GATE-QA'],
+      requirementIds: [],
+      kind: 'checkpoint',
+      status: zipStatus,
+      statusLabel: statusText(zipStatus, '复验失败'),
+      metricText: rv
+        ? (rv.status === 'checks_passed' ? `冷启 HTTP ${rv.coldStart?.httpStatus ?? 200} · 复验通过` : '移动视口 / 复验失败')
+        : '待冷启复验',
+    },
+    {
+      id: 'DONE-RELEASE',
+      title: '正式源码包签发交付',
+      description: '全部门禁与空目录复验达标后解锁正式源码 ZIP 下载与 SHA-256 证据包。',
+      phase: '交付终态',
+      owner: '交付门禁',
+      dependsOn: ['CKPT-ZIP'],
+      requirementIds: [],
+      kind: 'done',
+      status: doneStatus,
+      statusLabel: doneStatus === 'passed' ? '已签发' : doneStatus === 'failed' ? '门禁拦截' : '待签发',
+      metricText: downloadReady && ad?.delivery?.sha256 ? `SHA ${ad.delivery.sha256.slice(0, 8)}` : '未达标拦截中',
+    },
+  ];
+}
+
+function computeTopologicalRanks(items: GraphItem[]) {
+  const byId = new Map(items.map(t => [t.id, t]));
   const inDegree = new Map<string, number>();
   const children = new Map<string, string[]>();
-  for (const t of tasks) {
+  for (const t of items) {
     inDegree.set(t.id, 0);
     children.set(t.id, []);
   }
-  for (const t of tasks) {
-    for (const dep of new Set(t.dependsOn ?? [])) {
+  for (const t of items) {
+    for (const dep of new Set(t.dependsOn)) {
       if (!byId.has(dep) || dep === t.id) continue;
       inDegree.set(t.id, (inDegree.get(t.id) ?? 0) + 1);
       children.get(dep)!.push(t.id);
     }
   }
   const rank = new Map<string, number>();
-  const queue = tasks.filter(t => (inDegree.get(t.id) ?? 0) === 0).map(t => t.id);
+  const queue = items.filter(t => (inDegree.get(t.id) ?? 0) === 0).map(t => t.id);
   for (const id of queue) rank.set(id, 0);
   for (let i = 0; i < queue.length; i += 1) {
     const id = queue[i];
@@ -156,12 +300,12 @@ function computeTopologicalRanks(tasks: PlanTask[]) {
       if (rem === 0) queue.push(next);
     }
   }
-  for (const t of tasks) {
+  for (const t of items) {
     if (!rank.has(t.id)) rank.set(t.id, 0);
   }
 
-  const layers = new Map<number, PlanTask[]>();
-  for (const t of tasks) {
+  const layers = new Map<number, GraphItem[]>();
+  for (const t of items) {
     const r = rank.get(t.id) ?? 0;
     if (!layers.has(r)) layers.set(r, []);
     layers.get(r)!.push(t);
@@ -175,8 +319,9 @@ type BandSpec = {
   id: string;
   index: number;
   title: string;
-  taskIds: string[];
+  itemIds: string[];
   parallel: boolean;
+  isGateStage?: boolean;
 };
 
 type LayoutResult = {
@@ -189,70 +334,95 @@ type LayoutResult = {
   stageCount: number;
 };
 
-function computeDagLayout(tasks: PlanTask[], mode: LayoutMode): LayoutResult {
-  const { rank, layers, sortedRanks, maxLayerWidth } = computeTopologicalRanks(tasks);
+function computeTwinLayout(
+  taskItems: GraphItem[],
+  gateItems: GraphItem[],
+  mode: LayoutMode,
+  showTwinGates: boolean,
+): LayoutResult {
+  const { rank, layers, sortedRanks, maxLayerWidth } = computeTopologicalRanks(taskItems);
 
   let resolvedMode: ResolvedLayout;
   if (mode === 'vertical') resolvedMode = 'tb';
   else if (mode === 'horizontal') resolvedMode = 'lr';
   else {
-    // Smart mode: true parallel DAGs flow top-to-bottom (TB) so parallel lanes sit side-by-side;
-    // long sequential chains (>= 4 linear tasks) fold cleanly into a 3-column multi-row pipeline
-    // so every card renders at crisp ~95–100% scale instead of a tiny zoomed-out horizontal strip.
-    resolvedMode = maxLayerWidth > 1 ? 'tb' : (tasks.length >= 4 ? 'folded' : 'tb');
+    resolvedMode = maxLayerWidth > 1 ? 'tb' : (taskItems.length >= 4 ? 'folded' : 'tb');
   }
 
   const positions = new Map<string, { x: number; y: number }>();
   const gridCoord = new Map<string, { row: number; col: number }>();
   const bandSpecs: BandSpec[] = [];
+  const allRanks = new Map<string, number>(rank);
+  const maxTaskRank = sortedRanks.length ? sortedRanks[sortedRanks.length - 1] : 0;
 
   if (resolvedMode === 'tb') {
-    const colGap = 44;
-    const rowGap = 92;
-    const maxRowW = maxLayerWidth * NODE_WIDTH + (maxLayerWidth - 1) * colGap;
+    const colGap = 56;
+    const rowGap = 72;
+    const widthCols = Math.max(maxLayerWidth, showTwinGates ? gateItems.length : 1);
+    const maxRowW = widthCols * NODE_WIDTH + (widthCols - 1) * colGap;
     const rowPitch = BAND_HEAD_H + NODE_HEIGHT + BAND_PAD_BOTTOM + rowGap;
 
     sortedRanks.forEach((r, rowIdx) => {
-      const rowTasks = layers.get(r)!;
-      const rowW = rowTasks.length * NODE_WIDTH + (rowTasks.length - 1) * colGap;
+      const rowItems = layers.get(r)!;
+      const rowW = rowItems.length * NODE_WIDTH + (rowItems.length - 1) * colGap;
       const startX = BAND_PAD_X + Math.round((maxRowW - rowW) / 2);
       const y = rowIdx * rowPitch + BAND_HEAD_H;
-      rowTasks.forEach((t, colIdx) => {
+      rowItems.forEach((t, colIdx) => {
         positions.set(t.id, { x: startX + colIdx * (NODE_WIDTH + colGap), y });
         gridCoord.set(t.id, { row: rowIdx, col: colIdx });
       });
-      const distinctPhases = [...new Set(rowTasks.map(t => t.phase || t.workflowModule?.group || '').filter(Boolean))];
-      const title = rowTasks.length > 1
+      const distinctPhases = [...new Set(rowItems.map(t => t.phase || '').filter(Boolean))];
+      const title = rowItems.length > 1
         ? (distinctPhases.length === 1 ? distinctPhases[0] : '并行开发阶段')
         : (distinctPhases[0] || (rowIdx === 0 ? '基础底座' : rowIdx === sortedRanks.length - 1 ? '集成收敛' : `阶段 ${rowIdx + 1}`));
       bandSpecs.push({
         id: `stage-band-${rowIdx}`,
         index: rowIdx + 1,
         title,
-        taskIds: rowTasks.map(t => t.id),
-        parallel: rowTasks.length > 1,
+        itemIds: rowItems.map(t => t.id),
+        parallel: rowItems.length > 1,
       });
     });
+
+    if (showTwinGates && gateItems.length > 0) {
+      const gateRowIdx = sortedRanks.length;
+      const rowW = gateItems.length * NODE_WIDTH + (gateItems.length - 1) * colGap;
+      const startX = BAND_PAD_X + Math.round((maxRowW - rowW) / 2);
+      const y = gateRowIdx * rowPitch + BAND_HEAD_H;
+      gateItems.forEach((g, colIdx) => {
+        positions.set(g.id, { x: startX + colIdx * (NODE_WIDTH + colGap), y });
+        gridCoord.set(g.id, { row: gateRowIdx, col: colIdx });
+        allRanks.set(g.id, maxTaskRank + 1 + colIdx);
+      });
+      bandSpecs.push({
+        id: 'stage-band-gates',
+        index: gateRowIdx + 1,
+        title: '独立验收门禁与冷启交付',
+        itemIds: gateItems.map(g => g.id),
+        parallel: false,
+        isGateStage: true,
+      });
+    }
   } else if (resolvedMode === 'folded') {
-    // Order tasks topologically and fold into rows of up to FOLD_COLS (3)
-    const ordered: PlanTask[] = [];
+    const ordered: GraphItem[] = [];
     for (const r of sortedRanks) ordered.push(...layers.get(r)!);
-    const colGap = 58;
-    const rowGap = 96;
+    const colGap = 62;
+    const rowGap = 72;
     const rowPitch = BAND_HEAD_H + NODE_HEIGHT + BAND_PAD_BOTTOM + rowGap;
     const rowCount = Math.ceil(ordered.length / FOLD_COLS);
-    const maxRowW = Math.min(ordered.length, FOLD_COLS) * NODE_WIDTH + (Math.min(ordered.length, FOLD_COLS) - 1) * colGap;
+    const maxCols = Math.max(Math.min(ordered.length, FOLD_COLS), showTwinGates ? gateItems.length : 1);
+    const maxRowW = maxCols * NODE_WIDTH + (maxCols - 1) * colGap;
 
     for (let rowIdx = 0; rowIdx < rowCount; rowIdx += 1) {
-      const rowTasks = ordered.slice(rowIdx * FOLD_COLS, (rowIdx + 1) * FOLD_COLS);
-      const rowW = rowTasks.length * NODE_WIDTH + (rowTasks.length - 1) * colGap;
+      const rowItems = ordered.slice(rowIdx * FOLD_COLS, (rowIdx + 1) * FOLD_COLS);
+      const rowW = rowItems.length * NODE_WIDTH + (rowItems.length - 1) * colGap;
       const startX = BAND_PAD_X + Math.round((maxRowW - rowW) / 2);
       const y = rowIdx * rowPitch + BAND_HEAD_H;
-      rowTasks.forEach((t, colIdx) => {
+      rowItems.forEach((t, colIdx) => {
         positions.set(t.id, { x: startX + colIdx * (NODE_WIDTH + colGap), y });
         gridCoord.set(t.id, { row: rowIdx, col: colIdx });
       });
-      const phases = [...new Set(rowTasks.map(t => t.phase || t.workflowModule?.group || '').filter(Boolean))];
+      const phases = [...new Set(rowItems.map(t => t.phase || '').filter(Boolean))];
       const title = phases.length <= 2
         ? phases.join(' · ')
         : `${phases[0]} → ${phases[phases.length - 1]}`;
@@ -260,8 +430,28 @@ function computeDagLayout(tasks: PlanTask[], mode: LayoutMode): LayoutResult {
         id: `stage-band-${rowIdx}`,
         index: rowIdx + 1,
         title: title || `流水阶段 ${rowIdx + 1}`,
-        taskIds: rowTasks.map(t => t.id),
+        itemIds: rowItems.map(t => t.id),
         parallel: false,
+      });
+    }
+
+    if (showTwinGates && gateItems.length > 0) {
+      const gateRowIdx = rowCount;
+      const rowW = gateItems.length * NODE_WIDTH + (gateItems.length - 1) * colGap;
+      const startX = BAND_PAD_X + Math.round((maxRowW - rowW) / 2);
+      const y = gateRowIdx * rowPitch + BAND_HEAD_H;
+      gateItems.forEach((g, colIdx) => {
+        positions.set(g.id, { x: startX + colIdx * (NODE_WIDTH + colGap), y });
+        gridCoord.set(g.id, { row: gateRowIdx, col: colIdx });
+        allRanks.set(g.id, maxTaskRank + 1 + colIdx);
+      });
+      bandSpecs.push({
+        id: 'stage-band-gates',
+        index: gateRowIdx + 1,
+        title: '独立验收门禁与冷启交付',
+        itemIds: gateItems.map(g => g.id),
+        parallel: false,
+        isGateStage: true,
       });
     }
   } else {
@@ -272,26 +462,45 @@ function computeDagLayout(tasks: PlanTask[], mode: LayoutMode): LayoutResult {
     const colPitch = NODE_WIDTH + BAND_PAD_X * 2 + colGap;
 
     sortedRanks.forEach((r, colIdx) => {
-      const colTasks = layers.get(r)!;
-      const colInnerH = colTasks.length * NODE_HEIGHT + (colTasks.length - 1) * rowGap;
+      const colItems = layers.get(r)!;
+      const colInnerH = colItems.length * NODE_HEIGHT + (colItems.length - 1) * rowGap;
       const startY = BAND_HEAD_H + Math.round((maxInnerH - colInnerH) / 2);
       const x = colIdx * colPitch + BAND_PAD_X;
-      colTasks.forEach((t, rowIdx) => {
+      colItems.forEach((t, rowIdx) => {
         positions.set(t.id, { x, y: startY + rowIdx * (NODE_HEIGHT + rowGap) });
         gridCoord.set(t.id, { row: rowIdx, col: colIdx });
       });
-      const distinctPhases = [...new Set(colTasks.map(t => t.phase || t.workflowModule?.group || '').filter(Boolean))];
-      const title = colTasks.length > 1
+      const distinctPhases = [...new Set(colItems.map(t => t.phase || '').filter(Boolean))];
+      const title = colItems.length > 1
         ? (distinctPhases.length === 1 ? distinctPhases[0] : '并行开发阶段')
         : (distinctPhases[0] || `阶段 ${colIdx + 1}`);
       bandSpecs.push({
         id: `stage-band-${colIdx}`,
         index: colIdx + 1,
         title,
-        taskIds: colTasks.map(t => t.id),
-        parallel: colTasks.length > 1,
+        itemIds: colItems.map(t => t.id),
+        parallel: colItems.length > 1,
       });
     });
+
+    if (showTwinGates && gateItems.length > 0) {
+      gateItems.forEach((g, idx) => {
+        const colIdx = sortedRanks.length + idx;
+        const startY = BAND_HEAD_H + Math.round((maxInnerH - NODE_HEIGHT) / 2);
+        const x = colIdx * colPitch + BAND_PAD_X;
+        positions.set(g.id, { x, y: startY });
+        gridCoord.set(g.id, { row: 0, col: colIdx });
+        allRanks.set(g.id, maxTaskRank + 1 + idx);
+        bandSpecs.push({
+          id: `stage-band-gate-${idx}`,
+          index: colIdx + 1,
+          title: g.phase || '门禁交付',
+          itemIds: [g.id],
+          parallel: false,
+          isGateStage: true,
+        });
+      });
+    }
   }
 
   const parallelCount = sortedRanks
@@ -303,22 +512,22 @@ function computeDagLayout(tasks: PlanTask[], mode: LayoutMode): LayoutResult {
     resolvedMode,
     positions,
     bandSpecs,
-    ranks: rank,
+    ranks: allRanks,
     gridCoord,
     parallelCount,
     stageCount: bandSpecs.length,
   };
 }
 
-function collectLineage(tasks: PlanTask[], rootId: string) {
+function collectLineage(items: GraphItem[], rootId: string) {
   const parents = new Map<string, string[]>();
   const children = new Map<string, string[]>();
-  for (const t of tasks) {
-    parents.set(t.id, [...(t.dependsOn ?? [])]);
+  for (const t of items) {
+    parents.set(t.id, [...t.dependsOn]);
     children.set(t.id, []);
   }
-  for (const t of tasks) {
-    for (const d of t.dependsOn ?? []) {
+  for (const t of items) {
+    for (const d of t.dependsOn) {
       if (children.has(d)) children.get(d)!.push(t.id);
     }
   }
@@ -347,53 +556,54 @@ function loadSavedPositions(storageKey: string): Record<string, { x: number; y: 
 }
 
 const StageBand = memo(function StageBand({ data }: NodeProps<StageBandNode>) {
+  const allDone = data.totalCount > 0 && data.doneCount === data.totalCount;
   return (
     <div
-      className={`dag-band${data.parallel ? ' is-parallel' : ''}`}
+      className={`dag-band${data.parallel ? ' is-parallel' : ''}${data.isGateStage ? ' is-gate' : ''}${data.collapsed ? ' is-collapsed' : ''}`}
       style={{ width: data.bandWidth, height: data.bandHeight }}
-      aria-hidden="true"
     >
       <div className="dag-band-head">
         <span className="dag-band-num">{String(data.index).padStart(2, '0')}</span>
         <strong className="dag-band-title">{data.title}</strong>
-        {data.parallel ? (
-          <span className="dag-parallel-badge"><Sparkles size={10} /> {data.count} 路并行</span>
-        ) : (
-          <span className="dag-band-count">{data.count} 项</span>
-        )}
+        <div className="dag-band-actions">
+          {data.parallel && (
+            <span className="dag-parallel-badge"><Sparkles size={10} /> {data.totalCount} 路并行</span>
+          )}
+          <span className={`dag-band-progress${allDone ? ' is-done' : ''}`}>
+            {data.doneCount}/{data.totalCount}
+          </span>
+          <button
+            type="button"
+            className="dag-band-toggle nodrag nopan"
+            onClick={e => { e.stopPropagation(); data.onToggleCollapse(data.bandId); }}
+            title={data.collapsed ? '展开该阶段' : '折叠该阶段'}
+          >
+            {data.collapsed ? <><ChevronRight size={12} /> 展开</> : <><ChevronDown size={12} /> 折叠</>}
+          </button>
+        </div>
       </div>
     </div>
   );
 });
 
 const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode>) {
-  const { task, status, statusLabel, selected, dimmed, httpSummary, browserSummary, activeHandles, onSelect } = data;
-  const phase = task.phase || task.workflowModule?.group || '工程任务';
-  const reqs = task.requirementIds ?? [];
-  const roleMeta = pickTaskRoleMeta(task);
+  const { item, selected, dimmed, httpSummary, browserSummary, activeHandles, onSelect, onExpandStage } = data;
+  const phase = item.phase || '工程任务';
+  const reqs = item.requirementIds ?? [];
+  const roleMeta = pickItemRoleMeta(item);
   const RoleIcon = roleMeta.icon;
 
   return (
     <div
-      className={`dag-node dag-status-${status}${selected ? ' is-selected' : ''}${dimmed ? ' is-dimmed' : ''}`}
-      data-task={task.id}
+      className={`dag-node dag-kind-${item.kind} dag-status-${item.status}${selected ? ' is-selected' : ''}${dimmed ? ' is-dimmed' : ''}`}
+      data-task={item.id}
       role="button"
       tabIndex={0}
       aria-pressed={selected}
-      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(task.id); } }}
+      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(item.id); } }}
     >
-      <Handle
-        id="t-top"
-        type="target"
-        position={Position.Top}
-        className={`dag-handle${activeHandles.top ? '' : ' is-ghost'}`}
-      />
-      <Handle
-        id="t-left"
-        type="target"
-        position={Position.Left}
-        className={`dag-handle${activeHandles.left ? '' : ' is-ghost'}`}
-      />
+      <Handle id="t-top" type="target" position={Position.Top} className={`dag-handle${activeHandles.top ? '' : ' is-ghost'}`} />
+      <Handle id="t-left" type="target" position={Position.Left} className={`dag-handle${activeHandles.left ? '' : ' is-ghost'}`} />
 
       <div className="dag-node-header">
         <span className="dag-drag-grip" title="按住拖拽节点"><GripVertical size={13} /></span>
@@ -401,46 +611,56 @@ const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode>) {
           <RoleIcon size={14} />
         </span>
         <div className="dag-header-meta">
-          <span className="dag-node-id">{task.id}</span>
+          <span className="dag-node-id">{item.id}</span>
           <span className="dag-node-phase">{phase}</span>
         </div>
-        <span className={`dag-pill dag-pill-${status}`}>
-          {status === 'passed' && <CheckCircle2 size={11} />}
-          {status === 'running' && <Loader2 size={11} className="st-spin" />}
-          {status === 'failed' && <XCircle size={11} />}
-          {status === 'planned' && <Circle size={10} />}
-          {statusLabel}
+        <span className={`dag-pill dag-pill-${item.status}`}>
+          {item.status === 'passed' && <CheckCircle2 size={11} />}
+          {item.status === 'running' && <Loader2 size={11} className="st-spin" />}
+          {item.status === 'failed' && <XCircle size={11} />}
+          {item.status === 'planned' && <Circle size={10} />}
+          {item.statusLabel}
         </span>
       </div>
 
       <div className="dag-node-body">
-        <div className="dag-node-title">{task.workflowModule?.name || task.title}</div>
-        {task.description && <div className="dag-node-desc">{task.description}</div>}
+        <div className="dag-node-title">{item.title}</div>
+        {item.description && <div className="dag-node-desc">{item.description}</div>}
       </div>
 
       <div className="dag-node-foot">
-        <div className="dag-foot-reqs">
-          {reqs.slice(0, 2).map(r => <code key={r}>{r}</code>)}
-          {reqs.length > 2 && <span className="dag-req-more">+{reqs.length - 2}</span>}
-          {reqs.length === 0 && <span className="dag-foot-meta">{task.owner || '全栈'}</span>}
-        </div>
-        <span className="dag-foot-checks">
-          {httpSummary || browserSummary ? [httpSummary, browserSummary].filter(Boolean).join(' · ') : (task.owner || '待派发')}
-        </span>
+        {item.kind === 'collapsed_stage' && item.collapsedStageId && onExpandStage ? (
+          <>
+            <span className="dag-foot-meta">已折叠 {item.collapsedCount ?? 0} 个节点</span>
+            <button
+              type="button"
+              className="dag-expand-link nodrag nopan"
+              onClick={e => { e.stopPropagation(); onExpandStage(item.collapsedStageId!); }}
+            >
+              点击展开 →
+            </button>
+          </>
+        ) : item.kind !== 'task' ? (
+          <>
+            <span className={`dag-kind-tag dag-kind-tag-${item.kind}`}>{KIND_LABELS[item.kind]}</span>
+            <span className="dag-foot-checks">{item.metricText || item.owner || ''}</span>
+          </>
+        ) : (
+          <>
+            <div className="dag-foot-reqs">
+              {reqs.slice(0, 2).map(r => <code key={r}>{r}</code>)}
+              {reqs.length > 2 && <span className="dag-req-more">+{reqs.length - 2}</span>}
+              {reqs.length === 0 && <span className="dag-foot-meta">{item.owner || '全栈'}</span>}
+            </div>
+            <span className="dag-foot-checks">
+              {httpSummary || browserSummary ? [httpSummary, browserSummary].filter(Boolean).join(' · ') : (item.owner || '待派发')}
+            </span>
+          </>
+        )}
       </div>
 
-      <Handle
-        id="s-right"
-        type="source"
-        position={Position.Right}
-        className={`dag-handle${activeHandles.right ? '' : ' is-ghost'}`}
-      />
-      <Handle
-        id="s-bottom"
-        type="source"
-        position={Position.Bottom}
-        className={`dag-handle${activeHandles.bottom ? '' : ' is-ghost'}`}
-      />
+      <Handle id="s-right" type="source" position={Position.Right} className={`dag-handle${activeHandles.right ? '' : ' is-ghost'}`} />
+      <Handle id="s-bottom" type="source" position={Position.Bottom} className={`dag-handle${activeHandles.bottom ? '' : ' is-ghost'}`} />
     </div>
   );
 });
@@ -452,8 +672,11 @@ const DagSmartEdge = memo(function DagSmartEdge(props: EdgeProps<DagEdge>) {
   const dir = data?.arcDir ?? 1;
 
   let edgePath: string;
+  let labelX = (sourceX + targetX) / 2;
+  let labelY = (sourceY + targetY) / 2;
+
   if (routeKind === 'step') {
-    [edgePath] = getSmoothStepPath({
+    [edgePath, labelX, labelY] = getSmoothStepPath({
       sourceX,
       sourceY,
       targetX,
@@ -463,20 +686,27 @@ const DagSmartEdge = memo(function DagSmartEdge(props: EdgeProps<DagEdge>) {
       borderRadius: 18,
       offset: 28,
     });
+  } else if (routeKind === 'loop') {
+    const outerX = Math.min(sourceX, targetX) - 72;
+    edgePath = `M ${sourceX} ${sourceY} C ${outerX} ${sourceY}, ${outerX} ${targetY}, ${targetX} ${targetY}`;
+    labelX = outerX + 18;
+    labelY = (sourceY + targetY) / 2;
   } else if (routeKind === 'skip-h' && Math.abs(targetY - sourceY) < 32) {
     const arch = Math.min(185, 118 + (span - 1) * 24) * dir;
     const midY = (sourceY + targetY) / 2 + arch;
     const c1x = sourceX + (targetX - sourceX) * 0.22;
     const c2x = sourceX + (targetX - sourceX) * 0.78;
     edgePath = `M ${sourceX} ${sourceY} C ${c1x} ${midY}, ${c2x} ${midY}, ${targetX} ${targetY}`;
+    labelY = midY - arch * 0.25;
   } else if (routeKind === 'skip-v' && Math.abs(targetX - sourceX) < 32) {
     const arch = Math.min(220, 170 + (span - 1) * 26) * dir;
     const midX = (sourceX + targetX) / 2 + arch;
     const c1y = sourceY + (targetY - sourceY) * 0.22;
     const c2y = sourceY + (targetY - sourceY) * 0.78;
     edgePath = `M ${sourceX} ${sourceY} C ${midX} ${c1y}, ${midX} ${c2y}, ${targetX} ${targetY}`;
+    labelX = midX - arch * 0.25;
   } else {
-    [edgePath] = getBezierPath({
+    [edgePath, labelX, labelY] = getBezierPath({
       sourceX,
       sourceY,
       targetX,
@@ -486,27 +716,46 @@ const DagSmartEdge = memo(function DagSmartEdge(props: EdgeProps<DagEdge>) {
       curvature: 0.36,
     });
   }
-  return <BaseEdge path={edgePath} markerEnd={markerEnd} style={style} />;
+
+  return (
+    <>
+      <BaseEdge path={edgePath} markerEnd={markerEnd} style={style} />
+      {data?.labelText && (
+        <EdgeLabelRenderer>
+          <div
+            className={`dag-edge-pill dag-edge-pill-${data.labelTone || 'indigo'}`}
+            style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
+          >
+            {data.labelText}
+          </div>
+        </EdgeLabelRenderer>
+      )}
+    </>
+  );
 });
 
 const nodeTypes = { stageBand: StageBand, dagTask: DagTaskNode };
 const edgeTypes = { dagEdge: DagSmartEdge };
 
 function CanvasInner({
-  tasks,
+  taskItems,
+  gateItems,
   run,
   automatic,
   layoutMode,
+  showTwinGates,
   selectedId,
   focusLineage,
   resetTick,
   onSelect,
   onHasCustomChange,
 }: {
-  tasks: PlanTask[];
+  taskItems: GraphItem[];
+  gateItems: GraphItem[];
   run: RunRecord | null;
   automatic: AutomaticDeliveryStatus | null;
   layoutMode: LayoutMode;
+  showTwinGates: boolean;
   selectedId: string | null;
   focusLineage: boolean;
   resetTick: number;
@@ -515,22 +764,31 @@ function CanvasInner({
 }) {
   const rf = useReactFlow();
   const [zoomPct, setZoomPct] = useState(100);
+  const [collapsedBands, setCollapsedBands] = useState<Record<string, boolean>>({});
   const statusInfo = useMemo(() => resolveRunTaskStatus(run, automatic), [run, automatic]);
-  const layout = useMemo(() => computeDagLayout(tasks, layoutMode), [tasks, layoutMode]);
-  const lineage = useMemo(() => (selectedId ? collectLineage(tasks, selectedId) : null), [tasks, selectedId]);
+  const layout = useMemo(
+    () => computeTwinLayout(taskItems, gateItems, layoutMode, showTwinGates),
+    [taskItems, gateItems, layoutMode, showTwinGates],
+  );
 
-  const storageKey = `taskflow:dag-pos:${run?.id || 'draft'}:${layout.resolvedMode}`;
+  const allItems = useMemo(
+    () => (showTwinGates ? [...taskItems, ...gateItems] : taskItems),
+    [taskItems, gateItems, showTwinGates],
+  );
+  const itemById = useMemo(() => new Map(allItems.map(i => [i.id, i])), [allItems]);
+
+  const storageKey = `taskflow:dag-pos:${run?.id || 'draft'}:${layout.resolvedMode}:${showTwinGates ? 'twin' : 'tasks'}`;
   const [customPositions, setCustomPositions] = useState<Record<string, { x: number; y: number }>>(() => loadSavedPositions(storageKey));
 
-  // Reload saved custom positions when switching run or layout mode
   useEffect(() => {
     setCustomPositions(loadSavedPositions(storageKey));
+    setCollapsedBands({});
   }, [storageKey]);
 
-  // Reset custom positions when user clicks 自动整理
   useEffect(() => {
     if (resetTick === 0) return;
     setCustomPositions({});
+    setCollapsedBands({});
     try { window.localStorage.removeItem(storageKey); } catch { /* ignore */ }
     const t = setTimeout(() => {
       rf.fitView({ padding: 0.12, maxZoom: 1.05, duration: 280 });
@@ -539,42 +797,115 @@ function CanvasInner({
   }, [resetTick, storageKey, rf]);
 
   useEffect(() => {
-    onHasCustomChange(Object.keys(customPositions).length > 0);
-  }, [customPositions, onHasCustomChange]);
+    onHasCustomChange(Object.keys(customPositions).length > 0 || Object.values(collapsedBands).some(Boolean));
+  }, [customPositions, collapsedBands, onHasCustomChange]);
 
-  // Compute edges and which handles are actively used per node
+  const toggleBandCollapse = useCallback((bandId: string) => {
+    setCollapsedBands(prev => ({ ...prev, [bandId]: !prev[bandId] }));
+  }, []);
+
+  // Resolve visible items + collapsed stage proxy items & remapped dependencies
+  const { visibleItems, visiblePositions, visibleCoord, bandViews } = useMemo(() => {
+    const remap = new Map<string, string>();
+    const vItems: GraphItem[] = [];
+    const vPos = new Map<string, { x: number; y: number }>();
+    const vCoord = new Map<string, { row: number; col: number }>();
+    const bViews: { spec: BandSpec; collapsed: boolean; memberIds: string[]; doneCount: number; totalCount: number }[] = [];
+
+    for (const spec of layout.bandSpecs) {
+      const isCollapsed = Boolean(collapsedBands[spec.id]);
+      const members = spec.itemIds.map(id => itemById.get(id)).filter((x): x is GraphItem => Boolean(x));
+      const doneCount = members.filter(m => m.status === 'passed').length;
+
+      if (isCollapsed && members.length > 0) {
+        const proxyId = `COLLAPSED-${spec.id}`;
+        for (const m of members) remap.set(m.id, proxyId);
+        // Compute average center position of its members
+        let sumX = 0;
+        let minY = Infinity;
+        let firstCoord = { row: 0, col: 0 };
+        members.forEach((m, idx) => {
+          const p = customPositions[m.id] ?? layout.positions.get(m.id) ?? { x: 0, y: 0 };
+          sumX += p.x;
+          minY = Math.min(minY, p.y);
+          if (idx === 0) firstCoord = layout.gridCoord.get(m.id) ?? { row: 0, col: 0 };
+        });
+        const anyFailed = members.some(m => m.status === 'failed');
+        const anyRunning = members.some(m => m.status === 'running');
+        const st: TaskStatusKind = anyFailed ? 'failed' : anyRunning ? 'running' : (doneCount === members.length ? 'passed' : 'planned');
+        const proxyDeps = [...new Set(members.flatMap(m => m.dependsOn))].filter(d => !spec.itemIds.includes(d));
+
+        vItems.push({
+          id: proxyId,
+          title: `${spec.title}（${members.length} 项）`,
+          description: members.map(m => m.title).join(' · '),
+          phase: `阶段 ${String(spec.index).padStart(2, '0')}`,
+          dependsOn: proxyDeps,
+          requirementIds: [],
+          kind: 'collapsed_stage',
+          status: st,
+          statusLabel: st === 'passed' ? '全部通过' : st === 'failed' ? '存在失败' : st === 'running' ? '执行中' : '待执行',
+          collapsedStageId: spec.id,
+          collapsedCount: members.length,
+        });
+        vPos.set(proxyId, customPositions[proxyId] ?? { x: Math.round(sumX / members.length), y: Number.isFinite(minY) ? minY : BAND_HEAD_H });
+        vCoord.set(proxyId, firstCoord);
+        bViews.push({ spec, collapsed: true, memberIds: [proxyId], doneCount, totalCount: members.length });
+      } else {
+        for (const m of members) {
+          vItems.push(m);
+          vPos.set(m.id, customPositions[m.id] ?? layout.positions.get(m.id) ?? { x: 0, y: 0 });
+          vCoord.set(m.id, layout.gridCoord.get(m.id) ?? { row: 0, col: 0 });
+        }
+        bViews.push({ spec, collapsed: false, memberIds: members.map(m => m.id), doneCount, totalCount: members.length });
+      }
+    }
+
+    // Remap dependsOn through collapsed stage proxies
+    const remappedItems = vItems.map(item => ({
+      ...item,
+      dependsOn: [...new Set(item.dependsOn.map(d => remap.get(d) ?? d))].filter(d => d !== item.id),
+    }));
+
+    return { visibleItems: remappedItems, visiblePositions: vPos, visibleCoord: vCoord, bandViews: bViews };
+  }, [layout, collapsedBands, itemById, customPositions]);
+
+  const lineage = useMemo(() => (selectedId ? collectLineage(visibleItems, selectedId) : null), [visibleItems, selectedId]);
+  const reworkRounds = Math.max(0, (automatic?.attempts?.length ?? run?.automaticDelivery?.attempts?.length ?? 0) - 1);
+
   const { edges, activeHandlesMap } = useMemo(() => {
-    const byId = new Set(tasks.map(t => t.id));
+    const byId = new Map(visibleItems.map(t => [t.id, t]));
     const list: DagEdge[] = [];
     const handlesMap = new Map<string, { top: boolean; bottom: boolean; left: boolean; right: boolean }>();
-    for (const t of tasks) {
+    for (const t of visibleItems) {
       handlesMap.set(t.id, { top: false, bottom: false, left: false, right: false });
     }
     let skipIndex = 0;
 
-    for (const task of tasks) {
-      for (const dep of new Set(task.dependsOn ?? [])) {
-        if (!byId.has(dep) || dep === task.id) continue;
-        const related = selectedId && (task.id === selectedId || dep === selectedId
-          || (lineage && ((lineage.upstream.has(dep) && lineage.upstream.has(task.id))
-            || (lineage.downstream.has(dep) && lineage.downstream.has(task.id)))));
+    for (const item of visibleItems) {
+      for (const dep of item.dependsOn) {
+        const srcItem = byId.get(dep);
+        if (!srcItem || dep === item.id) continue;
+        const related = selectedId && (item.id === selectedId || dep === selectedId
+          || (lineage && ((lineage.upstream.has(dep) && lineage.upstream.has(item.id))
+            || (lineage.downstream.has(dep) && lineage.downstream.has(item.id)))));
         const dimmed = Boolean(focusLineage && selectedId && !related);
 
-        const srcCoord = layout.gridCoord.get(dep) ?? { row: 0, col: 0 };
-        const tgtCoord = layout.gridCoord.get(task.id) ?? { row: 0, col: 0 };
-        const rankSpan = Math.max(1, (layout.ranks.get(task.id) ?? 0) - (layout.ranks.get(dep) ?? 0));
+        const srcCoord = visibleCoord.get(dep) ?? { row: 0, col: 0 };
+        const tgtCoord = visibleCoord.get(item.id) ?? { row: 0, col: 0 };
+        const rankSpan = Math.max(1, (layout.ranks.get(item.id) ?? 0) - (layout.ranks.get(dep) ?? 0));
 
         let sourceHandle: 's-right' | 's-bottom' = 's-bottom';
         let targetHandle: 't-left' | 't-top' = 't-top';
         let routeKind: DagEdgeData['routeKind'] = 'bezier';
         let arcDir: 1 | -1 = 1;
 
-        if (layout.resolvedMode === 'tb') {
-          sourceHandle = 's-bottom';
-          targetHandle = 't-top';
-          if (rankSpan > 1) {
-            routeKind = 'skip-v';
-            arcDir = (skipIndex++ % 2 === 0) ? 1 : -1;
+        if (srcCoord.row === tgtCoord.row && tgtCoord.col > srcCoord.col) {
+          sourceHandle = 's-right';
+          targetHandle = 't-left';
+          if (tgtCoord.col - srcCoord.col > 1 && layout.resolvedMode !== 'tb') {
+            routeKind = 'skip-h';
+            arcDir = (skipIndex++ % 2 === 0) ? -1 : 1;
           }
         } else if (layout.resolvedMode === 'lr') {
           sourceHandle = 's-right';
@@ -584,83 +915,108 @@ function CanvasInner({
             arcDir = (skipIndex++ % 2 === 0) ? 1 : -1;
           }
         } else {
-          // Folded multi-row pipeline
-          if (srcCoord.row === tgtCoord.row && tgtCoord.col > srcCoord.col) {
-            sourceHandle = 's-right';
-            targetHandle = 't-left';
-            if (tgtCoord.col - srcCoord.col > 1) {
-              routeKind = 'skip-h';
-              arcDir = -1;
-            }
-          } else {
-            sourceHandle = 's-bottom';
-            targetHandle = 't-top';
-            routeKind = 'step';
+          sourceHandle = 's-bottom';
+          targetHandle = 't-top';
+          routeKind = (layout.resolvedMode === 'folded' || item.kind === 'qa_audit') ? 'step' : 'bezier';
+          if (layout.resolvedMode === 'tb' && rankSpan > 1 && item.kind === 'task') {
+            routeKind = 'skip-v';
+            arcDir = (skipIndex++ % 2 === 0) ? 1 : -1;
           }
         }
 
         const srcH = handlesMap.get(dep);
-        const tgtH = handlesMap.get(task.id);
+        const tgtH = handlesMap.get(item.id);
         if (srcH) srcH[sourceHandle === 's-right' ? 'right' : 'bottom'] = true;
         if (tgtH) tgtH[targetHandle === 't-left' ? 'left' : 'top'] = true;
 
-        const stroke = related
-          ? '#2563eb'
-          : statusInfo.kind === 'passed'
-            ? '#10b981'
-            : statusInfo.kind === 'running'
-              ? '#2563eb'
-              : statusInfo.kind === 'failed'
-                ? '#ef4444'
-                : '#94a3b8';
+        // Semantic stroke & crisp pill label
+        let stroke = '#6366f1';
+        let labelText: string | undefined;
+        let labelTone: DagEdgeData['labelTone'] = 'indigo';
+
+        if (item.kind === 'checkpoint') {
+          stroke = srcItem.status === 'passed' ? '#0d9488' : '#94a3b8';
+          labelText = srcItem.status === 'passed' ? '复验' : '待复验';
+          labelTone = 'teal';
+        } else if (item.kind === 'done') {
+          stroke = srcItem.status === 'passed' ? '#16a34a' : srcItem.status === 'failed' ? '#dc2626' : '#94a3b8';
+          labelText = srcItem.status === 'passed' ? '放行' : srcItem.status === 'failed' ? '拦截' : '待放行';
+          labelTone = srcItem.status === 'passed' ? 'green' : srcItem.status === 'failed' ? 'red' : 'indigo';
+        } else if (item.kind === 'qa_audit') {
+          stroke = srcItem.status === 'passed' ? '#16a34a' : '#4f46e5';
+          labelText = '提交验收';
+          labelTone = srcItem.status === 'passed' ? 'green' : 'indigo';
+        } else if (related) {
+          stroke = '#4f46e5';
+        } else if (srcItem.status === 'passed') {
+          stroke = '#16a34a';
+        } else if (srcItem.status === 'running') {
+          stroke = '#4f46e5';
+        } else if (srcItem.status === 'failed') {
+          stroke = '#dc2626';
+        } else {
+          stroke = '#94a3b8';
+        }
 
         list.push({
-          id: `${dep}->${task.id}`,
+          id: `${dep}->${item.id}`,
           source: dep,
-          target: task.id,
+          target: item.id,
           sourceHandle,
           targetHandle,
           type: 'dagEdge',
           zIndex: 1,
-          animated: Boolean(statusInfo.kind === 'running' || related),
-          data: { routeKind, rankSpan, arcDir },
+          animated: Boolean(srcItem.status === 'running' || related),
+          data: { routeKind, rankSpan, arcDir, labelText, labelTone },
           style: {
             stroke,
-            strokeWidth: related ? 2.4 : 1.85,
+            strokeWidth: related ? 2.4 : 1.75,
             opacity: dimmed ? 0.14 : 0.92,
           },
           markerEnd: {
             type: MarkerType.ArrowClosed,
-            width: 15,
-            height: 15,
+            width: 14,
+            height: 14,
             color: stroke,
           },
         });
       }
     }
-    return { edges: list, activeHandlesMap: handlesMap };
-  }, [tasks, layout, selectedId, focusLineage, lineage, statusInfo.kind]);
 
-  // Build live positions (default layout merged with user dragged coordinates)
-  const resolvedPositions = useMemo(() => {
-    const map = new Map<string, { x: number; y: number }>();
-    for (const t of tasks) {
-      const custom = customPositions[t.id];
-      const base = layout.positions.get(t.id) ?? { x: 0, y: 0 };
-      map.set(t.id, custom ?? base);
+    // Add amber dashed rework loop edge when rework actually occurred in this run
+    if (showTwinGates && reworkRounds > 0 && byId.has('GATE-QA') && visibleItems.length > 0) {
+      const firstTask = visibleItems.find(i => i.kind === 'task' || i.kind === 'collapsed_stage');
+      if (firstTask) {
+        const qaH = handlesMap.get('GATE-QA');
+        const firstH = handlesMap.get(firstTask.id);
+        if (qaH) qaH.left = true;
+        if (firstH) firstH.left = true;
+        list.push({
+          id: `rework-loop-GATE-QA->${firstTask.id}`,
+          source: 'GATE-QA',
+          target: firstTask.id,
+          sourceHandle: 't-left',
+          targetHandle: 't-left',
+          type: 'dagEdge',
+          zIndex: 1,
+          data: { routeKind: 'loop', labelText: `自动返工 ${reworkRounds} 轮`, labelTone: 'amber' },
+          style: { stroke: '#d97706', strokeWidth: 1.75, strokeDasharray: '5 4', opacity: 0.9 },
+          markerEnd: { type: MarkerType.ArrowClosed, width: 13, height: 13, color: '#d97706' },
+        });
+      }
     }
-    return map;
-  }, [tasks, layout.positions, customPositions]);
 
-  // Dynamically compute StageBand bounding boxes from live task positions so dragging stretches bands smoothly
+    return { edges: list, activeHandlesMap: handlesMap };
+  }, [visibleItems, visibleCoord, layout, selectedId, focusLineage, lineage, showTwinGates, reworkRounds]);
+
   const nodes = useMemo<AnyDagNode[]>(() => {
-    const bandNodes: StageBandNode[] = layout.bandSpecs.map(spec => {
+    const bandNodes: StageBandNode[] = bandViews.map(({ spec, collapsed, memberIds, doneCount, totalCount }) => {
       let minX = Infinity;
       let minY = Infinity;
       let maxX = -Infinity;
       let maxY = -Infinity;
-      for (const tid of spec.taskIds) {
-        const p = resolvedPositions.get(tid);
+      for (const mid of memberIds) {
+        const p = visiblePositions.get(mid);
         if (!p) continue;
         minX = Math.min(minX, p.x);
         minY = Math.min(minY, p.y);
@@ -673,12 +1029,17 @@ function CanvasInner({
         type: 'stageBand',
         position: { x: minX - BAND_PAD_X, y: minY - BAND_HEAD_H },
         data: {
+          bandId: spec.id,
           index: spec.index,
           title: spec.title,
-          count: spec.taskIds.length,
-          parallel: spec.parallel,
+          doneCount,
+          totalCount,
+          parallel: spec.parallel && !collapsed,
+          collapsed,
+          isGateStage: spec.isGateStage,
           bandWidth: (maxX - minX) + BAND_PAD_X * 2,
           bandHeight: (maxY - minY) + BAND_HEAD_H + BAND_PAD_BOTTOM,
+          onToggleCollapse: toggleBandCollapse,
         },
         draggable: false,
         selectable: false,
@@ -687,33 +1048,31 @@ function CanvasInner({
       };
     });
 
-    const taskNodes: DagNode[] = tasks.map(task => {
-      const pos = resolvedPositions.get(task.id) ?? { x: 0, y: 0 };
-      const inLineage = !focusLineage || !lineage || lineage.upstream.has(task.id) || lineage.downstream.has(task.id);
+    const itemNodes: DagNode[] = visibleItems.map(item => {
+      const pos = visiblePositions.get(item.id) ?? { x: 0, y: 0 };
+      const inLineage = !focusLineage || !lineage || lineage.upstream.has(item.id) || lineage.downstream.has(item.id);
       return {
-        id: task.id,
+        id: item.id,
         type: 'dagTask',
         position: pos,
         draggable: true,
         selectable: true,
-        zIndex: task.id === selectedId ? 4 : 2,
+        zIndex: item.id === selectedId ? 4 : 2,
         data: {
-          task,
-          status: statusInfo.kind,
-          statusLabel: statusInfo.label,
-          selected: task.id === selectedId,
+          item,
+          selected: item.id === selectedId,
           dimmed: !inLineage,
           httpSummary: statusInfo.httpSummary,
           browserSummary: statusInfo.browserSummary,
-          activeHandles: activeHandlesMap.get(task.id) ?? { top: false, bottom: false, left: false, right: false },
+          activeHandles: activeHandlesMap.get(item.id) ?? { top: false, bottom: false, left: false, right: false },
           onSelect: id => onSelect(id),
+          onExpandStage: stageId => setCollapsedBands(prev => ({ ...prev, [stageId]: false })),
         },
       };
     });
-    return [...bandNodes, ...taskNodes];
-  }, [tasks, layout.bandSpecs, resolvedPositions, statusInfo, selectedId, focusLineage, lineage, activeHandlesMap, onSelect]);
+    return [...bandNodes, ...itemNodes];
+  }, [bandViews, visibleItems, visiblePositions, focusLineage, lineage, selectedId, statusInfo, activeHandlesMap, onSelect, toggleBandCollapse]);
 
-  // Handle real dragging via React Flow v13 OnNodesChange (NodeChangeset)
   const handleNodesChange = useCallback<OnNodesChange<AnyDagNode>>(changes => {
     const posUpdates: Record<string, { x: number; y: number }> = {};
     let shouldPersist = false;
@@ -745,13 +1104,13 @@ function CanvasInner({
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      rf.fitView({ padding: 0.12, maxZoom: 1.05, duration: 260 });
+      rf.fitView({ padding: 0.16, maxZoom: 0.96, duration: 260 });
     }, 60);
     return () => clearTimeout(timer);
-  }, [tasks.length, run?.id, layout.resolvedMode, rf]);
+  }, [taskItems.length, run?.id, layout.resolvedMode, showTwinGates, rf]);
 
   const handleFit = useCallback(() => {
-    rf.fitView({ padding: 0.12, maxZoom: 1.05, duration: 240 });
+    rf.fitView({ padding: 0.16, maxZoom: 0.96, duration: 240 });
   }, [rf]);
 
   return (
@@ -766,7 +1125,7 @@ function CanvasInner({
         snapToGrid
         snapGrid={[16, 16]}
         fitView
-        fitViewOptions={{ padding: 0.12, maxZoom: 1.05 }}
+        fitViewOptions={{ padding: 0.16, maxZoom: 0.96 }}
         minZoom={0.35}
         maxZoom={1.75}
         proOptions={{ hideAttribution: true }}
@@ -776,7 +1135,7 @@ function CanvasInner({
         onPaneClick={() => onSelect(null)}
         onMoveEnd={(_e, vp) => setZoomPct(Math.round(vp.zoom * 100))}
       >
-        <Background variant={BackgroundVariant.Dots} gap={20} size={1.2} color="#d4d4d8" />
+        <Background variant={BackgroundVariant.Dots} gap={20} size={1.2} color="#cbd5e1" />
         <MiniMap
           pannable
           zoomable
@@ -784,11 +1143,13 @@ function CanvasInner({
           nodeStrokeWidth={2}
           nodeColor={n => {
             if (n.type === 'stageBand') return 'transparent';
-            const st = (n.data as DagNodeData | undefined)?.status;
-            if (st === 'passed') return '#10b981';
-            if (st === 'running') return '#2563eb';
-            if (st === 'failed') return '#ef4444';
-            return '#cbd5e1';
+            const item = (n.data as DagNodeData | undefined)?.item;
+            if (item?.kind === 'checkpoint') return '#0d9488';
+            if (item?.kind === 'qa_audit') return '#d97706';
+            if (item?.status === 'passed') return '#16a34a';
+            if (item?.status === 'running') return '#4f46e5';
+            if (item?.status === 'failed') return '#dc2626';
+            return '#94a3b8';
           }}
         />
       </ReactFlow>
@@ -810,35 +1171,88 @@ export function TaskDagView({
   projectId,
   run,
   automatic,
+  focusTaskId,
+  onFocusConsumed,
   onStartDelivery,
 }: {
   projectId: string;
   run: RunRecord | null;
   automatic: AutomaticDeliveryStatus | null;
+  focusTaskId?: string | null;
+  onFocusConsumed?: () => void;
   onStartDelivery: () => void;
 }) {
   const [subMode, setSubMode] = useState<'graph' | 'list' | 'docs'>('graph');
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('smart');
+  const [showTwinGates, setShowTwinGates] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<'detail' | 'logs'>('detail');
+  const [onlyIssueLogs, setOnlyIssueLogs] = useState(false);
   const [focusLineage, setFocusLineage] = useState(false);
   const [hasCustomPos, setHasCustomPos] = useState(false);
   const [resetTick, setResetTick] = useState(0);
 
   const tasks = run?.tasks ?? [];
-  const selectedTask = useMemo(() => tasks.find(t => t.id === selectedId) ?? null, [tasks, selectedId]);
   const statusInfo = useMemo(() => resolveRunTaskStatus(run, automatic), [run, automatic]);
-  const layoutSummary = useMemo(() => computeDagLayout(tasks, layoutMode), [tasks, layoutMode]);
+
+  const taskItems = useMemo<GraphItem[]>(() => tasks.map(t => ({
+    id: t.id,
+    title: t.workflowModule?.name || t.title,
+    description: t.description,
+    phase: t.phase || t.workflowModule?.group || '工程任务',
+    owner: t.owner || '全栈',
+    dependsOn: [...(t.dependsOn ?? [])],
+    requirementIds: [...(t.requirementIds ?? [])],
+    acceptance: t.acceptance,
+    writePaths: t.writePaths ?? t.suggestedFiles,
+    kind: 'task',
+    status: statusInfo.kind,
+    statusLabel: statusInfo.label,
+    sourceTask: t,
+  })), [tasks, statusInfo]);
+
+  const gateItems = useMemo(() => buildGateItems(tasks, run, automatic), [tasks, run, automatic]);
+  const allItems = useMemo(() => (showTwinGates ? [...taskItems, ...gateItems] : taskItems), [taskItems, gateItems, showTwinGates]);
+  const selectedItem = useMemo(() => allItems.find(i => i.id === selectedId) ?? null, [allItems, selectedId]);
+  const layoutSummary = useMemo(
+    () => computeTwinLayout(taskItems, gateItems, layoutMode, showTwinGates),
+    [taskItems, gateItems, layoutMode, showTwinGates],
+  );
+
+  // Focus task jumped to from Ctrl+K Command Palette
+  useEffect(() => {
+    if (focusTaskId && allItems.some(i => i.id === focusTaskId)) {
+      setSubMode('graph');
+      setSelectedId(focusTaskId);
+      setInspectorTab('detail');
+      onFocusConsumed?.();
+    }
+  }, [focusTaskId, allItems, onFocusConsumed]);
 
   useEffect(() => {
-    if (selectedId && !tasks.some(t => t.id === selectedId)) setSelectedId(null);
-  }, [tasks, selectedId]);
+    if (selectedId && !selectedId.startsWith('COLLAPSED-') && !allItems.some(t => t.id === selectedId)) {
+      setSelectedId(null);
+    }
+  }, [allItems, selectedId]);
 
   const edgeCount = useMemo(() => {
-    const valid = new Set(tasks.map(t => t.id));
-    return tasks.reduce((sum, t) => sum + (t.dependsOn ?? []).filter(d => valid.has(d) && d !== t.id).length, 0);
-  }, [tasks]);
+    const valid = new Set(allItems.map(t => t.id));
+    return allItems.reduce((sum, t) => sum + t.dependsOn.filter(d => valid.has(d) && d !== t.id).length, 0);
+  }, [allItems]);
 
-  const downstreamOf = useCallback((id: string) => tasks.filter(t => (t.dependsOn ?? []).includes(id)).map(t => t.id), [tasks]);
+  const downstreamOf = useCallback(
+    (id: string) => allItems.filter(t => t.dependsOn.includes(id)).map(t => t.id),
+    [allItems],
+  );
+
+  const runEvents = useMemo(() => {
+    const list = run?.events ?? [];
+    return onlyIssueLogs ? list.filter(e => e.level === 'error' || e.level === 'warn') : list;
+  }, [run?.events, onlyIssueLogs]);
+
+  const ad = automatic ?? run?.automaticDelivery ?? null;
+  const lastAttempt = ad?.attempts?.at(-1);
+  const rv = ad?.releaseVerification;
 
   const archArtifact: RunArtifact | undefined = run?.artifacts?.find(a => a.name === 'architecture.md')
     ?? run?.artifacts?.find(a => a.name === 'task.md');
@@ -849,7 +1263,7 @@ export function TaskDagView({
       <div className="st-empty">
         <GitBranch size={28} strokeWidth={1.5} />
         <h3>尚未生成任务编排图</h3>
-        <p>启动自动交付后，PM Agent 会根据设计规格自动拆解并行开发任务并绘制可拖拽的依赖编排 DAG。</p>
+        <p>启动自动交付后，PM Agent 会根据设计规格自动拆解并行开发任务并绘制可拖拽的全流程孪生 DAG。</p>
         <button type="button" className="st-btn st-btn-primary" onClick={onStartDelivery}>启动自动交付</button>
       </div>
     );
@@ -872,35 +1286,29 @@ export function TaskDagView({
 
         <div className="dag-topbar-right">
           <span className="dag-count-meta">
-            {layoutSummary.stageCount} 阶段 · {tasks.length} 任务 · {edgeCount} 依赖
+            {layoutSummary.stageCount} 阶段 · {allItems.length} 节点 · {edgeCount} 连线
             {layoutSummary.parallelCount > 0 ? ` · ${layoutSummary.parallelCount} 项并行` : ''}
           </span>
 
           {subMode === 'graph' && (
             <>
+              <button
+                type="button"
+                className={`st-btn st-btn-sm ${showTwinGates ? 'st-btn-active' : 'st-btn-ghost'}`}
+                onClick={() => setShowTwinGates(v => !v)}
+                title="在编排图中串联独立验收门禁、ZIP 复验检查点与交付终态"
+              >
+                <Workflow size={12} /> 全流程孪生
+              </button>
+
               <div className="st-segmented st-segmented-sm" role="group" aria-label="编排方向">
-                <button
-                  type="button"
-                  aria-selected={layoutMode === 'smart'}
-                  onClick={() => setLayoutMode('smart')}
-                  title="并行图纵向展开，长链路自动折行适配画布"
-                >
+                <button type="button" aria-selected={layoutMode === 'smart'} onClick={() => setLayoutMode('smart')} title="智能布局">
                   <Sparkles size={12} /> 智能
                 </button>
-                <button
-                  type="button"
-                  aria-selected={layoutMode === 'vertical'}
-                  onClick={() => setLayoutMode('vertical')}
-                  title="自上而下纵向分层"
-                >
+                <button type="button" aria-selected={layoutMode === 'vertical'} onClick={() => setLayoutMode('vertical')} title="纵向分层">
                   <ArrowDownUp size={12} /> 纵向
                 </button>
-                <button
-                  type="button"
-                  aria-selected={layoutMode === 'horizontal'}
-                  onClick={() => setLayoutMode('horizontal')}
-                  title="自左向右横向展开"
-                >
+                <button type="button" aria-selected={layoutMode === 'horizontal'} onClick={() => setLayoutMode('horizontal')} title="横向展开">
                   <ArrowLeftRight size={12} /> 横向
                 </button>
               </div>
@@ -910,7 +1318,7 @@ export function TaskDagView({
                   type="button"
                   className="st-btn st-btn-sm st-btn-ghost"
                   onClick={() => setResetTick(v => v + 1)}
-                  title="恢复自动排版位置"
+                  title="恢复自动排版位置与展开状态"
                 >
                   <RotateCcw size={12} /> 自动整理
                 </button>
@@ -933,108 +1341,190 @@ export function TaskDagView({
         <div className="dag-stage-wrap">
           <ReactFlowProvider>
             <CanvasInner
-              tasks={tasks}
+              taskItems={taskItems}
+              gateItems={gateItems}
               run={run}
               automatic={automatic}
               layoutMode={layoutMode}
+              showTwinGates={showTwinGates}
               selectedId={selectedId}
               focusLineage={focusLineage}
               resetTick={resetTick}
-              onSelect={setSelectedId}
+              onSelect={id => setSelectedId(id)}
               onHasCustomChange={setHasCustomPos}
             />
           </ReactFlowProvider>
 
-          {selectedTask && (
-            <aside className="dag-drawer" aria-label="任务详情">
+          {selectedItem && (
+            <aside className="dag-drawer" aria-label="节点检查器">
               <div className="dag-drawer-head">
                 <div>
                   <div className="dag-drawer-kicker">
-                    <code>{selectedTask.id}</code>
-                    <span>{selectedTask.phase || selectedTask.workflowModule?.group || '核心任务'}</span>
-                    <span className={`dag-pill dag-pill-${statusInfo.kind}`}>{statusInfo.label}</span>
+                    <code>{selectedItem.id}</code>
+                    <span className={`dag-kind-tag dag-kind-tag-${selectedItem.kind}`}>{KIND_LABELS[selectedItem.kind]}</span>
+                    <span className={`dag-pill dag-pill-${selectedItem.status}`}>{selectedItem.statusLabel}</span>
                   </div>
-                  <h3>{selectedTask.workflowModule?.name || selectedTask.title}</h3>
+                  <h3>{selectedItem.title}</h3>
                 </div>
                 <button type="button" className="st-icon-btn" onClick={() => setSelectedId(null)} aria-label="关闭详情">
                   <X size={16} />
                 </button>
               </div>
 
-              <div className="dag-drawer-body">
-                {selectedTask.description && (
-                  <section className="dag-drawer-sec">
-                    <h4>任务目标</h4>
-                    <p>{selectedTask.description}</p>
-                  </section>
-                )}
-
-                <section className="dag-drawer-sec dag-drawer-deps">
-                  <div>
-                    <h4>前置依赖</h4>
-                    <div className="dag-chip-row">
-                      {(selectedTask.dependsOn ?? []).length ? (selectedTask.dependsOn ?? []).map(dep => (
-                        <button key={dep} type="button" className="dag-chip-btn" onClick={() => setSelectedId(dep)}>{dep}</button>
-                      )) : <span className="dag-muted">起始节点（无前置）</span>}
-                    </div>
-                  </div>
-                  <div>
-                    <h4>后续任务</h4>
-                    <div className="dag-chip-row">
-                      {downstreamOf(selectedTask.id).length ? downstreamOf(selectedTask.id).map(next => (
-                        <button key={next} type="button" className="dag-chip-btn" onClick={() => setSelectedId(next)}>{next}</button>
-                      )) : <span className="dag-muted">末层收敛节点</span>}
-                    </div>
-                  </div>
-                </section>
-
-                {(selectedTask.acceptance ?? []).length > 0 && (
-                  <section className="dag-drawer-sec">
-                    <h4>验收条件</h4>
-                    <ul className="dag-bullet-list">
-                      {(selectedTask.acceptance ?? []).map((item, idx) => <li key={idx}>{item}</li>)}
-                    </ul>
-                  </section>
-                )}
-
-                {(selectedTask.writePaths ?? selectedTask.suggestedFiles ?? []).length > 0 && (
-                  <section className="dag-drawer-sec">
-                    <h4>涉及文件</h4>
-                    <div className="dag-chip-row">
-                      {(selectedTask.writePaths ?? selectedTask.suggestedFiles ?? []).map(file => (
-                        <span key={file} className="dag-file-pill"><FileCode2 size={12} /> {file}</span>
-                      ))}
-                    </div>
-                  </section>
-                )}
-
-                {(selectedTask.requirementIds ?? []).length > 0 && (
-                  <section className="dag-drawer-sec">
-                    <h4>关联需求条款</h4>
-                    <div className="dag-req-list">
-                      {(selectedTask.requirementIds ?? []).map(reqId => {
-                        const req = run?.spec?.requirements?.find(r => r.id === reqId);
-                        return (
-                          <div key={reqId} className="dag-req-card">
-                            <code>{reqId}</code>
-                            <span>{req ? req.description : '设计规格条款'}</span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </section>
-                )}
-
-                {(statusInfo.httpSummary || statusInfo.browserSummary) && (
-                  <section className="dag-drawer-sec">
-                    <h4>当前运行验证证据</h4>
-                    <div className="dag-evidence-row">
-                      {statusInfo.httpSummary && <span className="dag-pill dag-pill-passed">{statusInfo.httpSummary}</span>}
-                      {statusInfo.browserSummary && <span className="dag-pill dag-pill-passed">{statusInfo.browserSummary}</span>}
-                    </div>
-                  </section>
-                )}
+              {/* Dual-Tab Inspector Bar (Detail / Live Run Logs) */}
+              <div className="dag-drawer-tabs" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={inspectorTab === 'detail'}
+                  onClick={() => setInspectorTab('detail')}
+                >
+                  节点详情
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={inspectorTab === 'logs'}
+                  onClick={() => setInspectorTab('logs')}
+                >
+                  <Activity size={12} /> 运行日志 ({run?.events?.length ?? 0})
+                </button>
               </div>
+
+              {inspectorTab === 'detail' ? (
+                <div className="dag-drawer-body">
+                  {selectedItem.description && (
+                    <section className="dag-drawer-sec">
+                      <h4>节点说明</h4>
+                      <p>{selectedItem.description}</p>
+                    </section>
+                  )}
+
+                  <section className="dag-drawer-sec dag-drawer-deps">
+                    <div>
+                      <h4>前置依赖</h4>
+                      <div className="dag-chip-row">
+                        {selectedItem.dependsOn.length ? selectedItem.dependsOn.map(dep => (
+                          <button key={dep} type="button" className="dag-chip-btn" onClick={() => setSelectedId(dep)}>{dep}</button>
+                        )) : <span className="dag-muted">起始节点</span>}
+                      </div>
+                    </div>
+                    <div>
+                      <h4>后续流向</h4>
+                      <div className="dag-chip-row">
+                        {downstreamOf(selectedItem.id).length ? downstreamOf(selectedItem.id).map(next => (
+                          <button key={next} type="button" className="dag-chip-btn" onClick={() => setSelectedId(next)}>{next}</button>
+                        )) : <span className="dag-muted">交付终态</span>}
+                      </div>
+                    </div>
+                  </section>
+
+                  {selectedItem.kind === 'qa_audit' && lastAttempt && (
+                    <section className="dag-drawer-sec">
+                      <h4>独立三路验收证据</h4>
+                      <div className="dag-evidence-row">
+                        {lastAttempt.http && <span className={`dag-pill dag-pill-${lastAttempt.http.failed === 0 ? 'passed' : 'failed'}`}>HTTP {lastAttempt.http.passed}/{lastAttempt.http.passed + lastAttempt.http.failed}</span>}
+                        {lastAttempt.browser && <span className={`dag-pill dag-pill-${lastAttempt.browser.failed === 0 ? 'passed' : 'failed'}`}>Edge {lastAttempt.browser.passed}/{lastAttempt.browser.passed + lastAttempt.browser.failed}</span>}
+                        {lastAttempt.review && <span className={`dag-pill dag-pill-${lastAttempt.review.verdict === 'pass' ? 'passed' : 'failed'}`}>Review {lastAttempt.review.verdict}</span>}
+                      </div>
+                      {lastAttempt.review?.summary && <p style={{ marginTop: 8 }}>{lastAttempt.review.summary}</p>}
+                    </section>
+                  )}
+
+                  {selectedItem.kind === 'checkpoint' && (
+                    <section className="dag-drawer-sec">
+                      <h4>空目录 ZIP 复验详情</h4>
+                      <p>
+                        {rv
+                          ? rv.status === 'checks_passed'
+                            ? `冷启动返回 HTTP ${rv.coldStart?.httpStatus ?? 200}，HTTP ${rv.http?.passed ?? 0} 项与 Edge ${rv.browserSuite?.passed ?? 0} 项全部通过。`
+                            : (ad?.error || '干净目录复验未通过。')
+                          : '尚未进入封存复验。'}
+                      </p>
+                      {(rv?.browserSuite?.failures ?? []).length > 0 && (
+                        <div className="ef-fail-box">
+                          {(rv?.browserSuite?.failures ?? []).map((f, idx) => (
+                            <div key={idx}><b>{f.name}</b>：{String(f.message).split('\n')[0]}</div>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+                  )}
+
+                  {(selectedItem.acceptance ?? []).length > 0 && (
+                    <section className="dag-drawer-sec">
+                      <h4>验收条件</h4>
+                      <ul className="dag-bullet-list">
+                        {(selectedItem.acceptance ?? []).map((item, idx) => <li key={idx}>{item}</li>)}
+                      </ul>
+                    </section>
+                  )}
+
+                  {(selectedItem.writePaths ?? []).length > 0 && (
+                    <section className="dag-drawer-sec">
+                      <h4>涉及文件</h4>
+                      <div className="dag-chip-row">
+                        {(selectedItem.writePaths ?? []).map(file => (
+                          <span key={file} className="dag-file-pill"><FileCode2 size={12} /> {file}</span>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {(selectedItem.requirementIds ?? []).length > 0 && (
+                    <section className="dag-drawer-sec">
+                      <h4>关联需求条款</h4>
+                      <div className="dag-req-list">
+                        {(selectedItem.requirementIds ?? []).map(reqId => {
+                          const req = run?.spec?.requirements?.find(r => r.id === reqId);
+                          return (
+                            <div key={reqId} className="dag-req-card">
+                              <code>{reqId}</code>
+                              <span>{req ? req.description : '设计规格条款'}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
+
+                  {selectedItem.kind === 'task' && (statusInfo.httpSummary || statusInfo.browserSummary) && (
+                    <section className="dag-drawer-sec">
+                      <h4>当前运行验证证据</h4>
+                      <div className="dag-evidence-row">
+                        {statusInfo.httpSummary && <span className="dag-pill dag-pill-passed">{statusInfo.httpSummary}</span>}
+                        {statusInfo.browserSummary && <span className="dag-pill dag-pill-passed">{statusInfo.browserSummary}</span>}
+                      </div>
+                    </section>
+                  )}
+                </div>
+              ) : (
+                <div className="dag-drawer-body">
+                  <div className="dag-log-filter">
+                    <label className="st-inline-check">
+                      <input type="checkbox" checked={onlyIssueLogs} onChange={e => setOnlyIssueLogs(e.target.checked)} />
+                      <span>仅看异常与警告</span>
+                    </label>
+                    <span className="dag-muted">{runEvents.length} 条记录</span>
+                  </div>
+                  {runEvents.length === 0 ? (
+                    <p className="dag-muted">暂无匹配的运行事件。</p>
+                  ) : (
+                    <ol className="dag-mini-timeline">
+                      {runEvents.map((ev, idx) => (
+                        <li key={`${ev.sequence ?? idx}-${ev.time}`} className={`dag-mini-tl-item st-lvl-${ev.level || 'info'}`}>
+                          <div className="dag-mini-tl-meta">
+                            {ev.level === 'error' && <AlertCircle size={11} className="text-fail" />}
+                            <span>{formatTime(ev.time)}</span>
+                            {ev.stageId && <code>{STAGE_LABELS[ev.stageId] || ev.stageId}</code>}
+                          </div>
+                          <div className="dag-mini-tl-msg">{ev.message}</div>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
+              )}
             </aside>
           )}
         </div>

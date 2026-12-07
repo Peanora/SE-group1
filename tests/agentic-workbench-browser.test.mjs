@@ -192,8 +192,21 @@ test('workbench UI supports starting, observing, and downloading an Agentic deli
         assert.ok(afterBox && Math.abs(afterBox.x - beforeBox.x) >= 32, 'Dragging TASK-001 should move the card');
         await page.getByRole('button', { name: '自动整理' }).click();
         await page.waitForTimeout(250);
+        // Verify stage band collapse/expand and dual-tab inspector (Details + Live Run Logs)
+        await page.locator('.dag-band-toggle').first().click();
+        await page.waitForTimeout(180);
+        assert.ok(await page.locator('[data-task^="COLLAPSED-"]').count() >= 1, 'Collapsing stage should show summary card');
+        await page.locator('.dag-expand-link').first().click();
+        await page.waitForTimeout(180);
         await task1.click();
         await page.locator('.dag-drawer').waitFor({ state: 'visible' });
+        await page.locator('.dag-drawer-tabs button').nth(1).click();
+        await page.locator('.dag-mini-timeline').waitFor({ state: 'visible' });
+        // Verify Ctrl+K Command Palette opens cleanly
+        await page.locator('#open-command-palette').click();
+        await page.locator('.st-palette').waitFor({ state: 'visible' });
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(120);
 
         // Verify Homework 1: clicking 规格 opens the Requirements & Design Spec split view
         await page.locator('[data-delivery-step="spec"]').click();

@@ -3,6 +3,7 @@ import {
   Activity,
   Check,
   ChevronRight,
+  Command,
   Download,
   ExternalLink,
   FileText,
@@ -13,6 +14,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Search,
   Settings2,
   ShieldCheck,
   Square,
@@ -101,7 +103,24 @@ export function StudioApp() {
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [deliveryModalOpen, setDeliveryModalOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState('');
+  const [focusTaskId, setFocusTaskId] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen(v => !v);
+        setPaletteQuery('');
+      } else if (e.key === 'Escape') {
+        setPaletteOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -329,6 +348,37 @@ export function StudioApp() {
     { id: 'trace', label: '观测与复盘', icon: Activity },
   ];
 
+  const paletteCommands = useMemo(() => {
+    const list: { group: string; label: string; hint?: string; run: () => void }[] = [
+      ...navItems.map(n => ({
+        group: '视图',
+        label: `前往「${n.label}」`,
+        hint: '工作区',
+        run: () => setView(n.id),
+      })),
+      ...(currentRun?.tasks ?? []).map(t => ({
+        group: '任务节点',
+        label: `${t.id} · ${t.workflowModule?.name || t.title}`,
+        hint: t.phase || t.owner || '任务',
+        run: () => { setView('tasks'); setFocusTaskId(t.id); },
+      })),
+      ...projects.map(p => ({
+        group: '项目',
+        label: `切换项目：${p.name}`,
+        hint: p.id === project?.id ? '当前' : '项目',
+        run: () => { void loadProject(p.id); },
+      })),
+      ...sortedRuns.slice(0, 8).map((r, i) => ({
+        group: '运行记录',
+        label: `运行 #${sortedRuns.length - i} · ${runStatusText(r, r.id === currentRun?.id ? automatic : null)}`,
+        hint: formatTime(r.createdAt, true),
+        run: () => { void handleSelectRun(r.id); },
+      })),
+    ];
+    const q = paletteQuery.trim().toLowerCase();
+    return q ? list.filter(c => `${c.group} ${c.label} ${c.hint || ''}`.toLowerCase().includes(q)).slice(0, 14) : list.slice(0, 12);
+  }, [navItems, currentRun, projects, project?.id, sortedRuns, automatic, paletteQuery, loadProject]);
+
   return (
     <div className="st-app">
       {/* Left Minimal Sidebar */}
@@ -461,6 +511,21 @@ export function StudioApp() {
           )}
 
           <div className="st-topbar-right">
+            <span className={`st-live-pill ${isRunActive ? 'is-live' : 'is-ready'}`}>
+              <i />
+              {isRunActive ? '执行中' : (health?.agenticDelivery?.ready ? '引擎就绪' : '本地服务')}
+            </span>
+            <button
+              type="button"
+              id="open-command-palette"
+              className="st-btn st-btn-ghost st-btn-sm st-search-trigger"
+              onClick={() => { setPaletteOpen(true); setPaletteQuery(''); }}
+              title="全局检索 (Ctrl+K)"
+            >
+              <Search size={13} />
+              <span>检索</span>
+              <kbd>Ctrl K</kbd>
+            </button>
             <button type="button" className="st-icon-btn" onClick={() => void bootstrap()} title="刷新" aria-label="刷新">
               <RefreshCw size={15} />
             </button>
@@ -533,6 +598,8 @@ export function StudioApp() {
               projectId={project.id}
               run={currentRun}
               automatic={automatic}
+              focusTaskId={focusTaskId}
+              onFocusConsumed={() => setFocusTaskId(null)}
               onStartDelivery={() => setDeliveryModalOpen(true)}
             />
           ) : view === 'execution' ? (
@@ -565,6 +632,48 @@ export function StudioApp() {
         onClose={() => setDeliveryModalOpen(false)}
         onStart={handleStartDelivery}
       />
+
+      {paletteOpen && (
+        <div className="st-modal-backdrop" role="presentation" onClick={() => setPaletteOpen(false)}>
+          <div className="st-palette" role="dialog" aria-modal="true" aria-label="全局快速检索" onClick={e => e.stopPropagation()}>
+            <div className="st-palette-input-row">
+              <Search size={15} />
+              <input
+                autoFocus
+                type="text"
+                value={paletteQuery}
+                onChange={e => setPaletteQuery(e.target.value)}
+                placeholder="检索项目、任务节点、运行记录或切换视图…"
+              />
+              <kbd>ESC</kbd>
+            </div>
+            <div className="st-palette-list">
+              {paletteCommands.length === 0 ? (
+                <div className="st-palette-empty">未找到匹配项</div>
+              ) : paletteCommands.map((cmd, idx) => (
+                <button
+                  key={`${cmd.group}-${idx}`}
+                  type="button"
+                  className="st-palette-item"
+                  onClick={() => {
+                    cmd.run();
+                    setPaletteOpen(false);
+                    setPaletteQuery('');
+                  }}
+                >
+                  <span className="st-palette-group">{cmd.group}</span>
+                  <span className="st-palette-label">{cmd.label}</span>
+                  {cmd.hint && <span className="st-palette-hint">{cmd.hint}</span>}
+                </button>
+              ))}
+            </div>
+            <div className="st-palette-foot">
+              <span><Command size={11} /> Ctrl+K 随时唤起</span>
+              <span>点击条目立即跳转</span>
+            </div>
+          </div>
+        </div>
+      )}
 
       {toastMsg && <div className="st-toast" role="status">{toastMsg}</div>}
     </div>
