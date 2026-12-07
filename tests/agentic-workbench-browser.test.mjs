@@ -170,23 +170,21 @@ test('workbench UI supports starting, observing, and downloading an Agentic deli
         assert.match(href || '', /\/automatic-delivery\/download$/u);
         assert.match(await page.locator('#run-select').textContent(), /Agentic · 已通过验收/u);
 
-        // Verify the original 3-lane, 9-step workflow timeline renders cleanly (需求与规格 / 工程规划 / 开发与验收)
-        for (const phaseId of ['requirements', 'planning', 'delivery']) {
-          assert.equal(await page.locator(`[data-phase="${phaseId}"]`).count(), 1, `Missing workflow lane ${phaseId}`);
-        }
-        for (const stepId of ['source', 'spec', 'spec-approval', 'plan', 'plan-approval', 'verification', 'coding', 'testing', 'delivery']) {
+        // Verify the compact 6-step inline workflow stepper renders cleanly in the 52px header
+        for (const stepId of ['source', 'spec', 'plan', 'coding', 'testing', 'delivery']) {
           assert.equal(await page.locator(`[data-delivery-step="${stepId}"]`).count(), 1, `Missing workflow step ${stepId}`);
         }
-        assert.match(await page.locator('#delivery-done-count').textContent(), /9 \/ 9 完成/u);
 
-        // Verify Homework 2: clicking 开发计划 in the top bar opens the PM Task Decomposition & Orchestration DAG
+        // Verify Homework 2: clicking 编排 opens the horizontal PM Task DAG & clicking a node opens the slide-in drawer
         await page.locator('[data-delivery-step="plan"]').click();
         await page.locator('[data-task="TASK-001"]').first().waitFor({ state: 'visible', timeout: 10_000 });
         assert.ok(await page.locator('[data-task="TASK-002"]').count() >= 1);
         assert.ok(await page.locator('[data-task="TASK-003"]').count() >= 1);
+        await page.locator('[data-task="TASK-001"]').first().click();
+        await page.locator('.dag-drawer').waitFor({ state: 'visible' });
 
-        // Verify Homework 1: Design Spec markdown artifact opens cleanly
-        await page.locator('[data-artifact="spec.md"]').first().click();
+        // Verify Homework 1: clicking 规格 opens the Requirements & Design Spec split view
+        await page.locator('[data-delivery-step="spec"]').click();
         await page.locator('.artifact-content').waitFor({ state: 'visible' });
         assert.match(await page.locator('.artifact-content').textContent(), /设计规格：Demo/u);
 

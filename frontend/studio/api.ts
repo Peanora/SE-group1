@@ -1,0 +1,171 @@
+import type { AutomaticDeliveryStatus, HealthInfo, ProjectDetail, ProjectSummary, RunRecord } from './types';
+
+async function requestJson<T>(url: string, options: RequestInit = {}): Promise<T> {
+  const response = await fetch(url, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    },
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error((data as { error?: string }).error || `请求失败 (${response.status})`);
+  }
+  return data as T;
+}
+
+export const studioApi = {
+  health: () => requestJson<HealthInfo>('/api/health', { cache: 'no-store' }),
+  listProjects: () => requestJson<{ projects: ProjectSummary[] }>('/api/projects', { cache: 'no-store' }),
+  getProject: (id: string) => requestJson<{ project: ProjectDetail }>(`/api/projects/${encodeURIComponent(id)}`, { cache: 'no-store' }),
+  createProject: (payload: { name?: string; filename: string; content?: string; fileBase64?: string }) =>
+    requestJson<{ project: ProjectDetail }>('/api/projects', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteProject: (id: string, confirmationName: string) =>
+    requestJson<{ deleted: boolean }>(`/api/projects/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ confirmationName }),
+    }),
+  updateSource: async (projectId: string, baseRevision: string, generation: number, filename: string, content: string) => {
+    const { change } = await requestJson<{ change: { id: string } }>(`/api/projects/${encodeURIComponent(projectId)}/changes`, {
+      method: 'POST',
+      body: JSON.stringify({ baseRevision, source: { filename, content }, reason: '在工作台更新需求正文', kind: 'revise' }),
+    });
+    await requestJson(`/api/projects/${encodeURIComponent(projectId)}/changes/${encodeURIComponent(change.id)}/apply`, {
+      method: 'POST',
+      body: JSON.stringify({ baseRevision, generation }),
+    });
+  },
+  startRun: (
+    projectId: string,
+    payload: {
+      expectedSourceRevision?: string;
+      expectedSourceGeneration?: number;
+      engine?: 'agentic' | 'legacy';
+      workflowTemplate?: 'standard' | 'fast';
+    },
+  ) =>
+    requestJson<{ run: RunRecord }>(`/api/projects/${encodeURIComponent(projectId)}/runs`, {
+      method: 'POST',
+      body: JSON.stringify({
+        mode: 'model',
+        expectedSourceRevision: payload.expectedSourceRevision,
+        expectedSourceGeneration: payload.expectedSourceGeneration,
+        specificationReview: 'required',
+        automaticDelivery: {
+          modelUsageConfirmed: true,
+          ...(payload.engine ? { engine: payload.engine } : {}),
+          ...(payload.workflowTemplate ? { workflowTemplate: payload.workflowTemplate } : {}),
+        },
+      }),
+    }),
+  getRun: (projectId: string, runId: string) =>
+    requestJson<{ run: RunRecord }>(`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}`, { cache: 'no-store' }),
+  getAutomaticStatus: (projectId: string, runId: string) =>
+    requestJson<AutomaticDeliveryStatus>(`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/automatic-delivery`, { cache: 'no-store' }),
+  stopAutomatic: (projectId: string, runId: string) =>
+    requestJson<AutomaticDeliveryStatus>(`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/automatic-delivery/stop`, {
+      method: 'POST',
+      body: '{}',
+    }),
+  verifyArchive: (projectId: string, runId: string) =>
+    requestJson<{ status: string }>(`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/automatic-delivery/verify-archive`, {
+      method: 'POST',
+      body: '{}',
+    }),
+};
+
+export function formatTime(value?: string, full = false): string {
+  if (!value || Number.isNaN(new Date(value).getTime())) return '—';
+  return new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    ...(full ? { month: '2-digit', day: '2-digit' } : {}),
+    hour: '2-digit',
+    minute: '2-digit',
+    ...(full ? {} : { second: '2-digit' }),
+    hour12: false,
+  }).format(new Date(value));
+}
+
+export function formatDuration(ms?: number | null): string {
+  if (!Number.isFinite(ms) || ms == null || ms < 0) return '—';
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  const sec = ms / 1000;
+  if (sec < 60) return `${sec.toFixed(1)}s`;
+  const min = Math.floor(sec / 60);
+  const rem = Math.round(sec % 60);
+  return `${min}m ${rem}s`;
+}
+
+export function escapeHtml(value = ''): string {
+  return String(value).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch] || ch));
+}
+
+function inlineMd(text: string): string {
+  return escapeHtml(text)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+}
+
+export function renderMarkdownHtml(source = ''): string {
+  const lines = String(source || '').replace(/\r\n/g, '\n').split('\n');
+  let html = '';
+  let i = 0;
+  const splitRow = (line: string) => line.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) { i += 1; continue; }
+    if (line.startsWith('```')) {
+      const code: string[] = [];
+      i += 1;
+      while (i < lines.length && !lines[i].startsWith('```')) { code.push(lines[i]); i += 1; }
+      html += `<pre><code>${escapeHtml(code.join('\n'))}</code></pre>`;
+      i += 1;
+      continue;
+    }
+    const h = /^(#{1,4})\s+(.+)$/.exec(line);
+    if (h) {
+      const lvl = h[1].length;
+      html += `<h${lvl}>${inlineMd(h[2])}</h${lvl}>`;
+      i += 1;
+      continue;
+    }
+    if (line.includes('|') && i + 1 < lines.length && /^\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+      const head = splitRow(line);
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
+        rows.push(splitRow(lines[i]));
+        i += 1;
+      }
+      html += `<div class="md-table-wrap"><table><thead><tr>${head.map(c => `<th>${inlineMd(c)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${inlineMd(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        items.push(`<li>${inlineMd(lines[i].replace(/^\s*[-*]\s+/, ''))}</li>`);
+        i += 1;
+      }
+      html += `<ul>${items.join('')}</ul>`;
+      continue;
+    }
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push(`<li>${inlineMd(lines[i].replace(/^\s*\d+\.\s+/, ''))}</li>`);
+        i += 1;
+      }
+      html += `<ol>${items.join('')}</ol>`;
+      continue;
+    }
+    const para: string[] = [];
+    while (i < lines.length && lines[i].trim() && !/^(#{1,4}\s|```|\s*[-*]\s|\s*\d+\.\s)/.test(lines[i])) {
+      para.push(lines[i].trim());
+      i += 1;
+    }
+    html += `<p>${inlineMd(para.join(' '))}</p>`;
+  }
+  return html;
+}
