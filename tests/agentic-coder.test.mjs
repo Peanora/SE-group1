@@ -281,3 +281,96 @@ test('agentic coder allows inspecting multiple files before editing during rewor
     await rm(rootDir, { recursive: true, force: true });
   }
 });
+
+test('agentic coder browserSmoke catches client JS pageerror in real Edge and lets coder self-fix', async () => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-coder-browser-smoke-'));
+  try {
+    const llm = scriptedLlm([
+      {
+        toolCalls: [
+          {
+            name: 'write_file',
+            arguments: {
+              path: 'src/app.mjs',
+              content: [
+                'import fs from "node:fs";',
+                'export async function createApp() {',
+                '  const html = fs.readFileSync(new URL("../public/index.html", import.meta.url), "utf8");',
+                '  const js = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");',
+                '  return {',
+                '    async handle(req) {',
+                '      if (req.path === "/") return { status: 200, headers: { "content-type": "text/html" }, body: html };',
+                '      if (req.path === "/app.js") return { status: 200, headers: { "content-type": "application/javascript" }, body: js };',
+                '      return { status: 404, headers: { "content-type": "text/plain" }, body: "not found" };',
+                '    },',
+                '    close() {},',
+                '  };',
+                '}',
+              ].join('\n'),
+            },
+          },
+          {
+            name: 'write_file',
+            arguments: {
+              path: 'public/index.html',
+              content: '<!doctype html><html><body><main data-testid="app-root">Hello</main><div data-testid="empty-state" hidden>Empty</div><script src="/app.js"></script></body></html>',
+            },
+          },
+          {
+            name: 'write_file',
+            arguments: {
+              path: 'public/app.js',
+              content: 'undefinedBrokenFn();',
+            },
+          },
+          { name: 'run_self_check', arguments: {} },
+        ],
+      },
+      messages => {
+        const checkMsg = JSON.parse(messages.filter(m => m.role === 'tool').at(-1).content);
+        assert.equal(checkMsg.ok, false);
+        assert.equal(checkMsg.smoke.browserSmoke.ok, false);
+        assert.ok(checkMsg.smoke.browserSmoke.pageErrors.some(e => /undefinedBrokenFn/u.test(e)));
+        assert.ok(checkMsg.smoke.browserSmoke.visibleTestIds.includes('app-root'));
+        assert.ok(checkMsg.smoke.browserSmoke.hiddenTestIds.includes('empty-state'));
+        return {
+          toolCalls: [
+            {
+              name: 'edit_file',
+              arguments: {
+                path: 'public/app.js',
+                target: 'undefinedBrokenFn();',
+                replacement: 'document.querySelector("[data-testid=empty-state]").hidden = false;',
+              },
+            },
+            { name: 'run_self_check', arguments: {} },
+          ],
+        };
+      },
+      messages => {
+        const checkMsg = JSON.parse(messages.filter(m => m.role === 'tool').at(-1).content);
+        assert.equal(checkMsg.ok, true);
+        assert.equal(checkMsg.smoke.browserSmoke.ok, true);
+        assert.ok(checkMsg.smoke.browserSmoke.visibleTestIds.includes('empty-state'));
+        return {
+          toolCalls: [{ name: 'finish', arguments: { summary: 'Fixed client JS error and unhid empty state.' } }],
+        };
+      },
+    ]);
+
+    const result = await runAgenticCoder({
+      llm,
+      requirements: 'Render empty state cleanly.',
+      rootDir,
+      useSandbox: false,
+      browserSmoke: true,
+      startRuntime: createLocalMockRuntime(),
+      maxTurns: 5,
+    });
+
+    assert.equal(result.status, 'completed');
+    assert.equal(result.turns, 3);
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
