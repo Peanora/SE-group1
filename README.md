@@ -1,8 +1,8 @@
 # Taskflow 研发工作台
 
-Taskflow 是一个本地运行的软件研发 Agent 平台：输入 `.md` / `.txt` / `.docx` 需求文档，单次确认模型用量后自动完成 **精简规格 → 受控工具循环编码与自检 → 独立 `node:test` + 桌面/窄屏 Edge 验收与三分类代码审查 → 干净目录 `npm start` ZIP 复验与下载**。
+Taskflow 是一个本地运行的可定制软件研发（SE）Workflow 平台：输入 `.md` / `.txt` / `.docx` 需求文档，单次确认模型用量后完整串联 **设计规格（作业1） → PM Agent 任务拆解与 DAG 编排可视化（作业2） → 受控工具循环编码与自检 → 独立 `node:test` + 桌面/窄屏 Edge 验收与三分类代码审查 → 全流程观测复盘与干净目录 `npm start` ZIP 复验下载（作业3）**。
 
-## 快速开始（默认使用 Agentic 工具循环引擎）
+## 快速开始（默认完整 SE 工作流）
 
 环境要求：Windows、Node.js `>= 22.21.0`（含内置 `node:sqlite`）、Microsoft Edge；受控运行需在 `.env` 中配置 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL` 及 `EXECUTION_SANDBOX_EXE`（参考 [.env.example](.env.example)）。
 
@@ -13,19 +13,20 @@ npm start
 
 打开 [http://127.0.0.1:4317](http://127.0.0.1:4317)：
 1. 点击「新建项目」，粘贴或上传需求文档并创建项目。
-2. 点击「自动开发并交付」，弹窗**默认已勾选 Phase-2 Agentic 工具循环引擎**，确认一次模型用量即可启动；通过全部独立验收与干净目录 ZIP 复验后直接下载源码包。
-3. 如需切回旧版多阶段自动交付流程，可在弹窗取消勾选该选项，或在环境变量设置 `TASKFLOW_AGENTIC_DELIVERY=0`。
+2. 点击「自动开发并交付」，弹窗**默认启用 Agentic 执行引擎与「完整 SE 工作流」模板**（简单小工具也可在弹窗切换为「轻量快速工作流」），确认一次模型用量即可启动；运行中和完成后均可随时在顶栏切换查看「规格与计划」「任务图（PM DAG 与节点门禁）」「开发与验收」与「运行与追溯（观测复盘）」，验收通过后直接下载正式源码 ZIP。
+3. 如需切回旧版多阶段自动交付流程，可在弹窗取消勾选新引擎，或在环境变量设置 `TASKFLOW_AGENTIC_DELIVERY=0`。
 
 ## 项目结构概览
 
 | 目录 / 文件 | 职责 |
 | --- | --- |
 | `server.mjs` | 本地 HTTP 服务入口（默认开启 `agenticDeliveryDefault`，兼容旧版规划/候选接口） |
+| `lib/agentic-planning.mjs` | 流程模板（`standard`/`fast`）、结构化设计规格（`spec.md`）、PM Agent 架构与无环任务 DAG 拆解（`architecture.md`/`task.md`/`tasks.json`）及覆盖核对 |
 | `lib/agentic-llm.mjs` | OpenAI 兼容工具调用与 JSON 响应封装、真实用量记账与凭据防泄漏 |
-| `lib/agentic-coder.mjs` | 受控工具循环编码 Agent（白名单文件工具、MXC 沙盒单测 + 无头 Edge 双视口自检、Git 提交边界） |
+| `lib/agentic-coder.mjs` | 受控工具循环编码 Agent（按 PM 计划编写源码、白名单文件工具、MXC 沙盒单测 + 无头 Edge 双视口自检、Git 提交边界） |
 | `lib/agentic-acceptance.mjs` | 独立标准脚本验收与三分类审查（`http.test.mjs` 含 SQLite 重启持久化、`browser.test.mjs` 桌面+窄屏 Edge、反放宽与隔离校验） |
-| `lib/agentic-delivery.mjs` | 统一单次授权交付编排、ZIP 封存与干净目录冷启复验 |
-| `frontend/workspace/` | React + TypeScript + Vite 工作台前端（构建至 `public/ui/`） |
+| `lib/agentic-delivery.mjs` | 统一单次授权 SE 工作流编排、全过程观测事件、ZIP 封存与干净目录冷启复验 |
+| `frontend/workspace/` | React + TypeScript + Vite 工作台前端（流程总览、规格文档、交互式 PM 任务编排图、实时观测与复盘） |
 | `tests/` | 自动化单测、HTTP 集成与真实 Edge 浏览器回归测试（`npm run agentic:test` / `npm test`） |
 | `docs/` | 设计与进展文档：[STATUS.md](docs/STATUS.md)、[VERIFICATION.md](docs/VERIFICATION.md)、[API.md](docs/API.md)、[PROTOTYPE_DESIGN.md](docs/PROTOTYPE_DESIGN.md) |
 

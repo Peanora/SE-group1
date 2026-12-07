@@ -7,6 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createApp } from '../server.mjs';
 import { readWebArchiveEntries } from '../lib/web-archive.mjs';
+import { normalizeSpec, normalizeTaskDag } from '../lib/agentic-planning.mjs';
 
 function createLocalSqliteRuntime() {
   return async function startRuntime({ workspace }) {
@@ -105,6 +106,28 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
           toolCalls: [],
           finishReason: 'stop',
           usage: { inputTokens: 100, outputTokens: 60, usageKnown: true },
+          receipt,
+        };
+      }
+      if (role === 'engineering') {
+        return {
+          content: JSON.stringify({
+            architecture: {
+              overview: 'SQLite backed Notes API with static UI.',
+              layers: [{ name: '数据与接口层', responsibility: 'SQLite CRUD & validation', files: ['src/app.mjs'] }],
+              dataFlow: 'UI -> /api/notes -> SQLite',
+              persistence: 'node:sqlite',
+              verificationStrategy: 'HTTP restart test + Edge test',
+            },
+            tasks: [
+              { id: 'TASK-001', title: 'SQLite 存储与表结构', description: 'Init notes table', phase: '数据层', owner: '后端工程师', dependsOn: [], requirementIds: ['REQ-001'], acceptance: ['重启保留笔记'], writePaths: ['src/app.mjs'] },
+              { id: 'TASK-002', title: '笔记接口与空值校验', description: 'GET/POST /api/notes', phase: '接口层', owner: '后端工程师', dependsOn: ['TASK-001'], requirementIds: ['REQ-001'], acceptance: ['空文本返回 400'], writePaths: ['src/app.mjs'] },
+              { id: 'TASK-003', title: '页面渲染与联调验证', description: 'Render homepage & test', phase: '集成层', owner: '全栈工程师', dependsOn: ['TASK-002'], requirementIds: ['REQ-001'], acceptance: ['首页返回 200'], writePaths: ['src/app.mjs', 'tests/app.test.mjs'] },
+            ],
+          }),
+          toolCalls: [],
+          finishReason: 'stop',
+          usage: { inputTokens: 120, outputTokens: 80, usageKnown: true },
           receipt,
         };
       }
@@ -251,12 +274,28 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
 
     const status = await pollUntilDone(baseUrl, projectId, runId);
     assert.equal(status.status, 'completed', `Unexpected error: ${status.error}`);
+    assert.equal(status.workflowTemplate, 'standard');
+    assert.equal(status.taskCount, 3);
     assert.equal(status.attempts.length, 2);
     assert.equal(status.attempts[0].routing, 'rework_code');
     assert.equal(status.attempts[1].routing, 'accepted');
     assert.equal(status.releaseVerification.status, 'checks_passed');
     assert.equal(status.downloadReady, true);
-    assert.equal(status.usage.calls, 6); // 1 spec + 2 coding + 1 test gen + 2 review
+    assert.equal(status.usage.calls, 7); // 1 spec + 1 PM engineering + 2 coding + 1 test gen + 2 review
+
+    // Verify full SE workflow state (Homework 1 Spec + Homework 2 PM Task DAG + Homework 3 Trace)
+    const runDetail = (await (await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}`)).json()).run;
+    assert.equal(runDetail.tasks.length, 3);
+    assert.deepEqual(runDetail.tasks.map(t => t.id), ['TASK-001', 'TASK-002', 'TASK-003']);
+    assert.ok(runDetail.stages.every(s => s.status === 'succeeded'));
+    assert.ok(runDetail.events.length >= 6);
+    const artifactNames = new Set(runDetail.artifacts.map(a => a.name));
+    for (const expected of ['spec.md', 'architecture.md', 'task.md', 'tasks.json', 'review.json', 'evidence-index.md']) {
+      assert.ok(artifactNames.has(expected), `Missing artifact ${expected}`);
+    }
+    const specArtifactRes = await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/artifacts/spec.md`);
+    assert.equal(specArtifactRes.status, 200);
+    assert.match(await specArtifactRes.text(), /设计规格：Notes/u);
 
     const zipRes = await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/automatic-delivery/download`);
     assert.equal(zipRes.status, 200);
@@ -265,6 +304,10 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
     assert.ok(entries.has('src/app.mjs'));
     assert.ok(entries.has('server.mjs'));
     assert.ok(entries.has('delivery/manifest.json'));
+    assert.ok(entries.has('delivery/spec.md'));
+    assert.ok(entries.has('delivery/architecture.md'));
+    assert.ok(entries.has('delivery/task.md'));
+    assert.ok(entries.has('delivery/tasks.json'));
     assert.ok(entries.has('delivery/evidence-index.md'));
     assert.ok(entries.has('delivery/acceptance/http.test.mjs'));
     assert.ok(entries.has('delivery/acceptance/browser.test.mjs'));
@@ -387,16 +430,19 @@ test('agenticDeliveryDefault routes default automatic runs to agentic and honors
     })).json();
     const projectId = createdProj.project.id;
 
-    // 1. Omitting `engine` routes to Agentic when agenticDeliveryDefault is true
+    // 1. Omitting `engine` routes to Agentic when agenticDeliveryDefault is true (and `fast` template skips PM model call)
     const defaultStart = await fetch(`${baseUrl}/api/projects/${projectId}/runs`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ mode: 'model', automaticDelivery: { modelUsageConfirmed: true } }),
+      body: JSON.stringify({ mode: 'model', automaticDelivery: { modelUsageConfirmed: true, workflowTemplate: 'fast' } }),
     });
     assert.equal(defaultStart.status, 201);
     const defaultRun = (await defaultStart.json()).run;
     assert.equal(defaultRun.automaticDelivery.engine, 'agentic');
-    await pollUntilDone(baseUrl, projectId, defaultRun.id);
+    assert.equal(defaultRun.workflowTemplate, 'fast');
+    const fastStatus = await pollUntilDone(baseUrl, projectId, defaultRun.id);
+    assert.equal(fastStatus.workflowTemplate, 'fast');
+    assert.ok(fastStatus.taskCount >= 3);
 
     // 2. Explicitly passing `engine: 'legacy'` bypasses Agentic (legacy returns 400 when legacy auto config is not wired)
     const legacyStart = await fetch(`${baseUrl}/api/projects/${projectId}/runs`, {
@@ -409,4 +455,21 @@ test('agenticDeliveryDefault routes default automatic runs to agentic and honors
     await app.close();
     await rm(dataDir, { recursive: true, force: true });
   }
+});
+
+test('normalizeTaskDag strips cyclic/invalid edges and guarantees full requirement coverage', () => {
+  const { spec } = normalizeSpec({
+    title: 'Sample',
+    features: ['Feature A', 'Feature B', 'Feature C'],
+  });
+  const tasks = normalizeTaskDag([
+    { id: 'TASK-001', title: 'Core', dependsOn: ['TASK-002', 'TASK-999'], requirementIds: ['REQ-001'] },
+    { id: 'TASK-002', title: 'API', dependsOn: ['TASK-001'], requirementIds: ['REQ-002'] },
+  ], spec);
+  assert.equal(tasks.length, 2);
+  // First edge TASK-001 -> TASK-002 is kept (since TASK-002 hasn't processed yet), then reverse edge TASK-002 -> TASK-001 is rejected as cyclic!
+  assert.ok(!(tasks[0].dependsOn.includes('TASK-002') && tasks[1].dependsOn.includes('TASK-001')));
+  assert.ok(!tasks[0].dependsOn.includes('TASK-999'));
+  const covered = new Set(tasks.flatMap(t => t.requirementIds));
+  assert.deepEqual([...covered].sort(), ['REQ-001', 'REQ-002', 'REQ-003']);
 });

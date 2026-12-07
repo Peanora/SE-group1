@@ -701,6 +701,12 @@ export async function createApp(options = {}) {
         const { project, run } = store.getRun(projectId, runId);
         if (run.automaticDelivery?.engine === 'agentic') {
           if (segments.length === 5 && method === 'GET') return respond(response, 200, { run });
+          if (segments.length === 7 && segments[5] === 'artifacts' && method === 'GET') {
+            const artifact = (run.artifacts || []).find(item => item.name === segments[6]);
+            if (!artifact) throw new HttpError(404, '产物尚未生成或不存在。');
+            const headers = url.searchParams.get('download') === '1' ? { 'Content-Disposition': `attachment; filename="${artifact.name}"` } : {};
+            return respond(response, 200, artifact.content, artifact.name.endsWith('.json') ? 'application/json; charset=utf-8' : 'text/markdown; charset=utf-8', headers);
+          }
           if (segments[5] === 'automatic-delivery') {
             requireLocalExecutionRequest(request, server);
             if (segments.length === 6 && method === 'GET') {

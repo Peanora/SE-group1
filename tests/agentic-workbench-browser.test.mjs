@@ -67,7 +67,22 @@ function createMockLlmForRole() {
     async chat({ purpose }) {
       const receipt = { role, purpose, model: 'mock-wb', finishReason: 'stop', inputTokens: 80, outputTokens: 40, usageKnown: true, durationMs: 5, error: null };
       if (role === 'spec') {
-        return { content: JSON.stringify({ title: 'Demo', summary: 'Demo app', persistenceRequired: false, features: ['Home'], dataModel: [], apiRoutes: ['GET /'], uiFlows: ['Open'], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
+        return { content: JSON.stringify({ title: 'Demo', summary: 'Demo app', persistenceRequired: false, features: ['Home page', 'Health API'], dataModel: [], apiRoutes: ['GET /'], uiFlows: ['Open'], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
+      }
+      if (role === 'engineering') {
+        return {
+          content: JSON.stringify({
+            architecture: { overview: 'Demo modular web app', layers: [{ name: '应用层', responsibility: 'HTTP & UI', files: ['src/app.mjs'] }], dataFlow: 'Browser -> App', persistence: 'Stateless', verificationStrategy: 'HTTP + Edge' },
+            tasks: [
+              { id: 'TASK-001', title: '基础页面路由', description: 'Implement homepage', phase: '接口层', owner: '后端工程师', dependsOn: [], requirementIds: ['REQ-001'], acceptance: ['首页返回 200'], writePaths: ['src/app.mjs'] },
+              { id: 'TASK-002', title: '状态展示组件', description: 'Render main content', phase: '前端层', owner: '前端工程师', dependsOn: ['TASK-001'], requirementIds: ['REQ-002'], acceptance: ['页面无报错'], writePaths: ['src/app.mjs'] },
+              { id: 'TASK-003', title: '集成验收检查', description: 'Verify homepage & UI', phase: '集成层', owner: '测试工程师', dependsOn: ['TASK-002'], requirementIds: ['REQ-001', 'REQ-002'], acceptance: ['通过独立验收'], writePaths: ['tests/app.test.mjs'] },
+            ],
+          }),
+          toolCalls: [],
+          finishReason: 'stop',
+          receipt,
+        };
       }
       if (role === 'coding') {
         return {
@@ -140,8 +155,10 @@ test('workbench UI supports starting, observing, and downloading an Agentic deli
         await page.locator('#automatic-delivery-dialog').waitFor({ state: 'visible' });
         const agenticOption = page.locator('#automatic-agentic-option');
         await agenticOption.waitFor({ state: 'visible' });
-        // Default mode pre-checks Agentic engine automatically without requiring manual toggle
+        // Default mode pre-checks Agentic engine and selects full SE workflow template automatically
         assert.equal(await page.locator('#automatic-agentic-engine').isChecked(), true);
+        await page.locator('#automatic-workflow-template-field').waitFor({ state: 'visible' });
+        assert.equal(await page.locator('#automatic-workflow-template').inputValue(), 'standard');
         assert.match(await page.locator('#automatic-budget').textContent(), /Agentic 引擎/u);
         await page.locator('#automatic-consent').check();
         await page.locator('#confirm-automatic').click();
@@ -152,6 +169,22 @@ test('workbench UI supports starting, observing, and downloading an Agentic deli
         const href = await downloadLink.getAttribute('href');
         assert.match(href || '', /\/automatic-delivery\/download$/u);
         assert.match(await page.locator('#run-select').textContent(), /Agentic · 已通过验收/u);
+
+        // Verify Homework 2: PM Task Decomposition & Orchestration DAG renders in Task Graph view
+        await page.locator('[data-workspace-view="tasks"]').click();
+        await page.locator('[data-task="TASK-001"]').first().waitFor({ state: 'visible', timeout: 10_000 });
+        assert.ok(await page.locator('[data-task="TASK-002"]').count() >= 1);
+        assert.ok(await page.locator('[data-task="TASK-003"]').count() >= 1);
+
+        // Verify Homework 1: Design Spec markdown artifact opens cleanly
+        await page.locator('[data-artifact="spec.md"]').first().click();
+        await page.locator('.artifact-content').waitFor({ state: 'visible' });
+        assert.match(await page.locator('.artifact-content').textContent(), /设计规格：Demo/u);
+
+        // Verify Homework 3: Observability & Retrospective Trace panel renders events and execution evidence
+        await page.locator('[data-workspace-view="trace"]').click();
+        await page.locator('#studio-trace-host').waitFor({ state: 'visible' });
+        assert.match(await page.locator('#studio-trace-host').textContent(), /PM 任务拆解与编排完成|交付完成/u);
       } else {
         // On narrow 390px viewport, verify the completed Agentic run & download link render cleanly without overflow
         const downloadLink = page.locator('#automatic-download');

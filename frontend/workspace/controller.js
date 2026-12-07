@@ -402,14 +402,23 @@ function runStatusLabel(run = state.run) {
 function agenticDeliverySteps(automatic) {
   const status = automatic?.status || 'running';
   const stage = automatic?.stage || 'spec';
-  const order = ['spec', 'coding', 'testing', 'delivery'];
-  const currentIdx = status === 'completed' ? 4 : Math.max(0, order.indexOf(stage));
-  const defs = [
-    { id: 'spec', title: '精简规格' },
-    { id: 'coding', title: '工具循环编码与自检' },
-    { id: 'testing', title: '独立脚本验收与审查' },
-    { id: 'delivery', title: 'ZIP 封存与冷启复验' },
-  ];
+  const template = automatic?.workflowTemplate || state.run?.workflowTemplate || 'standard';
+  const defs = template === 'fast'
+    ? [
+      { id: 'spec', title: '精简规格' },
+      { id: 'coding', title: '工具循环编码与自检' },
+      { id: 'testing', title: '独立脚本验收与审查' },
+      { id: 'delivery', title: 'ZIP 封存与冷启复验' },
+    ]
+    : [
+      { id: 'spec', title: '设计规格（作业1）' },
+      { id: 'planning', title: 'PM 任务拆解与编排（作业2）' },
+      { id: 'coding', title: '工具循环编码与自检' },
+      { id: 'testing', title: '独立脚本验收与审查' },
+      { id: 'delivery', title: 'ZIP 封存与冷启复验' },
+    ];
+  const order = defs.map(d => d.id);
+  const currentIdx = status === 'completed' ? order.length : Math.max(0, order.indexOf(stage));
   return defs.map((def, idx) => {
     let stepState = 'waiting';
     let text = '等待前置';
@@ -420,6 +429,111 @@ function agenticDeliverySteps(automatic) {
     }
     return { id: def.id, title: def.title, state: stepState, text, detail: idx === currentIdx ? (automatic?.message || '') : '' };
   });
+}
+
+function projectAgenticExecution(run = state.run, automatic = candidateStatus()) {
+  if (!agenticRun(run) || !run) return null;
+  const attempts = Array.isArray(automatic?.attempts) && automatic.attempts.length
+    ? automatic.attempts
+    : (Array.isArray(run.automaticDelivery?.attempts) ? run.automaticDelivery.attempts : []);
+  const status = automatic?.status ?? run.automaticDelivery?.status ?? 'running';
+  const stage = automatic?.stage ?? 'spec';
+  const active = ['queued', 'running', 'stop_requested'].includes(status);
+  const last = attempts.at(-1) ?? null;
+  const makeChecks = attempt => {
+    if (!attempt) return null;
+    const httpCases = Array.isArray(attempt.http?.cases) && attempt.http.cases.length
+      ? attempt.http.cases.map(c => ({ name: c.name || 'HTTP 用例', passed: c.passed !== false }))
+      : [
+        ...Array.from({ length: attempt.http?.passed ?? 0 }, (_, i) => ({ name: `HTTP 验收 #${i + 1}`, passed: true })),
+        ...Array.from({ length: attempt.http?.failed ?? 0 }, (_, i) => ({ name: `HTTP 失败 #${i + 1}`, passed: false })),
+      ];
+    const browserCases = Array.isArray(attempt.browser?.cases) && attempt.browser.cases.length
+      ? attempt.browser.cases.map(c => ({ name: c.name || 'Edge 用例', passed: c.passed !== false }))
+      : [
+        ...Array.from({ length: attempt.browser?.passed ?? 0 }, (_, i) => ({ name: `Edge 验收 #${i + 1}`, passed: true })),
+        ...Array.from({ length: attempt.browser?.failed ?? 0 }, (_, i) => ({ name: `Edge 失败 #${i + 1}`, passed: false })),
+      ];
+    const selfChecks = attempt.selfCheck
+      ? [{ name: `单测 ${attempt.selfCheck.testsPassed ?? 0} 通过 + 双视口冒烟`, passed: Boolean(attempt.selfCheck.ok) }]
+      : [];
+    const reviewStatus = attempt.review
+      ? (attempt.review.verdict === 'pass' && (attempt.review.openBlockingIssues ?? 0) === 0 ? 'completed' : 'changes_requested')
+      : null;
+    const issues = (attempt.review?.issues ?? []).map(issue => ({
+      ...issue,
+      status: attempt.routing === 'accepted' && issue.severity !== 'advisory' ? 'resolved' : 'open',
+      checkedCommit: attempt.candidateCommit ?? null,
+    }));
+    return { self: selfChecks, http: httpCases, browser: browserCases, review: reviewStatus, issues };
+  };
+
+  const planTasks = Array.isArray(run.tasks) ? run.tasks : [];
+  const taskStatus = status === 'completed' ? 'completed'
+    : ['failed', 'stopped', 'interrupted'].includes(status) ? 'failed'
+      : ['coding', 'testing', 'delivery'].includes(stage) ? 'running' : 'pending';
+  const taskStage = stage === 'testing' ? 'validating' : stage === 'coding' ? 'generating' : 'pending';
+
+  const projectedTasks = planTasks.map(task => {
+    const history = attempts.map(att => ({
+      attemptId: att.attemptId,
+      candidateCommit: att.candidateCommit,
+      status: att.routing === 'accepted' ? 'completed' : 'failed',
+      checks: makeChecks(att),
+    }));
+    return {
+      id: task.id,
+      title: task.title,
+      status: taskStatus,
+      stage: taskStage,
+      attemptId: last?.attemptId ?? (active && taskStatus === 'running' ? 'attempt-1' : null),
+      candidateCommit: last?.candidateCommit ?? null,
+      checks: makeChecks(last),
+      history,
+    };
+  });
+
+  const reviewHistory = planTasks.flatMap(task => attempts
+    .filter(att => att.candidateCommit && att.review)
+    .map((att, idx) => ({
+      taskId: task.id,
+      attemptId: att.attemptId,
+      attempt: idx + 1,
+      candidateCommit: att.candidateCommit,
+      status: att.review.verdict === 'pass' && (att.review.openBlockingIssues ?? 0) === 0 ? 'completed' : 'changes_requested',
+      summary: att.review.summary || '',
+      issues: (att.review.issues ?? []).map(issue => ({
+        ...issue,
+        status: att.routing === 'accepted' && issue.severity !== 'advisory' ? 'resolved' : 'open',
+        checkedCommit: att.candidateCommit,
+      })),
+    })));
+
+  const execEvents = attempts.map((att, idx) => ({
+    sequence: idx + 1,
+    at: automatic?.updatedAt || run.updatedAt,
+    status: att.routing === 'accepted' ? 'completed' : 'failed',
+    type: att.routing === 'accepted' ? 'attempt_accepted' : 'automatic_rework',
+    attemptId: att.attemptId,
+    candidateCommit: att.candidateCommit,
+    message: `第 ${idx + 1} 轮候选 ${String(att.candidateCommit || '').slice(0, 8)}：HTTP ${att.http?.passed ?? 0}/${(att.http?.passed ?? 0) + (att.http?.failed ?? 0)}，Edge ${att.browser?.passed ?? 0}/${(att.browser?.passed ?? 0) + (att.browser?.failed ?? 0)}，审查 ${att.review?.verdict === 'pass' ? '通过' : `阻塞 ${att.review?.openBlockingIssues ?? 0} 项`}`,
+  }));
+
+  return {
+    id: `agentic-${run.id.slice(0, 8)}`,
+    projectId: run.projectId ?? state.project?.id ?? '',
+    runId: run.id,
+    kind: 'agentic_workflow',
+    executionMode: 'task_dag',
+    current: true,
+    active,
+    status: status === 'completed' ? 'completed' : active ? 'running' : 'failed',
+    binding: { planRevision: run.planRevision, specRevision: run.specRevision },
+    tasks: projectedTasks,
+    reviewHistory,
+    events: execEvents,
+    modelCalls: [],
+  };
 }
 function workflowSteps() {
   if (agenticRun() && !state.selectionPending) return agenticDeliverySteps(candidateStatus());
@@ -451,12 +565,13 @@ function renderDeliveryProgress() {
   if (workspaceLayout.view() === 'trace') renderTrace();
 }
 function renderTrace() {
+  const agenticExec = agenticRun() && !state.selectionPending ? projectAgenticExecution() : null;
   renderRunTrace($('#studio-trace-host'), {
     projectId: state.selectionPending ? '' : state.project?.id || '',
     run: state.selectionPending ? null : state.run,
     historical: historicalRun(),
-    executions: plannedPanel?.traceExecutions(),
-    executionAvailable: Boolean(plannedPanel),
+    executions: agenticExec ? [agenticExec] : plannedPanel?.traceExecutions(),
+    executionAvailable: Boolean(agenticExec || plannedPanel),
     stageTitle, formatTime,
   });
 }
@@ -572,19 +687,25 @@ function renderExecutionFlow(steps) {
     const lastAttempt = Array.isArray(automatic.attempts) ? automatic.attempts.at(-1) : null;
     const rv = automatic.releaseVerification;
     const usage = automatic.usage;
+    const templateId = automatic.workflowTemplate || state.run.workflowTemplate || 'standard';
+    const templateLabel = templateId === 'fast' ? '轻量快速工作流' : '完整 SE 工作流（含规格与 PM 任务编排）';
     const versions = [
       ['需求快照', state.run.sourceRevision],
+      ['设计规格', automatic.specRevision ?? state.run.specRevision],
+      ['任务编排', automatic.planRevision ?? state.run.planRevision],
       ['候选提交', delivery?.candidateCommit ?? lastAttempt?.candidateCommit],
-      ['源码摘要', delivery?.sourceHash ?? lastAttempt?.sourceHash],
       ['源码 ZIP', delivery?.sha256],
     ].filter(([, reference]) => reference).map(([kind, reference]) => ({ kind, reference, status: '已记录' }));
     const fmtCount = group => group && Number.isSafeInteger(group.passed) ? `${group.passed} / ${group.passed + (group.failed || 0)} 项通过` : '';
+    const byRole = usage?.byRole ? Object.entries(usage.byRole).map(([role, info]) => `${role}:${info.calls ?? 0}`).join(' / ') : '';
     const evidence = [
+      ['流程模板', templateLabel],
+      ['PM 拆解任务', Array.isArray(state.run.tasks) && state.run.tasks.length ? `${state.run.tasks.length} 项任务（可在「任务图」查看编排 DAG）` : ''],
       ['HTTP 独立测试', fmtCount(rv?.http ?? lastAttempt?.http)],
       ['Edge 双视口测试', fmtCount(rv?.browserSuite ?? lastAttempt?.browser)],
       ['独立代码审查', lastAttempt?.review ? (lastAttempt.review.verdict === 'pass' ? `审查通过（建议 ${lastAttempt.review.advisoryCount ?? 0}）` : `阻塞 ${lastAttempt.review.openBlockingIssues ?? 0} 项`) : ''],
       ['干净目录 ZIP 复验', rv ? (rv.status === 'checks_passed' ? `通过（npm start HTTP ${rv.coldStart?.httpStatus ?? 'ok'}）` : rv.status) : ''],
-      ['模型调用统计', usage?.calls ? `共 ${usage.calls} 次（未知用量 ${usage.unknownUsageCalls ?? 0} 次）` : ''],
+      ['模型调用统计', usage?.calls ? `共 ${usage.calls} 次${byRole ? `（${byRole}）` : ''}，未知用量 ${usage.unknownUsageCalls ?? 0} 次` : ''],
     ].filter(([, value]) => value).map(([label, value]) => ({ label, value }));
     showDeliveryOverview($('#delivery-overview-host'), {
       candidate: true,
@@ -808,6 +929,21 @@ function openDeliveryStage(stage) {
   if (stage === 'source') {
     if (historicalRun()) $('#source-button').click();
     else workspaceLayout.show('source', { focus: true });
+    return;
+  }
+  if (agenticRun()) {
+    if (stage === 'spec') {
+      if (run?.artifacts?.some(item => item.name === 'spec.md')) { showArtifact('spec.md'); focusWorkspaceTarget($('#records-body')); }
+      else { workspaceLayout.show('plan'); }
+      return;
+    }
+    if (stage === 'planning') {
+      if (run?.tasks?.length) { workspaceLayout.show('tasks'); focusWorkspaceTarget($('#records-body')); }
+      else { workspaceLayout.show('plan'); }
+      return;
+    }
+    workspaceLayout.show('execution');
+    focusWorkspaceTarget($('#delivery-now-title'));
     return;
   }
   if (customEngineRun()) {
@@ -1172,6 +1308,7 @@ function renderInspector() {
 function emptyContent(icon, title, description) { return `<div class="empty-records">${ICONS[icon] || ICONS.log}<strong>${escape(title)}</strong><p>${escape(description)}</p></div>`; }
 function currentTaskExecution() {
   if (state.selectionPending || !state.run || historicalRun()) return null;
+  if (agenticRun()) return projectAgenticExecution();
   const execution = plannedPanel?.workflowProgress().execution;
   return execution?.executionMode === 'task_dag' && execution.projectId === state.project?.id
     && execution.runId === state.run.id && execution.binding?.planRevision === state.run.planRevision
@@ -1500,7 +1637,7 @@ async function selectRun(id) {
   catch (error) { if (epoch === state.epoch) showError(error); }
   finally { if (epoch === state.epoch) { state.selectionPending = false; renderHeader(); renderControls(); syncExecutionPanel(); renderDeliveryProgress(); schedulePoll(); } }
 }
-async function startRun(expectedSource, { automatic = false, reuseCandidateRunId, engine } = {}) {
+async function startRun(expectedSource, { automatic = false, reuseCandidateRunId, engine, workflowTemplate } = {}) {
   if (!state.project || state.busy || state.selectionPending || planningStartBlocked(state.run, automatic)) return;
   if ($(automatic ? '#start-automatic' : '#start-run').disabled) return;
   if (!automatic) workspaceLayout.show('plan');
@@ -1510,7 +1647,7 @@ async function startRun(expectedSource, { automatic = false, reuseCandidateRunId
     const source = expectedSource ?? projectSourceVersion();
     const options = { mode: automatic ? 'model' : $('#mode-select').value, expectedSourceRevision: source.revision,
       expectedSourceGeneration: source.generation, specificationReview: 'required' };
-    if (automatic) options.automaticDelivery = { modelUsageConfirmed: true, ...(engine ? { engine } : {}), ...(reuseCandidateRunId ? { reuseCandidateRunId } : {}) };
+    if (automatic) options.automaticDelivery = { modelUsageConfirmed: true, ...(engine ? { engine } : {}), ...(workflowTemplate ? { workflowTemplate } : {}), ...(reuseCandidateRunId ? { reuseCandidateRunId } : {}) };
     else if ($('#failure-select').value) options.failOnceStage = $('#failure-select').value;
     const { run } = await api(`/api/projects/${encodeURIComponent(state.project.id)}/runs`, { method: 'POST', body: JSON.stringify(options) });
     if (epoch !== state.epoch) return;
@@ -1713,18 +1850,29 @@ function showAutomaticConsent(retry = null) {
   }
   const defaultBodyCopy = $('#automatic-delivery-form .dialog-body > p').textContent;
   const defaultBudgetCopy = budget.textContent;
+  const templateField = $('#automatic-workflow-template-field');
+  const templateSelect = $('#automatic-workflow-template');
+  const syncAgenticCopy = () => {
+    if (!agenticCheckbox) return;
+    if (templateField) templateField.hidden = !agenticAvailable || !agenticCheckbox.checked;
+    if (agenticCheckbox.checked) {
+      const ab = state.health?.agenticDelivery?.budget;
+      const tpl = templateSelect?.value === 'fast' ? 'fast' : 'standard';
+      $('#automatic-delivery-form .dialog-body > p').textContent = tpl === 'fast'
+        ? '轻量快速流程：生成精简规格后直接进入受控工具循环编码、独立 node:test/Edge 验收与干净目录 ZIP 复验，并保留观测追溯记录。'
+        : '完整 SE 工作流：需求 → 设计规格（作业1） → PM Agent 拆解任务与编排图 DAG（作业2） → 工具循环编码自检 → 独立 node:test/Edge 验收与审查 → 全流程观测复盘与 ZIP 复验（作业3）。';
+      budget.textContent = `Agentic 引擎总计最多 ${ab?.maxTotalCalls ?? 45} 次模型调用（每轮编码最多 ${ab?.maxCoderTurnsPerAttempt ?? 18} 步，最多 ${ab?.maxCodeAttempts ?? 3} 轮编码），未知用量不补零。`;
+    } else {
+      $('#automatic-delivery-form .dialog-body > p').textContent = defaultBodyCopy;
+      budget.textContent = defaultBudgetCopy;
+    }
+  };
   if (agenticCheckbox) {
-    agenticCheckbox.onchange = () => {
-      if (agenticCheckbox.checked) {
-        const ab = state.health?.agenticDelivery?.budget;
-        $('#automatic-delivery-form .dialog-body > p').textContent = '系统先生成精简规格（1 次调用），再启动受控工具循环编码与前端自检，最后用独立 node:test 与桌面/窄屏 Edge 脚本验收并完成干净目录 ZIP 冷启复验。';
-        budget.textContent = `Agentic 引擎总计最多 ${ab?.maxTotalCalls ?? 45} 次模型调用（每轮编码最多 ${ab?.maxCoderTurnsPerAttempt ?? 18} 步，最多 ${ab?.maxCodeAttempts ?? 3} 轮编码），未知用量不补零。`;
-      } else {
-        $('#automatic-delivery-form .dialog-body > p').textContent = defaultBodyCopy;
-        budget.textContent = defaultBudgetCopy;
-      }
-    };
-    if (agenticCheckbox.checked) agenticCheckbox.onchange();
+    agenticCheckbox.onchange = syncAgenticCopy;
+    if (templateSelect) templateSelect.onchange = syncAgenticCopy;
+    syncAgenticCopy();
+  } else if (templateField) {
+    templateField.hidden = true;
   }
   $('#automatic-consent').checked = false;
   $('#confirm-automatic').textContent = retry?.revision ? '从失败点重跑' : checklist ? '复验阶段清单' : development ? developmentRetryLabel
@@ -1784,8 +1932,16 @@ $('#automatic-delivery-form').addEventListener('submit', event => {
   const selectedEngine = agenticVisible
     ? (agenticEl.checked ? 'agentic' : (state.health?.agenticDelivery?.default === true ? 'legacy' : undefined))
     : undefined;
+  const templateSelect = $('#automatic-workflow-template');
+  const selectedTemplate = selectedEngine === 'agentic' && templateSelect && !$('#automatic-workflow-template-field')?.hidden
+    ? templateSelect.value
+    : undefined;
   if (!reuse || !$('#automatic-reuse-candidate').checked) {
-    void startRun(source, { automatic: true, ...(selectedEngine ? { engine: selectedEngine } : {}) });
+    void startRun(source, {
+      automatic: true,
+      ...(selectedEngine ? { engine: selectedEngine } : {}),
+      ...(selectedTemplate ? { workflowTemplate: selectedTemplate } : {}),
+    });
     return;
   }
   const latest = reusableCandidateContext();

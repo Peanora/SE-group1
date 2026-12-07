@@ -80,7 +80,14 @@ export function WorkspaceDialogs() {
             </label>
             <label id="automatic-agentic-option" className="studio-consent" hidden>
               <input type="checkbox" id="automatic-agentic-engine" />
-              <span>使用 Agentic 工具循环引擎（默认：受控编码自检 + 独立 node:test/Edge 验收 + 干净目录 ZIP 复验）</span>
+              <span>使用 Agentic 工具循环执行引擎（默认：受控编码自检 + 独立 node:test/Edge 验收 + 干净目录 ZIP 复验）</span>
+            </label>
+            <label id="automatic-workflow-template-field" className="studio-field" htmlFor="automatic-workflow-template" hidden>
+              <span>流程模板 <small>可按项目复杂度定制</small></span>
+              <select id="automatic-workflow-template" defaultValue="standard">
+                <option value="standard">完整 SE 工作流（设计规格 → PM 任务拆解与编排图 → 编码验收与复盘）</option>
+                <option value="fast">轻量快速工作流（精简规格 → 编码与独立验收，省去 PM 规划调用）</option>
+              </select>
             </label>
             <label className="studio-consent">
               <input type="checkbox" id="automatic-consent" required />
