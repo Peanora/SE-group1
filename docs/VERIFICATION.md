@@ -2,7 +2,7 @@
 
 ## 2026-12-07 Phase-2 Agentic 单次授权实测与基线对比
 
-- **实测环境与预算核算**：在本地常规 Windows 桌面（`WinSta0\Default`）运行 `http://127.0.0.1:4318`（Windows MXC + 本机 Microsoft Edge + `.env` `deepseek-flash`）。全程实测总计消耗 **349 / 350** 次模型调用（所有调用 `unknownUsageCalls = 0`）：Phase-1 旧流水线实测累计 178 次（A 3 次通过，B 8 次均失败，C 3 次均失败），Phase-2 新 Agentic 引擎实测累计 159 次（含早先因 `node --watch` 与截断修复前的试跑及 A/B/C 正式实测），B 通用 Coding Agent 基线 12 次。
+- **实测环境与预算核算**：在本地常规 Windows 桌面（`WinSta0\Default`）运行 `http://127.0.0.1:4318`（Windows MXC + 本机 Microsoft Edge + `.env` `deepseek-flash`）。全程实测总计消耗 **475 / 500** 次模型调用（所有调用 `unknownUsageCalls = 0`）：Phase-1 旧流水线实测累计 178 次（A 3 次通过，B 8 次均失败，C 3 次均失败），Phase-2 新 Agentic 引擎实测累计 273 次（含 A/B/C 正式通过运行与中间工程迭代诊断运行），B 与 C 通用 Coding Agent 单循环基线合计 24 次（各 12 次）。
 - **需求 A（本地整数四则计算器，`examples/calculator-delivery/requirements.md`）**：
   - 提交 `62139fa` 上单次授权运行 `1ee3717b-d041-4c6b-846f-eb594fdcacad`，状态 `completed`，总耗时 **78.1s**，共 **14 次调用**（Spec 1 / Coding 9 / Verification 2 / Review 2，输入 130,516 / 输出 19,143 token，0 unknown usage）。首轮独立测试失败被 Review 准确分流为 `verification_gap`，测试 Agent 在同一候选提交上自修并重验通过（0 新增编码调用）。
   - 下载正式 ZIP（`120,014` 字节，SHA-256 `6abc1b8ca10ef1190407c77e6894229ef49477c20d1e8784b399699fb0db7bbc`）并经 `POST .../verify-archive` 执行干净目录独立复验：`status = checks_passed`，`npm start` 冷启动 HTTP `200` + `STOP_CONFIRMED` + 端口关闭，独立 HTTP **15/15**、桌面（1280×800）+ 窄屏（390×844）Edge **2/2**，`terminationConfirmed = true`，`sourceUnchanged = true`。
@@ -10,23 +10,26 @@
   - 提交 `62139fa` 上单次授权运行 `e770e4c2-7493-4736-b941-58bda4a3f4c1`，状态 `completed`（首轮零返工），候选提交 `f911d4969d0699b1e3a53df99f84d76c6a766e8b`，总耗时 **211.7s**，共 **15 次调用**（Spec 1 / Coding 12 / Verification 1 / Review 1，输入 243,132 / 输出 30,276 token，0 unknown usage）。
   - 下载正式 ZIP（`181,574` 字节，SHA-256 `7b4abc0abc682cfc76e552332c5b4f7b064496bbd4726a2c0d72312c3c334f4c`）并经干净目录独立复验：`status = checks_passed`，`npm start` 冷启动 HTTP `200` + `STOP_CONFIRMED` + 端口关闭，独立 HTTP **16/16**（含真实 SQLite 重启持久化）、桌面+窄屏 Edge **22/22**，`terminationConfirmed = true`，`sourceUnchanged = true`。
 - **需求 C（实验室设备借用预约管理，全新中等复杂度 CRUD + 状态流转 + 时间冲突 + SQLite）**：
-  - 提交 `71257df` 上单次授权运行 `34f008d9-cc25-4dea-bdc5-1b533b5d6d00`，最终状态 `failed`（`Exceeded delivery call budget (36)`，耗时 265.9s，36 次调用：Spec 1 / Coding 32 / Verification 1 / Review 2，0 unknown usage，未生成交付 ZIP）。
-  - 真实进展证据：Attempt 1（`28b2c845`）与 Attempt 2（`26a74c42`）均通过全部独立后端 HTTP **5/5**（CRUD、唯一校验、维护中拦截、时间冲突 409、终态保护、删除保护、SQLite 持久化）；独立 Review 在桌面+窄屏 Edge 准确捕获两个真实前端 UI 缺陷——Attempt 1 首屏空状态未展示（Attempt 2 已实际修复）、Attempt 2 提交成功提示条被 `loadAll()` 覆盖；Attempt 3 在第 4 轮修复中触及单次 36 次调用上限而停止。
-- **需求 B 通用 Coding Agent 单循环基线对比（同模型 `deepseek-flash`、同 429 字原文）**：
+  - 提交 `3aea1d5`（新增无头 Edge `browserSmoke` 自检含 `err.stack` 行号、返工内联已有文件、Windows SQLite `resetApp()` 重试与用例级数据库隔离）上单次授权运行 `a4d4dd4d-0fcf-4c76-8cc6-e74231f8d847`，状态 **`completed`**，总耗时 **243.1s**，共 **35 次调用**（Spec 1 / Coding 30 含两轮自动修复 / Verification 1 / Review 3，输入 918,881 / 输出 41,168 token，0 unknown usage）。
+  - 下载正式 ZIP（`179,864` 字节，SHA-256 `cf6be596055a850bb4ff346e6c6b13dd0684f575c1b64bf966c501f5b57e6525`）并经干净目录独立复验：`status = checks_passed`，`npm start` 冷启动 HTTP `200` + `STOP_CONFIRMED` + 端口关闭，独立 HTTP **4/4**（多断言含真实 SQLite 重启持久化）、桌面+窄屏 Edge **2/2**，`terminationConfirmed = true`，`sourceUnchanged = true`。
+  - 此前 3 轮探索试跑（`71257df` 预算 36 止损、`7b6adaa` 首次无头自检抓出 `addEventListener` 异常、`b879157` 暴露 Windows `resetApp()` 串库）的失败证据均完整留档。
+- **需求 B / C 通用 Coding Agent 单循环基线对比（同模型 `deepseek-flash`、同原文）**：
 
-| 方案（需求 B） | 调用次数 | 输入 / 输出 Token | 未知用量 | 耗时 | 验收与交付结果 |
+| 需求与方案 | 调用次数 | 输入 / 输出 Token | 未知用量 | 耗时 | 验收与交付结果 |
 | --- | --- | --- | --- | --- | --- |
-| 历史旧流水线 Run 30（`4a2fa537`） | 40+ 次（4 轮） | — | — | ~72 min | 旧 DSL 交付通过 |
-| 历史旧流水线 Run 31（`5927df28`） | 63+ 次（6 轮） | — | — | ~43 min | 旧 DSL 测试/审查失败 |
-| Phase-1 旧 DSL 瘦身版（`50f61a7`，8 轮） | 15–19 次/轮 | — | 0 | 3–5 min | **0/8 通过**（受限于旧私有 DSL 与单次盲写 JSON） |
-| 通用 Coding Agent 单循环基线（无平台编排） | **12 次** | 187,974 / 20,583 | 0 | **53.6s** | 自测 7/7、中立桌面+窄屏 Edge 渲染与零溢出通过；无独立业务 E2E、无独立代码审查、无 MXC 封包与冷启复验（直接套用 B 冻结路由测试 3/16 因路由/状态码命名差异不直接可比） |
-| **Taskflow Phase-2 Agentic 引擎（`62139fa`）** | **15 次（+3 编排开销）** | 243,132 / 30,276 | 0 | **211.7s** | **首轮通过**：独立 HTTP 16/16（含 SQLite 重启）、桌面+窄屏 Edge 22/22、独立审查通过、干净目录 `npm start` ZIP 复验 `checks_passed` |
+| **B · 历史旧流水线 Run 30（`4a2fa537`）** | 40+ 次（4 轮） | — | — | ~72 min | 旧 DSL 交付通过 |
+| **B · 历史旧流水线 Run 31（`5927df28`）** | 63+ 次（6 轮） | — | — | ~43 min | 旧 DSL 测试/审查失败 |
+| **B · Phase-1 旧 DSL 瘦身版（`50f61a7`，8 轮）** | 15–19 次/轮 | — | 0 | 3–5 min | **0/8 通过**（受限于旧私有 DSL 与单次盲写 JSON） |
+| **B · 通用 Coding Agent 单循环基线（无平台编排）** | **12 次** | 187,974 / 20,583 | 0 | **53.6s** | 自测 7/7、中立桌面+窄屏 Edge 渲染与零溢出通过；无独立业务 E2E、无独立审查、无 MXC 封包冷启复验（直接套用 B 冻结路由测试 3/16 因路由/状态码命名不同） |
+| **B · Taskflow Phase-2 Agentic 引擎（`62139fa`）** | **15 次（+3 编排开销）** | 243,132 / 30,276 | 0 | **211.7s** | **首轮通过**：独立 HTTP 16/16（含 SQLite 重启）、桌面+窄屏 Edge 22/22、独立审查通过、干净目录 `npm start` ZIP 复验 `checks_passed` |
+| **C · Phase-1 旧 DSL 瘦身版（`50f61a7`，3 轮）** | 16 次/轮 | — | 0 | ~4 min | **0/3 通过**（卡在旧私有 DSL 60 步上限） |
+| **C · 通用 Coding Agent 单循环基线（无平台编排）** | **12 次** | 168,550 / 21,992 | 0 | **68.0s** | 自测 8/8、`browserSmokeOk=true`、中立桌面+窄屏 Edge 渲染与零溢出通过；无独立业务 E2E、无独立审查、无 MXC 封包冷启复验（直接套用 C 冻结路由测试 0/4 因接口路由命名不同） |
+| **C · Taskflow Phase-2 Agentic 引擎（`3aea1d5`）** | **35 次（含两轮自动修复）** | 918,881 / 41,168 | 0 | **243.1s** | **自动闭环通过**：两轮独立 Review 捕获并自动修复前端真实交互问题；独立 HTTP 4/4（含 SQLite 重启）、桌面+窄屏 Edge 2/2、干净目录 `npm start` ZIP 复验 `checks_passed` |
 
-- **自动化检查与回归测试结果**：
-  - `npm run check`：`tsc --noEmit` 通过，429 个脚本语法检查通过。
-  - 新增 Phase-2 Agentic 专项测试（`tests/agentic-coder.test.mjs`、`tests/agentic-acceptance.test.mjs`、`tests/agentic-delivery-http.test.mjs`）：**11/11 通过**（含真实 Edge 桌面+窄屏浏览器验证与 SQLite 重启持久化）。
-  - 全量 `npm test`（`node --test --test-concurrency=4 tests/*.test.mjs`，在 `71257df` 上执行）：共 **2037 项**，**1911 通过**、**118 跳过**（既有可选 MXC/环境项）、**8 失败**（全部集中在 `planned-checkpoint-service.test.mjs`、`planned-evolution-controller.test.mjs` 的 `6→8` 预留额度断言和 `planned-web-executor.test.mjs` 的旧查询串脱敏断言）。
-  - 提交 `578aff4` 修复上述 3 个文件后，定向复跑 `node --test --test-concurrency=2 tests/planned-checkpoint-service.test.mjs tests/planned-evolution-controller.test.mjs tests/planned-web-executor.test.mjs`：**16/16 通过、0 失败、1 跳过**（既有可选环境项）。
+- **最终自动化检查与全量回归测试（提交 `3b3a7cd`）**：
+  - `npm run check`：`tsc --noEmit` 通过，**430 个脚本语法检查通过**；`npm run ui:build` 通过（385 ms）。
+  - 新增 Phase-2 Agentic 专项测试（`agentic-coder.test.mjs`、`agentic-acceptance.test.mjs`、`agentic-delivery-http.test.mjs`、`agentic-workbench-browser.test.mjs`）：全部通过，覆盖真实 Edge `browserSmoke` 自检、SQLite 重启持久化、三分类审查路由、干净目录归档复验以及工作台桌面（1440px）+ 窄屏（390px）Agentic 开关、进度轮询与 ZIP 下载。
+  - 完整全量 `npm test`（`node --test --test-concurrency=4 tests/*.test.mjs`）：共 **2039 项**，**1921 通过**、**0 失败**、**118 跳过**（既有可选 MXC/环境项），总耗时 670.1s。
 
 ## 2026-12-04 默认端口原运行复验
 

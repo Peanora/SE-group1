@@ -3,7 +3,7 @@
 ## 1. 目标与背景
 
 - **业务目标**：基于 `AGENTS.md` 最高设计原则（降低真实软件开发总成本、以合理资源消耗和最少人工干预稳定交付满足需求的软件），排查历史运行（Run 30/31 等）耗时 43–72 分钟、调用 40–63+ 次且频繁卡在规格评审与私有验收清单 DSL 的根因，先对现有链路做实质瘦身，并在验证旧私有 DSL 结构天花板后升级为受控工具循环 Coding Agent + 独立标准测试脚本验收（Phase-2 Agentic 引擎）。
-- **分支与基准**：`codex/workspace-ui`（从 `b78c2ae` 演进至 `578aff4`）。
+- **分支与基准**：`codex/workspace-ui`（从 `b78c2ae` 演进至 `3b3a7cd`）。
 
 ## 2. 根因分析（基于真实运行证据）
 
@@ -28,6 +28,8 @@
 - `8b084e8`：新增 `lib/agentic-delivery.mjs` 并接入 `server.mjs`（`engine: "agentic"`、进度/停止/下载/干净目录 `verify-archive` 接口）及集成测试 `tests/agentic-delivery-http.test.mjs`。
 - `2e78aaf`..`71257df`：在实测中逐一解决 Playwright CJS 默认导出兼容、临时工作区移至 `os.tmpdir()`、重启恢复跳过与中断标记、预期 4xx 浏览器资源日志过滤、反放宽重构 helper 误报、沙盒 `os.tmpdir()` 写库说明、8192 token 截断拆分生成以及返工阶段连续只读文件不误判停滞等真实工程问题。
 - `578aff4`：恢复旧 `planned-web-executor.mjs` 的 `httpAssertionFailures` 查询串脱敏并对齐 `6→8` 预留额度测试断言。
+- `7b6adaa`..`3aea1d5`：为 `agentic-coder` 增加真实无头 Edge 双视口 `browserSmoke`（含 `err.stack` 行号与可见/隐藏 `data-testid` 快照）、返工时内联现有文件内容、并存 `verification_gap` 时自动刷新测试脚本、Windows SQLite `resetApp()` 重试与用例级数据库隔离。
+- `3b3a7cd`：在前端工作台（`frontend/workspace/dialogs.tsx`、`frontend/workspace/controller.js`）接入 Phase-2 Agentic 引擎开关、实时进度、停止与 ZIP 下载，并新增真实桌面 1440px + 窄屏 390px Edge 回归测试 `tests/agentic-workbench-browser.test.mjs`。
 
 ## 4. 实测与验收结果汇总
 
@@ -36,15 +38,15 @@
 | **A（计算器）** | Phase-2 Agentic (`62139fa`) | **completed** | 78.1s | 14（0） | `checks_passed`；`npm start` HTTP 200 + STOP + 端口关闭；HTTP 15/15；桌面+窄屏 Edge 2/2 |
 | **B（个人任务管理，Run 31 同文）** | Phase-2 Agentic (`62139fa`) | **completed**（首轮） | 211.7s | 15（0） | `checks_passed`；`npm start` HTTP 200 + STOP + 端口关闭；HTTP 16/16（含 SQLite 重启）；桌面+窄屏 Edge 22/22 |
 | **B（通用 Coding Agent 基线）** | 单循环 Coding Agent（无编排） | completed（自检） | 53.6s | 12（0） | 自测 7/7、中立 Edge 渲染通过；无独立业务 E2E、无独立审查、无 MXC 封包冷启复验 |
-| **C（实验室设备预约管理）** | Phase-2 Agentic (`71257df`) | failed（预算 36 止损） | 265.9s | 36（0） | Attempt 1 & 2 后端 HTTP 5/5 全过；独立 Review 捕获 2 个真实前端 UI bug（第 1 个已自动修复），第 3 轮修复第 4 步触达预算上限 |
+| **C（实验室设备预约管理）** | Phase-2 Agentic (`3aea1d5`) | **completed**（自动修复后通过） | 243.1s | 35（0） | `checks_passed`；`npm start` HTTP 200 + STOP + 端口关闭；HTTP 4/4（含 SQLite 重启）；桌面+窄屏 Edge 2/2 |
+| **C（通用 Coding Agent 基线）** | 单循环 Coding Agent（无编排） | completed（自检） | 68.0s | 12（0） | 自测 8/8、`browserSmokeOk=true`、中立 Edge 渲染通过；无独立业务 E2E、无独立审查、无 MXC 封包冷启复验 |
 
-- **预算总览**：累计使用 **349 / 350** 次真实模型调用（Phase-1 旧流水线 178 次 + Phase-2 试跑与正式实测 159 次 + B 通用基线 12 次），0 次未知用量。
-- **自动化验证**：
-  - `npm run check`：`tsc --noEmit` 与 429 个脚本语法检查全部通过。
-  - 新增 Agentic 专项（3 个文件）：11/11 通过（含真实 Edge 桌面+窄屏验收）。
-  - 全量 `npm test`（`71257df`）：2037 项中 1911 通过、118 跳过、8 失败；修复全部 8 项旧断言对齐后（`578aff4`），对应 3 个测试文件隔离复跑 16/16 通过、0 失败（1 跳过）。
+- **预算总览**：累计使用 **475 / 500** 次真实模型调用（Phase-1 旧流水线 178 次 + Phase-2 试跑与正式实测 273 次 + B/C 通用基线 24 次），0 次未知用量。
+- **最终自动化验证（`3b3a7cd`）**：
+  - `npm run check`：`tsc --noEmit` 与 430 个脚本语法检查全部通过；`npm run ui:build` 通过。
+  - 全量 `npm test`（`node --test --test-concurrency=4 tests/*.test.mjs`）：**2039 项中 1921 通过、0 失败、118 跳过**（既有可选环境项），含新增工作台桌面 1440px 与窄屏 390px 真实 Edge 测试。
 
 ## 5. 遗留问题与下一步
 
-1. **前端自检前移**：当前 `agentic-coder.mjs` 的 `run_self_check` 只验证 `node:test` 与 `GET /` 200，复杂前端交互缺陷要等到独立 Edge 验收才暴露，导致 C 消耗较多前端返工轮数。下一步可在 `run_self_check` 增加轻量的无头页面首屏渲染与 `pageerror` 检查，随后重新完成 **C** 的单次授权全通过与 ZIP 复验。
-2. **工作台前端入口与 C 基线**：在工作台界面增加可选 `engine: "agentic"` 开关，并在获批预算后补齐 C 的通用 Coding Agent 基线对比。
+1. **压缩复杂前端返工轮数**：C 通过两轮独立 Review 自动修复前端交互缺陷后交付成功（35 次调用）。下一步可将轻量前端表单交互冒烟纳入 `run_self_check` 或按需提供浏览器诊断工具，进一步将中等复杂度业务的调用次数压向 ~15–20 次。
+2. **默认引擎切换评估**：目前工作台通过授权弹窗复选框启用 `engine: "agentic"`（原默认流程 100% 兼容保留），后续可在验证多角色鉴权/更复杂多实体需求后评估切换为默认入口。

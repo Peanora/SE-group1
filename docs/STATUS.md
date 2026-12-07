@@ -1,19 +1,19 @@
 # 当前实现与开发交接
 
-## 2026-12-07 单次授权交付简化与 Phase-2 Agentic 工具循环引擎
+## 2026-12-07 单次授权交付简化与 Phase-2 Agentic 工具循环引擎（A/B/C 全通过）
 
 - **已完成核心改造**：
   - **Phase-1 瘦身与止损**（`b78c2ae`..`50f61a7`）：拆分单项目 JSON 为按运行分文件存储（`split-runs-v1`）；规格评审合并为精简 1 生成 + 1 审查（默认上限 `TASKFLOW_SPEC_MAX_CALLS=10`，实测由 99 次降至 1–2 次）；验收清单与工程字面量解耦并保持反放宽门禁；引入三分类审查路由（`code_defect` / `verification_gap` 同提交复验 / `documentation_evidence` 降级建议并自动生成 `delivery/evidence-index.md`）与连续 2 轮无进展止损；清理过期续跑与局部补丁分支。
-  - **Phase-2 Agentic 工具循环交付引擎**（`70d74a6`..`578aff4`）：新增 `lib/agentic-llm.mjs`、`lib/agentic-coder.mjs`（隔离工作区 + 受保护 Web 外壳 + 白名单文件工具 + Windows MXC 内 `node --test` 与 `startWebRuntime` 自检 + 逐字节校验 Git 提交）、`lib/agentic-acceptance.mjs`（基于原始需求与只读候选生成标准可执行 `node:test` HTTP/SQLite 重启持久化与真实 Edge 桌面 1280×800 / 窄屏 390×844 脚本，静态安全与反放宽校验，三分类审查路由，截断时自动拆分生成）与 `lib/agentic-delivery.mjs`，通过 `engine: "agentic"` 接入 `server.mjs`（保留原有 `automaticDelivery` 与 `candidate` 兼容，新增 `POST .../automatic-delivery/verify-archive`）。
-- **已验证实测与回归证据**（详见 [VERIFICATION.md](VERIFICATION.md#2026-12-07-phase-2-agentic-单次授权实测与基线对比) 与任务记录 [single-auth-delivery-simplification.md](tasks/single-auth-delivery-simplification.md)）：
-  - **需求 A（本地整数四则计算器，新 Agentic 引擎）**：单次授权 1 次通过（耗时 78.1s，14 次调用：Spec 1 / Coding 9 / Verification 2 / Review 2，0 unknown usage；期间 Review 识别测试缺口并在同提交零编码自修通过）。干净目录 ZIP 复验 `checks_passed`：`npm start` 冷启动 HTTP 200、`STOP_CONFIRMED`、端口关闭，独立 HTTP 15/15、桌面+窄屏 Edge 2/2、`sourceUnchanged=true`、`terminationConfirmed=true`。
-  - **需求 B（个人任务管理，原 Run 31 同文 429 字，新 Agentic 引擎）**：单次授权首轮零返工直接通过（耗时 211.7s，15 次调用：Spec 1 / Coding 12 / Verification 1 / Review 1，0 unknown usage；对比历史旧流水线 Run 30 的 40+ 次/72 分钟和 Run 31 的 63+ 次/43 分钟失败，以及 Phase-1 旧 DSL 0/8 失败）。干净目录 ZIP 复验 `checks_passed`：`npm start` 冷启动 HTTP 200、`STOP_CONFIRMED`、端口关闭，独立 HTTP 16/16（含真实 SQLite 重启持久化）、桌面+窄屏 Edge 22/22。
-  - **需求 B 通用 Coding Agent 基线对比**：同模型 `deepseek-flash` 单循环（无平台规格/独立验收/审查编排）耗时 53.6s、12 次调用（0 unknown usage），自测 7/7 与中立 Edge 渲染通过；Taskflow Phase-2 仅增加 **+3 次** 编排调用（12 → 15）即获得独立只读业务 E2E、真实 SQLite 重启持久化、独立代码审查和 MXC 封包冷启复验。
-  - **需求 C（实验室设备借用预约管理，新 Agentic 引擎）**：最新实测中 Attempt 1 与 Attempt 2 均通过全部独立后端 HTTP 5/5（含设备 CRUD、预约校验、时间冲突、状态流转、删除保护与 SQLite 持久化），独立 Review 在桌面+窄屏 Edge 连续抓出两个真实前端 UI 缺陷（首轮空状态未展示已在第 2 轮自动修复；第 2 轮提示条被 `loadAll()` 覆盖），在第 3 轮修复第 4 步时触及单次运行 36 次预算上限，尚未取得最终验收通过 ZIP。
-  - **自动化检查与测试**：`npm run check`（`tsc --noEmit` + 429 个脚本语法检查）全部通过；新增 Agentic 专项 11/11（含真实 Edge 桌面+窄屏验收）全部通过；全量 `npm test` 2037 项中 1911 通过、118 跳过（原可选环境项）、8 失败；该 8 项失败（全部为旧流程预留额度 `6→8` 及旧 `httpAssertionFailures` 查询串脱敏断言）已在 `578aff4` 修复并在隔离复测中 16/16 通过、0 失败（1 项既有环境跳过）。
-- **仍未完成 / 下一项可验收工作**：
-  1. 为 `lib/agentic-coder.mjs` 的 `run_self_check` 增加轻量级前端控制台/首屏 DOM 冒烟（捕获 `pageerror`/首屏空状态与表单提示条问题），降低前端 UI 返工轮数，并用单次授权完整通过 **需求 C** 及干净目录 ZIP 复验。
-  2. 补跑 **需求 C** 的通用 Coding Agent 基线对比并补充前端工作台切换 `engine: "agentic"` 的入口按钮。
+  - **Phase-2 Agentic 工具循环交付引擎与工作台入口**（`70d74a6`..`3b3a7cd`）：新增 `lib/agentic-llm.mjs`、`lib/agentic-coder.mjs`（隔离工作区 + 受保护 Web 外壳 + 白名单文件工具 + Windows MXC 内 `node --test`、`startWebRuntime` `GET /` 与无头 Edge 双视口 `browserSmoke`（含 `err.stack` 行号与可见/隐藏 `data-testid` 快照）自检 + 返工内联已有文件 + 3 次同错止损 + 逐字节校验 Git 提交）、`lib/agentic-acceptance.mjs`（基于原始需求与只读源码生成标准 `node:test` HTTP/SQLite 重启持久化与桌面 1280×800 / 窄屏 390×844 Edge 脚本，Windows SQLite 重置重试与用例级数据库隔离，截断时自动拆分生成，静态安全与反放宽校验，三分类审查路由）及 `lib/agentic-delivery.mjs`，通过 `engine: "agentic"` 接入 `server.mjs`（含 `POST .../automatic-delivery/verify-archive`）并在前端工作台授权弹窗与执行视图接入可选开关、实时进度、停止与 ZIP 下载。
+- **全部三套业务实测与基线对比证据**（详见 [VERIFICATION.md](VERIFICATION.md#2026-12-07-phase-2-agentic-单次授权实测与基线对比) 与 [single-auth-delivery-simplification.md](tasks/single-auth-delivery-simplification.md)）：
+  - **需求 A（本地整数四则计算器）**：单次授权 1 次通过（78.1s，14 次调用：Spec 1 / Coding 9 / Verification 2 / Review 2，0 unknown usage；期间 Review 识别测试缺口并在同提交零编码自修复验通过）。干净目录 ZIP 复验 `checks_passed`：`npm start` HTTP 200、`STOP_CONFIRMED`、端口关闭，HTTP 15/15、桌面+窄屏 Edge 2/2。
+  - **需求 B（个人任务管理，原 Run 31 同文 429 字）**：单次授权**首轮零返工**直接通过（211.7s，15 次调用：Spec 1 / Coding 12 / Verification 1 / Review 1，0 unknown usage；历史旧流水线 Run 30 为 40+ 次/72 分钟、Run 31 为 63+ 次/43 分钟失败）。干净目录 ZIP 复验 `checks_passed`：`npm start` HTTP 200、`STOP_CONFIRMED`、端口关闭，HTTP 16/16（含真实 SQLite 重启持久化）、桌面+窄屏 Edge 22/22。
+  - **需求 C（实验室设备借用预约管理，全新中等复杂度 CRUD + 状态机 + 时间冲突 + SQLite）**：单次授权通过（243.1s，35 次调用：Spec 1 / Coding 30 含两轮自动修复 / Verification 1 / Review 3，0 unknown usage）。干净目录 ZIP 复验 `checks_passed`：`npm start` HTTP 200、`STOP_CONFIRMED`、端口关闭，HTTP 4/4（多断言含真实 SQLite 重启持久化）、桌面+窄屏 Edge 2/2。
+  - **B / C 通用 Coding Agent 单循环基线对比**：同模型 `deepseek-flash` 无编排单循环分别耗时 53.6s / 12 次（B）和 68.0s / 12 次（C），通过自测与中立 Edge 渲染，但无独立业务 E2E、无独立审查与 MXC 封包冷启复验；Taskflow Phase-2 在 B 仅多 +3 次编排调用（12 → 15），在 C 经两轮独立审查捕获并自动修复前端真实交互缺陷后交付全验通过 ZIP。全程实测总计消耗 **475 / 500** 次（0 unknown usage）。
+  - **最终自动化检查与全量测试**（提交 `3b3a7cd`）：`npm run check`（`tsc --noEmit` + 430 个脚本语法）通过，`npm run ui:build` 通过；全量 `npm test`（`node --test --test-concurrency=4 tests/*.test.mjs`）共 **2039 项**，**1921 通过、0 失败、118 跳过**（既有可选环境项），含新增工作台桌面 1440px 与窄屏 390px 真实 Edge 交互测试。
+- **下一项可验收工作**：
+  1. 在更多复杂多实体/登录鉴权业务上验证 `engine: "agentic"` 的编码轮数压缩（如将 `run_self_check` 的前端冒烟扩展为可选单步表单交互自测，进一步压低类似 C 的前端返工次数）。
+  2. 视实际交付成功率评估是否将工作台默认自动交付引擎逐步切换为 `engine: "agentic"` 并归档旧版私有验收 DSL 模块。
 
 ## 2026-12-04 行为级验收及分组复验
 

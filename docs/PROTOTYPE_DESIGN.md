@@ -12,6 +12,7 @@
 - `lib/agentic-coder.mjs`：受控工具循环 Coding Agent，在隔离工作区 + 受保护 Web 外壳 + Git 提交边界内提供白名单工具（`list_files`、`read_file`、`write_file`、`edit_file`、`delete_file`、`run_self_check`、`finish`），硬拦截对平台文件（`server.mjs`、`package.json`、`runtime/*`、`.env`、越界路径）的写入；`run_self_check` 依次执行 `node --check`、Windows MXC 沙盒内的 `tests/*.test.mjs` 与 `startWebRuntime` 的 `GET /` 冒烟，将真实 stderr/堆栈回传模型自修，拒绝未过自检的 `finish`，并内置连续无进展与 3 次同错止损，最终固定逐字节校验的 Git 提交。
 - `lib/agentic-acceptance.mjs`：在独立只读候选副本上运行，由独立 Test Agent 基于原始需求与只读源码（仅用于发现真实路由与 `data-testid`，不得放宽业务要求）生成标准可执行 `http.test.mjs`（`node:test` + 经平台桥接执行的 `restartApp()` 真实 SQLite 重启持久化）和 `browser.test.mjs`（真实 Microsoft Edge 桌面 1280×800 与窄屏 390×844 视口）；脚本执行前通过静态安全与反放宽校验（禁 `node:fs`/`child_process`/`test.skip` 等），平台托管 MXC 运行时与 Edge 进程并核对 `sourceHash` 前后未变与 `terminationConfirmed`；若联合脚本因 8192 token 上限截断则自动拆分为 HTTP/Browser 两次独立生成；独立 Review Agent 按 `code_defect`（返工代码）、`verification_gap`（同一候选提交重验测试脚本，零编码调用）、`documentation_evidence`（强制降级非阻塞 `advisory` 并自动生成 `delivery/evidence-index.md`）三分类路由，测试失败时平台强制阻止放行。
 - `lib/agentic-delivery.mjs`：串联精简规格（1 次调用）、编码 ↔ 独立验收循环（含连续两轮同缺陷止损）、ZIP 封存（`taskflow-agentic-delivery-v1`）与干净目录 `npm start` + 冻结独立脚本复验，临时工作区隔离在 `os.tmpdir()/taskflow-agentic-work`。
+- 工作台入口（`frontend/workspace/dialogs.tsx`、`frontend/workspace/controller.js`）：当 `GET /api/health` 的 `agenticDelivery.ready` 为真时，自动交付确认弹窗提供可选复选框切换 Phase-2 Agentic 引擎（原有默认流程保持不变），并在执行总览展示四阶段进度、HTTP/Edge/独立审查/ZIP 复验指标、停止控制与源码 ZIP 下载。
 
 ## 自动研发与交付
 
