@@ -399,36 +399,84 @@ function runStatusLabel(run = state.run) {
   if (agenticRun(run)) return `Agentic · ${label}`;
   return candidateRun(run) && !candidateMode() ? `试验交付 · ${label}` : label;
 }
-function agenticDeliverySteps(automatic) {
+function agenticDeliverySteps(automatic, run = state.run) {
   const status = automatic?.status || 'running';
   const stage = automatic?.stage || 'spec';
-  const template = automatic?.workflowTemplate || state.run?.workflowTemplate || 'standard';
-  const defs = template === 'fast'
-    ? [
-      { id: 'spec', title: '精简规格' },
-      { id: 'coding', title: '工具循环编码与自检' },
-      { id: 'testing', title: '独立脚本验收与审查' },
-      { id: 'delivery', title: 'ZIP 封存与冷启复验' },
-    ]
-    : [
-      { id: 'spec', title: '设计规格（作业1）' },
-      { id: 'planning', title: 'PM 任务拆解与编排（作业2）' },
-      { id: 'coding', title: '工具循环编码与自检' },
-      { id: 'testing', title: '独立脚本验收与审查' },
-      { id: 'delivery', title: 'ZIP 封存与冷启复验' },
-    ];
-  const order = defs.map(d => d.id);
-  const currentIdx = status === 'completed' ? order.length : Math.max(0, order.indexOf(stage));
-  return defs.map((def, idx) => {
-    let stepState = 'waiting';
-    let text = '等待前置';
-    if (status === 'completed' || idx < currentIdx) { stepState = 'done'; text = '已通过'; }
-    else if (idx === currentIdx) {
-      if (['failed', 'interrupted', 'stopped'].includes(status)) { stepState = 'failed'; text = status === 'interrupted' ? '已中断' : status === 'stopped' ? '已停止' : '未通过'; }
-      else { stepState = 'working'; text = '进行中'; }
-    }
-    return { id: def.id, title: def.title, state: stepState, text, detail: idx === currentIdx ? (automatic?.message || '') : '' };
-  });
+  const phase = automatic?.phase || '';
+  const failed = ['failed', 'interrupted', 'stopped'].includes(status);
+  const completed = status === 'completed';
+  const failText = status === 'interrupted' ? '已中断' : status === 'stopped' ? '已停止' : '未通过';
+  const hasSpec = Boolean(run?.specRevision || run?.spec || automatic?.specRevision);
+  const taskCount = Array.isArray(run?.tasks) && run.tasks.length ? run.tasks.length : (automatic?.taskCount ?? 0);
+  const hasPlan = Boolean(run?.planRevision || taskCount > 0 || automatic?.planRevision);
+  const attempts = Array.isArray(automatic?.attempts) ? automatic.attempts : (Array.isArray(run?.automaticDelivery?.attempts) ? run.automaticDelivery.attempts : []);
+  const lastAttempt = attempts.at(-1);
+  const reqCount = run?.spec?.requirements?.length ?? automatic?.spec?.requirements?.length ?? 0;
+  const template = automatic?.workflowTemplate || run?.workflowTemplate || 'standard';
+  const stageRank = {
+    source: 0, spec: 1, 'spec-approval': 2, plan: 3, 'plan-approval': 4,
+    coding: 5, verification: 6, testing: 7, delivery: 8,
+  };
+  const rank = completed ? 9 : (stageRank[stage] ?? 1);
+  const step = (id, title, stepState, text, detail = '') => ({ id, title, state: stepState, text, detail });
+
+  const sourceStep = step('source', '需求输入', 'done', '已导入', state.project?.source?.filename || '');
+
+  const specStep = hasSpec || rank > 1
+    ? step('spec', '设计规格', 'done', '已生成', reqCount ? `${reqCount} 条需求` : '')
+    : stage === 'spec'
+      ? step('spec', '设计规格', failed ? 'failed' : 'working', failed ? failText : '正在整理', automatic?.message || '')
+      : step('spec', '设计规格', 'idle', '尚未开始');
+
+  const specApprovalStep = hasSpec || rank > 2
+    ? step('spec-approval', '确认规格', 'done', '已自动确认')
+    : step('spec-approval', '确认规格', 'idle', '等待规格草案');
+
+  const planStep = hasPlan || rank > 3
+    ? step('plan', '开发计划', 'done', '已生成', taskCount ? `${taskCount} 个任务` : (template === 'fast' ? '快速流程' : ''))
+    : stage === 'plan'
+      ? step('plan', '开发计划', failed ? 'failed' : 'working', failed ? failText : 'PM 拆解中', automatic?.message || '')
+      : step('plan', '开发计划', 'idle', '等待规格确认');
+
+  const planApprovalStep = hasPlan || rank > 4
+    ? step('plan-approval', '确认计划', 'done', 'DAG 已核对')
+    : step('plan-approval', '确认计划', 'idle', '等待计划草案');
+
+  const verificationStep = completed || rank > 6 || (attempts.length > 0 && rank >= 6)
+    ? step('verification', '验收准备', 'done', '独立脚本就绪', 'node:test + Edge')
+    : stage === 'verification' || phase === 'generate_tests'
+      ? step('verification', '验收准备', failed ? 'failed' : 'working', failed ? failText : '生成独立脚本', automatic?.message || '')
+      : hasPlan || rank >= 5
+        ? step('verification', '验收准备', 'waiting', '待生成独立脚本')
+        : step('verification', '验收准备', 'idle', '等待计划确认');
+
+  const codingDetail = attempts.length ? `第 ${attempts.length} 轮候选` : (phase === 'coding_turn' ? `Turn ${automatic?.progress?.turn ?? 1}` : '');
+  const codingStep = completed || rank > 5
+    ? step('coding', '编写代码', 'done', '候选已固定', codingDetail)
+    : stage === 'coding'
+      ? step('coding', '编写代码', failed ? 'failed' : 'working', failed ? failText : (phase === 'self_check' ? '编码自检中' : '工具循环编码中'), codingDetail || automatic?.message || '')
+      : step('coding', '编写代码', 'idle', '等待计划确认');
+
+  const checkDetail = lastAttempt
+    ? `HTTP ${lastAttempt.http?.passed ?? 0}/${(lastAttempt.http?.passed ?? 0) + (lastAttempt.http?.failed ?? 0)}，Edge ${lastAttempt.browser?.passed ?? 0}/${(lastAttempt.browser?.passed ?? 0) + (lastAttempt.browser?.failed ?? 0)}`
+    : '';
+  const testingStep = completed || rank > 7
+    ? step('testing', '测试与审查', 'done', '验收通过', checkDetail)
+    : stage === 'testing'
+      ? step('testing', '测试与审查', failed ? 'failed' : 'working', failed ? failText : (phase === 'independent_review' ? '独立审查中' : '独立测试中'), checkDetail || automatic?.message || '')
+      : step('testing', '测试与审查', 'idle', '等待代码候选');
+
+  const deliveryStep = completed
+    ? step('delivery', '交付', 'done', '可下载源码', automatic?.releaseVerification?.status === 'checks_passed' ? 'ZIP 复验通过' : '')
+    : stage === 'delivery'
+      ? step('delivery', '交付', failed ? 'failed' : 'working', failed ? failText : 'ZIP 封存复验中', automatic?.message || '')
+      : step('delivery', '交付', 'idle', '等待验收通过');
+
+  return [
+    sourceStep, specStep, specApprovalStep,
+    planStep, planApprovalStep,
+    verificationStep, codingStep, testingStep, deliveryStep,
+  ];
 }
 
 function projectAgenticExecution(run = state.run, automatic = candidateStatus()) {
@@ -720,8 +768,8 @@ function renderExecutionFlow(steps) {
       busy: state.busy || state.selectionPending,
     });
     $('#execution-workspace-steps').hidden = false;
-    $('.execution-workspace-flow').setAttribute('aria-label', 'Agentic 自动交付');
-    showExecutionTimeline($('#execution-workspace-steps'), steps, current.id, state.selectionPending);
+    $('.execution-workspace-flow').setAttribute('aria-label', '从验收准备到交付');
+    showExecutionTimeline($('#execution-workspace-steps'), steps.slice(-4), current.id, state.selectionPending);
     $('#execution-next-hint').hidden = true;
     return;
   }
@@ -932,12 +980,12 @@ function openDeliveryStage(stage) {
     return;
   }
   if (agenticRun()) {
-    if (stage === 'spec') {
+    if (stage === 'spec' || stage === 'spec-approval') {
       if (run?.artifacts?.some(item => item.name === 'spec.md')) { showArtifact('spec.md'); focusWorkspaceTarget($('#records-body')); }
       else { workspaceLayout.show('plan'); }
       return;
     }
-    if (stage === 'planning') {
+    if (stage === 'plan' || stage === 'plan-approval' || stage === 'planning') {
       if (run?.tasks?.length) { workspaceLayout.show('tasks'); focusWorkspaceTarget($('#records-body')); }
       else { workspaceLayout.show('plan'); }
       return;
