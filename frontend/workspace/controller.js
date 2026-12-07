@@ -1654,12 +1654,13 @@ function showAutomaticConsent(retry = null) {
     engineeringMaxCalls, developmentTimeoutMs } = state.health.automaticDelivery;
   const candidate = engine === 'candidate' && !retry;
   const agenticAvailable = !retry && !candidate && state.health?.agenticDelivery?.ready === true;
+  const agenticDefault = state.health?.agenticDelivery?.default === true;
   const legacyReady = state.health?.automaticDelivery?.ready === true && state.health?.automaticDelivery?.available === true;
   const agenticOption = $('#automatic-agentic-option');
   const agenticCheckbox = $('#automatic-agentic-engine');
   if (agenticOption && agenticCheckbox) {
     agenticOption.hidden = !agenticAvailable;
-    agenticCheckbox.checked = agenticAvailable && !legacyReady;
+    agenticCheckbox.checked = agenticAvailable && (agenticDefault || !legacyReady);
   }
   const budget = $('#automatic-budget');
   automaticSourceConsent = retry ? null : { projectId: state.project.id, revision, generation };
@@ -1778,7 +1779,11 @@ $('#automatic-delivery-form').addEventListener('submit', event => {
     showError(new Error('需求版本已变化，请刷新核对后再重新规划。'));
     return;
   }
-  const selectedEngine = $('#automatic-agentic-engine')?.checked ? 'agentic' : undefined;
+  const agenticEl = $('#automatic-agentic-engine');
+  const agenticVisible = agenticEl && !$('#automatic-agentic-option')?.hidden;
+  const selectedEngine = agenticVisible
+    ? (agenticEl.checked ? 'agentic' : (state.health?.agenticDelivery?.default === true ? 'legacy' : undefined))
+    : undefined;
   if (!reuse || !$('#automatic-reuse-candidate').checked) {
     void startRun(source, { automatic: true, ...(selectedEngine ? { engine: selectedEngine } : {}) });
     return;

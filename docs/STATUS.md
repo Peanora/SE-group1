@@ -11,9 +11,10 @@
   - **需求 C（实验室设备借用预约管理，全新中等复杂度 CRUD + 状态机 + 时间冲突 + SQLite）**：单次授权通过（243.1s，35 次调用：Spec 1 / Coding 30 含两轮自动修复 / Verification 1 / Review 3，0 unknown usage）。干净目录 ZIP 复验 `checks_passed`：`npm start` HTTP 200、`STOP_CONFIRMED`、端口关闭，HTTP 4/4（多断言含真实 SQLite 重启持久化）、桌面+窄屏 Edge 2/2。
   - **B / C 通用 Coding Agent 单循环基线对比**：同模型 `deepseek-flash` 无编排单循环分别耗时 53.6s / 12 次（B）和 68.0s / 12 次（C），通过自测与中立 Edge 渲染，但无独立业务 E2E、无独立审查与 MXC 封包冷启复验；Taskflow Phase-2 在 B 仅多 +3 次编排调用（12 → 15），在 C 经两轮独立审查捕获并自动修复前端真实交互缺陷后交付全验通过 ZIP。全程实测总计消耗 **475 / 500** 次（0 unknown usage）。
   - **最终自动化检查与全量测试**（提交 `3b3a7cd`）：`npm run check`（`tsc --noEmit` + 430 个脚本语法）通过，`npm run ui:build` 通过；全量 `npm test`（`node --test --test-concurrency=4 tests/*.test.mjs`）共 **2039 项**，**1921 通过、0 失败、118 跳过**（既有可选环境项），含新增工作台桌面 1440px 与窄屏 390px 真实 Edge 交互测试。
+  - **默认引擎切换与项目整理**：`npm start` / `npm run dev` 启动服务与工作台「自动开发并交付」弹窗现已**默认启用 Agentic 工具循环引擎**（`GET /api/health` 返回 `agenticDelivery.default: true`，弹窗默认勾选）；如需回退旧版自动交付流程，可在弹窗取消勾选（显式传 `engine: "legacy"`）或设置 `TASKFLOW_AGENTIC_DELIVERY=0`。同步整理 `README.md`、`.env.example`、`docs/API.md` 并新增 `npm run agentic:test` 快捷验证脚本（`npm run check`、`npm run agentic:test` 14/14 及旧版 `automatic-delivery-*` 回归 102/102 通过）。
 - **下一项可验收工作**：
-  1. 在更多复杂多实体/登录鉴权业务上验证 `engine: "agentic"` 的编码轮数压缩（如将 `run_self_check` 的前端冒烟扩展为可选单步表单交互自测，进一步压低类似 C 的前端返工次数）。
-  2. 视实际交付成功率评估是否将工作台默认自动交付引擎逐步切换为 `engine: "agentic"` 并归档旧版私有验收 DSL 模块。
+  1. 在更多复杂多实体/登录鉴权业务上验证默认 Agentic 引擎的编码轮数压缩（如将 `run_self_check` 的前端冒烟扩展为可选单步表单交互自测，进一步压低类似 C 的前端返工次数）。
+  2. 视后续长期使用反馈，逐步归档或移除不再需要的旧版私有验收 DSL 模块。
 
 ## 2026-12-04 行为级验收及分组复验
 

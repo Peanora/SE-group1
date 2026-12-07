@@ -1,6 +1,41 @@
 # Taskflow 研发工作台
 
-工作台「自动开发并交付」依次通过规格评审、工程规划、联合验收清单和分任务开发。小型 Web 项目的[候选交付试验](docs/tasks/rebuilt-delivery.md)可用 `npm run delivery` 运行，包含独立测试、审查和源码 ZIP 空目录复验。计算器示例提供原需求、公开实现契约和固定验收。
+Taskflow 是一个本地运行的软件研发 Agent 平台：输入 `.md` / `.txt` / `.docx` 需求文档，单次确认模型用量后自动完成 **精简规格 → 受控工具循环编码与自检 → 独立 `node:test` + 桌面/窄屏 Edge 验收与三分类代码审查 → 干净目录 `npm start` ZIP 复验与下载**。
+
+## 快速开始（默认使用 Agentic 工具循环引擎）
+
+环境要求：Windows、Node.js `>= 22.21.0`（含内置 `node:sqlite`）、Microsoft Edge；受控运行需在 `.env` 中配置 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL` 及 `EXECUTION_SANDBOX_EXE`（参考 [.env.example](.env.example)）。
+
+```powershell
+npm ci --ignore-scripts
+npm start
+```
+
+打开 [http://127.0.0.1:4317](http://127.0.0.1:4317)：
+1. 点击「新建项目」，粘贴或上传需求文档并创建项目。
+2. 点击「自动开发并交付」，弹窗**默认已勾选 Phase-2 Agentic 工具循环引擎**，确认一次模型用量即可启动；通过全部独立验收与干净目录 ZIP 复验后直接下载源码包。
+3. 如需切回旧版多阶段自动交付流程，可在弹窗取消勾选该选项，或在环境变量设置 `TASKFLOW_AGENTIC_DELIVERY=0`。
+
+## 项目结构概览
+
+| 目录 / 文件 | 职责 |
+| --- | --- |
+| `server.mjs` | 本地 HTTP 服务入口（默认开启 `agenticDeliveryDefault`，兼容旧版规划/候选接口） |
+| `lib/agentic-llm.mjs` | OpenAI 兼容工具调用与 JSON 响应封装、真实用量记账与凭据防泄漏 |
+| `lib/agentic-coder.mjs` | 受控工具循环编码 Agent（白名单文件工具、MXC 沙盒单测 + 无头 Edge 双视口自检、Git 提交边界） |
+| `lib/agentic-acceptance.mjs` | 独立标准脚本验收与三分类审查（`http.test.mjs` 含 SQLite 重启持久化、`browser.test.mjs` 桌面+窄屏 Edge、反放宽与隔离校验） |
+| `lib/agentic-delivery.mjs` | 统一单次授权交付编排、ZIP 封存与干净目录冷启复验 |
+| `frontend/workspace/` | React + TypeScript + Vite 工作台前端（构建至 `public/ui/`） |
+| `tests/` | 自动化单测、HTTP 集成与真实 Edge 浏览器回归测试（`npm run agentic:test` / `npm test`） |
+| `docs/` | 设计与进展文档：[STATUS.md](docs/STATUS.md)、[VERIFICATION.md](docs/VERIFICATION.md)、[API.md](docs/API.md)、[PROTOTYPE_DESIGN.md](docs/PROTOTYPE_DESIGN.md) |
+
+---
+
+## 历史与兼容模块说明
+
+工作台仍保留原有手动规划、多 Agent 规格评审、Factory 工作流及旧版自动交付接口以兼容历史运行与回归测试：
+
+工作台「自动开发并交付」旧版流程依次通过规格评审、工程规划、联合验收清单和分任务开发。小型 Web 项目的[候选交付试验](docs/tasks/rebuilt-delivery.md)可用 `npm run delivery` 运行，包含独立测试、审查和源码 ZIP 空目录复验。计算器示例提供原需求、公开实现契约和固定验收。
 
 从顶栏选择或新建项目，在项目标题旁切换运行。工作台顶部共用「流程总览」，按需求与规格、工程规划、开发与验收三组展示流程。当前操作区说明运行停在哪里，点击节点可查看对应材料或处理待办。下方默认打开「需求版本」，也可切换其他栏目。
 

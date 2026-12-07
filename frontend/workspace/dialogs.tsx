@@ -80,7 +80,7 @@ export function WorkspaceDialogs() {
             </label>
             <label id="automatic-agentic-option" className="studio-consent" hidden>
               <input type="checkbox" id="automatic-agentic-engine" />
-              <span>使用 Phase-2 Agentic 工具循环引擎（受控编码自检 + 独立 node:test/Edge 验收 + 干净目录 ZIP 复验）</span>
+              <span>使用 Agentic 工具循环引擎（默认：受控编码自检 + 独立 node:test/Edge 验收 + 干净目录 ZIP 复验）</span>
             </label>
             <label className="studio-consent">
               <input type="checkbox" id="automatic-consent" required />

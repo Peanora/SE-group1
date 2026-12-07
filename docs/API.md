@@ -1,8 +1,8 @@
 # 本地原型接口约定
 
-## Agentic 自动交付引擎（Phase-2）
+## Agentic 自动交付引擎（默认引擎）
 
-`GET /api/health` 新增 `agenticDelivery:{engine:"agentic",ready,modelConfigured,sandboxConfigured,budget}`。单次授权启动入口复用 `POST /api/projects/:projectId/runs`，提交 `{mode:"model",automaticDelivery:{modelUsageConfirmed:true,engine:"agentic"}}`（或设置环境变量 `TASKFLOW_AGENTIC_DELIVERY=1`）即可触发新版 Agentic 闭环：精简规格（1 次调用）→ 受控工具循环编码（`lib/agentic-coder.mjs`）→ 独立 `node:test`/Playwright 脚本验收与三分类审查（`lib/agentic-acceptance.mjs`）→ ZIP 封存与干净目录复验（`lib/agentic-delivery.mjs`）。原有默认 `automaticDelivery` 与 `candidate` 引擎接口保持兼容。
+`GET /api/health` 提供 `agenticDelivery:{engine:"agentic",ready,default,modelConfigured,sandboxConfigured,budget}`。通过 `npm start`、`npm run dev` 或 `node server.mjs` 直接启动时默认开启新版 Agentic 引擎（`default: true`，设置 `TASKFLOW_AGENTIC_DELIVERY=0` 可切回旧版）。`POST /api/projects/:projectId/runs` 提交 `{mode:"model",automaticDelivery:{modelUsageConfirmed:true}}` 即可直接走 Agentic 闭环（显式传 `engine:"legacy"` 可切回旧流程，显式传 `engine:"agentic"` 强制走新版）：精简规格（1 次调用）→ 受控工具循环编码（`lib/agentic-coder.mjs`）→ 独立 `node:test`/Playwright 脚本验收与三分类审查（`lib/agentic-acceptance.mjs`）→ ZIP 封存与干净目录复验（`lib/agentic-delivery.mjs`）。原有 `automaticDelivery` 与 `candidate` 引擎接口保持兼容。
 
 | 接口 | 说明 |
 | --- | --- |

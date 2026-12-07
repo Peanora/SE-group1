@@ -92,6 +92,7 @@ test('workbench UI supports starting, observing, and downloading an Agentic deli
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-wb-browser-'));
   const app = await createApp({
     dataDir,
+    agenticDeliveryDefault: true,
     agenticLlmForRole: createMockLlmForRole(),
     agenticUseSandbox: false,
     agenticStartRuntime: createLocalSqliteRuntime(),
@@ -139,7 +140,8 @@ test('workbench UI supports starting, observing, and downloading an Agentic deli
         await page.locator('#automatic-delivery-dialog').waitFor({ state: 'visible' });
         const agenticOption = page.locator('#automatic-agentic-option');
         await agenticOption.waitFor({ state: 'visible' });
-        await page.locator('#automatic-agentic-engine').check();
+        // Default mode pre-checks Agentic engine automatically without requiring manual toggle
+        assert.equal(await page.locator('#automatic-agentic-engine').isChecked(), true);
         assert.match(await page.locator('#automatic-budget').textContent(), /Agentic 引擎/u);
         await page.locator('#automatic-consent').check();
         await page.locator('#confirm-automatic').click();

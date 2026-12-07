@@ -154,6 +154,8 @@ export async function createApp(options = {}) {
     const config = agentSettings.resolve(role);
     return role === 'verification' && verificationWire && !config.codexExecutable ? { ...config, wireFormat: verificationWire } : config;
   }
+  const agenticDefault = options.agenticDeliveryDefault === true
+    || (options.agenticDeliveryDefault !== false && process.env.TASKFLOW_AGENTIC_DELIVERY === '1');
   let sourceChangeService, verificationPlanningService, plannedExecutionService, teamAccess, localReleasesService, plannedDatasetService, evolutionService, automaticDelivery, candidateDelivery, agenticDelivery;
   async function readPriorVerificationDefinition(binding, sourceProposalId) {
     try {
@@ -497,7 +499,7 @@ export async function createApp(options = {}) {
             automaticDelivery: options.candidateDeliveryEnabled === true ? candidateDelivery.readiness()
               : { available: automaticDelivery.available, ...automaticDelivery.readiness(), ...AUTOMATIC_BUDGET,
                 developmentTimeoutMs: plannedExecutionService?.timeoutMs },
-            agenticDelivery: agenticDelivery.readiness(),
+            agenticDelivery: { ...agenticDelivery.readiness(), default: agenticDefault },
             modelPlanning: { engineeringMaxCalls: orchestrator.engineeringMaxCalls, engineeringCallLimit: orchestrator.engineeringMaxCalls !== null, engineeringTimeoutMs: orchestrator.engineeringTimeoutMs,
               engineeringTotalTimeoutMs: orchestrator.engineeringTotalTimeoutMs,
               specificationMaxCalls: orchestrator.specificationMaxCalls, specificationCallLimit: orchestrator.specificationMaxCalls !== null, specificationTimeoutMs: orchestrator.specificationTimeoutMs },
@@ -689,9 +691,9 @@ export async function createApp(options = {}) {
           if (!Object.hasOwn(input, 'automaticDelivery')) return respond(response, 201, { run: await orchestrator.createRun(projectId, input) });
           requireLocalExecutionRequest(request, server);
           const subject = teamAccess ? teamAccess.executionSubject(request.headers.cookie) : createLocalExecutionSubject();
-          const useAgentic = input.automaticDelivery?.engine === 'agentic'
-            || options.agenticDeliveryEnabled === true
-            || process.env.TASKFLOW_AGENTIC_DELIVERY === '1';
+          const requestedEngine = input.automaticDelivery?.engine;
+          const useAgentic = requestedEngine === 'agentic'
+            || (requestedEngine !== 'legacy' && (options.agenticDeliveryEnabled === true || agenticDefault));
           const workflow = useAgentic ? agenticDelivery : options.candidateDeliveryEnabled === true ? candidateDelivery : automaticDelivery;
           return respond(response, 201, { run: await workflow.start(projectId, input, subject) });
         }
@@ -1111,8 +1113,10 @@ export async function startServer(options = {}) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  startServer().then(app => {
-    console.log(`\n  需求编排工作台  ${app.url}\n  本地数据保存在 data/；按 Ctrl+C 停止。\n`);
+  const agenticDeliveryDefault = process.env.TASKFLOW_AGENTIC_DELIVERY !== '0';
+  startServer({ agenticDeliveryDefault }).then(app => {
+    const engineHint = agenticDeliveryDefault ? 'Agentic 工具循环引擎（默认）' : '旧版自动交付流程（TASKFLOW_AGENTIC_DELIVERY=0）';
+    console.log(`\n  需求编排工作台  ${app.url}\n  自动交付默认引擎：${engineHint}\n  本地数据保存在 data/；按 Ctrl+C 停止。\n`);
     let stopping = false;
     const stop = async () => { if (stopping) return; stopping = true; await app.close(); process.exit(0); };
     process.on('SIGINT', stop);

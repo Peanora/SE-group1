@@ -353,3 +353,60 @@ test('agentic delivery stops after 2 consecutive attempts with identical blockin
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test('agenticDeliveryDefault routes default automatic runs to agentic and honors engine: legacy opt-out', async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-default-route-'));
+  const llmForRole = role => ({
+    async chat({ purpose }) {
+      const receipt = { role, purpose, model: 'mock-default', finishReason: 'stop', inputTokens: 20, outputTokens: 10, usageKnown: true, durationMs: 2, error: null };
+      if (role === 'spec') return { content: JSON.stringify({ title: 'Default', summary: 'x', persistenceRequired: false, features: [], dataModel: [], apiRoutes: [], uiFlows: [], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
+      if (role === 'coding') return { content: '', toolCalls: [{ id: 'c1', name: 'finish', arguments: { summary: 'done' }, argumentsText: '{}', parseError: null }], finishReason: 'tool_calls', receipt };
+      if (role === 'verification') return { content: JSON.stringify({ coverageSummary: 'ok', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
+      return { content: JSON.stringify({ verdict: 'pass', summary: 'ok', issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
+    },
+  });
+  const app = await createApp({
+    dataDir,
+    agenticDeliveryDefault: true,
+    agenticLlmForRole: llmForRole,
+    agenticUseSandbox: false,
+    agenticStartRuntime: createLocalSqliteRuntime(),
+    agenticRunBrowser: false,
+    agenticColdStartCheck: false,
+  });
+  try {
+    await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${app.server.address().port}`;
+    const health = await (await fetch(`${baseUrl}/api/health`)).json();
+    assert.equal(health.agenticDelivery.default, true);
+
+    const createdProj = await (await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'DefaultRoute', filename: 'requirements.md', content: 'Simple app.' }),
+    })).json();
+    const projectId = createdProj.project.id;
+
+    // 1. Omitting `engine` routes to Agentic when agenticDeliveryDefault is true
+    const defaultStart = await fetch(`${baseUrl}/api/projects/${projectId}/runs`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'model', automaticDelivery: { modelUsageConfirmed: true } }),
+    });
+    assert.equal(defaultStart.status, 201);
+    const defaultRun = (await defaultStart.json()).run;
+    assert.equal(defaultRun.automaticDelivery.engine, 'agentic');
+    await pollUntilDone(baseUrl, projectId, defaultRun.id);
+
+    // 2. Explicitly passing `engine: 'legacy'` bypasses Agentic (legacy returns 400 when legacy auto config is not wired)
+    const legacyStart = await fetch(`${baseUrl}/api/projects/${projectId}/runs`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'model', automaticDelivery: { modelUsageConfirmed: true, engine: 'legacy' } }),
+    });
+    assert.notEqual(legacyStart.status, 201);
+  } finally {
+    await app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
