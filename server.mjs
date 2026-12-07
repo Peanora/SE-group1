@@ -26,6 +26,7 @@ import { createSpecificationMeetingModels, meetingModelReadiness } from './lib/s
 import { requiresPackagedBrowserEvidence } from './lib/specification-meeting.mjs';
 import { AUTOMATIC_BUDGET, createAutomaticDelivery } from './lib/automatic-delivery.mjs';
 import { createAgenticDeliveryService } from './lib/agentic-delivery.mjs';
+import { createAgenticLlm } from './lib/agentic-llm.mjs';
 import { createCandidateDeliveryWorkbench } from './lib/candidate-delivery-workbench.mjs';
 import { createLightweightModel } from './lib/lightweight-model.mjs';
 import { repeatedCounterSteps } from './public/verification-draft.js';
@@ -528,6 +529,60 @@ export async function createApp(options = {}) {
           if (method === 'GET') return respond(response, 200, agentSettings.view());
           if (method === 'PUT') return respond(response, 200, await agentSettings.save(await readJson(request)));
           throw new HttpError(405, '该接口仅支持读取和保存配置。');
+        }
+        if (segments[1] === 'agent-settings' && segments[2] === 'test' && segments.length === 3) {
+          requireLocalExecutionRequest(request, server);
+          if (teamAccess) teamAccess.requireRole(request.headers.cookie, ['owner']);
+          if (method !== 'POST') throw new HttpError(405, '连通测试仅支持 POST 请求。');
+          const body = await readJson(request);
+          const providerId = typeof body?.providerId === 'string' ? body.providerId.trim() : '';
+          let targetConfig;
+          if (providerId && !body?.baseUrl && !body?.model) {
+            targetConfig = agentSettings.resolveProvider(providerId);
+          } else {
+            const existing = providerId ? (() => { try { return agentSettings.resolveProvider(providerId); } catch { return null; } })() : null;
+            const baseUrl = typeof body?.baseUrl === 'string' ? body.baseUrl.trim() : existing?.baseUrl || '';
+            const model = typeof body?.model === 'string' ? body.model.trim() : existing?.model || '';
+            const suppliedKey = typeof body?.apiKey === 'string' ? body.apiKey.trim() : '';
+            const apiKey = body?.clearKey ? '' : (suppliedKey || existing?.apiKey || '');
+            const jsonMode = body?.jsonMode === undefined ? (existing?.jsonMode ?? true) : Boolean(body.jsonMode);
+            const thinking = typeof body?.thinking === 'string' ? body.thinking : (existing?.thinking || '');
+            if (!baseUrl || !model) throw new HttpError(400, '请先填写 API 基础地址与模型名称再测试连通性。');
+            targetConfig = { baseUrl, model, apiKey, jsonMode, thinking: thinking || undefined };
+          }
+          const startedAt = Date.now();
+          try {
+            const llm = createAgenticLlm({
+              config: targetConfig,
+              fetchImpl: options.agentSettingsTestFetch ?? fetch,
+            });
+            const res = await llm.chat({
+              messages: [{ role: 'user', content: 'Reply with OK only.' }],
+              maxOutputTokens: 16,
+              temperature: 0,
+              signal: AbortSignal.timeout(15_000),
+              role: 'connectivity-test',
+              purpose: 'connectivity_test',
+            });
+            const replyPreview = String(res.content || '').trim().slice(0, 60) || 'OK';
+            return respond(response, 200, {
+              ok: true,
+              model: targetConfig.model,
+              latencyMs: Date.now() - startedAt,
+              replyPreview: agentSettings.redact(replyPreview),
+            });
+          } catch (cause) {
+            const rawMsg = cause instanceof Error ? cause.message : String(cause);
+            const safeMsg = targetConfig.apiKey
+              ? agentSettings.redact(rawMsg).split(targetConfig.apiKey).join('[已隐藏密钥]')
+              : agentSettings.redact(rawMsg);
+            return respond(response, 200, {
+              ok: false,
+              model: targetConfig.model,
+              latencyMs: Date.now() - startedAt,
+              error: safeMsg || '模型服务连接失败。',
+            });
+          }
         }
         if (segments[1] !== 'projects') throw new HttpError(404, '未找到该接口。');
         if (segments.length === 2) {

@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { Plus, RefreshCw } from 'lucide-react';
 import { providerFields, requestSettings } from './api';
 import type { Provider, ProviderInput, Snapshot } from './api';
+import type { ProviderPreset } from './presets';
 import { ProviderDrawer } from './ProviderDrawer';
 import type { Editor } from './ProviderDrawer';
 import { RolesPanel, ServicesPanel, SettingsNavigation, SettingsOverview } from './SettingsPanels';
@@ -137,7 +138,7 @@ function Settings({ view }: { view: SettingsView }) {
       () => setNotice('角色分配已保存并应用。后续调用将使用所选服务。'), setError);
   }
 
-  function openProvider(provider: Provider | undefined, trigger: HTMLElement) {
+  function openProvider(provider: Provider | undefined, trigger: HTMLElement, preset?: ProviderPreset) {
     if (!snapshot || busy) return;
     if (!provider && snapshot.providers.length >= 30) {
       setError('最多添加 30 个 API 服务。');
@@ -146,9 +147,9 @@ function Settings({ view }: { view: SettingsView }) {
     setError('');
     setNotice('');
     setProviderError('');
-    setEditorDirty(false);
+    setEditorDirty(Boolean(preset));
     returnFocus.current = trigger;
-    setEditor({ id: provider?.id ?? crypto.randomUUID(), provider });
+    setEditor({ id: provider?.id ?? crypto.randomUUID(), provider, preset });
   }
 
   function closeProvider() {
@@ -161,14 +162,19 @@ function Settings({ view }: { view: SettingsView }) {
     setProviderError('');
   }
 
-  function saveProvider(provider: ProviderInput) {
+  function saveProvider(provider: ProviderInput, applyAllRoles: boolean) {
     if (!snapshot || !editor || busy) return;
     const providers = snapshot.providers.map(item => item.id === provider.id ? provider : providerFields(item));
     if (!editor.provider) providers.push(provider);
+    const nextRoles = applyAllRoles
+      ? Object.fromEntries(snapshot.roleDefinitions.map(role => [role.id, provider.id]))
+      : snapshot.roles;
     setProviderError('');
-    void save(providers, snapshot.roles, () => {
+    void save(providers, nextRoles, () => {
       closeProvider();
-      setNotice('API 服务已保存并应用，可在 Agent 角色页分配使用。');
+      setNotice(applyAllRoles
+        ? 'API 服务已保存并应用到全部 Agent 角色，现在可返回工作台直接启动交付。'
+        : 'API 服务已保存并应用，可在 Agent 角色页分配使用。');
     }, setProviderError);
   }
 
@@ -201,7 +207,7 @@ function Settings({ view }: { view: SettingsView }) {
         <header className="settings-heading">
           <div>
             <h1>{title}</h1>
-            <p>{isServicePage ? '管理模型地址、访问密钥与单价。' : '查看当前分工，为各研发角色调整模型服务。'}</p>
+            <p>{isServicePage ? '快捷接入 GPT、Gemini、DeepSeek 等主流大模型，填好 API 密钥并连通测试即可开用。' : '为需求、设计、测试、编码与审查 5 个 Agent 角色按需分配模型服务。'}</p>
           </div>
           <div className="settings-heading-actions">
             <button id="reload-agent-settings" type="button" className="settings-button settings-reload" onClick={reload} disabled={busy}>
@@ -216,16 +222,36 @@ function Settings({ view }: { view: SettingsView }) {
         <p id="agent-settings-notice" className="settings-message" role="status" hidden={!notice}>{notice}</p>
         {snapshot && <div className="settings-content">
           {isServicePage
-            ? <ServicesPanel snapshot={snapshot} busy={busy} rowErrors={rowErrors} onEdit={openProvider} onDelete={deleteProvider} />
-            : <RolesPanel snapshot={snapshot} roles={roles} dirty={rolesDirty} busy={busy} saving={saving} onChange={(role, value) => {
-                setRoles(current => ({ ...current, [role]: value }));
-                setNotice('');
-              }} onSave={saveRoles} />}
+            ? <ServicesPanel
+                snapshot={snapshot}
+                busy={busy}
+                rowErrors={rowErrors}
+                onSelectPreset={(preset, trigger) => openProvider(undefined, trigger, preset)}
+                onEdit={(provider, trigger) => openProvider(provider, trigger)}
+                onDelete={deleteProvider}
+              />
+            : <RolesPanel
+                snapshot={snapshot}
+                roles={roles}
+                dirty={rolesDirty}
+                busy={busy}
+                saving={saving}
+                onChange={(role, value) => {
+                  setRoles(current => ({ ...current, [role]: value }));
+                  setNotice('');
+                }}
+                onApplyAll={value => {
+                  setRoles(Object.fromEntries(snapshot.roleDefinitions.map(role => [role.id, value])));
+                  setNotice('');
+                }}
+                onSave={saveRoles}
+              />}
           <SettingsOverview snapshot={snapshot} view={view} />
         </div>}
       </main>
       {isServicePage && <ProviderDrawer
         editor={editor}
+        existingNames={snapshot?.providers.map(p => p.name) ?? []}
         dialogRef={dialogRef}
         busy={busy}
         saving={saving}

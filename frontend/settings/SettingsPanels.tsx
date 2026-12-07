@@ -1,8 +1,28 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { ArrowLeft, ArrowUpRight, Bot, Cable, Plug } from 'lucide-react';
-import { requestStartupReadiness } from './api';
-import type { Provider, Snapshot, StartupReadiness } from './api';
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  Bot,
+  Cable,
+  CheckCircle2,
+  Code2,
+  FileText,
+  FlaskConical,
+  GitBranch,
+  KeyRound,
+  Loader2,
+  Plug,
+  ShieldCheck,
+  Sparkles,
+  Wifi,
+  Workflow,
+  XCircle,
+} from 'lucide-react';
+import { requestStartupReadiness, testProviderConnection } from './api';
+import type { ConnectivityResult, Provider, Snapshot, StartupReadiness } from './api';
+import { detectPresetByUrl, PROVIDER_PRESETS } from './presets';
+import type { ProviderPreset } from './presets';
 import { workbenchUrl } from '../tools/shell';
 
 export type SettingsView = 'api' | 'agents';
@@ -22,23 +42,32 @@ if (run) context.set('run', run);
 const settingsQuery = context.size ? `?${context}` : '';
 context.set('view', 'mcp');
 
+const ROLE_VISUALS: Record<string, { icon: typeof FileText; tone: string }> = {
+  spec: { icon: FileText, tone: 'indigo' },
+  engineering: { icon: GitBranch, tone: 'sky' },
+  verification: { icon: FlaskConical, tone: 'emerald' },
+  coding: { icon: Code2, tone: 'violet' },
+  review: { icon: ShieldCheck, tone: 'amber' },
+};
+
 export function SettingsNavigation({ view }: { view: SettingsView }) {
   return (
     <header className="settings-header">
       <div className="settings-header-inner">
         <a className="settings-brand" href="/" aria-label="Taskflow 工作台首页">
-          <img src="/taskflow.svg" alt="" width="30" height="30" />
+          <span className="settings-brand-dot" aria-hidden="true"><Workflow size={15} /></span>
           <strong>Taskflow</strong>
+          <span className="settings-brand-tag">配置中心</span>
         </a>
         <nav className="settings-navigation" aria-label="设置导航">
           {navigation.map(({ href, label, view: itemView, Icon }) => (
             <a key={href} href={href + settingsQuery} aria-current={itemView === view ? 'page' : undefined}>
-              <Icon aria-hidden="true" size={16} />{label}
+              <Icon aria-hidden="true" size={15} />{label}
             </a>
           ))}
-          <a href={`/factory.html?${context}`}><Cable aria-hidden="true" size={16} />MCP 工具</a>
+          <a href={`/factory.html?${context}`}><Cable aria-hidden="true" size={15} />MCP 工具</a>
         </nav>
-        <a className="settings-back" href={workbenchUrl(project, run)}><ArrowLeft aria-hidden="true" size={15} />项目工作台</a>
+        <a className="settings-back" href={workbenchUrl(project, run)}><ArrowLeft aria-hidden="true" size={14} />项目工作台</a>
       </div>
     </header>
   );
@@ -73,7 +102,7 @@ function StartupReadinessStatus({ snapshot }: { snapshot: Snapshot }) {
         <strong>{title}</strong>
         {reason && <span>{reason}</span>}
       </p>
-      <small>配置就绪后，在项目工作台确认模型用量再启动。</small>
+      <small>配置就绪后，回到项目工作台即可一键启动全自动交付。</small>
     </section>
   );
 }
@@ -85,10 +114,10 @@ export function SettingsOverview({ snapshot, view }: { snapshot: Snapshot; view:
 
   return (
     <aside className="settings-overview" aria-label="当前配置概览">
-      <h2>当前配置</h2>
+      <h2>当前配置概览</h2>
       <dl>
         <div className="settings-environment">
-          <dt>环境默认</dt>
+          <dt>环境默认 (.env)</dt>
           <dd>
             <span className="settings-status-dot" data-configured={snapshot.environment.configured} aria-hidden="true" />
             <strong id="environment-status">{snapshot.environment.configured ? snapshot.environment.model : '尚未配置'}</strong>
@@ -101,25 +130,27 @@ export function SettingsOverview({ snapshot, view }: { snapshot: Snapshot; view:
             <strong>{snapshot.codex.configured ? codexModelLabel(snapshot.codex.model) : '请检查本机 Codex CLI 的 ChatGPT 登录'}</strong>
           </dd>
         </div>}
-        <div className="settings-overview-stat">
-          <dt>{view === 'api' ? '已设置密钥的服务' : '可分配的模型服务'}</dt>
-          <dd>{view === 'api' ? <>{servicesWithKey}<span> / {snapshot.providers.length}</span></> : snapshot.providers.length + Number(!!snapshot.codex?.configured)}</dd>
-        </div>
-        <div className="settings-overview-stat">
-          <dt>已绑定 API 服务的角色</dt>
-          <dd>{totalRoles - defaultRoles}<span> / {totalRoles}</span></dd>
+        <div className="settings-stat-grid">
+          <div className="settings-overview-stat">
+            <dt>{view === 'api' ? '已填密钥服务' : '可用模型服务'}</dt>
+            <dd>{view === 'api' ? <>{servicesWithKey}<span> / {snapshot.providers.length}</span></> : snapshot.providers.length + Number(!!snapshot.codex?.configured)}</dd>
+          </div>
+          <div className="settings-overview-stat">
+            <dt>已绑角色</dt>
+            <dd>{totalRoles - defaultRoles}<span> / {totalRoles}</span></dd>
+          </div>
         </div>
       </dl>
       {snapshot.codex && <p>本机 Codex 使用已登录 ChatGPT 账号的 Codex 用量。</p>}
       <StartupReadinessStatus snapshot={snapshot} />
       {view === 'api' ? (
         <>
-          <p>远程服务需要密钥。localhost 与 127.0.0.1 服务可留空。</p>
-          <a className="settings-inline-link" href={'/agent-settings.html' + settingsQuery}>分配角色<ArrowUpRight size={15} aria-hidden="true" /></a>
+          <p className="settings-overview-note">远程服务需填写 API 密钥（AES-256-GCM 本机加密保存），本机 Ollama / localhost 可留空。</p>
+          <a className="settings-inline-link" href={'/agent-settings.html' + settingsQuery}>去分配 Agent 角色<ArrowUpRight size={15} aria-hidden="true" /></a>
         </>
       ) : (
         <>
-          <p>开发执行沿用启动时配置。规划在每次新调用时读取配置。</p>
+          <p className="settings-overview-note">支持为不同研发环节混搭不同大模型（例如强推理模型做规格与审查，高性价比模型做编码）。</p>
           <a className="settings-inline-link" href={'/api-settings.html' + settingsQuery}>管理 API 服务<ArrowUpRight size={15} aria-hidden="true" /></a>
         </>
       )}
@@ -154,32 +185,77 @@ interface RoleProps {
   busy: boolean;
   saving: boolean;
   onChange: (role: string, value: string) => void;
+  onApplyAll: (value: string) => void;
   onSave: (event: FormEvent<HTMLFormElement>) => void;
 }
 
-export function RolesPanel({ snapshot, roles, dirty, busy, saving, onChange, onSave }: RoleProps) {
+export function RolesPanel({ snapshot, roles, dirty, busy, saving, onChange, onApplyAll, onSave }: RoleProps) {
+  const [batchTarget, setBatchTarget] = useState<string>(snapshot.providers[0]?.id ?? 'env');
+
   return (
     <form id="agent-settings-form" className="settings-paper" onSubmit={onSave}>
-      <div className="settings-paper-heading">
-        <h2>角色分工与服务映射</h2>
+      <div className="settings-paper-heading settings-paper-heading-flex">
+        <div>
+          <h2>角色分工与服务映射</h2>
+          <p className="settings-paper-sub">为 5 个核心研发 Agent 分别指定模型服务，也可一键统一套用</p>
+        </div>
+        {snapshot.providers.length > 0 && (
+          <div className="settings-batch-bar">
+            <select
+              aria-label="批量套用服务"
+              value={batchTarget}
+              disabled={busy}
+              onChange={e => setBatchTarget(e.currentTarget.value)}
+            >
+              <option value="env">环境默认</option>
+              {snapshot.codex?.configured && <option value="codex-local">{snapshot.codex.name}</option>}
+              {snapshot.providers.map(p => (
+                <option key={p.id} value={p.id}>{p.name} / {p.model}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="settings-button settings-btn-compact"
+              disabled={busy}
+              onClick={() => onApplyAll(batchTarget)}
+            >
+              套用到全部
+            </button>
+          </div>
+        )}
       </div>
       <fieldset id="agent-settings-fields" className="settings-fields" disabled={busy}>
         <legend className="settings-visually-hidden">选择各 Agent 调用的 API 服务</legend>
         <div className="settings-role-columns settings-table-head" aria-hidden="true">
-          <span>角色</span><span>职责</span><span>已应用</span><span>调整服务</span>
+          <span>Agent 角色</span><span>核心职责</span><span>当前已生效</span><span>切换模型服务</span>
         </div>
         <div id="agent-role-bindings">
           {snapshot.roleDefinitions.map(role => {
             const applied = savedRoleBinding(snapshot, role.id);
+            const visual = ROLE_VISUALS[role.id] ?? { icon: Bot, tone: 'slate' };
+            const RoleIcon = visual.icon;
             return (
               <div className="settings-role" key={role.id}>
-                <label htmlFor={`agent-role-${role.id}`}>{role.label}</label>
+                <div className="settings-role-identity">
+                  <span className={`settings-role-ico settings-tone-${visual.tone}`} aria-hidden="true">
+                    <RoleIcon size={15} />
+                  </span>
+                  <label htmlFor={`agent-role-${role.id}`}>{role.label}</label>
+                </div>
                 <p className="settings-role-description" id={`agent-role-description-${role.id}`}>{role.description}</p>
-                <p className="settings-role-applied" data-status={applied.status}><span className="settings-mobile-label">已应用</span>
+                <p className="settings-role-applied" data-status={applied.status}>
+                  <span className="settings-mobile-label">已应用</span>
                   <strong>{applied.name}</strong>
                   <small>{applied.model}</small>
                 </p>
-                <select id={`agent-role-${role.id}`} data-agent-role={role.id} data-changed={roles[role.id] !== snapshot.roles[role.id]} aria-describedby={`agent-role-description-${role.id}`} value={roles[role.id] ?? 'env'} onChange={event => onChange(role.id, event.currentTarget.value)}>
+                <select
+                  id={`agent-role-${role.id}`}
+                  data-agent-role={role.id}
+                  data-changed={roles[role.id] !== snapshot.roles[role.id]}
+                  aria-describedby={`agent-role-description-${role.id}`}
+                  value={roles[role.id] ?? 'env'}
+                  onChange={event => onChange(role.id, event.currentTarget.value)}
+                >
                   <option value="env">{snapshot.environment.configured ? `环境默认 / ${snapshot.environment.model}` : '环境默认（尚未配置）'}</option>
                   {(snapshot.codex || roles[role.id] === 'codex-local') && <option value="codex-local" disabled={!snapshot.codex?.configured}>
                     {snapshot.codex?.configured ? `${snapshot.codex.name} / ${codexModelLabel(snapshot.codex.model)}` : '本机 Codex（不可用）'}
@@ -203,6 +279,7 @@ interface ServiceProps {
   snapshot: Snapshot;
   busy: boolean;
   rowErrors: Record<string, string>;
+  onSelectPreset: (preset: ProviderPreset, trigger: HTMLElement) => void;
   onEdit: (provider: Provider, trigger: HTMLElement) => void;
   onDelete: (provider: Provider) => void;
 }
@@ -216,19 +293,44 @@ function ServiceRow({ provider, assignments, busy, error, onEdit, onDelete }: {
   onDelete: ServiceProps['onDelete'];
 }) {
   const errorRef = useRef<HTMLParagraphElement>(null);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<ConnectivityResult | null>(null);
+  const matchedPreset = detectPresetByUrl(provider.baseUrl);
 
   useLayoutEffect(() => {
     if (error) errorRef.current?.scrollIntoView({ block: 'nearest' });
   }, [error]);
 
+  async function runRowTest() {
+    if (testing || busy) return;
+    setTesting(true);
+    setTestResult(null);
+    try {
+      setTestResult(await testProviderConnection({ providerId: provider.id }));
+    } finally {
+      setTesting(false);
+    }
+  }
+
   return (
     <div className="settings-provider-row" data-provider-id={provider.id}>
       <div className="settings-provider-name">
-        <strong>{provider.name}</strong>
+        <div className="settings-provider-title-line">
+          <span className={`settings-vendor-pill settings-tone-${matchedPreset?.tone ?? 'slate'}`}>
+            {matchedPreset?.badge ?? 'API'}
+          </span>
+          <strong>{provider.name}</strong>
+        </div>
         <p>{provider.baseUrl}</p>
       </div>
       <div className="settings-provider-model">
-        <span className="settings-mobile-label">模型</span>{provider.model}
+        <span className="settings-mobile-label">模型</span>
+        <code>{provider.model}</code>
+        {provider.pricing && (
+          <small className="settings-price-tag">
+            {provider.pricing.currency} {provider.pricing.inputPerMillion}/{provider.pricing.outputPerMillion} /1M
+          </small>
+        )}
       </div>
       <div className="settings-provider-usage">
         <span className="settings-key-status" data-configured={provider.hasKey}>
@@ -238,36 +340,80 @@ function ServiceRow({ provider, assignments, busy, error, onEdit, onDelete }: {
         <small>{assignments ? `${assignments} 个角色使用` : '尚未分配角色'}</small>
       </div>
       <div className="settings-provider-actions">
+        <button type="button" className="settings-row-test" disabled={busy || testing} onClick={() => void runRowTest()}>
+          {testing ? <Loader2 size={12} className="st-spin" /> : <Wifi size={12} />} 测试
+        </button>
         <button type="button" data-edit-provider="" aria-label={`编辑 ${provider.name}`} disabled={busy} onClick={event => onEdit(provider, event.currentTarget)}>编辑</button>
         <button type="button" data-delete-provider="" aria-label={`删除 ${provider.name}`} disabled={busy} onClick={() => onDelete(provider)}>删除</button>
       </div>
+      {testResult && (
+        <p className={`settings-row-test-result ${testResult.ok ? 'is-ok' : 'is-fail'}`}>
+          {testResult.ok ? <CheckCircle2 size={13} /> : <XCircle size={13} />}
+          {testResult.ok
+            ? `连通成功 · ${testResult.latencyMs ?? 0}ms（回复：${testResult.replyPreview}）`
+            : `连通失败：${testResult.error}`}
+        </p>
+      )}
       <p ref={errorRef} className="settings-message settings-error settings-provider-error" data-provider-error="" role="alert" hidden={!error}>{error}</p>
     </div>
   );
 }
 
-export function ServicesPanel({ snapshot, busy, rowErrors, onEdit, onDelete }: ServiceProps) {
+export function ServicesPanel({ snapshot, busy, rowErrors, onSelectPreset, onEdit, onDelete }: ServiceProps) {
   const assignments = Object.values(snapshot.roles);
   return (
-    <section id="api-services-section" className="settings-paper" aria-labelledby="providers-heading">
-      <div className="settings-paper-heading">
-        <h2 id="providers-heading">已配置的服务 <span id="provider-count" className="settings-count">{snapshot.providers.length}</span></h2>
-      </div>
-      <p id="agent-providers-empty" className="settings-empty" hidden={snapshot.providers.length > 0}>还没有 API 服务。添加服务后可为 Agent 分配模型。</p>
-      {snapshot.providers.length > 0 && <div className="settings-provider-columns settings-table-head" aria-hidden="true">
-        <span>服务 / 地址</span><span>模型</span><span>凭据与使用情况</span><span>操作</span>
-      </div>}
-      <div id="agent-providers" className="settings-provider-list">
-        {snapshot.providers.map(provider => <ServiceRow
-          key={provider.id}
-          provider={provider}
-          assignments={assignments.filter(id => id === provider.id).length}
-          busy={busy}
-          error={rowErrors[provider.id] ?? ''}
-          onEdit={onEdit}
-          onDelete={onDelete}
-        />)}
-      </div>
-    </section>
+    <div className="settings-services-stack">
+      <section className="settings-paper settings-catalog-card" aria-label="主流大模型快捷接入">
+        <div className="settings-paper-heading settings-paper-heading-flex">
+          <div>
+            <h2><Sparkles size={15} className="settings-h2-ico" /> 主流大模型快捷接入</h2>
+            <p className="settings-paper-sub">点击任一厂商自动填入官方地址与推荐模型，粘贴 API 密钥即可开用</p>
+          </div>
+          <span className="settings-catalog-tip"><KeyRound size={12} /> 兼容所有 OpenAI Chat Completions 接口</span>
+        </div>
+        <div className="settings-preset-grid">
+          {PROVIDER_PRESETS.map(preset => (
+            <button
+              key={preset.id}
+              type="button"
+              data-quick-preset={preset.id}
+              className="settings-preset-card"
+              disabled={busy}
+              onClick={event => onSelectPreset(preset, event.currentTarget)}
+            >
+              <div className="settings-preset-card-top">
+                <span className={`settings-vendor-pill settings-tone-${preset.tone}`}>{preset.badge}</span>
+                <strong>{preset.vendor}</strong>
+              </div>
+              <span className="settings-preset-card-model">{preset.defaultModel}</span>
+              <span className="settings-preset-card-hint">{preset.local ? '本机免密钥' : '填 Key 开用'}</span>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <section id="api-services-section" className="settings-paper" aria-labelledby="providers-heading">
+        <div className="settings-paper-heading">
+          <h2 id="providers-heading">已配置的服务 <span id="provider-count" className="settings-count">{snapshot.providers.length}</span></h2>
+        </div>
+        <p id="agent-providers-empty" className="settings-empty" hidden={snapshot.providers.length > 0}>
+          还没有配置 API 服务。点击上方主流大模型卡片或右上角「添加服务」，填入密钥即可开始使用。
+        </p>
+        {snapshot.providers.length > 0 && <div className="settings-provider-columns settings-table-head" aria-hidden="true">
+          <span>服务 / 地址</span><span>模型与单价</span><span>凭据与使用情况</span><span>操作</span>
+        </div>}
+        <div id="agent-providers" className="settings-provider-list">
+          {snapshot.providers.map(provider => <ServiceRow
+            key={provider.id}
+            provider={provider}
+            assignments={assignments.filter(id => id === provider.id).length}
+            busy={busy}
+            error={rowErrors[provider.id] ?? ''}
+            onEdit={onEdit}
+            onDelete={onDelete}
+          />)}
+        </div>
+      </section>
+    </div>
   );
 }

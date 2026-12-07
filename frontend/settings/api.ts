@@ -92,3 +92,43 @@ export async function requestSettings(update?: SettingsUpdate): Promise<Snapshot
   }
   return result;
 }
+
+export interface ConnectivityResult {
+  ok: boolean;
+  model?: string;
+  latencyMs?: number;
+  replyPreview?: string;
+  error?: string;
+}
+
+export async function testProviderConnection(payload: {
+  providerId?: string;
+  baseUrl?: string;
+  model?: string;
+  apiKey?: string;
+  clearKey?: boolean;
+  jsonMode?: boolean;
+  thinking?: string;
+}): Promise<ConnectivityResult> {
+  let response;
+  try {
+    response = await fetch('/api/agent-settings/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    return { ok: false, error: '无法连接本机工作台，请检查服务是否启动。' };
+  }
+  let result;
+  try {
+    result = await response.json();
+  } catch {
+    return { ok: false, error: '服务返回了无法解析的响应。' };
+  }
+  if (!response.ok) {
+    const msg = typeof result?.error === 'string' ? result.error : result?.error?.message || result?.message || '连通测试失败。';
+    return { ok: false, error: msg };
+  }
+  return result as ConnectivityResult;
+}

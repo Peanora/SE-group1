@@ -295,3 +295,64 @@ test('设置明确区分已保存角色映射与自动交付预检，保存后�
   assert.equal(healthReads, 4);
   assert.deepEqual(mutations, [['PUT', '/api/agent-settings']]);
 });
+
+test('主流大模型快捷预设、一键连通测试与一键分配全部角色流程闭环', { timeout: 45000 }, async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'tf-agent-settings-preset-'));
+  let app, browser;
+  t.after(async () => {
+    await browser?.close();
+    await app?.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  let pingCalls = 0;
+  app = await createApp({
+    dataDir: directory,
+    teamEnabled: false,
+    executionService: null,
+    agentEnvironment: {},
+    verificationPlanningService: null,
+    plannedExecutionService: null,
+    sourceChangeService: null,
+    agentSettingsTestFetch: async (url, init) => {
+      pingCalls += 1;
+      assert.match(String(url), /generativelanguage\.googleapis\.com\/v1beta\/openai\/chat\/completions$/u);
+      const auth = init?.headers?.Authorization ?? '';
+      assert.equal(auth, `Bearer ${fixtureKey}`);
+      return new Response(JSON.stringify({
+        choices: [{ finish_reason: 'stop', message: { content: 'OK' } }],
+        usage: { prompt_tokens: 6, completion_tokens: 2 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    },
+  });
+  await listen(app.server);
+  browser = await chromium.launch({ channel: 'msedge', headless: true });
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+  const errors = [];
+  page.on('pageerror', err => errors.push(err.message));
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+
+  await ready(page, base, 'api');
+  // Click Google Gemini preset card -> auto-fills official URL & model and focuses API key
+  await page.locator('[data-quick-preset="gemini"]').click();
+  assert.equal(await dialog(page).getByLabel('API 基础地址', { exact: true }).inputValue(), 'https://generativelanguage.googleapis.com/v1beta/openai');
+  assert.equal(await dialog(page).getByLabel('模型名称', { exact: true }).inputValue(), 'gemini-2.5-pro');
+  await dialog(page).getByLabel('API 密钥', { exact: true }).fill(fixtureKey);
+
+  // Test connectivity right from drawer before saving
+  await dialog(page).locator('#test-provider-connection').click();
+  await dialog(page).locator('.settings-test-result.is-ok').waitFor();
+  assert.equal(pingCalls, 1);
+
+  // Check "apply to all roles" and save in one step
+  await dialog(page).locator('#provider-apply-all').check();
+  await dialog(page).getByRole('button', { name: '保存并应用', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: '已保存并应用到全部 Agent 角色' }).waitFor();
+
+  const snapshot = await (await fetch(`${base}/api/agent-settings`)).json();
+  assert.equal(snapshot.providers.length, 1);
+  assert.equal(snapshot.providers[0].hasKey, true);
+  assert.ok(roleIds.every(r => snapshot.roles[r] === snapshot.providers[0].id));
+  assert.ok(!JSON.stringify(snapshot).includes(fixtureKey));
+  assert.deepEqual(errors, []);
+});
