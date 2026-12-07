@@ -473,3 +473,123 @@ test('normalizeTaskDag strips cyclic/invalid edges and guarantees full requireme
   const covered = new Set(tasks.flatMap(t => t.requirementIds));
   assert.deepEqual([...covered].sort(), ['REQ-001', 'REQ-002', 'REQ-003']);
 });
+
+test('failed clean-directory ZIP re-verification blocks download and allows zero-call retry via verify-archive', async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-retry-zip-'));
+  let runtimeStarts = 0;
+  let totalLlmCalls = 0;
+  const baseRuntime = createLocalSqliteRuntime();
+  // Pass during coder self-check (1) + independent acceptance HTTP (2, 3), fail once on clean-dir archive re-verify (4), then pass on retry (5, 6)!
+  const flakyArchiveRuntime = async opts => {
+    runtimeStarts += 1;
+    if (runtimeStarts === 4) {
+      throw new Error('Transient clean-dir startup flake');
+    }
+    return baseRuntime(opts);
+  };
+  const llmForRole = role => ({
+    async chat({ purpose }) {
+      totalLlmCalls += 1;
+      const receipt = { role, purpose, model: 'mock-retry', finishReason: 'stop', inputTokens: 40, outputTokens: 20, usageKnown: true, durationMs: 2, error: null };
+      if (role === 'spec') return { content: JSON.stringify({ title: 'Notes', summary: 'Notes', persistenceRequired: true, features: ['Notes CRUD'], dataModel: [], apiRoutes: ['GET /api/notes', 'POST /api/notes'], uiFlows: [], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
+      if (role === 'coding') {
+        return {
+          content: '',
+          toolCalls: [
+            {
+              id: 'c1',
+              name: 'write_file',
+              arguments: {
+                path: 'src/app.mjs',
+                content: [
+                  'import { DatabaseSync } from "node:sqlite";',
+                  'export async function createApp({ databasePath }) {',
+                  '  const db = new DatabaseSync(databasePath);',
+                  '  db.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL)");',
+                  '  return {',
+                  '    async handle(req) {',
+                  '      const url = new URL(req.path, "http://localhost");',
+                  '      if (req.method === "GET" && url.pathname === "/") return { status: 200, headers: { "content-type": "text/html" }, body: "<main>Notes</main>" };',
+                  '      if (req.method === "GET" && url.pathname === "/api/notes") return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ notes: db.prepare("SELECT id, text FROM notes").all() }) };',
+                  '      if (req.method === "POST" && url.pathname === "/api/notes") {',
+                  '        const body = JSON.parse(req.body || "{}");',
+                  '        const text = String(body.text || "").trim();',
+                  '        if (!text) return { status: 400, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: "required" }) };',
+                  '        const info = db.prepare("INSERT INTO notes (text) VALUES (?)").run(text);',
+                  '        return { status: 201, headers: { "content-type": "application/json" }, body: JSON.stringify({ id: Number(info.lastInsertRowid), text }) };',
+                  '      }',
+                  '      return { status: 404, headers: { "content-type": "application/json" }, body: "{}" };',
+                  '    },',
+                  '    close() { db.close(); },',
+                  '  };',
+                  '}',
+                ].join('\n'),
+              },
+              argumentsText: '{}',
+              parseError: null,
+            },
+            { id: 'c2', name: 'finish', arguments: { summary: 'Done' }, argumentsText: '{}', parseError: null },
+          ],
+          finishReason: 'tool_calls',
+          receipt,
+        };
+      }
+      if (role === 'verification') return { content: JSON.stringify({ coverageSummary: 'notes', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
+      return { content: JSON.stringify({ verdict: 'pass', summary: 'ok', issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
+    },
+  });
+
+  const app = await createApp({
+    dataDir,
+    agenticDeliveryDefault: true,
+    agenticLlmForRole: llmForRole,
+    agenticUseSandbox: false,
+    agenticStartRuntime: flakyArchiveRuntime,
+    agenticRunBrowser: false,
+    agenticColdStartCheck: false,
+    agenticVerifyArchive: true,
+  });
+  try {
+    await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${app.server.address().port}`;
+    const proj = (await (await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'RetryZip', filename: 'req.md', content: 'Build Notes app.' }),
+    })).json()).project;
+    const started = (await (await fetch(`${baseUrl}/api/projects/${proj.id}/runs`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'model', automaticDelivery: { modelUsageConfirmed: true, workflowTemplate: 'fast' } }),
+    })).json()).run;
+
+    const failedStatus = await pollUntilDone(baseUrl, proj.id, started.id);
+    assert.equal(failedStatus.status, 'failed');
+    assert.equal(failedStatus.phase, 'verifying_archive');
+    assert.equal(failedStatus.canRetryArchiveVerification, true);
+    assert.equal(failedStatus.downloadReady, false);
+    assert.match(failedStatus.error, /干净目录 ZIP 复验未通过/u);
+
+    // Download MUST stay strictly blocked while archive re-verification failed
+    const blockedRes = await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${started.id}/automatic-delivery/download`);
+    assert.equal(blockedRes.status, 409);
+
+    const callsBeforeRetry = totalLlmCalls;
+    const retryRes = await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${started.id}/automatic-delivery/verify-archive`, { method: 'POST', body: '{}' });
+    assert.equal(retryRes.status, 200);
+    const rv = await retryRes.json();
+    assert.equal(rv.status, 'checks_passed');
+    assert.equal(totalLlmCalls, callsBeforeRetry); // ZERO extra model calls!
+
+    const passedStatus = await (await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${started.id}/automatic-delivery`)).json();
+    assert.equal(passedStatus.status, 'completed');
+    assert.equal(passedStatus.downloadReady, true);
+    assert.equal(passedStatus.canRetryArchiveVerification, false);
+
+    const dlRes = await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${started.id}/automatic-delivery/download`);
+    assert.equal(dlRes.status, 200);
+  } finally {
+    await app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

@@ -755,6 +755,8 @@ function renderExecutionFlow(steps) {
       ['干净目录 ZIP 复验', rv ? (rv.status === 'checks_passed' ? `通过（npm start HTTP ${rv.coldStart?.httpStatus ?? 'ok'}）` : rv.status) : ''],
       ['模型调用统计', usage?.calls ? `共 ${usage.calls} 次${byRole ? `（${byRole}）` : ''}，未知用量 ${usage.unknownUsageCalls ?? 0} 次` : ''],
     ].filter(([, value]) => value).map(([label, value]) => ({ label, value }));
+    const canRetryArchive = !historical && automatic.canRetryArchiveVerification === true
+      && (!state.health?.teamAccess?.enabled || state.actorRole === 'owner');
     showDeliveryOverview($('#delivery-overview-host'), {
       candidate: true,
       downloadUrl,
@@ -762,7 +764,7 @@ function renderExecutionFlow(steps) {
       state: current.state,
       status: historical ? '历史版本' : current.text,
       note: automatic.error || automatic.message || current.text,
-      action: null,
+      action: canRetryArchive ? { label: '重新复验 ZIP（不调模型）', stage: 'agentic-verify-archive' } : null,
       versions,
       evidence,
       busy: state.busy || state.selectionPending,
@@ -2033,8 +2035,38 @@ $('#delivery-station-tabs').addEventListener('keydown', event => {
   event.preventDefault();
   selectDeliverySurface(tabs[target].dataset.deliverySurface, true);
 });
+async function retryAgenticArchiveVerification() {
+  if (state.busy || state.selectionPending || !state.project || !state.run) return;
+  const epoch = state.epoch;
+  const runId = state.run.id;
+  clearTimeout(state.pollTimer);
+  clearError();
+  setBusy(true);
+  try {
+    toast('正在干净目录重新复验 ZIP（不调用模型）…');
+    const result = await api(`${basePath()}/automatic-delivery/verify-archive`, { method: 'POST', body: '{}' });
+    if (epoch !== state.epoch || state.run?.id !== runId) return;
+    if (result?.status === 'checks_passed') {
+      toast('ZIP 复验已通过，现在可直接下载正式源码包。');
+    } else {
+      showError(new Error('干净目录 ZIP 复验仍未通过，请查看下方详细原因。'));
+    }
+  } catch (error) {
+    if (epoch === state.epoch) showError(error);
+  } finally {
+    if (epoch === state.epoch) {
+      setBusy(false);
+      void pollRun();
+    }
+  }
+}
+
 $('#delivery-overview-host').addEventListener('click', event => {
   const stage = event.target.closest('[data-delivery-jump]')?.dataset.deliveryJump;
+  if (stage === 'agentic-verify-archive') {
+    void retryAgenticArchiveVerification();
+    return;
+  }
   if (stage === 'planning') {
     workspaceLayout.show('plan');
     const review = $('#review-heading');
