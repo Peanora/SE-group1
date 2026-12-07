@@ -51,7 +51,7 @@ let executionContextKey = '';
 let sourceContextKey = '';
 let simulationContextKey = '';
 function simulationContext() {
-  if (state.selectionPending || candidateRun()) return { projectId: '', runId: '', planRevision: '', current: false };
+  if (state.selectionPending || customEngineRun()) return { projectId: '', runId: '', planRevision: '', current: false };
   return { projectId: state.project?.id ?? '', runId: state.run?.id ?? '', planRevision: state.run?.planRevision ?? '', current: !historicalRun() };
 }
 const simulatedTasks = createSimulatedTasks({ api, getContext: simulationContext,
@@ -66,13 +66,15 @@ function projectSourceVersion(project = state.project) {
   return project?.sourceVersion ?? { revision: project?.currentSourceRevision, generation: project?.sourceGeneration };
 }
 function historicalRun(run = state.run) {
-  const { revision, generation } = candidateRun(run) ? projectSourceVersion()
+  const { revision, generation } = customEngineRun(run) ? projectSourceVersion()
     : { revision: state.project?.currentSourceRevision, generation: state.project?.sourceGeneration };
   return !!run && (run.sourceSuperseded === true || (revision !== undefined
     && (run.sourceRevision !== revision || (run.sourceGeneration ?? 0) !== generation)));
 }
 function candidateMode() { return state.health?.automaticDelivery?.engine === 'candidate'; }
 function candidateRun(run = state.run) { return run?.automaticDelivery?.engine === 'candidate'; }
+function agenticRun(run = state.run) { return run?.automaticDelivery?.engine === 'agentic'; }
+function customEngineRun(run = state.run) { return candidateRun(run) || agenticRun(run); }
 function workflowRun(run = state.run) { return candidateRun(run) && run.automaticDelivery.protocol === 'workflow'; }
 function candidateStatus() {
   return automaticStatus() ?? (state.automatic?.runId === state.run?.id ? state.automatic?.result : null) ?? state.run?.automaticDelivery;
@@ -81,9 +83,10 @@ function automaticStatus() {
   const run = state.run;
   if (state.selectionPending || !run?.automaticDelivery || historicalRun(run)) return null;
   if (state.automatic?.runId === run.id) return state.automatic.result;
-  if (candidateRun(run)) return {
+  if (customEngineRun(run)) return {
     ...run.automaticDelivery, status: run.automaticDelivery.status || 'queued', stage: run.automaticDelivery.stage || 'source',
-    downloadAvailable: false, canRequestStop: false,
+    downloadAvailable: Boolean(run.automaticDelivery.status === 'completed' && run.automaticDelivery.delivery?.sha256),
+    canRequestStop: false,
   };
   return {
     status: 'queued', stage: 'source', message: '正在读取自动交付进度。',
@@ -108,7 +111,7 @@ function automaticClarifying() { return automaticStatus()?.status === 'needs_cla
 const verificationRetryLabels = { generate: '重试验收清单', saved: '使用已保存清单继续', compile: '核对原清单继续', plan: '修复工程计划', replace_interrupted: '继续清单修复' };
 const developmentRetryLabel = '按原计划重新开发';
 function verificationRetryContext() {
-  if (candidateRun()) return null;
+  if (customEngineRun()) return null;
   const run = state.run, status = automaticStatus(), retry = status?.retryVerification;
   const mode = retry?.mode ?? (Number.isSafeInteger(retry?.maxAttempts) && retry.maxAttempts >= 0
     ? retry.maxAttempts === 0 ? 'saved' : 'generate' : null);
@@ -120,7 +123,7 @@ function verificationRetryContext() {
     agentRole: retry.agentRole, message: status.message };
 }
 function stageChecklistRetryContext() {
-  if (candidateRun()) return null;
+  if (customEngineRun()) return null;
   const run = state.run, status = automaticStatus(), retry = status?.retryStageChecklist;
   if (status?.status !== 'failed' || status.stage !== 'spec' || !retry?.roundId || !retry.specRevision
     || retry.specRevision !== run?.specRevision || !status.updatedAt
@@ -129,7 +132,7 @@ function stageChecklistRetryContext() {
     roundId: retry.roundId, updatedAt: status.updatedAt, message: status.message };
 }
 function developmentRetryContext() {
-  if (candidateRun()) return null;
+  if (customEngineRun()) return null;
   const run = state.run, status = automaticStatus(), executionId = status?.retryDevelopment?.executionId;
   if (!['failed', 'interrupted'].includes(status?.status) || !['coding', 'testing'].includes(status.stage)
     || !/^[A-Za-z0-9_-]{1,128}$/u.test(executionId ?? '') || executionId !== status.executionId
@@ -139,7 +142,7 @@ function developmentRetryContext() {
     executionId, updatedAt: status.updatedAt, unknownUsageCalls: status.retryDevelopment.unknownUsageCalls ?? 0 };
 }
 function workflowRecoveryContext() {
-  if (candidateRun() || !state.run || state.health?.teamAccess?.enabled && state.actorRole !== 'owner') return null;
+  if (customEngineRun() || !state.run || state.health?.teamAccess?.enabled && state.actorRole !== 'owner') return null;
   const status = automaticStatus(), recovery = status?.recovery;
   if (!/^[a-f0-9]{64}$/u.test(recovery?.revision ?? '')) return null;
   const mode = { stage_checklist: 'stage-checklist', verification: status.retryVerification?.mode,
@@ -150,7 +153,7 @@ function workflowRecoveryContext() {
     unknownUsageCalls: status.retryDevelopment?.unknownUsageCalls ?? 0 };
 }
 function executionContext() {
-  if (state.selectionPending || candidateRun()) return { projectId: '', runId: '', specRevision: '', planRevision: '', planningStatus: 'unconfirmed' };
+  if (state.selectionPending || customEngineRun()) return { projectId: '', runId: '', specRevision: '', planRevision: '', planningStatus: 'unconfirmed' };
   const run = state.run;
   const confirmed = !historicalRun(run) && run?.workflowVersion === 2 && run.approvals?.spec?.revision === run.specRevision
     && run.approvals?.plan?.revision === run.planRevision && run.approvals?.plan?.specRevision === run.specRevision
@@ -393,9 +396,33 @@ function runStatusLabel(run = state.run) {
   if (!run) return '';
   const automatic = { queued: '自动交付准备中', running: '自动交付中', needs_clarification: '等待补充需求', stop_requested: '等待停止自动推进', stopped: '已停止自动推进', completed: '已通过验收', failed: '自动交付失败', interrupted: '自动交付已中断' }[run.automaticDelivery?.status];
   const label = automatic || (specClarificationPending(run) ? '等待补充需求' : STATUS[run.status] || run.status);
+  if (agenticRun(run)) return `Agentic · ${label}`;
   return candidateRun(run) && !candidateMode() ? `试验交付 · ${label}` : label;
 }
+function agenticDeliverySteps(automatic) {
+  const status = automatic?.status || 'running';
+  const stage = automatic?.stage || 'spec';
+  const order = ['spec', 'coding', 'testing', 'delivery'];
+  const currentIdx = status === 'completed' ? 4 : Math.max(0, order.indexOf(stage));
+  const defs = [
+    { id: 'spec', title: '精简规格' },
+    { id: 'coding', title: '工具循环编码与自检' },
+    { id: 'testing', title: '独立脚本验收与审查' },
+    { id: 'delivery', title: 'ZIP 封存与冷启复验' },
+  ];
+  return defs.map((def, idx) => {
+    let stepState = 'waiting';
+    let text = '等待前置';
+    if (status === 'completed' || idx < currentIdx) { stepState = 'done'; text = '已通过'; }
+    else if (idx === currentIdx) {
+      if (['failed', 'interrupted', 'stopped'].includes(status)) { stepState = 'failed'; text = status === 'interrupted' ? '已中断' : status === 'stopped' ? '已停止' : '未通过'; }
+      else { stepState = 'working'; text = '进行中'; }
+    }
+    return { id: def.id, title: def.title, state: stepState, text, detail: idx === currentIdx ? (automatic?.message || '') : '' };
+  });
+}
 function workflowSteps() {
+  if (agenticRun() && !state.selectionPending) return agenticDeliverySteps(candidateStatus());
   if (candidateRun() && !state.selectionPending) return candidateDeliverySteps({
     run: state.run, automatic: candidateStatus(), historical: historicalRun(),
   });
@@ -439,7 +466,7 @@ function nextExecutionStep(steps) {
     : ['working', 'failed', 'waiting'].includes(testing.state) ? testing : coding;
 }
 function selectDeliverySurface(surface, focus = false) {
-  if (candidateRun() && surface !== 'overview') return;
+  if (customEngineRun() && surface !== 'overview') return;
   const tabs = $$('[data-delivery-surface]');
   if (!tabs.some(tab => tab.dataset.deliverySurface === surface)) return;
   for (const tab of tabs) {
@@ -536,6 +563,47 @@ function currentDeliveryOverview(steps, next, hint) {
 }
 
 function renderExecutionFlow(steps) {
+  if (agenticRun() && !state.selectionPending) {
+    const historical = historicalRun();
+    const automatic = candidateStatus() || {};
+    const current = steps.find(step => step.state === 'failed') ?? steps.find(step => step.state === 'working') ?? steps.at(-1);
+    const downloadUrl = automaticDownloadUrl(automatic);
+    const delivery = automatic.delivery;
+    const lastAttempt = Array.isArray(automatic.attempts) ? automatic.attempts.at(-1) : null;
+    const rv = automatic.releaseVerification;
+    const usage = automatic.usage;
+    const versions = [
+      ['需求快照', state.run.sourceRevision],
+      ['候选提交', delivery?.candidateCommit ?? lastAttempt?.candidateCommit],
+      ['源码摘要', delivery?.sourceHash ?? lastAttempt?.sourceHash],
+      ['源码 ZIP', delivery?.sha256],
+    ].filter(([, reference]) => reference).map(([kind, reference]) => ({ kind, reference, status: '已记录' }));
+    const fmtCount = group => group && Number.isSafeInteger(group.passed) ? `${group.passed} / ${group.passed + (group.failed || 0)} 项通过` : '';
+    const evidence = [
+      ['HTTP 独立测试', fmtCount(rv?.http ?? lastAttempt?.http)],
+      ['Edge 双视口测试', fmtCount(rv?.browserSuite ?? lastAttempt?.browser)],
+      ['独立代码审查', lastAttempt?.review ? (lastAttempt.review.verdict === 'pass' ? `审查通过（建议 ${lastAttempt.review.advisoryCount ?? 0}）` : `阻塞 ${lastAttempt.review.openBlockingIssues ?? 0} 项`) : ''],
+      ['干净目录 ZIP 复验', rv ? (rv.status === 'checks_passed' ? `通过（npm start HTTP ${rv.coldStart?.httpStatus ?? 'ok'}）` : rv.status) : ''],
+      ['模型调用统计', usage?.calls ? `共 ${usage.calls} 次（未知用量 ${usage.unknownUsageCalls ?? 0} 次）` : ''],
+    ].filter(([, value]) => value).map(([label, value]) => ({ label, value }));
+    showDeliveryOverview($('#delivery-overview-host'), {
+      candidate: true,
+      downloadUrl,
+      title: current.title,
+      state: current.state,
+      status: historical ? '历史版本' : current.text,
+      note: automatic.error || automatic.message || current.text,
+      action: null,
+      versions,
+      evidence,
+      busy: state.busy || state.selectionPending,
+    });
+    $('#execution-workspace-steps').hidden = false;
+    $('.execution-workspace-flow').setAttribute('aria-label', 'Agentic 自动交付');
+    showExecutionTimeline($('#execution-workspace-steps'), steps, current.id, state.selectionPending);
+    $('#execution-next-hint').hidden = true;
+    return;
+  }
   if (candidateRun() && !state.selectionPending) {
     const historical = historicalRun();
     const automatic = candidateStatus();
@@ -590,7 +658,7 @@ function renderExecutionFlow(steps) {
 }
 function automaticDownloadUrl(automatic) {
   if (state.selectionPending || historicalRun() || automatic?.status !== 'completed' || automatic.downloadAvailable !== true) return null;
-  if (candidateRun()) return `${basePath()}/automatic-delivery/download`;
+  if (customEngineRun()) return `${basePath()}/automatic-delivery/download`;
   return automatic.executionId ? `${basePath()}/development-executions/${encodeURIComponent(automatic.executionId)}/download` : null;
 }
 function renderWorkspaceContext(steps = workflowSteps()) {
@@ -742,7 +810,7 @@ function openDeliveryStage(stage) {
     else workspaceLayout.show('source', { focus: true });
     return;
   }
-  if (candidateRun()) {
+  if (customEngineRun()) {
     workspaceLayout.show('execution');
     focusWorkspaceTarget($('#delivery-now-title'));
     return;
@@ -977,7 +1045,7 @@ function renderHeader() {
   $('#onboarding').hidden = !!state.project;
   const runs = sortedRuns();
   const select = $('#run-select');
-  select.innerHTML = runs.length ? runs.map((run, i) => `<option value="${escape(run.id)}" ${run.id === state.run?.id ? 'selected' : ''}>运行 ${String(runs.length - i).padStart(2, '0')}　${escape(formatTime(run.createdAt, true))}　${escape(runStatusLabel(run))}${run.workflowVersion === 2 || candidateRun(run) ? '' : '（旧版记录）'}</option>`).join('') : '<option>尚无运行记录</option>';
+  select.innerHTML = runs.length ? runs.map((run, i) => `<option value="${escape(run.id)}" ${run.id === state.run?.id ? 'selected' : ''}>运行 ${String(runs.length - i).padStart(2, '0')}　${escape(formatTime(run.createdAt, true))}　${escape(runStatusLabel(run))}${run.workflowVersion === 2 || customEngineRun(run) ? '' : '（旧版记录）'}</option>`).join('') : '<option>尚无运行记录</option>';
   select.disabled = !runs.length || state.busy || state.selectionPending;
   $('#run-history').hidden = !runs.length;
   showRunHistory($('#run-history-list'), runs.map((run, index) => ({
@@ -1045,8 +1113,10 @@ function renderControls() {
     'specificationMaxCalls', 'specificationReviewMaxCalls', 'specificationRepairMaxAttempts', 'engineeringMaxCalls',
   ];
   const knownAutoBudget = budgetFields.every(key => Number.isSafeInteger(autoConfig?.[key]) && autoConfig[key] > 0);
-  autoStart.hidden = !autoConfig || !mayOwn;
-  const autoReady = autoConfig?.ready === true && (candidateDefault ? autoConfig.available !== false : autoConfig.available === true) && knownAutoBudget;
+  const legacyAutoReady = autoConfig?.ready === true && (candidateDefault ? autoConfig.available !== false : autoConfig.available === true) && knownAutoBudget;
+  const agenticReady = state.health?.agenticDelivery?.ready === true;
+  autoStart.hidden = (!autoConfig && !agenticReady) || !mayOwn;
+  const autoReady = legacyAutoReady || agenticReady;
   autoStart.disabled = !state.project || changing || planningStartBlocked(run, true) || planningPending || !autoReady;
   const autoUnavailable = $('#automatic-unavailable');
   autoUnavailable.hidden = autoStart.hidden || autoReady;
@@ -1309,7 +1379,7 @@ function renderRecords() {
 function renderRun() {
   renderControls(); renderWorkflow(); renderInspector(); renderRecords(); syncExecutionPanel();
   syncSimulatedTasks(); workspaceLayout.sync(); renderDeliveryProgress(); notices.syncContext();
-  if (!candidateRun()) notices.failure(state.run);
+  if (!customEngineRun()) notices.failure(state.run);
 }
 function renderAll() { renderProjects(); renderHeader(); renderRun(); }
 
@@ -1340,7 +1410,7 @@ function updateRun(run) {
 }
 function schedulePoll() {
   clearTimeout(state.pollTimer);
-  if (candidateRun() && (!historicalRun() || workflowRun())) {
+  if (customEngineRun() && (!historicalRun() || workflowRun())) {
     if (state.automatic?.runId !== state.run.id || automaticOwnsRun()) state.pollTimer = setTimeout(pollRun, 650);
     return;
   }
@@ -1430,7 +1500,7 @@ async function selectRun(id) {
   catch (error) { if (epoch === state.epoch) showError(error); }
   finally { if (epoch === state.epoch) { state.selectionPending = false; renderHeader(); renderControls(); syncExecutionPanel(); renderDeliveryProgress(); schedulePoll(); } }
 }
-async function startRun(expectedSource, { automatic = false, reuseCandidateRunId } = {}) {
+async function startRun(expectedSource, { automatic = false, reuseCandidateRunId, engine } = {}) {
   if (!state.project || state.busy || state.selectionPending || planningStartBlocked(state.run, automatic)) return;
   if ($(automatic ? '#start-automatic' : '#start-run').disabled) return;
   if (!automatic) workspaceLayout.show('plan');
@@ -1440,7 +1510,7 @@ async function startRun(expectedSource, { automatic = false, reuseCandidateRunId
     const source = expectedSource ?? projectSourceVersion();
     const options = { mode: automatic ? 'model' : $('#mode-select').value, expectedSourceRevision: source.revision,
       expectedSourceGeneration: source.generation, specificationReview: 'required' };
-    if (automatic) options.automaticDelivery = { modelUsageConfirmed: true, ...(reuseCandidateRunId ? { reuseCandidateRunId } : {}) };
+    if (automatic) options.automaticDelivery = { modelUsageConfirmed: true, ...(engine ? { engine } : {}), ...(reuseCandidateRunId ? { reuseCandidateRunId } : {}) };
     else if ($('#failure-select').value) options.failOnceStage = $('#failure-select').value;
     const { run } = await api(`/api/projects/${encodeURIComponent(state.project.id)}/runs`, { method: 'POST', body: JSON.stringify(options) });
     if (epoch !== state.epoch) return;
@@ -1583,6 +1653,14 @@ function showAutomaticConsent(retry = null) {
   const { engine, protocol, maxCalls, timeoutMs, specificationMaxCalls, specificationReviewMaxCalls, specificationRepairMaxAttempts,
     engineeringMaxCalls, developmentTimeoutMs } = state.health.automaticDelivery;
   const candidate = engine === 'candidate' && !retry;
+  const agenticAvailable = !retry && !candidate && state.health?.agenticDelivery?.ready === true;
+  const legacyReady = state.health?.automaticDelivery?.ready === true && state.health?.automaticDelivery?.available === true;
+  const agenticOption = $('#automatic-agentic-option');
+  const agenticCheckbox = $('#automatic-agentic-engine');
+  if (agenticOption && agenticCheckbox) {
+    agenticOption.hidden = !agenticAvailable;
+    agenticCheckbox.checked = agenticAvailable && !legacyReady;
+  }
   const budget = $('#automatic-budget');
   automaticSourceConsent = retry ? null : { projectId: state.project.id, revision, generation };
   automaticRetryConsent = retry;
@@ -1631,6 +1709,21 @@ function showAutomaticConsent(retry = null) {
   if (!development && !candidate && Number.isSafeInteger(developmentTimeoutMs) && developmentTimeoutMs > 0) {
     const duration = developmentTimeoutMs % 60000 === 0 ? `${developmentTimeoutMs / 60000} 分钟` : `${developmentTimeoutMs / 1000} 秒`;
     budget.textContent += `开发阶段最多 ${duration}，包含测试、审查和返工。`;
+  }
+  const defaultBodyCopy = $('#automatic-delivery-form .dialog-body > p').textContent;
+  const defaultBudgetCopy = budget.textContent;
+  if (agenticCheckbox) {
+    agenticCheckbox.onchange = () => {
+      if (agenticCheckbox.checked) {
+        const ab = state.health?.agenticDelivery?.budget;
+        $('#automatic-delivery-form .dialog-body > p').textContent = '系统先生成精简规格（1 次调用），再启动受控工具循环编码与前端自检，最后用独立 node:test 与桌面/窄屏 Edge 脚本验收并完成干净目录 ZIP 冷启复验。';
+        budget.textContent = `Agentic 引擎总计最多 ${ab?.maxTotalCalls ?? 45} 次模型调用（每轮编码最多 ${ab?.maxCoderTurnsPerAttempt ?? 18} 步，最多 ${ab?.maxCodeAttempts ?? 3} 轮编码），未知用量不补零。`;
+      } else {
+        $('#automatic-delivery-form .dialog-body > p').textContent = defaultBodyCopy;
+        budget.textContent = defaultBudgetCopy;
+      }
+    };
+    if (agenticCheckbox.checked) agenticCheckbox.onchange();
   }
   $('#automatic-consent').checked = false;
   $('#confirm-automatic').textContent = retry?.revision ? '从失败点重跑' : checklist ? '复验阶段清单' : development ? developmentRetryLabel
@@ -1685,8 +1778,9 @@ $('#automatic-delivery-form').addEventListener('submit', event => {
     showError(new Error('需求版本已变化，请刷新核对后再重新规划。'));
     return;
   }
+  const selectedEngine = $('#automatic-agentic-engine')?.checked ? 'agentic' : undefined;
   if (!reuse || !$('#automatic-reuse-candidate').checked) {
-    void startRun(source, { automatic: true });
+    void startRun(source, { automatic: true, ...(selectedEngine ? { engine: selectedEngine } : {}) });
     return;
   }
   const latest = reusableCandidateContext();

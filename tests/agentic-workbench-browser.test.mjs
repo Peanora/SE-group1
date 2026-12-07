@@ -1,0 +1,173 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { chromium } from 'playwright-core';
+import { createApp } from '../server.mjs';
+import { minimalEnv } from '../lib/managed-process.mjs';
+
+function createLocalSqliteRuntime() {
+  return async function startRuntime({ workspace }) {
+    const appPath = path.join(workspace, 'src', 'app.mjs');
+    const mod = await import(`${pathToFileURL(appPath).href}?t=${Date.now()}-${Math.random()}`);
+    const tmpDir = path.join(workspace, '.platform', 'tmp');
+    await mkdir(tmpDir, { recursive: true });
+    const dbPath = path.join(tmpDir, 'app.sqlite');
+    const app = await mod.createApp({ databasePath: dbPath });
+    const server = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = Buffer.concat(chunks).toString('utf8');
+      const headers = {};
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (typeof value === 'string') headers[key.toLowerCase()] = value;
+      }
+      const out = await app.handle({ method: req.method, path: req.url, headers, body });
+      res.writeHead(out.status, out.headers || {});
+      res.end(out.body);
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    return {
+      url: `http://127.0.0.1:${port}`,
+      pid: process.pid,
+      async stop() {
+        await new Promise(resolve => server.close(resolve));
+        if (typeof app.close === 'function') await app.close();
+        return { status: 'stopped', exitCode: 0, stopAcknowledged: true, sourceUnchanged: true, terminationConfirmed: true };
+      },
+    };
+  };
+}
+
+function createMockLlmForRole() {
+  const httpScript = [
+    'import test from "node:test";',
+    'import assert from "node:assert/strict";',
+    'import { requestJson } from "./harness.mjs";',
+    'test("homepage returns 200", async () => {',
+    '  const r = await requestJson("/");',
+    '  assert.equal(r.status, 200);',
+    '});',
+  ].join('\n');
+  const browserScript = [
+    'import test from "node:test";',
+    'import assert from "node:assert/strict";',
+    'import { openPage } from "./harness.mjs";',
+    'test("desktop and mobile render", async () => {',
+    '  const d = await openPage({ viewport: "desktop" }); assert.ok(d);',
+    '  const m = await openPage({ viewport: "mobile" }); assert.ok(m);',
+    '});',
+  ].join('\n');
+
+  return role => ({
+    async chat({ purpose }) {
+      const receipt = { role, purpose, model: 'mock-wb', finishReason: 'stop', inputTokens: 80, outputTokens: 40, usageKnown: true, durationMs: 5, error: null };
+      if (role === 'spec') {
+        return { content: JSON.stringify({ title: 'Demo', summary: 'Demo app', persistenceRequired: false, features: ['Home'], dataModel: [], apiRoutes: ['GET /'], uiFlows: ['Open'], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
+      }
+      if (role === 'coding') {
+        return {
+          content: '',
+          toolCalls: [
+            { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>Demo</main>" }; }, close(){} }; }' }, argumentsText: '{}', parseError: null },
+            { id: 'c2', name: 'finish', arguments: { summary: 'Done' }, argumentsText: '{}', parseError: null },
+          ],
+          finishReason: 'tool_calls',
+          receipt,
+        };
+      }
+      if (role === 'verification') {
+        return { content: JSON.stringify({ coverageSummary: 'home', httpTestCode: httpScript, browserTestCode: browserScript }), toolCalls: [], finishReason: 'stop', receipt };
+      }
+      return { content: JSON.stringify({ verdict: 'pass', summary: 'All passed.', issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
+    },
+  });
+}
+
+test('workbench UI supports starting, observing, and downloading an Agentic delivery run on Desktop (1440px) and Narrow (390px) Edge', async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-wb-browser-'));
+  const app = await createApp({
+    dataDir,
+    agenticLlmForRole: createMockLlmForRole(),
+    agenticUseSandbox: false,
+    agenticStartRuntime: createLocalSqliteRuntime(),
+    agenticRunBrowser: false,
+    agenticColdStartCheck: false,
+    agenticVerifyArchive: true,
+    automaticDeliveryReady: { available: true, ready: true },
+  });
+  let browser = null;
+
+  try {
+    await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${app.server.address().port}`;
+
+    const created = await (await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Agentic UI Demo', filename: 'req.md', content: 'Build a minimal hello page.' }),
+    })).json();
+    const projectId = created.project.id;
+
+    browser = await chromium.launch({
+      channel: 'msedge',
+      headless: true,
+      chromiumSandbox: true,
+      env: minimalEnv(),
+    });
+
+    for (const viewport of [{ name: 'desktop', width: 1440, height: 900 }, { name: 'narrow', width: 390, height: 844 }]) {
+      const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height }, locale: 'zh-CN' });
+      const page = await context.newPage();
+      const pageErrors = [];
+      const consoleErrors = [];
+      page.on('pageerror', err => pageErrors.push(String(err?.message || err)));
+      page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
+
+      await page.goto(`${baseUrl}/?project=${encodeURIComponent(projectId)}`, { waitUntil: 'networkidle' });
+
+      // Wait until start-automatic is visible; on narrow viewport ensure no horizontal overflow first
+      const startBtn = page.locator('#start-automatic');
+      await startBtn.waitFor({ state: 'visible' });
+
+      if (viewport.name === 'desktop') {
+        await startBtn.click();
+        await page.locator('#automatic-delivery-dialog').waitFor({ state: 'visible' });
+        const agenticOption = page.locator('#automatic-agentic-option');
+        await agenticOption.waitFor({ state: 'visible' });
+        await page.locator('#automatic-agentic-engine').check();
+        assert.match(await page.locator('#automatic-budget').textContent(), /Agentic 引擎/u);
+        await page.locator('#automatic-consent').check();
+        await page.locator('#confirm-automatic').click();
+
+        // Wait for live polling to complete and expose download link
+        const downloadLink = page.locator('#automatic-download');
+        await downloadLink.waitFor({ state: 'visible', timeout: 15_000 });
+        const href = await downloadLink.getAttribute('href');
+        assert.match(href || '', /\/automatic-delivery\/download$/u);
+        assert.match(await page.locator('#run-select').textContent(), /Agentic · 已通过验收/u);
+      } else {
+        // On narrow 390px viewport, verify the completed Agentic run & download link render cleanly without overflow
+        const downloadLink = page.locator('#automatic-download');
+        await downloadLink.waitFor({ state: 'visible', timeout: 10_000 });
+      }
+
+      const dims = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      assert.ok(dims.scrollWidth <= dims.innerWidth + 1, `${viewport.name} horizontal overflow: ${dims.scrollWidth} > ${dims.innerWidth}`);
+      assert.deepEqual(pageErrors, [], `${viewport.name} pageErrors: ${pageErrors.join('; ')}`);
+      assert.deepEqual(consoleErrors, [], `${viewport.name} consoleErrors: ${consoleErrors.join('; ')}`);
+      await context.close();
+    }
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+    await app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
