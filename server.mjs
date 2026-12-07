@@ -21,6 +21,8 @@ import { compileHttpDomProofs } from './lib/verification-http-dom-proof.mjs';
 import { loginContinuationDraft, loginRevisionNote, loginRevisionTask, previousLoginPlan } from './lib/verification-login-continuation.mjs';
 import { reconcileEndedPreviews } from './lib/preview-output-recovery.mjs';
 import { AGENT_ROLES, createAgentSettings } from './lib/agent-settings.mjs';
+import { createMcpStore } from './lib/mcp-store.mjs';
+import { callMcpTool, probeMcpServer } from './lib/mcp-client.mjs';
 import { createAgentPlanner } from './lib/agent-planner.mjs';
 import { createSpecificationMeetingModels, meetingModelReadiness } from './lib/specification-meeting-model.mjs';
 import { requiresPackagedBrowserEvidence } from './lib/specification-meeting.mjs';
@@ -117,6 +119,7 @@ export async function createApp(options = {}) {
     disableCodex: teamEnabled || !['127.0.0.1', 'localhost', '::1'].includes(host),
     ...(options.agentEnvironment === undefined ? {} : { environment: options.agentEnvironment }) }); }
   catch (cause) { try { await options.executionService?.shutdown(); } catch { cause.executionCleanupFailed = true; } throw cause; }
+  const mcpStore = await createMcpStore({ directory: path.join(store.directory, 'mcp-servers') });
   function projectSourceVersion(projectId) {
     const { revision, generation } = store.getSourceVersion(projectId);
     return { sourceVersion: { revision, generation } };
@@ -581,6 +584,120 @@ export async function createApp(options = {}) {
               model: targetConfig.model,
               latencyMs: Date.now() - startedAt,
               error: safeMsg || '模型服务连接失败。',
+            });
+          }
+        }
+        if (segments[1] === 'mcp-servers' && segments.length === 2) {
+          requireLocalExecutionRequest(request, server);
+          if (teamAccess) teamAccess.requireRole(request.headers.cookie, ['owner']);
+          if (method === 'GET') return respond(response, 200, mcpStore.view());
+          if (method === 'PUT') return respond(response, 200, await mcpStore.save(await readJson(request)));
+          throw new HttpError(405, '该接口仅支持读取和保存 MCP 配置。');
+        }
+        if (segments[1] === 'mcp-servers' && segments[2] === 'test' && segments.length === 3) {
+          requireLocalExecutionRequest(request, server);
+          if (teamAccess) teamAccess.requireRole(request.headers.cookie, ['owner']);
+          if (method !== 'POST') throw new HttpError(405, 'MCP 连通测试仅支持 POST 请求。');
+          const body = await readJson(request);
+          const serverId = typeof body?.serverId === 'string' ? body.serverId.trim() : '';
+          let target;
+          let savedRow = null;
+          if (serverId) {
+            try { savedRow = mcpStore.resolveServer(serverId); } catch { savedRow = null; }
+          }
+          if (savedRow && !body?.transport && !body?.url && !body?.command) {
+            target = savedRow;
+          } else {
+            const transport = body?.transport === 'stdio' ? 'stdio' : body?.transport === 'http' ? 'http' : (savedRow?.transport || 'http');
+            if (transport === 'http') {
+              const url = typeof body?.url === 'string' && body.url.trim() ? body.url.trim() : (savedRow?.url || '');
+              if (!url) throw new HttpError(400, '请先填写 MCP 服务地址。');
+              const suppliedToken = typeof body?.bearerToken === 'string' ? body.bearerToken.trim() : '';
+              const bearerToken = body?.clearToken ? '' : (suppliedToken || savedRow?.bearerToken || '');
+              target = { transport: 'http', url, bearerToken };
+            } else {
+              const command = typeof body?.command === 'string' && body.command.trim() ? body.command.trim() : (savedRow?.command || '');
+              if (!command) throw new HttpError(400, '请先填写 Stdio 启动命令。');
+              const args = Array.isArray(body?.args) ? body.args.map(String) : (savedRow?.args || []);
+              const mergedEnv = { ...(savedRow?.env || {}) };
+              if (body?.env && typeof body.env === 'object' && !Array.isArray(body.env)) {
+                for (const [k, v] of Object.entries(body.env)) {
+                  if (typeof v === 'string' && v.trim()) mergedEnv[k] = v.trim();
+                }
+              }
+              target = { transport: 'stdio', command, args, env: mergedEnv };
+            }
+          }
+          const scrubLocal = msg => {
+            let out = mcpStore.redact(String(msg || ''));
+            if (target.bearerToken) out = out.split(target.bearerToken).join('[已隐藏密钥]');
+            if (target.env) {
+              for (const val of Object.values(target.env)) {
+                if (val && val.length >= 4) out = out.split(val).join('[已隐藏密钥]');
+              }
+            }
+            return out;
+          };
+          try {
+            const probe = await probeMcpServer(target, {
+              fetchImpl: options.mcpTestFetch ?? fetch,
+              spawnImpl: options.mcpSpawnImpl,
+            });
+            const safeProbe = {
+              ok: true,
+              latencyMs: probe.latencyMs,
+              serverName: scrubLocal(probe.serverName),
+              serverVersion: scrubLocal(probe.serverVersion),
+              toolCount: probe.toolCount,
+              tools: probe.tools.map(t => ({ name: scrubLocal(t.name), description: scrubLocal(t.description) })),
+              testedAt: probe.testedAt,
+            };
+            const snapshot = savedRow ? await mcpStore.recordTestResult(savedRow.id, safeProbe) : null;
+            return respond(response, 200, { ...safeProbe, ...(snapshot ? { snapshot } : {}) });
+          } catch (cause) {
+            const errText = scrubLocal(cause instanceof Error ? cause.message : String(cause));
+            const failResult = { ok: false, latencyMs: 0, toolCount: 0, tools: [], error: errText, testedAt: new Date().toISOString() };
+            const snapshot = savedRow ? await mcpStore.recordTestResult(savedRow.id, failResult) : null;
+            return respond(response, 200, { ...failResult, ...(snapshot ? { snapshot } : {}) });
+          }
+        }
+        if (segments[1] === 'mcp-servers' && segments[2] === 'call' && segments.length === 3) {
+          requireLocalExecutionRequest(request, server);
+          if (teamAccess) teamAccess.requireRole(request.headers.cookie, ['owner']);
+          if (method !== 'POST') throw new HttpError(405, '工具试运行仅支持 POST 请求。');
+          const body = await readJson(request);
+          const serverId = typeof body?.serverId === 'string' ? body.serverId.trim() : '';
+          const toolName = typeof body?.toolName === 'string' ? body.toolName.trim() : '';
+          if (!serverId || !toolName) throw new HttpError(400, '请指定 MCP 服务器与工具名称。');
+          const target = mcpStore.resolveServer(serverId);
+          if (!target.enabled) throw new HttpError(409, '该 MCP 服务器当前已停用，请先启用后再调用。');
+          const toolArgs = body?.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments) ? body.arguments : {};
+          const scrubLocal = val => {
+            let out = mcpStore.redact(typeof val === 'string' ? val : JSON.stringify(val));
+            if (target.bearerToken) out = out.split(target.bearerToken).join('[已隐藏密钥]');
+            if (target.env) {
+              for (const v of Object.values(target.env)) {
+                if (v && v.length >= 4) out = out.split(v).join('[已隐藏密钥]');
+              }
+            }
+            return out;
+          };
+          try {
+            const result = await callMcpTool(target, { name: toolName, arguments: toolArgs }, {
+              fetchImpl: options.mcpTestFetch ?? fetch,
+              spawnImpl: options.mcpSpawnImpl,
+            });
+            return respond(response, 200, {
+              ok: result.ok,
+              latencyMs: result.latencyMs,
+              isError: result.isError,
+              content: JSON.parse(scrubLocal(result.content ?? [])),
+            });
+          } catch (cause) {
+            return respond(response, 200, {
+              ok: false,
+              isError: true,
+              error: scrubLocal(cause instanceof Error ? cause.message : String(cause)),
             });
           }
         }

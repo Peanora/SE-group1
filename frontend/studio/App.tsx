@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  Cable,
   Check,
   ChevronRight,
   Command,
@@ -471,6 +472,7 @@ export function StudioApp() {
         <div className="st-sidebar-foot">
           <a href="/agent-settings.html"><Settings2 size={14} /> Agent 角色</a>
           <a href="/api-settings.html"><Settings2 size={14} /> API 服务</a>
+          <a href="/factory.html?view=mcp"><Cable size={14} /> MCP 工具</a>
           <a href="/legacy.html" title="切换到旧版工作台界面"><ExternalLink size={14} /> 旧版界面</a>
         </div>
       </aside>

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { McpManagerPanel } from './McpPanel';
 import { ToolMessages, ToolShell, workbenchUrl } from './shell';
 
 type FactoryStatus = { available?: boolean; state?: string; version?: string; url?: string; message?: string };
@@ -196,44 +197,34 @@ export function FactoryPage() {
     : url ? 'Factory 将按以下规格版本规划。' : '启动本地 Factory 后即可提交这版规格。';
 
   return (
-    <ToolShell id="factory-main" skipLabel="跳到 Factory 工作流" returnLabel="返回项目工作台" returnHref={returnHref} showSettingsNav={mcpView}>
-      <header className="factory-heading">
-        <div className="factory-context">
-          <h1>{mcpView ? 'MCP 工具' : 'Factory 工作流'}</h1>
-          <p id="factory-project">{project?.name || (projectId ? 'Taskflow 项目' : '选配外部工具扩展（主工作台已内置基础编码与测试工具）')}</p>
-        </div>
-        <div className="factory-session">
-          <div className="factory-status" id="factory-status" data-state={state}>
-            <span className="factory-status-dot" aria-hidden="true" />
-            <span id="factory-state">{states[state] ?? '当前不可用'}</span>
-            <span id="factory-version" hidden={!factory?.version}>{factory?.version}</span>
-          </div>
-          <button id="factory-refresh" type="button" className="tools-text-button" disabled={!endpoint || reading || acting} onClick={() => void refresh()}>刷新状态</button>
-          <button id="factory-stop" type="button" className="tools-button tools-danger" hidden={!canStop} disabled={!canStop || acting} onClick={stop}>停止本地 Factory</button>
-        </div>
-      </header>
-      <ToolMessages prefix="factory" error={error} notice={notice} />
-      <div className="factory-layout">
-        {mcpView && <section className="factory-mcp-guide" aria-label="内置工具与 MCP 说明">
-          <h2>什么是 MCP 工具？</h2>
-          <p>
-            <strong>MCP（Model Context Protocol）</strong>是给 Agent 接入外部第三方工具（如数据库查询、GitHub、外部文档库或自定义脚本）的标准协议。
-            当前 Taskflow 主工作台已内置受控工具链（文件读写、沙盒单测、Edge 双视口冒烟、独立验收与 ZIP 复验），<strong>不配置 MCP 也能完整跑通自动开发与交付</strong>。
-          </p>
-          <div className="factory-builtin-chips" aria-label="已内置工具">
-            <span><code>read_file / write_file</code> 受控读写</span>
-            <span><code>run_tests</code> 沙盒单元测试</span>
-            <span><code>browser_smoke</code> Edge 双视口检查</span>
-            <span><code>verify_archive</code> 空目录 ZIP 复验</span>
-          </div>
-        </section>}
-        {mcpView && projectId && <section className="factory-dashboard" aria-label="Factory MCP 设置">
-          <p className="tools-hint">{url ? '在 Factory Settings 的 External Tools 面板添加 MCP 服务器、测试连接和查看工具。'
-            : '启动本项目的 Factory 后，即可配置本项目工作流使用的 MCP 工具。'}</p>
-          {url && <nav aria-label="Factory MCP 入口">
-            <a href={`${url}#/settings`} id="factory-open-mcp" className="tools-button tools-primary" target="_blank" rel="noopener noreferrer">打开 MCP 设置</a>
-          </nav>}
-        </section>}
+    <ToolShell id="factory-main" skipLabel="跳到 MCP 工具" returnLabel="返回项目工作台" returnHref={returnHref} showSettingsNav={mcpView}>
+      {mcpView && <McpManagerPanel />}
+      {(!mcpView || Boolean(projectId)) && (
+        <>
+          <header className={`factory-heading${mcpView ? ' factory-heading-sub' : ''}`}>
+            <div className="factory-context">
+              {mcpView ? <h2>外部 Factory 桥接（选配）</h2> : <h1>Factory 工作流</h1>}
+              <p id="factory-project">{project?.name || (projectId ? 'Taskflow 项目' : '请先在项目工作台选择一个项目。')}</p>
+            </div>
+            <div className="factory-session">
+              <div className="factory-status" id="factory-status" data-state={state}>
+                <span className="factory-status-dot" aria-hidden="true" />
+                <span id="factory-state">{states[state] ?? '当前不可用'}</span>
+                <span id="factory-version" hidden={!factory?.version}>{factory?.version}</span>
+              </div>
+              <button id="factory-refresh" type="button" className="tools-text-button" disabled={!endpoint || reading || acting} onClick={() => void refresh()}>刷新状态</button>
+              <button id="factory-stop" type="button" className="tools-button tools-danger" hidden={!canStop} disabled={!canStop || acting} onClick={stop}>停止本地 Factory</button>
+            </div>
+          </header>
+          <ToolMessages prefix="factory" error={error} notice={notice} />
+          <div className="factory-layout">
+            {mcpView && projectId && <section className="factory-dashboard" aria-label="Factory MCP 设置">
+              <p className="tools-hint">{url ? '在 Factory Settings 的 External Tools 面板添加 MCP 服务器、测试连接和查看工具。'
+                : '启动本项目的 Factory 后，也可在外部 Factory 中同步 MCP 设置。'}</p>
+              {url && <nav aria-label="Factory MCP 入口">
+                <a href={`${url}#/settings`} id="factory-open-mcp" className="tools-button tools-primary" target="_blank" rel="noopener noreferrer">打开 MCP 设置</a>
+              </nav>}
+            </section>}
         {!mcpView && url && <section id="factory-dashboard" className="factory-dashboard" aria-labelledby="factory-dashboard-heading">
           <div>
             <h2 id="factory-dashboard-heading">Factory 原生工作台</h2>
@@ -303,6 +294,8 @@ export function FactoryPage() {
           </section>}
         </aside>}
       </div>
+        </>
+      )}
     </ToolShell>
   );
 }
