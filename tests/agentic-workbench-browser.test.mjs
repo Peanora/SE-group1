@@ -175,12 +175,24 @@ test('workbench UI supports starting, observing, and downloading an Agentic deli
           assert.equal(await page.locator(`[data-delivery-step="${stepId}"]`).count(), 1, `Missing workflow step ${stepId}`);
         }
 
-        // Verify Homework 2: clicking 编排 opens the horizontal PM Task DAG & clicking a node opens the slide-in drawer
+        // Verify Homework 2: clicking 编排 opens the draggable PM Task DAG, dragging moves nodes, clicking opens the drawer
         await page.locator('[data-delivery-step="plan"]').click();
-        await page.locator('[data-task="TASK-001"]').first().waitFor({ state: 'visible', timeout: 10_000 });
+        const task1 = page.locator('[data-task="TASK-001"]').first();
+        await task1.waitFor({ state: 'visible', timeout: 10_000 });
         assert.ok(await page.locator('[data-task="TASK-002"]').count() >= 1);
         assert.ok(await page.locator('[data-task="TASK-003"]').count() >= 1);
-        await page.locator('[data-task="TASK-001"]').first().click();
+        const beforeBox = await task1.boundingBox();
+        assert.ok(beforeBox, 'TASK-001 should have a bounding box');
+        await page.mouse.move(beforeBox.x + beforeBox.width / 2, beforeBox.y + 20);
+        await page.mouse.down();
+        await page.mouse.move(beforeBox.x + beforeBox.width / 2 + 96, beforeBox.y + 64, { steps: 8 });
+        await page.mouse.up();
+        await page.waitForTimeout(200);
+        const afterBox = await task1.boundingBox();
+        assert.ok(afterBox && Math.abs(afterBox.x - beforeBox.x) >= 32, 'Dragging TASK-001 should move the card');
+        await page.getByRole('button', { name: '自动整理' }).click();
+        await page.waitForTimeout(250);
+        await task1.click();
         await page.locator('.dag-drawer').waitFor({ state: 'visible' });
 
         // Verify Homework 1: clicking 规格 opens the Requirements & Design Spec split view
