@@ -7,17 +7,19 @@ import {
   Copy,
   Download,
   Edit3,
+  FileDiff,
   FileText,
-  Globe,
   Loader2,
   PackageCheck,
+  Plus,
   RefreshCw,
   ShieldCheck,
   Square,
-  Terminal,
+  X,
   XCircle,
 } from 'lucide-react';
 import { formatDuration, formatTime, renderMarkdownHtml } from './api';
+import { ExecutionFlowChart } from './ExecutionFlowChart';
 import type { AutomaticDeliveryStatus, ProjectDetail, RunRecord } from './types';
 
 const ROLE_LABELS: Record<string, string> = {
@@ -37,6 +39,60 @@ const STAGE_LABELS: Record<string, string> = {
   export: '编码与交付',
 };
 
+function computeLineDiff(beforeText: string, afterText: string): { kind: 'same' | 'add' | 'del'; text: string }[] {
+  const a = beforeText.replace(/\r\n/g, '\n').split('\n');
+  const b = afterText.replace(/\r\n/g, '\n').split('\n');
+  const m = a.length;
+  const n = b.length;
+  // Simple LCS line diff (fast for requirement documents <= 500 lines)
+  if (m * n > 120_000) {
+    return [
+      ...a.map(text => ({ kind: 'del' as const, text })),
+      ...b.map(text => ({ kind: 'add' as const, text })),
+    ];
+  }
+  const dp: Uint16Array[] = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+  for (let i = m - 1; i >= 0; i -= 1) {
+    for (let j = n - 1; j >= 0; j -= 1) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const rows: { kind: 'same' | 'add' | 'del'; text: string }[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (a[i] === b[j]) { rows.push({ kind: 'same', text: a[i] }); i += 1; j += 1; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) { rows.push({ kind: 'del', text: a[i] }); i += 1; }
+    else { rows.push({ kind: 'add', text: b[j] }); j += 1; }
+  }
+  while (i < m) { rows.push({ kind: 'del', text: a[i] }); i += 1; }
+  while (j < n) { rows.push({ kind: 'add', text: b[j] }); j += 1; }
+  return rows;
+}
+
+function parseSourceBlocks(text: string): { heading: string; lines: string[] }[] {
+  const rawLines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+  const blocks: { heading: string; lines: string[] }[] = [];
+  let current: { heading: string; lines: string[] } = { heading: '', lines: [] };
+  const flush = () => {
+    if (current.heading || current.lines.length) blocks.push(current);
+  };
+  for (const raw of rawLines) {
+    const line = raw.trim();
+    if (!line) continue;
+    const mdHeading = /^#{1,4}\s+(.+)$/.exec(line);
+    const shortSection = !mdHeading && line.length <= 16 && !/[。！？，,.；;:：]$/.test(line) && current.lines.length >= 0 && /^(功能需求|界面要求|工程要求|非功能要求|验收标准|补充需求|核心功能|数据要求|业务规则)/.test(line);
+    if (mdHeading || shortSection) {
+      flush();
+      current = { heading: mdHeading ? mdHeading[1].trim() : line, lines: [] };
+    } else {
+      current.lines.push(line.replace(/^[-*]\s+/, ''));
+    }
+  }
+  flush();
+  return blocks;
+}
+
 export function RequirementsSpecView({
   project,
   run,
@@ -52,20 +108,62 @@ export function RequirementsSpecView({
 }) {
   const sourceText = project.source?.content ?? project.source?.text ?? '';
   const sourceName = project.source?.filename || 'requirements.md';
-  const [editing, setEditing] = useState(false);
+  const versionNum = (project.sourceVersion?.generation ?? project.sourceGeneration ?? 0) + 1;
+
+  const [addOpen, setAddOpen] = useState(false);
+  const [addTitle, setAddTitle] = useState('');
+  const [addDetail, setAddDetail] = useState('');
+
+  const [diffModalOpen, setDiffModalOpen] = useState(false);
   const [draft, setDraft] = useState(sourceText);
   const [saving, setSaving] = useState(false);
   const [specTab, setSpecTab] = useState<'doc' | 'clauses'>('doc');
 
   const specArtifact = run?.artifacts?.find(a => a.name === 'spec.md');
   const clauses = run?.spec?.requirements ?? [];
+  const sourceBlocks = useMemo(() => parseSourceBlocks(sourceText), [sourceText]);
 
-  const handleSave = async () => {
-    if (!draft.trim()) return;
+  const diffRows = useMemo(() => (diffModalOpen ? computeLineDiff(sourceText, draft) : []), [diffModalOpen, sourceText, draft]);
+  const addedCount = diffRows.filter(r => r.kind === 'add').length;
+  const removedCount = diffRows.filter(r => r.kind === 'del').length;
+  const [onlyChanges, setOnlyChanges] = useState(true);
+  const visibleDiffRows = useMemo(() => {
+    if (!onlyChanges) return diffRows;
+    const keep = new Set<number>();
+    diffRows.forEach((row, idx) => {
+      if (row.kind !== 'same') {
+        for (let k = Math.max(0, idx - 2); k <= Math.min(diffRows.length - 1, idx + 2); k += 1) keep.add(k);
+      }
+    });
+    return diffRows.filter((_r, idx) => keep.has(idx));
+  }, [diffRows, onlyChanges]);
+
+  const handleQuickAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!addTitle.trim() && !addDetail.trim()) return;
+    setSaving(true);
+    try {
+      const snippet = [
+        '',
+        `## 补充需求：${addTitle.trim() || '新增功能'}`,
+        addDetail.trim() || addTitle.trim(),
+      ].join('\n');
+      const next = `${sourceText.trimEnd()}\n${snippet}\n`;
+      await onSaveSource(next);
+      setAddTitle('');
+      setAddDetail('');
+      setAddOpen(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveDiff = async () => {
+    if (!draft.trim() || draft === sourceText) return;
     setSaving(true);
     try {
       await onSaveSource(draft);
-      setEditing(false);
+      setDiffModalOpen(false);
     } finally {
       setSaving(false);
     }
@@ -77,37 +175,78 @@ export function RequirementsSpecView({
         <header className="st-pane-head">
           <div className="st-pane-title">
             <FileText size={15} />
-            <h2>需求原文</h2>
+            <h2>需求内容</h2>
+            <span className="st-version-pill">v{versionNum}</span>
             <span className="st-meta-pill">{sourceName} · {sourceText.length} 字</span>
           </div>
-          {!editing ? (
+          <div className="st-btn-row">
+            <button
+              type="button"
+              className={`st-btn st-btn-sm ${addOpen ? 'st-btn-active' : 'st-btn-ghost'}`}
+              disabled={busy}
+              onClick={() => setAddOpen(v => !v)}
+            >
+              <Plus size={13} /> 补充需求
+            </button>
             <button
               type="button"
               className="st-btn st-btn-sm st-btn-ghost"
               disabled={busy}
-              onClick={() => { setDraft(sourceText); setEditing(true); }}
+              onClick={() => { setDraft(sourceText); setDiffModalOpen(true); }}
             >
-              <Edit3 size={13} /> 编辑需求
+              <Edit3 size={13} /> 修订全文
             </button>
-          ) : (
-            <div className="st-btn-row">
-              <button type="button" className="st-btn st-btn-sm st-btn-ghost" onClick={() => setEditing(false)} disabled={saving}>取消</button>
-              <button type="button" className="st-btn st-btn-sm st-btn-primary" onClick={() => void handleSave()} disabled={saving || !draft.trim()}>
-                {saving ? '保存中…' : '保存新版本'}
-              </button>
-            </div>
-          )}
+          </div>
         </header>
+
         <div className="st-pane-body">
-          {editing ? (
-            <textarea
-              className="st-source-editor"
-              value={draft}
-              onChange={e => setDraft(e.target.value)}
-              placeholder="输入更新后的项目需求…"
-            />
+          {addOpen && (
+            <form className="st-quick-add" onSubmit={handleQuickAdd}>
+              <div className="st-quick-add-head">
+                <strong>补充一条新需求</strong>
+                <button type="button" className="st-icon-btn" onClick={() => setAddOpen(false)} aria-label="关闭"><X size={14} /></button>
+              </div>
+              <input
+                type="text"
+                value={addTitle}
+                onChange={e => setAddTitle(e.target.value)}
+                placeholder="需求标题（例如：支持按标签筛选任务）"
+                maxLength={80}
+              />
+              <textarea
+                rows={3}
+                value={addDetail}
+                onChange={e => setAddDetail(e.target.value)}
+                placeholder="描述具体交互与验收要求（系统会自动追加并发布为新版本 v…）"
+              />
+              {(addTitle.trim() || addDetail.trim()) && (
+                <div className="st-diff-preview-mini">
+                  <div className="st-diff-line is-add">+ ## 补充需求：{addTitle.trim() || '新增功能'}</div>
+                  {addDetail.trim() && <div className="st-diff-line is-add">+ {addDetail.trim()}</div>}
+                </div>
+              )}
+              <div className="st-quick-add-foot">
+                <span>保存后生成 v{versionNum + 1}，旧运行记录只读保留</span>
+                <button type="submit" className="st-btn st-btn-sm st-btn-primary" disabled={saving || (!addTitle.trim() && !addDetail.trim())}>
+                  {saving ? '发布中…' : `发布 v${versionNum + 1}`}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {sourceBlocks.length > 0 ? (
+            <div className="st-req-sections">
+              {sourceBlocks.map((block, idx) => (
+                <div key={idx} className="st-req-block">
+                  {block.heading && <h3 className="st-req-block-title">{block.heading}</h3>}
+                  <ul className="st-req-block-list">
+                    {block.lines.map((line, lIdx) => <li key={lIdx}>{line}</li>)}
+                  </ul>
+                </div>
+              ))}
+            </div>
           ) : (
-            <pre className="st-source-pre">{sourceText || '（暂无需求正文）'}</pre>
+            <div className="st-empty-pane"><p>暂无需求正文。</p></div>
           )}
         </div>
       </section>
@@ -166,6 +305,72 @@ export function RequirementsSpecView({
           )}
         </div>
       </section>
+
+      {/* Side-by-side Revision & Live Diff Modal */}
+      {diffModalOpen && (
+        <div className="st-modal-backdrop" role="presentation" onClick={e => { if (e.target === e.currentTarget && !saving) setDiffModalOpen(false); }}>
+          <div className="st-modal st-modal-xl" role="dialog" aria-modal="true" aria-labelledby="diff-modal-title">
+            <div className="st-modal-head">
+              <div className="st-modal-title">
+                <FileDiff size={17} />
+                <h2 id="diff-modal-title">修订需求并核对改动（v{versionNum} → v{versionNum + 1}）</h2>
+              </div>
+              <button type="button" className="st-icon-btn" onClick={() => setDiffModalOpen(false)} disabled={saving} aria-label="关闭"><X size={16} /></button>
+            </div>
+            <div className="st-diff-modal-grid">
+              <div className="st-diff-col">
+                <div className="st-diff-col-head">编辑需求正文</div>
+                <textarea
+                  className="st-diff-editor"
+                  value={draft}
+                  onChange={e => setDraft(e.target.value)}
+                />
+              </div>
+              <div className="st-diff-col">
+                <div className="st-diff-col-head">
+                  <span>实时变更对比</span>
+                  <div className="st-btn-row">
+                    <label className="st-inline-check">
+                      <input type="checkbox" checked={onlyChanges} onChange={e => setOnlyChanges(e.target.checked)} />
+                      <span>仅看改动</span>
+                    </label>
+                    <span className="st-diff-counts">
+                      <em className="is-add">+{addedCount}</em>
+                      <em className="is-del">-{removedCount}</em>
+                    </span>
+                  </div>
+                </div>
+                <div className="st-diff-viewer">
+                  {addedCount === 0 && removedCount === 0 ? (
+                    <div className="st-diff-empty">尚未修改任何内容</div>
+                  ) : (
+                    visibleDiffRows.map((row, idx) => (
+                      <div key={idx} className={`st-diff-line is-${row.kind}`}>
+                        <span className="st-diff-sign">{row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' '}</span>
+                        <span>{row.text || ' '}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="st-modal-foot st-diff-foot">
+              <span className="st-diff-hint">发布后将生成需求 v{versionNum + 1}；旧运行记录保持只读，重新点击「自动开发并交付」即可按新版运行。</span>
+              <div className="st-btn-row">
+                <button type="button" className="st-btn st-btn-ghost" onClick={() => setDiffModalOpen(false)} disabled={saving}>取消</button>
+                <button
+                  type="button"
+                  className="st-btn st-btn-primary"
+                  disabled={saving || (addedCount === 0 && removedCount === 0) || !draft.trim()}
+                  onClick={() => void handleSaveDiff()}
+                >
+                  {saving ? '发布中…' : `确认并发布 v${versionNum + 1}`}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -193,7 +398,6 @@ export function ExecutionView({
   const status = ad?.status ?? run?.status ?? 'idle';
   const attempts = ad?.attempts ?? [];
   const lastAttempt = attempts.at(-1);
-  const rv = ad?.releaseVerification;
   const usage = ad?.usage;
   const downloadReady = Boolean(ad?.downloadReady || (status === 'completed' && ad?.delivery?.sha256));
   const downloadUrl = downloadReady && run
@@ -205,9 +409,6 @@ export function ExecutionView({
   const isRunning = ['queued', 'running', 'stop_requested'].includes(status);
   const isPassed = status === 'completed' || status === 'succeeded';
   const isFailed = ['failed', 'stopped', 'interrupted'].includes(status);
-
-  const httpInfo = rv?.http ?? lastAttempt?.http;
-  const browserInfo = rv?.browserSuite ?? lastAttempt?.browser;
   const reviewInfo = lastAttempt?.review;
 
   const copyText = (val: string) => {
@@ -265,54 +466,21 @@ export function ExecutionView({
             </button>
           )}
           {downloadUrl && (
-            <a className="st-btn st-btn-primary" href={downloadUrl}>
+            <a className="st-btn st-btn-emerald" href={downloadUrl}>
               <Download size={14} /> 下载正式源码 ZIP
             </a>
           )}
         </div>
       </section>
 
-      <div className="st-metrics-grid">
-        <div className="st-metric-card">
-          <div className="st-metric-label"><Terminal size={14} /> HTTP 接口 & 持久化</div>
-          <div className="st-metric-value">
-            {httpInfo ? `${httpInfo.passed} / ${httpInfo.passed + (httpInfo.failed || 0)}` : '—'}
-          </div>
-          <div className={`st-metric-sub ${httpInfo ? (httpInfo.failed ? 'text-fail' : 'text-pass') : ''}`}>
-            {httpInfo ? (httpInfo.failed ? `${httpInfo.failed} 项失败` : '全部通过（含重启持久化）') : '等待独立测试'}
-          </div>
-        </div>
-
-        <div className="st-metric-card">
-          <div className="st-metric-label"><Globe size={14} /> Edge 双视口验证</div>
-          <div className="st-metric-value">
-            {browserInfo ? `${browserInfo.passed} / ${browserInfo.passed + (browserInfo.failed || 0)}` : '—'}
-          </div>
-          <div className={`st-metric-sub ${browserInfo ? (browserInfo.failed ? 'text-fail' : 'text-pass') : ''}`}>
-            {browserInfo ? (browserInfo.failed ? `${browserInfo.failed} 项失败` : '桌面 1280px & 窄屏 390px 通过') : '等待浏览器测试'}
-          </div>
-        </div>
-
-        <div className="st-metric-card">
-          <div className="st-metric-label"><ShieldCheck size={14} /> 独立代码审查</div>
-          <div className="st-metric-value">
-            {reviewInfo ? (reviewInfo.verdict === 'pass' ? '通过' : `${reviewInfo.openBlockingIssues} 阻塞`) : '—'}
-          </div>
-          <div className={`st-metric-sub ${reviewInfo ? (reviewInfo.verdict === 'pass' ? 'text-pass' : 'text-fail') : ''}`}>
-            {reviewInfo ? `开放阻塞 ${reviewInfo.openBlockingIssues} · 建议 ${reviewInfo.advisoryCount}` : '等待代码审查'}
-          </div>
-        </div>
-
-        <div className="st-metric-card">
-          <div className="st-metric-label"><PackageCheck size={14} /> 空目录 ZIP 复验</div>
-          <div className="st-metric-value">
-            {rv ? (rv.status === 'checks_passed' ? '通过' : '未通过') : '—'}
-          </div>
-          <div className={`st-metric-sub ${rv ? (rv.status === 'checks_passed' ? 'text-pass' : 'text-fail') : ''}`}>
-            {rv?.coldStart?.httpStatus ? `npm start HTTP ${rv.coldStart.httpStatus} · 端口已闭` : (rv ? '点击右上角可零费用重试' : '待封存复验')}
-          </div>
-        </div>
-      </div>
+      {/* Visual Closed-Loop Execution & Gate Pipeline Flowchart */}
+      <ExecutionFlowChart
+        run={run}
+        automatic={automatic}
+        downloadUrl={downloadUrl}
+        busy={busy}
+        onRetryArchive={onRetryArchive}
+      />
 
       <div className="st-two-col">
         <section className="st-card">
@@ -354,7 +522,7 @@ export function ExecutionView({
 
         <section className="st-card">
           <header className="st-card-head">
-            <h3>交付产物与审查结论</h3>
+            <h3>交付产物与迭代轮次</h3>
           </header>
           {reviewInfo?.summary && (
             <p className="st-review-summary">{reviewInfo.summary}</p>

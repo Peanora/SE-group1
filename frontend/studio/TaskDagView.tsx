@@ -21,16 +21,23 @@ import {
   CheckCircle2,
   Circle,
   Clock,
+  Database,
   Download,
   FileCode2,
   FileText,
+  FlaskConical,
   Focus,
   GitBranch,
+  Layers,
+  LayoutGrid,
   List,
   Loader2,
   Maximize2,
   Minus,
+  Palette,
   Plus,
+  Server,
+  Sparkles,
   X,
   XCircle,
 } from 'lucide-react';
@@ -50,14 +57,50 @@ type DagNodeData = {
   onSelect: (id: string) => void;
 };
 
+type StageBandData = {
+  index: number;
+  title: string;
+  count: number;
+  parallel: boolean;
+  bandWidth: number;
+  bandHeight: number;
+};
+
 type DagNode = Node<DagNodeData, 'dagTask'>;
+type StageBandNode = Node<StageBandData, 'stageBand'>;
+type AnyDagNode = DagNode | StageBandNode;
 
-const NODE_WIDTH = 244;
-const NODE_HEIGHT = 112;
-const COL_GAP = 66;
-const ROW_GAP = 32;
+type DagEdgeData = {
+  rankSpan?: number;
+  arcDir?: 1 | -1;
+};
 
-function resolveRunTaskStatus(run: RunRecord | null, automatic: AutomaticDeliveryStatus | null): { kind: TaskStatusKind; label: string; httpSummary: string; browserSummary: string } {
+type DagEdge = Edge<DagEdgeData, 'dagEdge'>;
+
+const NODE_WIDTH = 268;
+const NODE_HEIGHT = 138;
+const COL_GAP = 76;
+const ROW_GAP = 26;
+const BAND_PAD_X = 16;
+const BAND_HEAD_H = 44;
+const BAND_PAD_BOTTOM = 18;
+
+function pickTaskRoleMeta(task: PlanTask): { icon: typeof Layers; tone: string } {
+  const text = `${task.phase || ''} ${task.title || ''} ${task.owner || ''}`.toLowerCase();
+  if (/数据|存储|sqlite|db|schema|model|持久/.test(text)) return { icon: Database, tone: 'amber' };
+  if (/接口|api|后端|服务|路由|server|http/.test(text)) return { icon: Server, tone: 'blue' };
+  if (/测试|验收|集成|联调|test|qa|verify/.test(text)) return { icon: FlaskConical, tone: 'emerald' };
+  if (/样式|主题|视觉|动画|css|theme|style/.test(text)) return { icon: Palette, tone: 'violet' };
+  if (/前端|页面|视图|看板|交互|ui|组件/.test(text)) return { icon: LayoutGrid, tone: 'sky' };
+  return { icon: Layers, tone: 'slate' };
+}
+
+function resolveRunTaskStatus(run: RunRecord | null, automatic: AutomaticDeliveryStatus | null): {
+  kind: TaskStatusKind;
+  label: string;
+  httpSummary: string;
+  browserSummary: string;
+} {
   const attempts = automatic?.attempts?.length ? automatic.attempts : (run?.automaticDelivery?.attempts ?? []);
   const accepted = attempts.some(a => a.routing === 'accepted' && a.status === 'passed');
   const last = attempts.at(-1);
@@ -113,23 +156,48 @@ function computeHorizontalLayout(tasks: PlanTask[]) {
     columns.get(r)!.push(t);
   }
   const sortedRanks = [...columns.keys()].sort((a, b) => a - b);
-  const maxColHeight = Math.max(1, ...sortedRanks.map(r => columns.get(r)!.length));
-  const totalHeight = maxColHeight * NODE_HEIGHT + (maxColHeight - 1) * ROW_GAP;
+  const maxColCount = Math.max(1, ...sortedRanks.map(r => columns.get(r)!.length));
+  const maxInnerHeight = maxColCount * NODE_HEIGHT + (maxColCount - 1) * ROW_GAP;
+  const bandHeight = BAND_HEAD_H + maxInnerHeight + BAND_PAD_BOTTOM;
+  const bandWidth = NODE_WIDTH + BAND_PAD_X * 2;
+  const colPitch = bandWidth + COL_GAP;
 
   const positions = new Map<string, { x: number; y: number }>();
+  const bands: { id: string; x: number; y: number; data: StageBandData }[] = [];
+
   for (let colIdx = 0; colIdx < sortedRanks.length; colIdx += 1) {
     const colTasks = columns.get(sortedRanks[colIdx])!;
-    const colHeight = colTasks.length * NODE_HEIGHT + (colTasks.length - 1) * ROW_GAP;
-    const startY = Math.round((totalHeight - colHeight) / 2);
-    const x = colIdx * (NODE_WIDTH + COL_GAP);
+    const colInnerH = colTasks.length * NODE_HEIGHT + (colTasks.length - 1) * ROW_GAP;
+    const startY = BAND_HEAD_H + Math.round((maxInnerHeight - colInnerH) / 2);
+    const bandX = colIdx * colPitch;
+    const nodeX = bandX + BAND_PAD_X;
     for (let rowIdx = 0; rowIdx < colTasks.length; rowIdx += 1) {
       positions.set(colTasks[rowIdx].id, {
-        x,
+        x: nodeX,
         y: startY + rowIdx * (NODE_HEIGHT + ROW_GAP),
       });
     }
+    const distinctPhases = [...new Set(colTasks.map(t => t.phase || t.workflowModule?.group || '').filter(Boolean))];
+    const title = colTasks.length > 1
+      ? (distinctPhases.length === 1 ? distinctPhases[0] : '并行开发阶段')
+      : (distinctPhases[0] || (colIdx === 0 ? '基础底座' : colIdx === sortedRanks.length - 1 ? '集成收敛' : `阶段 ${colIdx + 1}`));
+    bands.push({
+      id: `stage-band-${colIdx}`,
+      x: bandX,
+      y: 0,
+      data: {
+        index: colIdx + 1,
+        title,
+        count: colTasks.length,
+        parallel: colTasks.length > 1,
+        bandWidth,
+        bandHeight,
+      },
+    });
   }
-  return { positions, children, ranks: rank };
+
+  const parallelCount = bands.filter(b => b.data.parallel).reduce((sum, b) => sum + b.data.count, 0);
+  return { positions, bands, ranks: rank, parallelCount };
 }
 
 function collectLineage(tasks: PlanTask[], rootId: string) {
@@ -157,10 +225,32 @@ function collectLineage(tasks: PlanTask[], rootId: string) {
   return { upstream: walk(parents), downstream: walk(children) };
 }
 
+const StageBand = memo(function StageBand({ data }: NodeProps<StageBandNode>) {
+  return (
+    <div
+      className={`dag-band${data.parallel ? ' is-parallel' : ''}`}
+      style={{ width: data.bandWidth, height: data.bandHeight }}
+      aria-hidden="true"
+    >
+      <div className="dag-band-head">
+        <span className="dag-band-num">{String(data.index).padStart(2, '0')}</span>
+        <strong className="dag-band-title">{data.title}</strong>
+        {data.parallel ? (
+          <span className="dag-parallel-badge"><Sparkles size={10} /> {data.count} 路并行</span>
+        ) : (
+          <span className="dag-band-count">{data.count} 项</span>
+        )}
+      </div>
+    </div>
+  );
+});
+
 const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode>) {
   const { task, status, statusLabel, selected, dimmed, httpSummary, browserSummary, onSelect } = data;
   const phase = task.phase || task.workflowModule?.group || '工程任务';
-  const reqCount = task.requirementIds?.length ?? 0;
+  const reqs = task.requirementIds ?? [];
+  const roleMeta = pickTaskRoleMeta(task);
+  const RoleIcon = roleMeta.icon;
 
   return (
     <div
@@ -173,9 +263,15 @@ const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode>) {
       onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(task.id); } }}
     >
       <Handle type="target" position={Position.Left} className="dag-handle" />
-      <div className="dag-node-top">
-        <span className="dag-node-id">{task.id}</span>
-        <span className="dag-node-phase">{phase}</span>
+
+      <div className="dag-node-header">
+        <span className={`dag-role-ico dag-tone-${roleMeta.tone}`}>
+          <RoleIcon size={14} />
+        </span>
+        <div className="dag-header-meta">
+          <span className="dag-node-id">{task.id}</span>
+          <span className="dag-node-phase">{phase}</span>
+        </div>
         <span className={`dag-pill dag-pill-${status}`}>
           {status === 'passed' && <CheckCircle2 size={11} />}
           {status === 'running' && <Loader2 size={11} className="st-spin" />}
@@ -184,45 +280,46 @@ const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode>) {
           {statusLabel}
         </span>
       </div>
-      <div className="dag-node-title">{task.workflowModule?.name || task.title}</div>
+
+      <div className="dag-node-body">
+        <div className="dag-node-title">{task.workflowModule?.name || task.title}</div>
+        {task.description && <div className="dag-node-desc">{task.description}</div>}
+      </div>
+
       <div className="dag-node-foot">
-        <span className="dag-foot-meta">
-          {reqCount > 0 ? `需求 ×${reqCount}` : (task.owner || '全栈')}
-        </span>
+        <div className="dag-foot-reqs">
+          {reqs.slice(0, 2).map(r => <code key={r}>{r}</code>)}
+          {reqs.length > 2 && <span className="dag-req-more">+{reqs.length - 2}</span>}
+          {reqs.length === 0 && <span className="dag-foot-meta">{task.owner || '全栈'}</span>}
+        </div>
         <span className="dag-foot-checks">
           {httpSummary || browserSummary ? [httpSummary, browserSummary].filter(Boolean).join(' · ') : (task.owner || '待派发')}
         </span>
       </div>
+
       <Handle type="source" position={Position.Right} className="dag-handle" />
     </div>
   );
 });
 
-type DagEdgeData = {
-  rankSpan?: number;
-  arcDir?: 1 | -1;
-};
-
-type DagEdge = Edge<DagEdgeData, 'dagEdge'>;
-
 const DagCurvedEdge = memo(function DagCurvedEdge(props: EdgeProps<DagEdge>) {
   const { sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, style, markerEnd, data } = props;
   const span = data?.rankSpan ?? 1;
   let edgePath: string;
-  if (span > 1 && Math.abs(targetY - sourceY) < 24) {
+  if (span > 1 && Math.abs(targetY - sourceY) < 28) {
     const dir = data?.arcDir ?? 1;
-    const arch = Math.min(130, 56 + (span - 1) * 24) * dir;
+    const arch = Math.min(198, 122 + (span - 1) * 24) * dir;
     const midY = (sourceY + targetY) / 2 + arch;
     const c1x = sourceX + (targetX - sourceX) * 0.22;
     const c2x = sourceX + (targetX - sourceX) * 0.78;
     edgePath = `M ${sourceX} ${sourceY} C ${c1x} ${midY}, ${c2x} ${midY}, ${targetX} ${targetY}`;
   } else {
-    [edgePath] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition });
+    [edgePath] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, curvature: 0.32 });
   }
   return <BaseEdge path={edgePath} markerEnd={markerEnd} style={style} />;
 });
 
-const nodeTypes = { dagTask: DagTaskNode };
+const nodeTypes = { stageBand: StageBand, dagTask: DagTaskNode };
 const edgeTypes = { dagEdge: DagCurvedEdge };
 
 function CanvasInner({
@@ -246,25 +343,39 @@ function CanvasInner({
   const layout = useMemo(() => computeHorizontalLayout(tasks), [tasks]);
   const lineage = useMemo(() => (selectedId ? collectLineage(tasks, selectedId) : null), [tasks, selectedId]);
 
-  const nodes = useMemo<DagNode[]>(() => tasks.map(task => {
-    const pos = layout.positions.get(task.id) ?? { x: 0, y: 0 };
-    const inLineage = !focusLineage || !lineage || lineage.upstream.has(task.id) || lineage.downstream.has(task.id);
-    return {
-      id: task.id,
-      type: 'dagTask',
-      position: pos,
-      data: {
-        task,
-        status: statusInfo.kind,
-        statusLabel: statusInfo.label,
-        selected: task.id === selectedId,
-        dimmed: !inLineage,
-        httpSummary: statusInfo.httpSummary,
-        browserSummary: statusInfo.browserSummary,
-        onSelect: id => onSelect(id),
-      },
-    };
-  }), [tasks, layout, statusInfo, selectedId, focusLineage, lineage, onSelect]);
+  const nodes = useMemo<AnyDagNode[]>(() => {
+    const bandNodes: StageBandNode[] = layout.bands.map(b => ({
+      id: b.id,
+      type: 'stageBand',
+      position: { x: b.x, y: b.y },
+      data: b.data,
+      draggable: false,
+      selectable: false,
+      focusable: false,
+      zIndex: -1,
+    }));
+    const taskNodes: DagNode[] = tasks.map(task => {
+      const pos = layout.positions.get(task.id) ?? { x: 0, y: 0 };
+      const inLineage = !focusLineage || !lineage || lineage.upstream.has(task.id) || lineage.downstream.has(task.id);
+      return {
+        id: task.id,
+        type: 'dagTask',
+        position: pos,
+        zIndex: 2,
+        data: {
+          task,
+          status: statusInfo.kind,
+          statusLabel: statusInfo.label,
+          selected: task.id === selectedId,
+          dimmed: !inLineage,
+          httpSummary: statusInfo.httpSummary,
+          browserSummary: statusInfo.browserSummary,
+          onSelect: id => onSelect(id),
+        },
+      };
+    });
+    return [...bandNodes, ...taskNodes];
+  }, [tasks, layout, statusInfo, selectedId, focusLineage, lineage, onSelect]);
 
   const edges = useMemo<DagEdge[]>(() => {
     const byId = new Set(tasks.map(t => t.id));
@@ -293,12 +404,13 @@ function CanvasInner({
           source: dep,
           target: task.id,
           type: 'dagEdge',
+          zIndex: 1,
           animated: Boolean(statusInfo.kind === 'running' || related),
           data: { rankSpan, arcDir },
           style: {
             stroke,
-            strokeWidth: related ? 2.2 : 1.75,
-            opacity: dimmed ? 0.16 : 0.9,
+            strokeWidth: related ? 2.25 : 1.75,
+            opacity: dimmed ? 0.14 : 0.92,
           },
           markerEnd: {
             type: MarkerType.ArrowClosed,
@@ -345,6 +457,7 @@ function CanvasInner({
           className="dag-minimap"
           nodeStrokeWidth={2}
           nodeColor={n => {
+            if (n.type === 'stageBand') return 'transparent';
             const st = (n.data as DagNodeData | undefined)?.status;
             if (st === 'passed') return '#10b981';
             if (st === 'running') return '#2563eb';
@@ -383,6 +496,7 @@ export function TaskDagView({
   const tasks = run?.tasks ?? [];
   const selectedTask = useMemo(() => tasks.find(t => t.id === selectedId) ?? null, [tasks, selectedId]);
   const statusInfo = useMemo(() => resolveRunTaskStatus(run, automatic), [run, automatic]);
+  const layoutSummary = useMemo(() => computeHorizontalLayout(tasks), [tasks]);
 
   useEffect(() => {
     if (selectedId && !tasks.some(t => t.id === selectedId)) setSelectedId(null);
@@ -404,7 +518,7 @@ export function TaskDagView({
       <div className="st-empty">
         <GitBranch size={28} strokeWidth={1.5} />
         <h3>尚未生成任务编排图</h3>
-        <p>启动自动交付后，PM Agent 会根据设计规格自动拆解开发任务并绘制依赖编排 DAG。</p>
+        <p>启动自动交付后，PM Agent 会根据设计规格自动拆解并行开发任务并绘制依赖编排 DAG。</p>
         <button type="button" className="st-btn st-btn-primary" onClick={onStartDelivery}>启动自动交付</button>
       </div>
     );
@@ -426,7 +540,10 @@ export function TaskDagView({
         </div>
 
         <div className="dag-topbar-right">
-          <span className="dag-count-meta">{tasks.length} 个任务 · {edgeCount} 条依赖</span>
+          <span className="dag-count-meta">
+            {layoutSummary.bands.length} 个阶段 · {tasks.length} 个任务 · {edgeCount} 条依赖
+            {layoutSummary.parallelCount > 0 ? ` · ${layoutSummary.parallelCount} 项并行` : ''}
+          </span>
           {subMode === 'graph' && (
             <button
               type="button"
