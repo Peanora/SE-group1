@@ -2,25 +2,27 @@
   box-sizing: border-box;
   width: 100%;
   position: relative;
-  color: #111318;
+  color: #0f172a;
   background: #ffffff;
-  border: 1px solid #d6daf0;
-  border-radius: 12px;
-  box-shadow: 0 4px 18px -6px rgba(15, 23, 42, 0.12), inset 0 1px #fff;
+  border: 1px solid #bfdbfe;
+  border-radius: 14px;
+  box-shadow: 0 8px 24px -10px rgba(37, 99, 235, 0.16), 0 1px 3px rgba(15, 23, 42, 0.06);
   font-size: 13px;
   line-height: 1.4;
 }
 .task-expanded-flow > header {
-  height: 40px;
+  height: 42px;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 0 12px;
-  margin: 0 4px;
-  border-bottom: 1px solid #eceef4;
+  gap: 10px;
+  padding: 0 14px;
+  margin: 0;
+  border-bottom: 1px solid #e2e8f0;
+  background: #f8fafc;
+  border-radius: 13px 13px 0 0;
 }
-.task-expanded-flow > header code { white-space: nowrap; max-width: 25%; overflow: hidden; text-overflow: ellipsis; color: #4f46e5; font-size: 10.5px; font-weight: 600; }
-.task-expanded-flow > header strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13.5px; color: #111318; }
+.task-expanded-flow > header code { white-space: nowrap; max-width: 25%; overflow: hidden; text-overflow: ellipsis; padding: 2px 7px; border-radius: 5px; background: #dbeafe; color: #1d4ed8; font-size: 11px; font-weight: 650; }
+.task-expanded-flow > header strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13.5px; color: #0f172a; }
 .task-expanded-flow > header button, .ef-description button {
   width: auto; min-height: 0; min-width: 32px; margin: 0 0 0 auto; padding: 4px 9px;
   border: 1px solid #e2e4ec; border-radius: 7px; background: #f6f7fa; color: #374151;
@@ -29,24 +31,25 @@
 .ef-canvas { display: block; width: 100%; height: auto; }
 .ef-canvas [data-expanded-op] { outline: none; cursor: grab; touch-action: none; }
 .ef-canvas [data-expanded-op]:active { cursor: grabbing; }
-.ef-canvas [data-expanded-op]:focus-visible .ef-face, .ef-canvas [data-expanded-op]:hover .ef-face { stroke: #4f46e5; stroke-width: 1.8px; }
-.ef-face { fill: #ffffff; stroke: #dcdfe8; }
+.ef-canvas [data-expanded-op]:focus-visible .ef-face, .ef-canvas [data-expanded-op]:hover .ef-face { stroke: #2563eb; stroke-width: 1.8px; }
+.ef-face { fill: #ffffff; stroke: #cbd5e1; }
 .ef-canvas text { pointer-events: none; user-select: none; }
-.ef-title { font-size: 12px; fill: #111318; font-weight: 640; }
-.ef-state { font-size: 10.5px; fill: #646a76; }
-.ef-icon { fill: none; stroke: #4338ca; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.ef-icon-bg { fill: #eef2ff; }
-.ef-canvas [data-expanded-op="freeze"] .ef-face { fill: #f8f9ff; stroke: #c7d2fe; }
-.ef-canvas [data-expanded-op="gate"] .ef-face { fill: #fafafa; stroke: #d6dae3; }
-.ef-canvas [data-status="failed"] .ef-face { fill: #fff1f2; stroke: #f5b8c3; }
-.ef-canvas [data-status="failed"] .ef-state { fill: #b4233c; }
-.ef-canvas [data-status="passed"] .ef-state { fill: #0d6e59; }
-.ef-canvas [data-status="checking"] .ef-state { fill: #4338ca; }
+.ef-title { font-size: 12px; fill: #0f172a; font-weight: 650; }
+.ef-state { font-size: 10.5px; fill: #64748b; }
+.ef-icon { fill: none; stroke: #1d4ed8; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.ef-icon-bg { fill: #eff6ff; }
+.ef-canvas [data-expanded-op="freeze"] .ef-face { fill: #f8fafc; stroke: #93c5fd; }
+.ef-canvas [data-expanded-op="gate"] .ef-face { fill: #f8fafc; stroke: #cbd5e1; }
+.ef-canvas [data-status="failed"] .ef-face { fill: #fef2f2; stroke: #fca5a5; }
+.ef-canvas [data-status="failed"] .ef-state { fill: #b91c1c; }
+.ef-canvas [data-status="passed"] .ef-face { fill: #f0fdf9; stroke: #6ee7b7; }
+.ef-canvas [data-status="passed"] .ef-state { fill: #047857; }
+.ef-canvas [data-status="checking"] .ef-state { fill: #1d4ed8; }
 .ef-wire, .ef-arrow { pointer-events: none; fill: none; stroke-linecap: round; stroke-linejoin: round; }
-.ef-neutral { --ef-ink: #8e96a6; }
-.ef-candidate { --ef-ink: #4f46e5; }
-.ef-revision { --ef-ink: #be5a38; }
-.ef-retry { --ef-ink: #b47816; }
+.ef-neutral { --ef-ink: #94a3b8; }
+.ef-candidate { --ef-ink: #2563eb; }
+.ef-revision { --ef-ink: #dc2626; }
+.ef-retry { --ef-ink: #d97706; }
 .ef-arrow { stroke: var(--ef-ink); stroke-width: 1.5; }
 .ef-base { stroke: var(--ef-ink); stroke-width: 1.6; }
 .ef-caption { font-size: 9px; fill: var(--ef-ink); text-anchor: middle; stroke: #ffffff; stroke-width: 3px; paint-order: stroke; }

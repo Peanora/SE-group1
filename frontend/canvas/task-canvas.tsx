@@ -124,9 +124,9 @@ const sidePositions: Record<Side, Position> = {
   top: Position.Top, bottom: Position.Bottom, left: Position.Left, right: Position.Right,
 };
 const planMarkerColors: Record<Relation, string> = {
-  muted: '#9ca3af',
-  upstream: '#64748b',
-  downstream: '#4f46e5',
+  muted: '#94a3b8',
+  upstream: '#475569',
+  downstream: '#2563eb',
 };
 const gateHelp = '同一代码版本的自检、独立 HTTP、Edge 和 Review 均通过且完成代码集成后，才释放后续任务。';
 const collaborationIcons = { phase: ClipboardCheck, proposal: FileText, review: MessageSquareText, decision: GitMerge };
@@ -443,12 +443,12 @@ function TaskCanvas({ model }: { model: CanvasModel }) {
         else if ((gateState === 'planned' || recordedHandoff) && (related || edges.length <= 32)) motion = related ? 'selected' : 'ambient';
         if (motion) pulseCount++;
       }
-      const color = { failed: '#a83245', checking: '#4279bd', waiting: '#75869e', passed: '#2f69aa', planned: planMarkerColors[edge.relation] }[gateState];
+      const color = { failed: '#ef4444', checking: '#2563eb', waiting: '#94a3b8', passed: '#10b981', planned: planMarkerColors[edge.relation] }[gateState];
       return {
         id, type: 'dependency', source, target,
         sourceHandle: `output-${edge.sourceSide ?? 'right'}`, targetHandle: `input-${edge.targetSide ?? 'left'}`,
         data: { ...edge, fromTask, toTask, gateState, motion },
-        markerEnd: { type: MarkerType.ArrowClosed, width: 10, height: 10, color: edge.internal ? '#92a0bb' : color },
+        markerEnd: { type: MarkerType.ArrowClosed, width: 11, height: 11, color: edge.internal ? '#94a3b8' : color },
       };
     });
   }, [edges, nodes, planNodes, vertical]);

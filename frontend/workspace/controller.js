@@ -517,10 +517,11 @@ function projectAgenticExecution(run = state.run, automatic = candidateStatus())
   };
 
   const planTasks = Array.isArray(run.tasks) ? run.tasks : [];
-  const taskStatus = status === 'completed' ? 'completed'
+  const hasAcceptedAttempt = attempts.some(att => att.routing === 'accepted' && att.status === 'passed');
+  const taskStatus = (status === 'completed' || hasAcceptedAttempt) ? 'completed'
     : ['failed', 'stopped', 'interrupted'].includes(status) ? 'failed'
       : ['coding', 'testing', 'delivery'].includes(stage) ? 'running' : 'pending';
-  const taskStage = stage === 'testing' ? 'validating' : stage === 'coding' ? 'generating' : 'pending';
+  const taskStage = hasAcceptedAttempt ? 'completed' : stage === 'testing' ? 'validating' : stage === 'coding' ? 'generating' : 'pending';
 
   const projectedTasks = planTasks.map(task => {
     const history = attempts.map(att => ({
@@ -769,12 +770,16 @@ function renderExecutionFlow(steps) {
       evidence,
       busy: state.busy || state.selectionPending,
     });
+    const deliveryTabs = $('#delivery-station-tabs');
+    if (deliveryTabs) deliveryTabs.hidden = true;
     $('#execution-workspace-steps').hidden = false;
     $('.execution-workspace-flow').setAttribute('aria-label', '从验收准备到交付');
     showExecutionTimeline($('#execution-workspace-steps'), steps.slice(-4), current.id, state.selectionPending);
     $('#execution-next-hint').hidden = true;
     return;
   }
+  const deliveryTabsRestore = $('#delivery-station-tabs');
+  if (deliveryTabsRestore) deliveryTabsRestore.hidden = false;
   if (candidateRun() && !state.selectionPending) {
     const historical = historicalRun();
     const automatic = candidateStatus();

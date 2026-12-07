@@ -877,32 +877,35 @@
 }
 
 .task-orchestration-root .task-graph-scroll[data-plan-canvas] .task-edge[data-gate-state="waiting"] {
-  stroke: #75869e;
-  stroke-dasharray: 3 4;
+  stroke: #94a3b8;
+  stroke-width: 1.8;
+  stroke-dasharray: 4 4;
 }
 
 .task-orchestration-root .task-graph-scroll[data-plan-canvas] .task-edge[data-gate-state="checking"] {
-  stroke: #4279bd;
-  stroke-dasharray: 5 4;
+  stroke: #2563eb;
+  stroke-width: 2;
+  stroke-dasharray: 6 4;
 }
 
 .task-orchestration-root .task-graph-scroll[data-plan-canvas] .task-edge[data-gate-state="passed"] {
-  stroke: #2f69aa;
+  stroke: #10b981;
+  stroke-width: 2;
   stroke-dasharray: none;
 }
 
 .task-orchestration-root .task-graph-scroll[data-plan-canvas] .task-edge[data-gate-state="failed"] {
-  stroke: #a83245;
+  stroke: #ef4444;
   stroke-width: 2;
-  stroke-dasharray: 2 5;
+  stroke-dasharray: 6 4;
 }
 
 .task-orchestration-root .task-graph-scroll[data-plan-canvas] .dev-task.relation-upstream {
-  box-shadow: inset 2px 0 var(--task-upstream), 0 3px 8px #23375915;
+  box-shadow: 0 2px 10px -4px rgba(15, 23, 42, 0.14);
 }
 
 .task-orchestration-root .task-graph-scroll[data-plan-canvas] .dev-task.relation-downstream {
-  box-shadow: inset 2px 0 var(--task-downstream), 0 3px 8px #23375915;
+  box-shadow: 0 4px 12px -4px rgba(37, 99, 235, 0.2);
 }
 
 .task-orchestration-root [data-focus-relations="true"] .task-graph-scroll[data-plan-canvas] .dev-task.relation-muted:not(:hover, :focus-visible, [class*="sim-"], .draft-changed, .draft-downstream) {

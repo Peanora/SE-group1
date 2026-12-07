@@ -213,9 +213,9 @@ export function projectWorkflow({ tasks, graph, narrow = false, nodes, edges, or
   }));
   const laneOrder = orderWithin(depthOrder.flat().map(id => groupByTask.get(id)), order?.lanes);
   const bands = phaseBands(depthOrder, groupByTask, laneOrder, narrow ? 2 : 3);
-  const nodeWidth = narrow ? 196 : 212, nodeHeight = 84, step = nodeWidth + (narrow ? 60 : 74);
+  const nodeWidth = narrow ? 196 : 244, nodeHeight = 92, step = nodeWidth + (narrow ? 44 : 52);
   const slots = Math.max(1, ...bands.flatMap(band => band.rows.map(row => row.length)));
-  const firstX = narrow ? 26 : 166, rowHeight = 222, laneGap = 37;
+  const firstX = narrow ? 26 : 166, rowHeight = 190, laneGap = 20;
   const { width: detailWidth = 860, height: detailHeight = 260 } = detailSize ?? {};
   const rowWidth = Math.max(narrow ? 320 : 1120, firstX + (slots - 1) * step + nodeWidth + 58);
   const width = Math.max(rowWidth, definitions.has(expandedId) ? firstX + detailWidth + 36 : 0);
@@ -240,7 +240,7 @@ export function projectWorkflow({ tasks, graph, narrow = false, nodes, edges, or
       const center = parentCenters.length ? parentCenters.reduce((sum, x) => sum + x, 0) / parentCenters.length : (firstX + right) / 2;
       const span = (row.length - 1) * step + nodeWidth;
       const startX = clamp(center - span / 2, firstX, right - span);
-      const movementBounds = { minX: firstX - 7, maxX: rowWidth - 16 - nodeWidth, minY: top + 14, maxY: geometry.bottom - nodeHeight - 18 };
+      const movementBounds = { minX: firstX - 7, maxX: rowWidth - 16 - nodeWidth, minY: top + 12, maxY: geometry.bottom - nodeHeight - 12 };
       for (const [slot, id] of row.entries()) {
         const task = definitions.get(id), base = bases.get(id) ?? {};
         const basePosition = { x: startX + slot * step, y: top + (rowHeight - nodeHeight) / 2 };
