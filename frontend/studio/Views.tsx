@@ -11,6 +11,7 @@ import {
   FileText,
   Loader2,
   PackageCheck,
+  Play,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -383,6 +384,7 @@ export function ExecutionView({
   onStartDelivery,
   onStopDelivery,
   onRetryArchive,
+  onLaunchPreview,
   onToast,
 }: {
   project: ProjectDetail;
@@ -392,6 +394,7 @@ export function ExecutionView({
   onStartDelivery: () => void;
   onStopDelivery: () => void;
   onRetryArchive: () => void;
+  onLaunchPreview?: () => void;
   onToast: (msg: string) => void;
 }) {
   const ad = automatic ?? run?.automaticDelivery ?? null;
@@ -463,6 +466,11 @@ export function ExecutionView({
           {canRetryZip && (
             <button type="button" className="st-btn st-btn-primary" onClick={onRetryArchive} disabled={busy}>
               <RefreshCw size={14} /> 重新复验 ZIP（不调模型）
+            </button>
+          )}
+          {downloadUrl && onLaunchPreview && (
+            <button type="button" className="st-btn st-btn-primary" onClick={onLaunchPreview} disabled={busy}>
+              <Play size={14} /> 一键启动预览
             </button>
           )}
           {downloadUrl && (
