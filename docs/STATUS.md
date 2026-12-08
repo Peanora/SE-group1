@@ -1,5 +1,63 @@
 # 当前实现与开发交接
 
+## 2026-12-08 架构底座与可控编排全面升级（6 大模块全部落地验证）
+
+- **已完成 6 大模块升级**（契约源：[lib/core/contracts.mjs](../lib/core/contracts.mjs)、[frontend/studio/contracts.ts](../frontend/studio/contracts.ts)，规划记录：[final-team-plan.md](tasks/final-team-plan.md)）：
+  1. **模块 1 · `node:sqlite` WAL 事务持久层 + SSE 实时事件流**（`lib/core/sqlite-store.mjs`、`lib/server/sse-broker.mjs`、`lib/core/store.mjs`、`server.mjs`）：基于 Node 22 原生 `node:sqlite` 建立 7 张关系表（`meta_kv` / `projects` / `workflow_drafts` / `workflow_versions` / `runs` / `node_attempts` / `checkpoints` / `audit_events`），与既有 `split-runs-v1` 完全兼容；支持服务重启后自动识别并标记 `interrupted_recoverable`；新增 `GET /api/projects/:id/runs/:runId/events` SSE 推流（含 `Last-Event-ID` 断线补发与心跳）及 `GET /api/projects/:id/audit-events`。
+  2. **模块 2 · 需求会议第 2 轮跨角色交叉质疑（Critique）+ Fail-Closed 证据校验 + 不可变基线**（`lib/agentic/meeting.mjs`、`lib/agentic/prompts/meeting.mjs`、`lib/agentic/design-review.mjs`）：自动将需求原文切段编号为 `SRC-01`, `SRC-02`, ...，在三席提案后并发执行跨席交叉质疑并由主持人裁决入表；代码级拦截并移除模型伪造的不存在 `SRC-xx` 编号，为 PRD 与前置设计评审产出绑定带 `parentBaselineId` 与 `sha256` 的不可变基线。
+  3. **模块 3 · 可编辑工作流三层静态校验器 + 可控状态机与控制 API**（`lib/agentic/workflow-validator.mjs`、`lib/agentic/workflow-engine.mjs`、`lib/server/routes-agentic.mjs`）：支持在运行前自由修改工作流节点启停、人工审批门禁、依赖连线、角色与 `writePaths`；三层校验覆盖 DAG 环/核心节点结构、契约完整性与同层并行 `writePaths` 冲突，并自动计算下游变更影响面（Change Impact）；校验通过后锁定不可变版本（`v1.0`, `v2.0`...），运行期支持 `pause` / `resume` / 任意节点 `human-decision` / `retry-node` / `rollback`。
+  4. **模块 4 · Git Worktree 隔离管理器 + 存量本地 Git 仓库增量开发引擎**（`lib/runtime/git-worktree.mjs`、`lib/agentic/brownfield.mjs`）：盘点任意本地 Node/TS Git 仓库（`sourceCommit`、文件树、`package.json` 测试脚本，提交漂移报 `409`），拉出隔离 Git Worktree 执行增量编辑与仓库自带 `npm test`，生成物理 Checkpoint Tag 与统一 `git diff` 补丁，失败回滚时自动把现场保存到 `refs/taskflow-rescue/...` 再安全复位，宿主仓库主分支零污染。
+  5. **模块 5 · Studio 前端工作台全面升级**（`frontend/studio/WorkflowEditorPanel.tsx`、`TaskDagView.tsx`、`Views.tsx`、`App.tsx`、`Modals.tsx`、`api.ts`、`types.ts`、`studio.css`）：任务编排页新增「流程设计器（可改流程）」Tab（含三层校验、影响高亮、版本锁定与按版直启）；启动弹窗支持「0→1 绿地全栈 / 1→N 本地 Git 仓库增量」双模式及仓库一键检测；执行页接入真实 `EventSource` SSE 实时流、暂停/恢复/回滚控制栏、通用人工审批门禁面板与存量仓库 Diff 视图。
+  6. **模块 6 · PSP 流程治理指标 + 全链路真机 Edge E2E 与文档同步**（`lib/agentic/reports.mjs`、`tests/final-integration-e2e.test.mjs`、`docs/STATUS.md`、`docs/API.md`）：PSP 报告新增统计工作流版本、人工门禁/暂停/重试/检查点回滚次数；端到端真实 Edge 测试打通「编辑流程 → 检测仓库 → 校验锁版 v1.0 → 启动执行 → 查看增量 Diff」。
+- **本轮实际验证与结果**：
+  - `npm run check`：`tsc --noEmit` 通过 + **93 个脚本**语法检查通过。
+  - `npm run ui:build`：Vite 生产构建 `390ms` 通过。
+  - `npm test`：共 **126 项测试**，**115 通过 / 0 失败 / 0 取消 / 11 跳过**（11 项为既有需要本机 `EXECUTION_SANDBOX_EXE` 的可选 MXC 沙盒项）。
+  - 真实 Microsoft Edge 端到端测试（`tests/final-integration-e2e.test.mjs`）：桌面 `1440×900` 与移动端 `390×844` 均 `0 pageerror`、`0 console.error`、横向溢出 `<= 2px`（实测通过）。
+- **未运行项与已知边界**：
+  - 本轮未运行真实付费大模型调用（`npm run model:check`），所有自动化用例均采用确定性模拟响应配合真实 SQLite / Git Worktree / `npm test` / HTTP SSE / Microsoft Edge 执行。
+  - 存量仓库增量模式当前重点面向 Node.js / TypeScript Git 仓库（自动识别 `package.json` 测试命令），尚未扩展至 Docker 容器多语言构建集群。
+
+## 2026-12-08 软件工程 10 节点全白盒流水线升级（Steps 1–7 全部完成）
+
+- **已完成核心能力**（详见 [SE_UPGRADE_TODO.md](SE_UPGRADE_TODO.md) 与 [API.md](API.md)）：
+  1. **Step 1 · 需求工程深化 + 可选 PRD 人工确认门禁**（`lib/agentic/meeting.mjs`、`lib/agentic/delivery.mjs`、`lib/agentic/delivery/service.mjs`、`lib/server/routes-agentic.mjs`、`frontend/studio/Modals.tsx`、`NodeInspector.tsx`）：PRD 基线新增 `nabcd`、`personas`、`scenarios`、`inScope[].priority/personaIds` 与 5 类 `nonFunctionalRequirements`（保守向后兼容旧 mock）；新增启动参数 `requirePrdApproval`（默认 `false`）及 `POST /api/projects/:id/runs/:runId/automatic/approve-prd`（别名 `/automatic-delivery/approve-prd`），支持暂停在 `awaiting_prd_approval`（跨服务重启保留检查点）、校验非空意见与最多 3 轮重开会议修订，批准后从断点恢复并累加耗时与用量。
+  2. **Step 2 · 零 LLM PERT 三点估算 + CPM 关键路径算法 + 甘特图**（新建 `lib/agentic/schedule.mjs`，接入 `lib/agentic/planning.mjs`、`frontend/studio/TaskDagView.tsx`）：确定性计算 `E=(O+4M+P)/6`、`σ=(P-O)/6`、Kahn 拓扑排序（环依赖严格报错）、前推/后推 `ES/EF/LS/LF/TF/FF`、关键路径 `criticalPaths` 与拓扑分层 `layers`，生成 `schedule-plan.md` 并归档；任务编排页新增顶部 PERT/CPM 摘要条、红橙色关键路径节点/边高亮及桌面/窄屏可用的「甘特图」视图。
+  3. **Step 3 · 10 节点流水线扩展：前置设计评审 + 测试计划左移 + RMMM 风险表**（`lib/agentic/context.mjs` 扩至 10 节点，新建 `lib/agentic/design-review.mjs` 与 `lib/agentic/prompts/design-review.mjs`）：`standard` 模式在 `planning` 与 `coding` 之间新增单次有界 `design_review` 节点（`fast` 模式跳过），产出 `design-review-report.md`、`test-plan.md`（并将 `testMatrix` 注入后续独立验收测试生成）与按风险曝光度 `RE=P×I` 降序的 `risk-register.md`；出现阻塞项时触发最多 1 轮有界规划自动修订。
+  4. **Step 4 · 零 LLM 静态安全/规范审计 + Bug 三要素/生命周期 + 审查 Checklist 与缺陷密度**（新建 `lib/agentic/static-audit.mjs`，升级 `lib/agentic/acceptance/review.mjs`、`frontend/studio/NodeInspector.tsx`）：零 LLM 扫描 SQL 模板拼接、CSP 内联脚本/事件/外链 CDN、危险调用、空 `catch`、第三方导入与 SLOC/WPS；三席审查扩展每席 Checklist、缺陷密度（`defectDensity` 缺陷/KLOC）、Bug 三要素（`symptom`/`fault`/`rootCause`）与跨轮次生命周期追踪（`open → resolved → closed / reopened`）。
+  5. **Step 5 · 零 LLM 端到端 RTM 追踪矩阵 + 《集成测试总报告》+ PSP 过程度量复盘**（新建 `lib/agentic/reports.mjs`，接入 `lib/agentic/acceptance/runner.mjs`、`lib/agentic/delivery.mjs`、`lib/agentic/delivery/archive.mjs`、`frontend/studio/Views.tsx`）：确定性合成 `docs/rtm-matrix.md`、`docs/integration-test-report.md`（含 API Avg/P95/Max 延迟与 Exit Criteria）和 `docs/psp-postmortem.md`（规模/阶段耗时占比/质量/PIP 建议），全部随交付 ZIP 归档并通过 `GENERATED_DELIVERY_DOC_PATHS` 保持纯源码 `sourceHash` 校验与增量迭代隔离；「运行与追溯」页完整渲染 PSP 卡片、RTM 矩阵与 10 份正式报告切换/下载器。
+  6. **Step 6 · DAG 拓扑分层增量编码与增量 Git 集成**（`lib/agentic/coder.mjs`、`lib/agentic/coder/workspace.mjs`、`lib/agentic/prompts/coder.mjs`、`frontend/studio/TaskDagView.tsx`）：首次 `standard` 编码在共享 `maxTurns` 预算下按 `schedule.layers` 逐层推进，每层执行语法与单测回归并追加独立 `feat(layer-L)` Git Commit，实时持久化并在 DAG 卡片展示 `taskStatuses` 与 `layerCommits`；返工维持全仓上下文定点修复。
+  7. **Step 7 · 正式文档同步与答辩 10 讲速查表**：重写 [README.md](../README.md) 对齐当前模块化目录与 10 节点架构（清除已删除旧路径死链接），更新 [API.md](API.md) 同步新接口与全部新响应/归档字段，并在 [SE_UPGRADE_TODO.md](SE_UPGRADE_TODO.md) 末尾补齐“10 讲 PPT → 系统功能界面 → 对应源码与行号”速查表与 5 分钟演示动线。
+- **本轮实际验证与结果**：
+  - `npm run check`：`tsc --noEmit` 通过 + **82 个脚本**语法检查全部通过。
+  - `npm test`（含 `npm run ui:build` `380ms`）：共 **118 项测试**，**107 通过 / 0 失败 / 0 取消 / 11 跳过**（覆盖 `tests/agentic-meeting.test.mjs`、`agentic-schedule.test.mjs`、`agentic-design-review.test.mjs`、`agentic-static-audit.test.mjs`、`agentic-reports.test.mjs`、HTTP 闭环（含 PRD 门禁、3 层增量 Git 提交、10 份 ZIP 归档、Bug 跨轮次状态机）及真实 Microsoft Edge 桌面 1440px / 窄屏 390px 交互测试）。
+  - **独立隔离实机多页走查**（临时 `DATA_DIR` + 临时端口启动 `server.mjs`，真实 Microsoft Edge 桌面 `1440×900` 与移动端 `390×844`）：依次访问 `/`、`/api-settings.html`、`/agent-settings.html`、`/factory.html?view=mcp`、`/team.html` 共 10 次页面检查，全部 **HTTP 200、横向溢出 `overflow = 0`、0 `pageerror`、0 `console.error`**，测试后干净关闭服务与临时目录。
+- **未运行项与已知边界**：
+  - 11 条跳过项均为既有可选环境测试（`tests/web-runtime.test.mjs` 与 `tests/windows-sandbox.test.mjs` 中需要本机交互式会话 + `EXECUTION_SANDBOX_EXE` 的真实 Windows MXC 沙盒用例）。
+  - 本轮未运行真实付费模型调用（`npm run model:check` 或实网 LLM 交付），所有自动化验证均使用确定性模拟响应与真实 HTTP/SQLite/Git/Edge 执行器。
+  - 平台仍为单机本地控制器架构，服务重启后在途运行标记为 `interrupted`（`awaiting_prd_approval` 检查点可跨重启保留），不等同于分布式多 Worker 编排集群。
+
+## 2026-12-07 产出质量全面升级、复杂多角色业务实测、在线预览与增量修改闭环
+
+- **已完成核心改进**：
+  1. **Spec / PM 与受控运行时契约对齐**（`lib/agentic-planning.mjs`、`lib/agentic-delivery.mjs`）：统一注入 `PLATFORM_RUNTIME_CONTRACT_SUMMARY`，`generateFastSpec` / `generatePmTaskPlan` 输出上限提至 `4096` token，`normalizeTaskDag` 与架构图层自动过滤只读平台文件（`package.json`、`server.mjs`、`src/server.js` 等）并规范化 `tests/*.test.mjs`，消除此前文档规划纯前端 `localStorage` 与编码器要求 `src/app.mjs` + `node:sqlite` 冲突的问题。
+  2. **编码质量、前端设计规范与受控浏览器交互探测**（`lib/agentic-coder.mjs`）：
+     - 编码 `maxOutputTokens` 由 `8192` 提至 `16384`，补充现代化前端视觉规范（CSS design tokens、CSP 安全的内联 `<svg>` 图标、空态/加载态/防重复提交、无竞态状态横幅刷新、桌面拖拽 + 移动端快捷状态切换控件、多角色 `app_*` HttpOnly Cookie 与 401/403 服务端强鉴权规范）；
+     - 新增声明式受控交互探测工具 `probe_browser`（支持 `click`/`fill`/`select`/`drag`/`waitFor`/`text`/`reload`/`assertNoOverflow`）；
+     - 修复实测暴露的三项工程缺陷：`probeHeadlessEdgeSmoke` 不再将登录型应用首屏未登录 `GET /api/auth/me` 返回的正常 `HTTP 401` 误判为失败；返工内联源码阈值由 `80 KiB` 提至 `180 KiB` 且增加带阈值上下文压缩（`120_000` 字符）；连续只读触达阈值时若已有通过 `run_self_check` 的同哈希候选不再误丢弃。
+  3. **独立验收覆盖与审查增强**（`lib/agentic-acceptance.mjs`）：`harness.mjs` 的 `requestJson` 透出 `setCookies` 与 `cookieHeader` 支持多角色 Cookie 测试；强制桌面端真实拖拽验收 + 移动端状态切换稳定性规则 + 401/403 权限覆盖 + 无竞态等待规则；独立审查同步检查核心交互漏测与严重 UI/UX 缺陷。
+  4. **工作台一键在线预览、交付源码在线查看与基于成品增量修改**（`lib/agentic-delivery.mjs`、`server.mjs`、`frontend/studio/*`、`frontend/workspace/*`）：新增 `manifest`、`file`、`preview`、`stop-preview`、`iterate` 五个后端接口与双工作台 UI，支持已验收 ZIP 的一键沙盒预览、在线查看源码/验收脚本/SHA-256 清单，以及在不破坏原版本的前提下输入修改意见做定向增量迭代。
+- **真实业务实测与自动化验证结果**（详见 [VERIFICATION.md](VERIFICATION.md#2026-12-07-产出质量升级与复杂多角色业务实测)）：
+  - **全新复杂多角色业务基准 D（共享设备预约与候补调度系统：3 预置角色账号、`app_session` HttpOnly Cookie、401/403 服务端强鉴权、设备容量冲突 → FIFO 候补队列 → 取消释放 → 调度员提升队首 → 禁止跳队 409 → 成员确认 → 审计日志 → SQLite 重启持久化）**：在独立临时数据目录、真实 `deepseek-flash` 模型、完整 `WEB_CSP`/Cookie 协议校验、真实 SQLite 与真实桌面/窄屏 Microsoft Edge 下，单次授权**首轮零返工**直接通过（`runId: 776b09c4`，178.1s，30 次调用，0 unknown usage；HTTP 5/5 含 401/403 与重启持久化、Edge 桌面+窄屏 2/2、独立审查通过、干净目录 ZIP 复验 `checks_passed`、在线预览 HTTP 200 且干净停止）。
+  - **看板式任务管理回归基准 B（完整 SE 工作流 + 桌面真拖拽 + 在线预览 + 真实增量修改迭代）**：首轮**零返工**通过（`runId: 7c7e6419`，143.9s，16 次调用，0 unknown usage；零 PM 契约冲突、`browserTestsDrag: true`、HTTP 10/10、Edge 2/2、干净目录 ZIP 复验 `checks_passed`、在线预览 HTTP 200 且干净停止）；随后基于该成品发起真实增量修改（新增“进行中任务数”统计卡与“导出 JSON”按钮），迭代运行 `0ad5ea1a` 全链路通过独立验收、审查与干净目录 ZIP 复验（`checks_passed`，原版本与原 ZIP 完整只读保留）。
+  - **常规 Windows 桌面实机 MXC 工作台验收（2026-12-08，`http://127.0.0.1:4317` 真实桌面进程 + Windows MXC + Studio 前端）**：
+    - **任务看板全流程实机验收通过**（`runId: 57faa471-18a6-4f1e-b34d-db6901db6fb5`，耗时 514.2s，55 次调用，0 unknown usage）：完整通过 Spec → PM DAG → Coding/自检 → 独立 HTTP 6/6 & Edge 2/2 → 独立审查 → 真实 Windows MXC `npm start` 冷启动复验（`coldStart.skipped = false`、`httpStatus = 200`、`STOP_CONFIRMED`、端口关闭、`exitCode = 0`、`passed = true`），封存 ZIP（SHA-256 `e8c91604...`，247,541 字节）；在 Studio 工作台实测一键启动在线预览（`http://localhost:53559`）、真实登录并新建任务（统计 `0 → 1`）、干净停止预览、展开 32 文件源码清单并在线查看 `src/app.mjs`、展示“基于当前版本继续修改与美化”入口，全程控制台零报错。
+    - **复杂多角色预约候补在 `deepseek-flash` 下的实机稳定性记录**（`runId: 6f86dd87-38d5-4f1e-8335-e66b101b21e4`）：同一常规桌面 MXC 环境下运行验证了沙盒、Edge 与工作台 0 控制台报错，HTTP 通过 6/7（含 401/403 与重启持久化），但 `deepseek-flash` 连续两轮未彻底修通“待确认占位冲突”与“登录后设备列表加载”，第 3 轮触达 70 次调用预算止损；说明 `deepseek-flash` 处理高复杂多角色业务仍存在波动，建议此类任务在 Agent 设置中切换更强编码模型（如 Pro / 推理模型）。
+  - **自动化检查与全量 `npm test` 回归排查**：
+    - `npm run check`（`tsc --noEmit` + 434 个脚本语法）、`npm run ui:build`、`npm run agentic:test`（**19/19 通过**，含 `probe_browser`、`/api/auth/me` 401 回归、预览/源码清单/迭代 HTTP 与 Studio 浏览器实测）全部通过。
+    - 全量 `npm test` 共 **2048 项**（1850 通过、118 跳过、75 失败、5 取消），逐项核查确认**本轮改动引入 0 回归**：72 失败 + 5 取消来自 24 个旧版 `frontend/workspace` 浏览器测试（提交 `7a75ce9` 将 `/` 切换为 `frontend/studio` 后既有遗留）、1 失败来自 `tests/source-change-http.test.mjs:119` 既有数据目录白名单缺少 `71da97d` 新增的 `mcp-servers`、2 条失败来自 `tests/planned-reservation-rework.test.mjs` 在高并发全量时的瞬时超时（单独运行 `1/1` 通过）。
+  - **此前非交互会话基准说明**：2026-12-07 晚间两场隔离目录基准 D/B 因非交互 Agent 会话无法嵌套启动 Windows MXC（`0xC0000142`）以协议校验本地运行时执行；上述 2026-12-08 常规桌面实机验收已补齐真实 Windows MXC 沙盒、冷启动复验与 Studio 在线预览端到端证据。
+
 ## 2026-12-07 单次授权交付简化与 Phase-2 Agentic 工具循环引擎（A/B/C 全通过）
 
 - **已完成核心改造**：

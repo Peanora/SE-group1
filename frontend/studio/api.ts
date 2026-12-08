@@ -1,4 +1,21 @@
-import type { AutomaticDeliveryStatus, HealthInfo, ProjectDetail, ProjectSummary, RunRecord } from './types';
+import type {
+  ArchiveManifest,
+  AuditEventRecord,
+  AutomaticDeliveryStatus,
+  CheckpointRecord,
+  ExecutionMode,
+  GitRepoInspection,
+  HealthInfo,
+  HumanDecisionRequest,
+  ProjectDetail,
+  ProjectSummary,
+  RetryNodeRequest,
+  RollbackCheckpointRequest,
+  RunRecord,
+  WorkflowDraftResponse,
+  WorkflowGraphDraft,
+  WorkflowVersionRecord,
+} from './types';
 
 async function requestJson<T>(url: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(url, {
@@ -43,6 +60,11 @@ export const studioApi = {
       expectedSourceGeneration?: number;
       engine?: 'agentic' | 'legacy';
       workflowTemplate?: 'standard' | 'fast';
+      requirePrdApproval?: boolean;
+      workflowVersionId?: string;
+      executionMode?: ExecutionMode;
+      targetRepoPath?: string;
+      sourceCommit?: string | null;
     },
   ) =>
     requestJson<{ run: RunRecord }>(`/api/projects/${encodeURIComponent(projectId)}/runs`, {
@@ -52,13 +74,82 @@ export const studioApi = {
         expectedSourceRevision: payload.expectedSourceRevision,
         expectedSourceGeneration: payload.expectedSourceGeneration,
         specificationReview: 'required',
+        ...(payload.workflowVersionId ? { workflowVersionId: payload.workflowVersionId } : {}),
+        ...(payload.executionMode ? { executionMode: payload.executionMode } : {}),
+        ...(payload.targetRepoPath ? { targetRepoPath: payload.targetRepoPath } : {}),
+        ...(payload.sourceCommit ? { sourceCommit: payload.sourceCommit } : {}),
         automaticDelivery: {
           modelUsageConfirmed: true,
           ...(payload.engine ? { engine: payload.engine } : {}),
           ...(payload.workflowTemplate ? { workflowTemplate: payload.workflowTemplate } : {}),
+          ...(payload.requirePrdApproval ? { requirePrdApproval: true } : {}),
         },
       }),
     }),
+  getWorkflowDraft: (projectId: string) =>
+    requestJson<WorkflowDraftResponse>(`/api/projects/${encodeURIComponent(projectId)}/workflow-draft`, { cache: 'no-store' }),
+  saveWorkflowDraft: (projectId: string, draft: WorkflowGraphDraft, changedNodeIds: string[] = []) =>
+    requestJson<WorkflowDraftResponse>(`/api/projects/${encodeURIComponent(projectId)}/workflow-draft`, {
+      method: 'PUT',
+      body: JSON.stringify({ draft, changedNodeIds }),
+    }),
+  lockWorkflowVersion: (projectId: string, label = '') =>
+    requestJson<{ version: WorkflowVersionRecord }>(`/api/projects/${encodeURIComponent(projectId)}/workflow-versions/lock`, {
+      method: 'POST',
+      body: JSON.stringify({ label }),
+    }),
+  inspectGitRepo: (repoPath: string, expectedCommit?: string | null) =>
+    requestJson<{ repo: GitRepoInspection }>('/api/git-repos/inspect', {
+      method: 'POST',
+      body: JSON.stringify({ repoPath, ...(expectedCommit !== undefined ? { expectedCommit } : {}) }),
+    }),
+  listCheckpoints: (projectId: string, runId: string) =>
+    requestJson<{ checkpoints: CheckpointRecord[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/checkpoints`,
+      { cache: 'no-store' },
+    ),
+  pauseRun: (projectId: string, runId: string) =>
+    requestJson<{ run: RunRecord }>(
+      `/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/control/pause`,
+      { method: 'POST', body: '{}' },
+    ),
+  resumeRun: (projectId: string, runId: string) =>
+    requestJson<{ run: RunRecord }>(
+      `/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/control/resume`,
+      { method: 'POST', body: '{}' },
+    ),
+  humanDecision: (projectId: string, runId: string, payload: HumanDecisionRequest) =>
+    requestJson<{ run: RunRecord }>(
+      `/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/control/human-decision`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  retryNode: (projectId: string, runId: string, payload: RetryNodeRequest) =>
+    requestJson<{ run: RunRecord }>(
+      `/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/control/retry-node`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  rollbackCheckpoint: (projectId: string, runId: string, payload: RollbackCheckpointRequest) =>
+    requestJson<{ run: RunRecord; rescueRef: string; restoredCommitSha: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/control/rollback`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  queryAuditEvents: (projectId: string, runId?: string) =>
+    requestJson<{ events: AuditEventRecord[]; storage?: { engine: string; journalMode: string; auditEvents: number } | null }>(
+      `/api/projects/${encodeURIComponent(projectId)}/audit-events${runId ? `?runId=${encodeURIComponent(runId)}` : ''}`,
+      { cache: 'no-store' },
+    ),
+  approvePrd: (
+    projectId: string,
+    runId: string,
+    payload: { action: 'approve' | 'revise'; note?: string; feedback?: string; expectedPrdHash?: string },
+  ) =>
+    requestJson<{ run: RunRecord; automaticDelivery: AutomaticDeliveryStatus }>(
+      `/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/automatic/approve-prd`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
   getRun: (projectId: string, runId: string) =>
     requestJson<{ run: RunRecord }>(`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}`, { cache: 'no-store' }),
   getAutomaticStatus: (projectId: string, runId: string) =>
@@ -72,6 +163,34 @@ export const studioApi = {
     requestJson<{ status: string }>(`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/automatic-delivery/verify-archive`, {
       method: 'POST',
       body: '{}',
+    }),
+  startPreview: (projectId: string, runId: string) =>
+    requestJson<{ preview: { active: boolean; url: string | null } }>(`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/automatic-delivery/preview`, {
+      method: 'POST',
+      body: '{}',
+    }),
+  stopPreview: (projectId: string, runId: string) =>
+    requestJson<{ preview: { active: boolean; url: string | null } }>(`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/automatic-delivery/stop-preview`, {
+      method: 'POST',
+      body: '{}',
+    }),
+  getManifest: (projectId: string, runId: string) =>
+    requestJson<{ manifest: ArchiveManifest }>(`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/automatic-delivery/manifest`, {
+      cache: 'no-store',
+    }),
+  readArchiveFile: (projectId: string, runId: string, filePath: string) =>
+    requestJson<{ path: string; content: string; bytes: number }>(
+      `/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/automatic-delivery/file?path=${encodeURIComponent(filePath)}`,
+      { cache: 'no-store' },
+    ),
+  iterateDelivery: (projectId: string, runId: string, feedback: string, workflowTemplate?: 'standard' | 'fast') =>
+    requestJson<{ run: RunRecord }>(`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/automatic-delivery/iterate`, {
+      method: 'POST',
+      body: JSON.stringify({
+        feedback,
+        modelUsageConfirmed: true,
+        ...(workflowTemplate ? { workflowTemplate } : {}),
+      }),
     }),
 };
 

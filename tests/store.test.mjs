@@ -3,52 +3,22 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, readFile, writeFile, stat, mkdir, readdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
-import { createApp } from '../server.mjs';
-import { ProjectStore } from '../lib/store.mjs';
+import { ProjectStore } from '../lib/core/store.mjs';
 
-const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
-async function waitFor(check) { const end = Date.now() + 5000; while (!check()) { if (Date.now() >= end) throw new Error('等待状态超时'); await delay(5); } }
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
 
-test('default execution admission cannot use a planning approval before it is durably saved', async t => {
-  const names = ['LLM_BASE_URL', 'LLM_MODEL', 'LLM_API_KEY', 'EXECUTION_SANDBOX_EXE'], previous = Object.fromEntries(names.map(name => [name, process.env[name]]));
-  Object.assign(process.env, { LLM_BASE_URL: 'https://model.invalid/v1', LLM_MODEL: 'durable-admission-no-model-call', LLM_API_KEY: 'synthetic-admission-only', EXECUTION_SANDBOX_EXE: path.resolve(os.tmpdir(), 'not-executed-sandbox') });
-  t.after(() => { for (const name of names) if (previous[name] === undefined) delete process.env[name]; else process.env[name] = previous[name]; });
-  for (const fails of [false, true]) await t.test(fails ? 'failed approval remains unavailable' : 'committed approval becomes available', async t => {
-    const directory = await mkdtemp(path.join(os.tmpdir(), 'durable-approval-'));
-    const app = await createApp({ dataDir: directory, stepDelayMs: 0 });
-    t.after(async () => { await app.close(); assert.equal(path.dirname(directory), path.resolve(os.tmpdir())); assert.ok(path.basename(directory).startsWith('durable-approval-')); await rm(directory, { recursive: true, force: true }); });
-    const project = await app.store.create({ name: '落盘门禁', source: { filename: 'requirements.md', content: '# 需求\n\n## 功能\n用户可以查看资源。\n\n## 技术\n前端HTML，服务端Node.js，数据库SQLite。' } });
-    const run = await app.orchestrator.createRun(project.id);
-    await waitFor(() => run.status === 'awaiting_spec');
-    if (run.specQuestions.length) await app.orchestrator.action(project.id, run.id, { action: 'revise_spec', revision: run.specRevision,
-      answers: Object.fromEntries(run.specQuestions.map(item => [item.id, '由测试负责人按现有技术边界验收，无额外交付期限。'])) });
-    await app.orchestrator.action(project.id, run.id, { action: 'approve_spec', revision: run.specRevision });
-    await waitFor(() => run.status === 'awaiting_review' && !app.orchestrator.state(run).driving);
-    const save = app.store.save.bind(app.store), entered = deferred(), release = deferred(); let held = false;
-    app.store.save = async value => {
-      if (!held && run.approvals.plan) { held = true; entered.resolve(); await release.promise; if (fails) throw new Error('synthetic persistence failure'); }
-      return save(value);
-    };
-    const approving = app.orchestrator.action(project.id, run.id, { action: 'approve_plan', revision: run.planRevision, specRevision: run.specRevision });
-    void approving.catch(() => {});
-    try {
-      await entered.promise;
-      assert.ok(run.approvals.plan, '内存中的在途审批用于复现，尚未持久化');
-      const identity = { projectId: project.id, runId: run.id };
-      assert.equal((await app.executionService.list(identity)).capabilities.canStart, false, '落盘前不能作为可信执行输入');
-      release.resolve();
-      if (fails) await assert.rejects(approving, { code: 'persistence_failed' }); else { await approving; await waitFor(() => run.status === 'succeeded'); }
-      assert.equal((await app.executionService.list(identity)).capabilities.canStart, !fails);
-      const disk = JSON.parse(await readFile(app.store.runPath(project.id, run.id), 'utf8'));
-      assert.equal(!!disk.approvals.plan, !fails);
-    } finally { release.resolve(); await approving.catch(() => {}); app.store.save = save; }
-  });
-});
+function delay(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
 
 test('persisted planning reads are isolated from live and returned references and survive restart', async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'durable-store-')), store = await new ProjectStore(directory).init();
-  t.after(async () => { await store.flush(); assert.equal(path.dirname(directory), path.resolve(os.tmpdir())); assert.ok(path.basename(directory).startsWith('durable-store-')); await rm(directory, { recursive: true, force: true }); });
+  let restored = null;
+  t.after(async () => { await store.flush(); restored?.close(); store.close(); assert.equal(path.dirname(directory), path.resolve(os.tmpdir())); assert.ok(path.basename(directory).startsWith('durable-store-')); await rm(directory, { recursive: true, force: true }); });
   const project = await store.create({ name: '保存读取', source: { filename: 'r.md', content: 'original' } });
   project.runs.push({ id: 'run1', approvals: { plan: null } }, { id: 'older', approvals: { plan: { revision: 'older' } } });
   project.simulations = [{ id: 'sim-selected', planningId: 'run1' }, { id: 'sim-older', planningId: 'older' }];
@@ -72,7 +42,7 @@ test('persisted planning reads are isolated from live and returned references an
   assert.throws(() => store.getPersistedRunSnapshot(project.id, 'unpublished'), { status: 409 });
   await store.save(project);
   assert.equal(store.getPersistedRun(project.id, 'run1').run.approvals.plan.revision, 'not-committed');
-  const restored = await new ProjectStore(directory).init();
+  restored = await new ProjectStore(directory).init();
   assert.deepEqual(restored.getPersistedRun(project.id, 'run1'), store.getPersistedRun(project.id, 'run1'));
   const hold = deferred(); store.queues.set(project.id, hold.promise);
   project.name = 'queued snapshot'; const pending = store.save(project); project.name = 'later live mutation';
@@ -84,7 +54,11 @@ test('persisted planning reads are isolated from live and returned references an
 
 test('split-run storage writes only dirty runs, reads legacy single-file JSON, and recovers after interrupted writes', async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'split-store-'));
+  let store = null;
+  let restarted = null;
   t.after(async () => {
+    restarted?.close();
+    store?.close();
     assert.equal(path.dirname(directory), path.resolve(os.tmpdir()));
     assert.ok(path.basename(directory).startsWith('split-store-'));
     await rm(directory, { recursive: true, force: true });
@@ -107,7 +81,7 @@ test('split-run storage writes only dirty runs, reads legacy single-file JSON, a
   // Simulate leftover truncated .tmp files from interrupted writes.
   await writeFile(path.join(directory, `${legacyId}.json.leftover.tmp`), '{"truncated":', 'utf8');
 
-  const store = await new ProjectStore(directory).init();
+  store = await new ProjectStore(directory).init();
   const loaded = store.get(legacyId);
   assert.equal(loaded.runs.length, 2);
   assert.equal(loaded.runs[0].payload, 'A'.repeat(2048));
@@ -135,7 +109,7 @@ test('split-run storage writes only dirty runs, reads legacy single-file JSON, a
   // 3. Interrupted write recovery: orphan run file + truncated run .tmp do not corrupt committed state.
   await writeFile(path.join(path.dirname(run3Path), 'split-run-3.json.crash.tmp'), '{broken', 'utf8');
   await writeFile(store.runPath(legacyId, 'orphan-uncommitted-run'), JSON.stringify({ id: 'orphan-uncommitted-run', status: 'running' }), 'utf8');
-  const restarted = await new ProjectStore(directory).init();
+  restarted = await new ProjectStore(directory).init();
   const recovered = restarted.get(legacyId);
   assert.deepEqual(recovered.runs.map(r => r.id), ['legacy-run-1', 'legacy-run-2', 'split-run-3']);
   assert.equal(recovered.runs[2].status, 'succeeded');

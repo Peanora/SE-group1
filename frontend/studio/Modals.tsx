@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { CloudUpload, FolderPlus, Play, X } from 'lucide-react';
-import type { HealthInfo } from './types';
+import { CloudUpload, FolderGit2, FolderPlus, Play, X } from 'lucide-react';
+import { studioApi } from './api';
+import type { ExecutionMode, GitRepoInspection, HealthInfo } from './types';
 
 const SAMPLE_REQUIREMENT = `# 个人任务管理系统
 
@@ -158,19 +159,36 @@ export function StartDeliveryModal({
   busy: boolean;
   health: HealthInfo | null;
   onClose: () => void;
-  onStart: (opts: { engine: 'agentic' | 'legacy'; workflowTemplate: 'standard' | 'fast' }) => Promise<void>;
+  onStart: (opts: {
+    engine: 'agentic' | 'legacy';
+    workflowTemplate: 'standard' | 'fast';
+    requirePrdApproval: boolean;
+    executionMode?: ExecutionMode;
+    targetRepoPath?: string;
+    sourceCommit?: string | null;
+  }) => Promise<void>;
 }) {
   const agenticReady = health?.agenticDelivery?.ready === true;
   const agenticDefault = health?.agenticDelivery?.default !== false;
   const legacyReady = health?.automaticDelivery?.ready === true && health?.automaticDelivery?.available === true;
   const [useAgentic, setUseAgentic] = useState(agenticReady && (agenticDefault || !legacyReady));
+  const [executionMode, setExecutionMode] = useState<ExecutionMode>('greenfield');
+  const [targetRepoPath, setTargetRepoPath] = useState('');
+  const [repoInfo, setRepoInfo] = useState<GitRepoInspection | null>(null);
+  const [repoError, setRepoError] = useState('');
   const [template, setTemplate] = useState<'standard' | 'fast'>('standard');
+  const [requirePrdApproval, setRequirePrdApproval] = useState(false);
   const [consented, setConsented] = useState(false);
 
   useEffect(() => {
     if (open) {
       setUseAgentic(agenticReady && (agenticDefault || !legacyReady));
+      setExecutionMode('greenfield');
+      setTargetRepoPath('');
+      setRepoInfo(null);
+      setRepoError('');
       setTemplate('standard');
+      setRequirePrdApproval(false);
       setConsented(false);
     }
   }, [open, agenticReady, agenticDefault, legacyReady]);
@@ -179,12 +197,37 @@ export function StartDeliveryModal({
 
   const budget = health?.agenticDelivery?.budget;
 
+  const handleInspect = async () => {
+    if (!targetRepoPath.trim()) {
+      setRepoError('请先填写本地 Git 仓库路径');
+      return;
+    }
+    setRepoError('');
+    try {
+      const { repo } = await studioApi.inspectGitRepo(targetRepoPath.trim());
+      setRepoInfo(repo);
+      setTargetRepoPath(repo.repoPath);
+    } catch (err) {
+      setRepoInfo(null);
+      setRepoError(err instanceof Error ? err.message : 'Git 仓库检测失败');
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!consented) return;
+    if (useAgentic && executionMode === 'brownfield' && !targetRepoPath.trim()) {
+      setRepoError('已有仓库增量改造模式必须填写本地 Git 仓库路径');
+      return;
+    }
     await onStart({
       engine: useAgentic ? 'agentic' : 'legacy',
       workflowTemplate: template,
+      requirePrdApproval: useAgentic ? requirePrdApproval : false,
+      executionMode: useAgentic ? executionMode : 'greenfield',
+      ...(useAgentic && executionMode === 'brownfield'
+        ? { targetRepoPath: targetRepoPath.trim(), sourceCommit: repoInfo?.sourceCommit ?? null }
+        : {}),
     });
   };
 
@@ -201,23 +244,71 @@ export function StartDeliveryModal({
         <form id="automatic-delivery-form" onSubmit={handleSubmit}>
           <div className="st-modal-body">
             {useAgentic && (
-              <div id="automatic-workflow-template-field" className="st-field">
-                <span>选择工作流模板</span>
-                <select
-                  id="automatic-workflow-template"
-                  value={template}
-                  onChange={e => setTemplate(e.target.value === 'fast' ? 'fast' : 'standard')}
-                >
-                  <option value="standard">完整 SE 工作流（设计规格 → PM 任务编排图 → 编码验收与复盘）</option>
-                  <option value="fast">轻量快速工作流（精简规格 → 编码与独立验收）</option>
-                </select>
-              </div>
+              <>
+                <div className="st-field">
+                  <span>选择研发执行模式</span>
+                  <select
+                    id="automatic-execution-mode"
+                    value={executionMode}
+                    onChange={e => setExecutionMode(e.target.value === 'brownfield' ? 'brownfield' : 'greenfield')}
+                  >
+                    <option value="greenfield">0→1 全栈 Web 新建（绿地模式 · 独立 API + 真 Edge E2E + ZIP 冷启复验）</option>
+                    <option value="brownfield">1→N 已有本地 Git 仓库增量改造（Git Worktree 隔离 · 零污染宿主主分支）</option>
+                  </select>
+                </div>
+
+                {executionMode === 'brownfield' && (
+                  <div className="st-field">
+                    <span>本地 Git 仓库路径</span>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <input
+                        id="automatic-target-repo-path"
+                        type="text"
+                        placeholder="例如：E:\workspace\my-node-app"
+                        value={targetRepoPath}
+                        onChange={e => setTargetRepoPath(e.target.value)}
+                      />
+                      <button type="button" className="st-btn st-btn-ghost st-btn-sm" onClick={() => void handleInspect()} disabled={busy}>
+                        <FolderGit2 size={13} /> 检测仓库
+                      </button>
+                    </div>
+                    {repoError && <span style={{ color: '#dc2626', fontSize: 12 }}>{repoError}</span>}
+                    {repoInfo && (
+                      <div className="st-callout" style={{ marginTop: 6 }}>
+                        分支 <code>{repoInfo.defaultBranch}</code> · 提交 <code>{repoInfo.sourceCommit.slice(0, 10)}</code> · {repoInfo.existingPaths.length} 个文件 · 测试命令 <code>{repoInfo.testCommands[0]?.command || 'npm test'}</code>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div id="automatic-workflow-template-field" className="st-field">
+                  <span>选择工作流模板</span>
+                  <select
+                    id="automatic-workflow-template"
+                    value={template}
+                    onChange={e => setTemplate(e.target.value === 'fast' ? 'fast' : 'standard')}
+                  >
+                    <option value="standard">完整 SE 工作流（多角色需求会议 → 设计规格 → PM 任务图 → 编码单测 → 接口/Edge E2E → 三席并行审查 → ZIP 复验）</option>
+                    <option value="fast">轻量快速工作流（跳过需求会议与 PM 模型调用，保留独立测试、三席审查与白盒追踪）</option>
+                  </select>
+                </div>
+
+                <label id="automatic-prd-gate-option" className="st-check">
+                  <input
+                    id="automatic-require-prd-approval"
+                    type="checkbox"
+                    checked={requirePrdApproval}
+                    onChange={e => setRequirePrdApproval(e.target.checked)}
+                  />
+                  <span>
+                    需求讨论会后暂停，等待人工确认 PRD（Product Owner 审阅门禁，可批准进入规格或提出修订意见重开讨论会）
+                  </span>
+                </label>
+              </>
             )}
 
             <div id="automatic-budget" className="st-callout">
-              {useAgentic
-                ? `Agentic 引擎最多 ${budget?.maxTotalCalls ?? 45} 次模型调用（每轮编码最多 ${budget?.maxCoderTurnsPerAttempt ?? 18} 步，最多 ${budget?.maxCodeAttempts ?? 3} 轮），按真实回执计费，未知用量不补零。`
-                : '旧版多阶段自动交付流程（规格评审 → 工程规划 → 验收清单 → 分任务开发）。'}
+              {`Agentic 白盒 SE 引擎最多 ${budget?.maxTotalCalls ?? 80} 次模型调用（每轮编码最多 ${budget?.maxCoderTurnsPerAttempt ?? 26} 步，最多 ${budget?.maxCodeAttempts ?? 3} 轮，含三席并行审查），按真实回执计费，未知用量不补零。`}
             </div>
 
             {agenticReady && (

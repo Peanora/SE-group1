@@ -9,7 +9,7 @@ import {
   assertNoScriptRelaxation,
   runAgenticAcceptance,
   validateAcceptanceScript,
-} from '../lib/agentic-acceptance.mjs';
+} from '../lib/agentic/acceptance.mjs';
 
 function createLocalSqliteRuntime() {
   return async function startRuntime({ workspace }) {
@@ -167,11 +167,14 @@ test('independent acceptance verifies real SQLite restart persistence and downgr
     assert.equal(result.execution.sourceUnchanged, true);
     assert.equal(result.execution.terminationConfirmed, true);
     assert.equal(result.execution.http.passed, 1);
+    assert.equal(result.review.reviewMode, 'multi_agent_parallel');
+    assert.equal(result.review.seats.length, 3);
     assert.equal(result.review.openBlockingIssues, 0);
     assert.equal(result.review.advisories.length, 1);
     assert.equal(result.review.advisories[0].severity, 'advisory');
+    assert.match(result.reportMarkdown, /多 Agent 三席并行独立审查/u);
     assert.match(result.evidenceIndex, /Add README notes/u);
-    assert.equal(calls, 2);
+    assert.equal(calls, 4); // 1 test generation + 3 parallel review seats
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }
@@ -248,7 +251,7 @@ test('verification_gap routes back to Test Agent and re-verifies the exact same 
     assert.equal(result.routing, 'accepted');
     assert.equal(result.rounds.length, 2);
     assert.equal(verCalls, 2);
-    assert.equal(revCalls, 2);
+    assert.equal(revCalls, 6); // 2 rounds * 3 parallel review seats
     assert.equal(result.candidateCommit, 'b'.repeat(40));
   } finally {
     await rm(rootDir, { recursive: true, force: true });

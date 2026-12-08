@@ -1,0 +1,133 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { renderStaticAuditMarkdown, runStaticAudit } from '../lib/agentic/static-audit.mjs';
+import {
+  markBugTrackerResolvedForRework,
+  updateBugTracker,
+} from '../lib/agentic/acceptance/review.mjs';
+
+test('runStaticAudit accurately flags SQL concat, inline script, inline handler, external CDN, dangerous calls, third-party imports, and empty catch', () => {
+  const dirtyFiles = [
+    {
+      path: 'src/app.mjs',
+      content: [
+        'import express from "express";',
+        'export function bad(db, id) {',
+        '  db.prepare(`SELECT * FROM notes WHERE id = ${id}`).all();',
+        '  try { eval("1+1"); } catch (e) {}',
+        '}',
+      ].join('\n'),
+    },
+    {
+      path: 'public/index.html',
+      content: [
+        '<!doctype html><html><head>',
+        '<script src="https://cdn.example.com/lib.js"></script>',
+        '</head><body>',
+        '<button onclick="doIt()">Click</button>',
+        '<script>window.x = 1;</script>',
+        '</body></html>',
+      ].join('\n'),
+    },
+  ];
+
+  const audit = runStaticAudit(dirtyFiles);
+  assert.equal(audit.passed, false);
+  const ruleIds = new Set(audit.findings.map(f => f.ruleId));
+  for (const expected of [
+    'THIRD_PARTY_IMPORT',
+    'SQL_TEMPLATE_CONCAT',
+    'DANGEROUS_CALL',
+    'EMPTY_CATCH',
+    'CSP_EXTERNAL_CDN',
+    'CSP_INLINE_HANDLER',
+    'CSP_INLINE_SCRIPT',
+  ]) {
+    assert.ok(ruleIds.has(expected), `Expected static audit rule ${expected} to trigger`);
+  }
+  const md = renderStaticAuditMarkdown(audit, { attempt: 1 });
+  assert.match(md, /SQL_TEMPLATE_CONCAT/u);
+  assert.match(md, /CSP_INLINE_SCRIPT/u);
+});
+
+test('runStaticAudit has zero false positives on clean code and computes accurate LOC/SLOC/KLOC and test ratio', () => {
+  const cleanFiles = [
+    {
+      path: 'src/app.mjs',
+      content: [
+        '// Clean SQLite module',
+        'import { DatabaseSync } from "node:sqlite";',
+        '',
+        'export function createStore(dbPath) {',
+        '  const db = new DatabaseSync(dbPath);',
+        '  return db.prepare("SELECT * FROM notes WHERE id = ?").all(1);',
+        '}',
+      ].join('\n'),
+    },
+    {
+      path: 'public/index.html',
+      content: '<!doctype html><html><head><link rel="stylesheet" href="/styles.css"></head><body><main>OK</main><script src="/app.js"></script></body></html>',
+    },
+    {
+      path: 'tests/app.test.mjs',
+      content: 'import test from "node:test";\ntest("ok", () => {});\n',
+    },
+  ];
+
+  const audit = runStaticAudit(cleanFiles);
+  assert.equal(audit.passed, true);
+  assert.equal(audit.errorCount, 0);
+  assert.equal(audit.warnCount, 0);
+  assert.equal(audit.metrics.totalFiles, 2);
+  // src/app.mjs has 7 LOC, 5 SLOC (excluding comment + blank); index.html has 1 LOC, 1 SLOC
+  assert.equal(audit.metrics.totalLoc, 8);
+  assert.equal(audit.metrics.totalSloc, 6);
+  assert.equal(audit.metrics.kloc, 0.006);
+  assert.equal(audit.metrics.testSloc, 2);
+});
+
+test('Bug lifecycle tracker transitions open -> resolved -> closed and supports reopened on regression', () => {
+  let tracker = updateBugTracker([], {
+    attempt: 1,
+    issues: [{
+      bugId: 'BUG-R1-01',
+      key: 'empty_note_400',
+      sev: 'Sev2',
+      category: 'code_defect',
+      severity: 'blocking',
+      title: 'Reject empty note',
+      target: 'src/app.mjs',
+      symptom: 'POST /api/notes returns 201 on empty text',
+      fault: 'Missing trim check',
+      rootCause: 'Input validation omitted',
+    }],
+  });
+  assert.equal(tracker.length, 1);
+  assert.equal(tracker[0].status, 'open');
+
+  tracker = markBugTrackerResolvedForRework(tracker, 2);
+  assert.equal(tracker[0].status, 'resolved');
+
+  tracker = updateBugTracker(tracker, { attempt: 2, issues: [] });
+  assert.equal(tracker[0].status, 'closed');
+  assert.deepEqual(tracker[0].history.map(h => h.status), ['open', 'resolved', 'closed']);
+
+  // Regression on attempt 3 reopens the same bug
+  tracker = updateBugTracker(tracker, {
+    attempt: 3,
+    issues: [{
+      bugId: 'BUG-R3-01',
+      key: 'empty_note_400',
+      sev: 'Sev2',
+      category: 'code_defect',
+      severity: 'blocking',
+      title: 'Reject empty note',
+      target: 'src/app.mjs',
+      symptom: 'Regressed',
+      fault: 'Check removed',
+      rootCause: 'Refactor regression',
+    }],
+  });
+  assert.equal(tracker[0].status, 'reopened');
+  assert.equal(tracker[0].history.at(-1).status, 'reopened');
+});

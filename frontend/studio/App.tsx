@@ -29,11 +29,14 @@ import { TaskDagView } from './TaskDagView';
 import { ExecutionView, RequirementsSpecView, TraceView } from './Views';
 import type {
   AutomaticDeliveryStatus,
+  ExecutionMode,
   HealthInfo,
   ProjectDetail,
   ProjectSummary,
   RunRecord,
+  SseEventFrame,
   StudioViewId,
+  WorkflowVersionRecord,
 } from './types';
 
 type StepState = 'done' | 'working' | 'failed' | 'idle';
@@ -54,8 +57,24 @@ function computeCompactSteps(run: RunRecord | null, automatic: AutomaticDelivery
   const attempts = ad?.attempts ?? [];
   const accepted = attempts.some(a => a.routing === 'accepted' && a.status === 'passed');
 
-  const rankMap: Record<string, number> = { source: 0, spec: 1, plan: 2, coding: 3, verification: 4, testing: 4, delivery: 5 };
-  const rank = completed ? 6 : (rankMap[stage] ?? (run ? 1 : 0));
+  const rankMap: Record<string, number> = {
+    source: 0,
+    intake: 0,
+    meeting: 1,
+    spec: 2,
+    plan: 3,
+    planning: 3,
+    design_review: 3,
+    coding: 4,
+    verification: 5,
+    testing: 5,
+    api_test: 5,
+    e2e_test: 5,
+    review: 5,
+    delivery: 6,
+    release: 6,
+  };
+  const rank = completed ? 7 : (rankMap[stage] ?? (run ? 2 : 0));
 
   const s = (condDone: boolean, condCurrent: boolean): StepState => {
     if (condDone) return 'done';
@@ -63,13 +82,18 @@ function computeCompactSteps(run: RunRecord | null, automatic: AutomaticDelivery
     return 'idle';
   };
 
+  const meetingStatus = ad?.nodeTraces?.meeting?.status;
+  const hasMeeting = meetingStatus === 'passed' || meetingStatus === 'skipped';
+  const awaitingPrd = status === 'awaiting_prd_approval' || meetingStatus === 'awaiting_approval';
+
   return [
     { id: 'source', label: '需求', state: 'done', targetView: 'requirements' },
-    { id: 'spec', label: '规格', state: s(hasSpec || rank > 1, Boolean(run) && stage === 'spec'), targetView: 'requirements' },
-    { id: 'plan', label: '编排', state: s(hasPlan || rank > 2, stage === 'plan'), targetView: 'tasks' },
-    { id: 'coding', label: '编码', state: s(completed || accepted || rank > 3, stage === 'coding'), targetView: 'execution' },
-    { id: 'testing', label: '验收', state: s(completed || accepted || rank > 4, stage === 'verification' || stage === 'testing'), targetView: 'execution' },
-    { id: 'delivery', label: '交付', state: s(completed, stage === 'delivery'), targetView: 'execution' },
+    { id: 'meeting', label: '讨论', state: awaitingPrd ? 'working' : s(hasMeeting || hasSpec || rank > 1, stage === 'meeting'), targetView: 'execution' },
+    { id: 'spec', label: '规格', state: s(hasSpec || rank > 2, Boolean(run) && stage === 'spec'), targetView: 'requirements' },
+    { id: 'plan', label: '编排', state: s(hasPlan || rank > 3, stage === 'plan' || stage === 'planning'), targetView: 'tasks' },
+    { id: 'coding', label: '编码', state: s(completed || accepted || rank > 4, stage === 'coding'), targetView: 'execution' },
+    { id: 'testing', label: '验收', state: s(completed || accepted || rank > 5, ['verification', 'testing', 'api_test', 'e2e_test', 'review'].includes(stage)), targetView: 'execution' },
+    { id: 'delivery', label: '交付', state: s(completed, stage === 'delivery' || stage === 'release'), targetView: 'execution' },
   ];
 }
 
@@ -84,6 +108,10 @@ function runStatusText(run: RunRecord, automatic?: AutomaticDeliveryStatus | nul
     failed: '未通过',
     stopped: '已停止',
     interrupted: '已中断',
+    paused: '已暂停',
+    awaiting_human: '待人工决策',
+    interrupted_recoverable: '可恢复断点',
+    awaiting_prd_approval: '待确认 PRD',
     awaiting_spec: '待确认规格',
     awaiting_review: '待确认计划',
   };
@@ -107,6 +135,8 @@ export function StudioApp() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
   const [focusTaskId, setFocusTaskId] = useState<string | null>(null);
+  const [sseConnected, setSseConnected] = useState(false);
+  const [sseEvents, setSseEvents] = useState<SseEventFrame[]>([]);
   const toastTimer = useRef<number | null>(null);
 
   useEffect(() => {
@@ -186,14 +216,18 @@ export function StudioApp() {
     void bootstrap();
   }, [bootstrap]);
 
-  // Live polling while run is active
+  // Live SSE EventSource stream + fallback polling while run is active
   const activeRunStatus = automatic?.status ?? currentRun?.automaticDelivery?.status ?? currentRun?.status ?? '';
   const isRunActive = Boolean(project && currentRun && ['queued', 'running', 'stop_requested'].includes(activeRunStatus));
 
   useEffect(() => {
-    if (!isRunActive || !project || !currentRun) return;
+    if (!project || !currentRun) {
+      setSseConnected(false);
+      setSseEvents([]);
+      return;
+    }
     let cancelled = false;
-    const poll = async () => {
+    const refreshRun = async () => {
       try {
         const [{ run }, auto] = await Promise.all([
           studioApi.getRun(project.id, currentRun.id),
@@ -206,10 +240,41 @@ export function StudioApp() {
           return { ...prev, runs: nextRuns };
         });
         if (auto) setAutomatic(auto);
-      } catch { /* ignore transient poll hiccup */ }
+      } catch { /* ignore transient hiccup */ }
     };
-    const timer = window.setInterval(() => { void poll(); }, 900);
-    return () => { cancelled = true; window.clearInterval(timer); };
+
+    let es: EventSource | null = null;
+    if (isRunActive && typeof window !== 'undefined' && typeof window.EventSource === 'function') {
+      const sseUrl = `/api/projects/${encodeURIComponent(project.id)}/runs/${encodeURIComponent(currentRun.id)}/events`;
+      es = new EventSource(sseUrl);
+      const onFrame = (ev: MessageEvent) => {
+        if (cancelled) return;
+        try {
+          const frame = JSON.parse(ev.data) as SseEventFrame;
+          if (frame.eventType !== 'heartbeat') {
+            setSseEvents(prev => [...prev.slice(-39), frame]);
+            if (['run.status', 'node.status', 'checkpoint.created'].includes(frame.eventType)) {
+              void refreshRun();
+            }
+          }
+        } catch { /* ignore malformed frame */ }
+      };
+      es.onopen = () => { if (!cancelled) setSseConnected(true); };
+      es.onerror = () => { if (!cancelled) setSseConnected(false); };
+      for (const name of ['run.status', 'node.status', 'node.log', 'node.artifact', 'checkpoint.created']) {
+        es.addEventListener(name, onFrame as EventListener);
+      }
+    } else {
+      setSseConnected(false);
+    }
+
+    const timer = isRunActive ? window.setInterval(() => { void refreshRun(); }, 1500) : null;
+    return () => {
+      cancelled = true;
+      if (es) es.close();
+      if (timer) window.clearInterval(timer);
+      setSseConnected(false);
+    };
   }, [isRunActive, project?.id, currentRun?.id]);
 
   const handleSelectRun = async (runId: string) => {
@@ -274,7 +339,14 @@ export function StudioApp() {
     showToast('需求已更新为新版本');
   };
 
-  const handleStartDelivery = async (opts: { engine: 'agentic' | 'legacy'; workflowTemplate: 'standard' | 'fast' }) => {
+  const handleStartDelivery = async (opts: {
+    engine: 'agentic' | 'legacy';
+    workflowTemplate: 'standard' | 'fast';
+    requirePrdApproval: boolean;
+    executionMode?: ExecutionMode;
+    targetRepoPath?: string;
+    sourceCommit?: string | null;
+  }) => {
     if (!project) return;
     setBusy(true);
     setError('');
@@ -284,15 +356,129 @@ export function StudioApp() {
         expectedSourceGeneration: project.sourceVersion?.generation ?? project.sourceGeneration,
         engine: opts.engine,
         workflowTemplate: opts.workflowTemplate,
+        requirePrdApproval: opts.requirePrdApproval,
+        executionMode: opts.executionMode,
+        targetRepoPath: opts.targetRepoPath,
+        sourceCommit: opts.sourceCommit,
       });
       setDeliveryModalOpen(false);
       setProject(prev => (prev ? { ...prev, runs: [run, ...prev.runs.filter(r => r.id !== run.id)] } : prev));
       setSelectedRunId(run.id);
-      setAutomatic(run.automaticDelivery ?? { status: 'running', stage: 'spec', engine: opts.engine });
+      setAutomatic(run.automaticDelivery ?? { status: run.status || 'running', stage: 'spec', engine: opts.engine });
       setView('execution');
-      showToast('已启动自动交付');
+      showToast(
+        opts.executionMode === 'brownfield'
+          ? '已启动存量 Git 仓库增量改造（隔离 Worktree）'
+          : opts.requirePrdApproval
+            ? '已启动自动交付（需求会议后将暂停等待确认 PRD）'
+            : '已启动自动交付',
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : '启动失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLaunchWorkflowVersion = async (version: WorkflowVersionRecord) => {
+    if (!project) return;
+    setBusy(true);
+    setError('');
+    try {
+      const { run } = await studioApi.startRun(project.id, {
+        expectedSourceRevision: project.sourceVersion?.revision ?? project.currentSourceRevision,
+        expectedSourceGeneration: project.sourceVersion?.generation ?? project.sourceGeneration,
+        workflowVersionId: version.id,
+        executionMode: version.graph.executionMode,
+      });
+      setProject(prev => (prev ? { ...prev, runs: [run, ...prev.runs.filter(r => r.id !== run.id)] } : prev));
+      setSelectedRunId(run.id);
+      setAutomatic(run.automaticDelivery ?? { status: run.status || 'running', stage: 'spec', engine: 'agentic' });
+      setView('execution');
+      showToast(`已按锁定工作流版本 ${version.versionTag} 启动执行`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '按锁定版本启动失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePauseRun = async () => {
+    if (!project || !currentRun) return;
+    setBusy(true);
+    try {
+      const { run } = await studioApi.pauseRun(project.id, currentRun.id);
+      setProject(prev => (prev ? { ...prev, runs: prev.runs.map(r => (r.id === run.id ? run : r)) } : prev));
+      showToast('已暂停运行（将在安全检查点停止派发）');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '暂停失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResumeRun = async () => {
+    if (!project || !currentRun) return;
+    setBusy(true);
+    try {
+      const { run } = await studioApi.resumeRun(project.id, currentRun.id);
+      setProject(prev => (prev ? { ...prev, runs: prev.runs.map(r => (r.id === run.id ? run : r)) } : prev));
+      showToast('已从检查点恢复执行');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '恢复失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleHumanDecision = async (nodeId: string, action: 'approve' | 'revise' | 'reject', feedback?: string) => {
+    if (!project || !currentRun) return;
+    setBusy(true);
+    setError('');
+    try {
+      const { run } = await studioApi.humanDecision(project.id, currentRun.id, { nodeId, action, feedback });
+      setProject(prev => (prev ? { ...prev, runs: prev.runs.map(r => (r.id === run.id ? run : r)) } : prev));
+      setAutomatic(run.automaticDelivery ?? null);
+      showToast(action === 'approve' ? `已批准节点 ${nodeId} 继续执行` : action === 'revise' ? `已提交修订意见并重跑 ${nodeId}` : `已驳回并终止运行`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '人工决策提交失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRollbackCheckpoint = async (checkpointId: string) => {
+    if (!project || !currentRun) return;
+    setBusy(true);
+    setError('');
+    try {
+      const res = await studioApi.rollbackCheckpoint(project.id, currentRun.id, { checkpointId });
+      setProject(prev => (prev ? { ...prev, runs: prev.runs.map(r => (r.id === res.run.id ? res.run : r)) } : prev));
+      showToast(`已安全回滚至 ${res.restoredCommitSha.slice(0, 8)}，失败现场保留在 ${res.rescueRef}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '检查点回滚失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePrdDecision = async (action: 'approve' | 'revise', text?: string) => {
+    if (!project || !currentRun) return;
+    setBusy(true);
+    setError('');
+    try {
+      const currentHash = automatic?.prdApproval?.prdHash ?? currentRun.prdApproval?.prdHash ?? undefined;
+      const res = await studioApi.approvePrd(project.id, currentRun.id, {
+        action,
+        ...(action === 'approve' ? { note: text, expectedPrdHash: currentHash } : { feedback: text }),
+      });
+      setProject(prev => (prev ? { ...prev, runs: prev.runs.map(r => (r.id === res.run.id ? res.run : r)) } : prev));
+      setAutomatic(res.automaticDelivery);
+      showToast(action === 'approve' ? '已批准 PRD 基线，正在进入设计规格阶段' : '已提交修订意见，正在重开多角色需求讨论会');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'PRD 审批操作失败';
+      setError(msg);
+      throw err;
     } finally {
       setBusy(false);
     }
@@ -325,6 +511,46 @@ export function StudioApp() {
       else setError('干净目录 ZIP 复验仍未通过，请查看详情');
     } catch (err) {
       setError(err instanceof Error ? err.message : '复验失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTogglePreview = async (start: boolean) => {
+    if (!project || !currentRun) return;
+    setBusy(true);
+    setError('');
+    try {
+      showToast(start ? '正在沙盒中启动在线预览…' : '正在停止在线预览…');
+      const res = start
+        ? await studioApi.startPreview(project.id, currentRun.id)
+        : await studioApi.stopPreview(project.id, currentRun.id);
+      setAutomatic(prev => (prev ? { ...prev, preview: res.preview } : prev));
+      showToast(start && res.preview?.url ? `在线预览已启动：${res.preview.url}` : '在线预览已停止');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '预览操作失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleIterateDelivery = async (feedback: string) => {
+    if (!project || !currentRun) return;
+    setBusy(true);
+    setError('');
+    try {
+      showToast('正在基于当前版本创建增量修改迭代…');
+      const { run: nextRun } = await studioApi.iterateDelivery(
+        project.id,
+        currentRun.id,
+        feedback,
+        currentRun.workflowTemplate || 'standard',
+      );
+      await loadProject(project.id, nextRun.id);
+      setView('execution');
+      showToast('增量修改迭代已启动');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '启动增量修改失败');
     } finally {
       setBusy(false);
     }
@@ -473,7 +699,6 @@ export function StudioApp() {
           <a href="/agent-settings.html"><Settings2 size={14} /> Agent 角色</a>
           <a href="/api-settings.html"><Settings2 size={14} /> API 服务</a>
           <a href="/factory.html?view=mcp"><Cable size={14} /> MCP 工具</a>
-          <a href="/legacy.html" title="切换到旧版工作台界面"><ExternalLink size={14} /> 旧版界面</a>
         </div>
       </aside>
 
@@ -603,6 +828,8 @@ export function StudioApp() {
               focusTaskId={focusTaskId}
               onFocusConsumed={() => setFocusTaskId(null)}
               onStartDelivery={() => setDeliveryModalOpen(true)}
+              onLaunchVersion={handleLaunchWorkflowVersion}
+              onToast={showToast}
             />
           ) : view === 'execution' ? (
             <ExecutionView
@@ -610,9 +837,18 @@ export function StudioApp() {
               run={currentRun}
               automatic={automatic}
               busy={busy}
+              sseConnected={sseConnected}
+              sseEvents={sseEvents}
               onStartDelivery={() => setDeliveryModalOpen(true)}
               onStopDelivery={() => void handleStopDelivery()}
+              onPauseRun={() => void handlePauseRun()}
+              onResumeRun={() => void handleResumeRun()}
+              onHumanDecision={handleHumanDecision}
+              onRollbackCheckpoint={handleRollbackCheckpoint}
               onRetryArchive={() => void handleRetryArchive()}
+              onTogglePreview={start => void handleTogglePreview(start)}
+              onIterate={feedback => void handleIterateDelivery(feedback)}
+              onPrdDecision={handlePrdDecision}
               onToast={showToast}
             />
           ) : (

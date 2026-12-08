@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { FACTORY_EXECUTABLE, FACTORY_VERSION, factoryBinaryPath } from '../lib/factory-release.mjs';
+import { FACTORY_EXECUTABLE, FACTORY_VERSION, factoryBinaryPath } from '../lib/integrations/factory-release.mjs';
 
 const releases = {
   'win32-x64': ['factory-windows-x86_64.zip', '539ca9bdb0c52d6cdb806012652d88451a4647dce4bc2841d2224184e999bf18'],

@@ -5,8 +5,8 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { startWebRuntime } from '../lib/web-runtime.mjs';
-import { decodeWebResponse, filterWebRequestHeaders, filterWebResponseHeaders, MAX_WEB_BODY, normalizeWebRequest, WEB_CSP, WebLineDecoder } from '../lib/web-protocol.mjs';
+import { startWebRuntime } from '../lib/runtime/web-runtime.mjs';
+import { decodeWebResponse, filterWebRequestHeaders, filterWebResponseHeaders, MAX_WEB_BODY, normalizeWebRequest, WEB_CSP, WebLineDecoder } from '../lib/runtime/web-protocol.mjs';
 
 async function fixture(t, source = 'export async function createApp(){throw new Error("not run by ordinary tests")}') {
   const root = await mkdtemp(path.join(os.tmpdir(), 'taskflow-web-test-'));

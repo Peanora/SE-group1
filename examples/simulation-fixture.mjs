@@ -1,4 +1,4 @@
-import * as planner from '../lib/planner.mjs';
+import * as planner from '../lib/planning/planner.mjs';
 
 // Explicit deterministic demo fixture, not a real PM model response or real implementation.
 export const simulationTasks = [

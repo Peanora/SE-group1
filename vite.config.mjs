@@ -13,7 +13,6 @@ export default defineConfig({
     rollupOptions: {
       input: {
         studio: fromRoot('./frontend/studio/index.tsx'),
-        workspace: fromRoot('./frontend/workspace/index.tsx'),
         settings: fromRoot('./frontend/settings/index.tsx'),
         tools: fromRoot('./frontend/tools/index.tsx'),
       },

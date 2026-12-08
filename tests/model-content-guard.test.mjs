@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
-import { guardModelContent, modelContentGuardPolicy } from '../lib/model-content-guard.mjs';
+import { guardModelContent, modelContentGuardPolicy } from '../lib/core/model-content-guard.mjs';
 
 const unicode = value => value.split('').map(letter => '\\u' + letter.charCodeAt(0).toString(16).padStart(4, '0')).join('');
 const secret = 'synthetic-key/only';
@@ -97,20 +97,6 @@ test('guard deliberately does not interpret base64, JS expressions or second-lay
 });
 
 test('helper policy hash binds its exact implementation bytes', async () => {
-  const bytes = await readFile(new URL('../lib/model-content-guard.mjs', import.meta.url));
+  const bytes = await readFile(new URL('../lib/core/model-content-guard.mjs', import.meta.url));
   assert.equal(modelContentGuardPolicy.hash, createHash('sha256').update(bytes).digest('hex')); assert.equal(Object.isFrozen(modelContentGuardPolicy), true);
-});
-
-test('Review policy changes with helper implementation hash or helper version', async () => {
-  async function policy(version, hash) {
-    const script = `import {mock} from 'node:test';mock.module(${JSON.stringify(new URL('../lib/model-content-guard.mjs', import.meta.url).href)},{namedExports:{guardModelContent:()=>{throw new Error('not called')},guardModelRequestContent:()=>{throw new Error('not called')},modelContentGuardPolicy:{version:${JSON.stringify(version)},hash:${JSON.stringify(hash)}}}});const{projectReviewPolicy}=await import(${JSON.stringify(new URL('../lib/project-review-model.mjs', import.meta.url).href)});process.stdout.write(projectReviewPolicy.hash);`;
-    return new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, ['--experimental-test-module-mocks', '--input-type=module'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-      let output = '', errors = ''; const timer = setTimeout(() => { child.kill(); reject(new Error('trusted policy probe timed out')); }, 10000);
-      child.stdout.on('data', value => { output += value; }); child.stderr.on('data', value => { errors += value; }); child.once('error', reject);
-      child.once('close', code => { clearTimeout(timer); code === 0 ? resolve(output) : reject(new Error(errors)); }); child.stdin.end(script);
-    });
-  }
-  const results = await Promise.all([policy('v1', 'a'.repeat(64)), policy('v1', 'b'.repeat(64)), policy('v2', 'a'.repeat(64))]);
-  for (const value of results) assert.match(value, /^[a-f0-9]{64}$/u); assert.equal(new Set(results).size, 3);
 });

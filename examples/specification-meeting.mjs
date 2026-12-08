@@ -1,4 +1,4 @@
-import * as planner from '../lib/planner.mjs';
+import * as planner from '../lib/planning/planner.mjs';
 
 export const reservationMeetingSource = '用户可以预约设备并取消预约。系统应防止同一时段重复预约。';
 export const reservationMeetingPlanner = { ...planner, getModelConfig: () => ({ configured: false }),

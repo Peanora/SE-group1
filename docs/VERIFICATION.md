@@ -1,5 +1,43 @@
 # 首版验证记录
 
+## 2026-12-08 常规 Windows 桌面实机 MXC 验收与全量回归核查
+
+- **实机环境**：用户本机常规 Windows 桌面会话（`WinSta0\Default`）启动 `npm start` 监听 `http://127.0.0.1:4317`，默认启用完整 Windows MXC 沙盒、受保护启动器与冷启动复验，实际模型 `.env` `deepseek-flash`，经真实浏览器操作 Studio 工作台。
+- **实机验收 1 — 看板任务管理（`MXC实机验收-任务看板` · 完整 SE 工作流 `standard` · 全绿通过）**：
+  - 运行 `57faa471-18a6-4f1e-b34d-db6901db6fb5`，状态 **`completed`**，耗时 **514.2s**，共 **55 次调用**（0 unknown usage），候选提交 `323d4f0f0d809ac77d39505be9e377172f0c5301`，交付 ZIP 大小 **247,541 字节**，SHA-256 `e8c91604081786cc121ff2887ae39a86708dbe936ebf49eb3a0e3134e3765381`。
+  - **真实 Windows MXC 独立冷启动与全量复验**（`data/agentic-deliveries/57faa471-18a6-4f1e-b34d-db6901db6fb5/report.json`）：
+    - `coldStart`：`{ command: "npm start", skipped: false, pid: 41904, started: true, httpStatus: 200, stopAcknowledged: true, portClosed: true, forced: false, terminationConfirmed: true, exitCode: 0, passed: true }`；
+    - 独立 HTTP **6/6**、桌面 + 窄屏 Edge **2/2**、独立审查通过、`sourceUnchanged = true`、`terminationConfirmed = true`。
+  - **Studio 工作台交付体验实测**：一键启动在线预览成功映射至 `http://localhost:53559`，在真实浏览器完成登录（`demo`/`demo123`）并新建任务“完成 MXC 实机验收任务”（统计 `0 → 1`），无任何控制台或页面错误；点击停止预览确认退出；源码清单加载 32 个文件并在线查看 `src/app.mjs`；“基于当前版本继续修改与美化”、PM 任务 DAG、规格文档与追溯视图均正常交互且零报错。
+- **实机验收 2 — 复杂多角色预约候补（`MXC实机验收-设备预约候补` · 触达 70 次预算止损）**：
+  - 运行 `6f86dd87-38d5-4f1e-8335-e66b101b21e4`，在同一 Windows MXC 环境下运行验证沙盒、Edge 与工作台零报错，HTTP 通过 **6/7**（含 401/403 角色隔离与重启持久化），但 `deepseek-flash` 两轮未能同时修通 `pending_confirm` 冲突校验与登录后设备列表渲染，第 3 轮触达 `Exceeded delivery call budget (70).` 正常止损。该记录如实反映 `flash` 级模型在多角色复杂状态机上的方差。
+- **自动化检查与全量 `npm test` 核查**：
+  - `npm run check`（`tsc --noEmit` + 434 个脚本语法）：通过；`npm run ui:build`：通过；`npm run agentic:test`：**19/19 通过（0 失败，0 跳过）**。
+  - 全量 `npm test`：共 **2048 项**，**1850 通过、118 跳过、75 失败、5 取消**（耗时 1296.0s）。逐文件归因确认**本轮代码改动引入 0 回归**：
+    1. 24 个旧版 `frontend/workspace` 浏览器测试文件（72 失败 + 5 取消）：源于提交 `7a75ce9` 将 `/` 从旧工作台切换至 `frontend/studio` 后的既有遗留；
+    2. `tests/source-change-http.test.mjs:119`（1 失败）：既有目录白名单未包含提交 `71da97d` 新增的 `mcp-servers` 目录；
+    3. `tests/planned-reservation-rework.test.mjs`（2 条失败记录）：高并发全量运行下瞬时超时，单独复跑 `node --test tests/planned-reservation-rework.test.mjs` **1/1 通过**（14.1s）。
+
+## 2026-12-07 产出质量升级与复杂多角色业务实测
+
+- **实测范围与环境说明**：
+  - 使用独立临时目录（`output/live-upgrade-20261207-D/` 与 `output/live-upgrade-20261207-B/`，不触碰 `data/`）、真实 `.env` 模型配置（`deepseek-flash`）、真实 Node 22 `node:sqlite`、完整 `lib/web-protocol.mjs` 协议校验（含严格 `WEB_CSP` 与 `app_*` HttpOnly Cookie 校验）以及真实本机 Microsoft Edge（`158.0.4370.61`，1280×800 桌面 + 390×844 窄屏）。
+  - 因当前非交互式 Agent 终端会话嵌套 Windows MXC 返回 `0xC0000142`（`STATUS_DLL_INIT_FAILED`），实测脚本通过测试注入参数以协议校验本地运行时执行（`coldStart.skipped = true`），平台生产代码中 Windows MXC 与受保护外壳安全门禁保持原状未放宽；Windows 常规桌面会话（`WinSta0\Default`）的 `npm start` MXC 冷启动复验仍需在本地常规桌面终端复核。
+- **全新复杂业务基准 D（共享设备预约与候补调度系统 · 完整 SE 工作流 `standard`）**：
+  - 运行 `776b09c4-2c5a-4a9a-bdde-1082533137a2`，状态 **`completed`（首轮零返工）**，总耗时 **178.1s**，共 **30 次模型调用**（Spec 1 / Engineering 1 / Coding 26 / Verification 1 / Review 1，输入 820,459 / 输出 41,214 token，**0 unknown usage**）。
+  - 候选提交 `61c81d40f71066df8bdc1ca31632b8e504f84502`，ZIP SHA-256 `6c9b485619cd3a0160e59e57caf29c11d427030e74488c75683ee122a26f3fb8`（30 文件，230,170 字节）。
+  - 独立验收与干净目录解包复验：`status = checks_passed`，`sourceUnchanged = true`，`terminationConfirmed = true`；独立 HTTP **5/5**（种子账号/登录登出、401 未登录与 403 普通成员禁建设备、预约→冲突候补→取消→调度员提升→成员确认、禁止跳队提升 409、真实 SQLite 重启持久化），桌面 + 窄屏 Edge **2/2**，独立审查 `pass`（0 阻塞）。
+  - 核验 PM 架构文档 `archMentionsForbiddenServerJs = false`；在线预览 `POST .../preview` 启动返回 HTTP 200（11,549 字节 HTML）并经 `stop-preview` 干净停止；`manifest` 与 `file` 接口核验通过。
+- **看板式任务管理回归基准 B（完整 SE 工作流 `standard` + 在线预览 + 真实增量修改迭代）**：
+  - 首轮运行 `7c7e6419-e97d-4511-95f6-fb76ddf3b56e`，状态 **`completed`（首轮零返工）**，总耗时 **143.9s**，共 **16 次模型调用**（Spec 1 / Engineering 1 / Coding 12 / Verification 1 / Review 1，输入 353,203 / 输出 34,526 token，**0 unknown usage**）。
+  - 候选提交 `f92ffde46b01d3a039aa54ed4a8e5228270f5ae8`，ZIP SHA-256 `31ff0a319d4ab4565d170ade045f87d9a3fc16554bb3461e7605cf9736c27319`（32 文件，208,288 字节）。
+  - 独立验收与干净目录解包复验：`status = checks_passed`，HTTP **10/10**（含 SQLite 重启持久化）、桌面 + 窄屏 Edge **2/2**（`browserTestsDrag = true`，桌面实测拖拽且窄屏无超时），`archMentionsForbiddenServerJs = false`；在线预览 HTTP 200（9,194 字节）并干净停止。
+  - 增量修改迭代运行 `0ad5ea1a-b70c-4d6e-9ca0-94119cd93ce1`（`parentRunId: 7c7e6419`；需求：新增“进行中任务数”统计卡片与“导出 JSON”按钮）：状态 **`completed`**，耗时 **396.9s**，59 次调用（0 unknown usage），全新交付 ZIP SHA-256 `96d855c3e8ac1dc9324480c96b9b612c897818488fb81f23651b0cfd235086f1`，干净目录复验 `checks_passed`，原版本运行与 ZIP 保留只读未变更。
+- **本轮实测过程中捕获并修复的 3 项共性缺陷**：
+  1. `lib/agentic-coder.mjs`：`probeHeadlessEdgeSmoke` 对未登录首屏 `GET /api/auth/me` 返回的正常 HTTP 401 误报失败（已修复并新增回归测试）。
+  2. `lib/agentic-coder.mjs`：返工轮源码超过 `80 KiB` 时退回仅给文件名导致 6 轮重读触及停滞上限（已提至 `180 KiB` 并加 120K 字符阈值上下文压缩 + 通过自检候选保底）。
+  3. `lib/agentic-coder.mjs` & `lib/agentic-acceptance.mjs`：复用全局状态横幅在登录后仍可见导致后续操作 `waitFor(visible)` 0ms 瞬返并读到旧统计值（已从前端横幅生命周期、测试等待策略和审查分流三端同步修复）。
+
 ## 2026-12-07 Phase-2 Agentic 单次授权实测与基线对比
 
 - **实测环境与预算核算**：在本地常规 Windows 桌面（`WinSta0\Default`）运行 `http://127.0.0.1:4318`（Windows MXC + 本机 Microsoft Edge + `.env` `deepseek-flash`）。全程实测总计消耗 **475 / 500** 次模型调用（所有调用 `unknownUsageCalls = 0`）：Phase-1 旧流水线实测累计 178 次（A 3 次通过，B 8 次均失败，C 3 次均失败），Phase-2 新 Agentic 引擎实测累计 273 次（含 A/B/C 正式通过运行与中间工程迭代诊断运行），B 与 C 通用 Coding Agent 单循环基线合计 24 次（各 12 次）。

@@ -26,6 +26,7 @@ import {
   AlertCircle,
   ArrowDownUp,
   ArrowLeftRight,
+  BarChart3,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -35,6 +36,7 @@ import {
   Download,
   FileCode2,
   FileText,
+  Flame,
   FlaskConical,
   Focus,
   GitBranch,
@@ -58,7 +60,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { formatTime, renderMarkdownHtml } from './api';
-import type { AutomaticDeliveryStatus, PlanTask, RunArtifact, RunRecord } from './types';
+import { WorkflowEditorPanel } from './WorkflowEditorPanel';
+import type { AutomaticDeliveryStatus, PlanSchedule, PlanTask, RunArtifact, RunRecord, TaskCpmMetrics, TaskEstimate, WorkflowVersionRecord } from './types';
 
 type TaskStatusKind = 'passed' | 'running' | 'failed' | 'planned';
 type NodeSemanticKind = 'task' | 'qa_audit' | 'checkpoint' | 'done' | 'collapsed_stage';
@@ -80,6 +83,11 @@ type GraphItem = {
   statusLabel: string;
   metricText?: string;
   sourceTask?: PlanTask;
+  estimate?: TaskEstimate;
+  cpm?: TaskCpmMetrics;
+  isCritical?: boolean;
+  commitSha?: string | null;
+  writtenFiles?: string[];
   collapsedStageId?: string;
   collapsedCount?: number;
 };
@@ -119,12 +127,13 @@ type DagEdgeData = {
   arcDir?: 1 | -1;
   labelText?: string;
   labelTone?: 'indigo' | 'green' | 'teal' | 'amber' | 'red';
+  isCritical?: boolean;
 };
 
 type DagEdge = Edge<DagEdgeData, 'dagEdge'>;
 
 const NODE_WIDTH = 276;
-const NODE_HEIGHT = 138;
+const NODE_HEIGHT = 152;
 const BAND_PAD_X = 18;
 const BAND_HEAD_H = 42;
 const BAND_PAD_BOTTOM = 14;
@@ -595,8 +604,9 @@ const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode>) {
 
   return (
     <div
-      className={`dag-node dag-kind-${item.kind} dag-status-${item.status}${selected ? ' is-selected' : ''}${dimmed ? ' is-dimmed' : ''}`}
+      className={`dag-node dag-kind-${item.kind} dag-status-${item.status}${item.isCritical ? ' is-critical' : ''}${selected ? ' is-selected' : ''}${dimmed ? ' is-dimmed' : ''}`}
       data-task={item.id}
+      data-critical={item.isCritical ? 'true' : undefined}
       role="button"
       tabIndex={0}
       aria-pressed={selected}
@@ -626,6 +636,15 @@ const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode>) {
       <div className="dag-node-body">
         <div className="dag-node-title">{item.title}</div>
         {item.description && <div className="dag-node-desc">{item.description}</div>}
+        {item.kind === 'task' && item.cpm && (
+          <div className="dag-cpm-row">
+            <span>{item.estimate?.storyPoints ?? '—'} SP · E {item.cpm.expectedHours}h</span>
+            <span>ES–EF {item.cpm.es}–{item.cpm.ef}h</span>
+            <span className={item.isCritical ? 'dag-tf-crit' : 'dag-tf-ok'}>
+              {item.isCritical ? 'CP · TF 0' : `TF ${item.cpm.totalFloat}h`}
+            </span>
+          </div>
+        )}
       </div>
 
       <div className="dag-node-foot">
@@ -653,7 +672,9 @@ const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode>) {
               {reqs.length === 0 && <span className="dag-foot-meta">{item.owner || '全栈'}</span>}
             </div>
             <span className="dag-foot-checks">
-              {httpSummary || browserSummary ? [httpSummary, browserSummary].filter(Boolean).join(' · ') : (item.owner || '待派发')}
+              {item.commitSha
+                ? `${item.commitSha.slice(0, 7)} · ${item.writtenFiles?.length ?? 0} 文件`
+                : (httpSummary || browserSummary ? [httpSummary, browserSummary].filter(Boolean).join(' · ') : (item.owner || '待派发'))}
             </span>
           </>
         )}
@@ -740,6 +761,7 @@ const edgeTypes = { dagEdge: DagSmartEdge };
 function CanvasInner({
   taskItems,
   gateItems,
+  criticalEdgeSet,
   run,
   automatic,
   layoutMode,
@@ -752,6 +774,7 @@ function CanvasInner({
 }: {
   taskItems: GraphItem[];
   gateItems: GraphItem[];
+  criticalEdgeSet: Set<string>;
   run: RunRecord | null;
   automatic: AutomaticDeliveryStatus | null;
   layoutMode: LayoutMode;
@@ -930,6 +953,7 @@ function CanvasInner({
         if (tgtH) tgtH[targetHandle === 't-left' ? 'left' : 'top'] = true;
 
         // Semantic stroke & crisp pill label
+        const isCriticalEdge = criticalEdgeSet.has(`${dep}->${item.id}`);
         let stroke = '#6366f1';
         let labelText: string | undefined;
         let labelTone: DagEdgeData['labelTone'] = 'indigo';
@@ -946,6 +970,10 @@ function CanvasInner({
           stroke = srcItem.status === 'passed' ? '#16a34a' : '#4f46e5';
           labelText = '提交验收';
           labelTone = srcItem.status === 'passed' ? 'green' : 'indigo';
+        } else if (isCriticalEdge) {
+          stroke = '#ea580c';
+          labelText = '关键路径';
+          labelTone = 'red';
         } else if (related) {
           stroke = '#4f46e5';
         } else if (srcItem.status === 'passed') {
@@ -965,13 +993,13 @@ function CanvasInner({
           sourceHandle,
           targetHandle,
           type: 'dagEdge',
-          zIndex: 1,
+          zIndex: isCriticalEdge ? 2 : 1,
           animated: Boolean(srcItem.status === 'running' || related),
-          data: { routeKind, rankSpan, arcDir, labelText, labelTone },
+          data: { routeKind, rankSpan, arcDir, labelText, labelTone, isCritical: isCriticalEdge },
           style: {
             stroke,
-            strokeWidth: related ? 2.4 : 1.75,
-            opacity: dimmed ? 0.14 : 0.92,
+            strokeWidth: isCriticalEdge ? 2.6 : related ? 2.4 : 1.75,
+            opacity: dimmed ? 0.14 : 0.94,
           },
           markerEnd: {
             type: MarkerType.ArrowClosed,
@@ -1007,7 +1035,7 @@ function CanvasInner({
     }
 
     return { edges: list, activeHandlesMap: handlesMap };
-  }, [visibleItems, visibleCoord, layout, selectedId, focusLineage, lineage, showTwinGates, reworkRounds]);
+  }, [visibleItems, visibleCoord, layout, selectedId, focusLineage, lineage, showTwinGates, reworkRounds, criticalEdgeSet]);
 
   const nodes = useMemo<AnyDagNode[]>(() => {
     const bandNodes: StageBandNode[] = bandViews.map(({ spec, collapsed, memberIds, doneCount, totalCount }) => {
@@ -1167,6 +1195,105 @@ function CanvasInner({
   );
 }
 
+function deriveClientSchedule(tasks: PlanTask[]): PlanSchedule | null {
+  if (!tasks.length) return null;
+  const round2 = (n: number) => Number(n.toFixed(2));
+  const nodes = tasks.map(t => {
+    const est = t.estimate ?? { optimisticHours: 2, mostLikelyHours: 3, pessimisticHours: 5, storyPoints: 2 };
+    const expectedHours = t.cpm?.expectedHours ?? round2((est.optimisticHours + 4 * est.mostLikelyHours + est.pessimisticHours) / 6);
+    const stdDevHours = t.cpm?.stdDevHours ?? round2((est.pessimisticHours - est.optimisticHours) / 6);
+    return {
+      id: t.id,
+      title: t.workflowModule?.name || t.title,
+      phase: t.phase || t.workflowModule?.group || '工程任务',
+      owner: t.owner || '全栈',
+      dependsOn: [...(t.dependsOn ?? [])],
+      estimate: est,
+      expectedHours,
+      stdDevHours,
+      variance: Number((stdDevHours * stdDevHours).toFixed(4)),
+      layer: t.cpm?.layer ?? 0,
+      es: t.cpm?.es ?? 0,
+      ef: t.cpm?.ef ?? expectedHours,
+      ls: t.cpm?.ls ?? 0,
+      lf: t.cpm?.lf ?? expectedHours,
+      totalFloat: t.cpm?.totalFloat ?? 0,
+      freeFloat: t.cpm?.freeFloat ?? 0,
+      isCritical: t.cpm?.isCritical ?? false,
+    };
+  });
+  const hasCpm = tasks.every(t => Boolean(t.cpm));
+  if (!hasCpm) {
+    const byId = new Map(nodes.map(n => [n.id, n]));
+    const inDeg = new Map(nodes.map(n => [n.id, 0]));
+    const succ = new Map<string, string[]>(nodes.map(n => [n.id, []]));
+    for (const n of nodes) {
+      for (const d of n.dependsOn) {
+        if (byId.has(d) && d !== n.id) {
+          inDeg.set(n.id, (inDeg.get(n.id) ?? 0) + 1);
+          succ.get(d)!.push(n.id);
+        }
+      }
+    }
+    const q = nodes.filter(n => (inDeg.get(n.id) ?? 0) === 0).map(n => n.id);
+    const topo: string[] = [];
+    for (let i = 0; i < q.length; i += 1) {
+      const id = q[i];
+      topo.push(id);
+      for (const nx of succ.get(id) ?? []) {
+        const r = (inDeg.get(nx) ?? 1) - 1;
+        inDeg.set(nx, r);
+        if (r === 0) q.push(nx);
+      }
+    }
+    let total = 0;
+    for (const id of topo) {
+      const n = byId.get(id)!;
+      const validDeps = n.dependsOn.filter(d => byId.has(d) && d !== id);
+      n.layer = validDeps.length ? Math.max(...validDeps.map(d => byId.get(d)!.layer)) + 1 : 0;
+      n.es = validDeps.length ? round2(Math.max(...validDeps.map(d => byId.get(d)!.ef))) : 0;
+      n.ef = round2(n.es + n.expectedHours);
+      if (n.ef > total) total = n.ef;
+    }
+    for (let i = topo.length - 1; i >= 0; i -= 1) {
+      const n = byId.get(topo[i])!;
+      const kids = succ.get(n.id) ?? [];
+      n.lf = kids.length ? round2(Math.min(...kids.map(k => byId.get(k)!.ls))) : total;
+      n.ls = round2(n.lf - n.expectedHours);
+      n.totalFloat = Math.abs(n.ls - n.es) < 1e-6 ? 0 : round2(Math.max(0, n.ls - n.es));
+      const nextEs = kids.length ? Math.min(...kids.map(k => byId.get(k)!.es)) : total;
+      n.freeFloat = Math.abs(nextEs - n.ef) < 1e-6 ? 0 : round2(Math.max(0, nextEs - n.ef));
+      n.isCritical = n.totalFloat === 0;
+    }
+  }
+  const totalExpectedHours = round2(Math.max(0, ...nodes.map(n => n.ef)));
+  const totalStoryPoints = nodes.reduce((s, n) => s + (n.estimate.storyPoints ?? 0), 0);
+  const criticalTaskIds = nodes.filter(n => n.isCritical).map(n => n.id);
+  const critSet = new Set(criticalTaskIds);
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const criticalEdges: string[] = [];
+  for (const n of nodes) {
+    if (!n.isCritical) continue;
+    for (const dep of n.dependsOn) {
+      const p = byId.get(dep);
+      if (p && critSet.has(dep) && Math.abs(n.es - p.ef) < 1e-6) {
+        criticalEdges.push(`${dep}->${n.id}`);
+      }
+    }
+  }
+  const critVar = nodes.filter(n => n.isCritical).reduce((s, n) => s + (n.variance ?? 0), 0);
+  return {
+    tasks: nodes,
+    layers: [],
+    totalExpectedHours,
+    totalStoryPoints,
+    criticalPaths: criticalTaskIds.length ? [criticalTaskIds] : [],
+    criticalTaskIds,
+    criticalEdges,
+    criticalPathStdDev: round2(Math.sqrt(critVar)),
+  };
+}
+
 export function TaskDagView({
   projectId,
   run,
@@ -1174,6 +1301,8 @@ export function TaskDagView({
   focusTaskId,
   onFocusConsumed,
   onStartDelivery,
+  onLaunchVersion,
+  onToast,
 }: {
   projectId: string;
   run: RunRecord | null;
@@ -1181,8 +1310,10 @@ export function TaskDagView({
   focusTaskId?: string | null;
   onFocusConsumed?: () => void;
   onStartDelivery: () => void;
+  onLaunchVersion?: (version: WorkflowVersionRecord) => Promise<void>;
+  onToast?: (msg: string) => void;
 }) {
-  const [subMode, setSubMode] = useState<'graph' | 'list' | 'docs'>('graph');
+  const [subMode, setSubMode] = useState<'graph' | 'gantt' | 'list' | 'docs' | 'editor'>('graph');
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('smart');
   const [showTwinGates, setShowTwinGates] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -1194,22 +1325,80 @@ export function TaskDagView({
 
   const tasks = run?.tasks ?? [];
   const statusInfo = useMemo(() => resolveRunTaskStatus(run, automatic), [run, automatic]);
+  const schedule = useMemo<PlanSchedule | null>(
+    () => run?.schedule ?? automatic?.schedule ?? deriveClientSchedule(tasks),
+    [run?.schedule, automatic?.schedule, tasks],
+  );
+  const schedTaskMap = useMemo(
+    () => new Map((schedule?.tasks ?? []).map(t => [t.id, t])),
+    [schedule],
+  );
+  const criticalEdgeSet = useMemo(
+    () => new Set(schedule?.criticalEdges ?? []),
+    [schedule],
+  );
 
-  const taskItems = useMemo<GraphItem[]>(() => tasks.map(t => ({
-    id: t.id,
-    title: t.workflowModule?.name || t.title,
-    description: t.description,
-    phase: t.phase || t.workflowModule?.group || '工程任务',
-    owner: t.owner || '全栈',
-    dependsOn: [...(t.dependsOn ?? [])],
-    requirementIds: [...(t.requirementIds ?? [])],
-    acceptance: t.acceptance,
-    writePaths: t.writePaths ?? t.suggestedFiles,
-    kind: 'task',
-    status: statusInfo.kind,
-    statusLabel: statusInfo.label,
-    sourceTask: t,
-  })), [tasks, statusInfo]);
+  const taskStatusMap = useMemo(
+    () => (automatic?.taskStatuses ?? run?.taskStatuses ?? {}),
+    [automatic?.taskStatuses, run?.taskStatuses],
+  );
+
+  const taskItems = useMemo<GraphItem[]>(() => tasks.map(t => {
+    const sc = schedTaskMap.get(t.id);
+    const liveTask = taskStatusMap[t.id];
+    const cpm: TaskCpmMetrics | undefined = t.cpm ?? (sc
+      ? {
+        expectedHours: sc.expectedHours,
+        stdDevHours: sc.stdDevHours,
+        es: sc.es,
+        ef: sc.ef,
+        ls: sc.ls,
+        lf: sc.lf,
+        totalFloat: sc.totalFloat,
+        freeFloat: sc.freeFloat,
+        isCritical: sc.isCritical,
+        layer: sc.layer,
+      }
+      : undefined);
+    const liveStatus: TaskStatusKind = liveTask
+      ? (liveTask.status === 'passed'
+        ? 'passed'
+        : liveTask.status === 'running'
+          ? 'running'
+          : liveTask.status === 'failed'
+            ? 'failed'
+            : 'planned')
+      : statusInfo.kind;
+    const liveLabel = liveTask
+      ? (liveTask.status === 'passed'
+        ? '已提交通过'
+        : liveTask.status === 'running'
+          ? '编码中'
+          : liveTask.status === 'failed'
+            ? '失败'
+            : '待执行')
+      : statusInfo.label;
+    return {
+      id: t.id,
+      title: t.workflowModule?.name || t.title,
+      description: t.description,
+      phase: t.phase || t.workflowModule?.group || '工程任务',
+      owner: t.owner || '全栈',
+      dependsOn: [...(t.dependsOn ?? [])],
+      requirementIds: [...(t.requirementIds ?? [])],
+      acceptance: t.acceptance,
+      writePaths: t.writePaths ?? t.suggestedFiles,
+      kind: 'task',
+      status: liveStatus,
+      statusLabel: liveLabel,
+      commitSha: liveTask?.commitSha ?? null,
+      writtenFiles: liveTask?.writtenFiles ?? [],
+      sourceTask: t,
+      estimate: t.estimate ?? sc?.estimate,
+      cpm,
+      isCritical: Boolean(cpm?.isCritical),
+    };
+  }), [tasks, statusInfo, schedTaskMap, taskStatusMap]);
 
   const gateItems = useMemo(() => buildGateItems(tasks, run, automatic), [tasks, run, automatic]);
   const allItems = useMemo(() => (showTwinGates ? [...taskItems, ...gateItems] : taskItems), [taskItems, gateItems, showTwinGates]);
@@ -1257,14 +1446,39 @@ export function TaskDagView({
   const archArtifact: RunArtifact | undefined = run?.artifacts?.find(a => a.name === 'architecture.md')
     ?? run?.artifacts?.find(a => a.name === 'task.md');
   const taskDocArtifact: RunArtifact | undefined = run?.artifacts?.find(a => a.name === 'task.md');
+  const scheduleArtifact: RunArtifact | undefined = run?.artifacts?.find(a => a.name === 'schedule-plan.md');
 
   if (!tasks.length) {
     return (
-      <div className="st-empty">
-        <GitBranch size={28} strokeWidth={1.5} />
-        <h3>尚未生成任务编排图</h3>
-        <p>启动自动交付后，PM Agent 会根据设计规格自动拆解并行开发任务并绘制可拖拽的全流程孪生 DAG。</p>
-        <button type="button" className="st-btn st-btn-primary" onClick={onStartDelivery}>启动自动交付</button>
+      <div className="dag-view-root">
+        <div className="dag-topbar">
+          <div className="st-segmented" role="tablist" aria-label="任务编排视图模式">
+            <button type="button" role="tab" data-testid="dag-tab-editor" aria-selected={subMode === 'editor'} onClick={() => setSubMode('editor')}>
+              <Workflow size={14} /> 流程设计器（可改流程）
+            </button>
+            <button type="button" role="tab" data-testid="dag-tab-graph" aria-selected={subMode !== 'editor'} onClick={() => setSubMode('graph')}>
+              <GitBranch size={14} /> 网络图 DAG
+            </button>
+          </div>
+          <div className="dag-topbar-right">
+            <button type="button" className="st-btn st-btn-primary st-btn-sm" onClick={onStartDelivery}>启动自动交付</button>
+          </div>
+        </div>
+        {subMode === 'editor' ? (
+          <div className="st-scroll-pane">
+            <WorkflowEditorPanel projectId={projectId} onLaunchVersion={onLaunchVersion} onToast={onToast} />
+          </div>
+        ) : (
+          <div className="st-empty">
+            <GitBranch size={28} strokeWidth={1.5} />
+            <h3>尚未生成任务编排图</h3>
+            <p>可先点击上方「流程设计器」自定义节点/人工门禁/存量 Git 仓库模式，或直接启动自动交付由 PM Agent 生成并行 DAG。</p>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
+              <button type="button" className="st-btn st-btn-ghost" onClick={() => setSubMode('editor')}>打开流程设计器</button>
+              <button type="button" className="st-btn st-btn-primary" onClick={onStartDelivery}>启动自动交付</button>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -1273,14 +1487,20 @@ export function TaskDagView({
     <div className="dag-view-root">
       <div className="dag-topbar">
         <div className="st-segmented" role="tablist" aria-label="任务编排视图模式">
-          <button type="button" role="tab" aria-selected={subMode === 'graph'} onClick={() => setSubMode('graph')}>
-            <GitBranch size={14} /> 编排流程图
+          <button type="button" role="tab" data-testid="dag-tab-graph" aria-selected={subMode === 'graph'} onClick={() => setSubMode('graph')}>
+            <GitBranch size={14} /> 网络图 DAG
           </button>
-          <button type="button" role="tab" aria-selected={subMode === 'list'} onClick={() => setSubMode('list')}>
+          <button type="button" role="tab" data-testid="dag-tab-gantt" aria-selected={subMode === 'gantt'} onClick={() => setSubMode('gantt')}>
+            <BarChart3 size={14} /> 甘特图 Gantt
+          </button>
+          <button type="button" role="tab" data-testid="dag-tab-editor" aria-selected={subMode === 'editor'} onClick={() => setSubMode('editor')}>
+            <Workflow size={14} /> 流程设计器
+          </button>
+          <button type="button" role="tab" data-testid="dag-tab-list" aria-selected={subMode === 'list'} onClick={() => setSubMode('list')}>
             <List size={14} /> 任务清单
           </button>
-          <button type="button" role="tab" aria-selected={subMode === 'docs'} onClick={() => setSubMode('docs')}>
-            <FileText size={14} /> 架构与任务文档
+          <button type="button" role="tab" data-testid="dag-tab-docs" aria-selected={subMode === 'docs'} onClick={() => setSubMode('docs')}>
+            <FileText size={14} /> 架构与进度文档
           </button>
         </div>
 
@@ -1337,12 +1557,34 @@ export function TaskDagView({
         </div>
       </div>
 
+      {schedule && (
+        <div className="dag-cpm-summary" data-testid="cpm-summary-bar" aria-label="PERT 与 CPM 进度摘要">
+          <div className="dag-cpm-stat">
+            <span>总期望工期 (PERT E)</span>
+            <strong>{schedule.totalExpectedHours} h</strong>
+          </div>
+          <div className="dag-cpm-stat is-critical">
+            <span><Flame size={12} /> 关键路径 (CP · TF=0)</span>
+            <strong>{schedule.criticalPaths[0]?.join(' → ') || '—'}</strong>
+          </div>
+          <div className="dag-cpm-stat">
+            <span>关键路径标准差 (σ)</span>
+            <strong>±{schedule.criticalPathStdDev} h</strong>
+          </div>
+          <div className="dag-cpm-stat">
+            <span>总工作量</span>
+            <strong>{schedule.totalStoryPoints} SP</strong>
+          </div>
+        </div>
+      )}
+
       {subMode === 'graph' && (
         <div className="dag-stage-wrap">
           <ReactFlowProvider>
             <CanvasInner
               taskItems={taskItems}
               gateItems={gateItems}
+              criticalEdgeSet={criticalEdgeSet}
               run={run}
               automatic={automatic}
               layoutMode={layoutMode}
@@ -1451,6 +1693,25 @@ export function TaskDagView({
                     </section>
                   )}
 
+                  {selectedItem.kind === 'task' && selectedItem.cpm && (
+                    <section className="dag-drawer-sec">
+                      <h4>PERT 估算与 CPM 调度参数</h4>
+                      <div className="dag-evidence-row">
+                        <span className="dag-pill dag-pill-planned">SP {selectedItem.estimate?.storyPoints ?? '—'}</span>
+                        <span className="dag-pill dag-pill-planned">
+                          O/M/P {selectedItem.estimate?.optimisticHours}/{selectedItem.estimate?.mostLikelyHours}/{selectedItem.estimate?.pessimisticHours}h
+                        </span>
+                        <span className="dag-pill dag-pill-running">E {selectedItem.cpm.expectedHours}h (±{selectedItem.cpm.stdDevHours}h)</span>
+                        <span className={`dag-pill ${selectedItem.isCritical ? 'dag-pill-failed' : 'dag-pill-passed'}`}>
+                          {selectedItem.isCritical ? '关键路径 TF=0' : `TF ${selectedItem.cpm.totalFloat}h · FF ${selectedItem.cpm.freeFloat}h`}
+                        </span>
+                      </div>
+                      <p style={{ marginTop: 6 }}>
+                        ES {selectedItem.cpm.es}h · EF {selectedItem.cpm.ef}h · LS {selectedItem.cpm.ls}h · LF {selectedItem.cpm.lf}h
+                      </p>
+                    </section>
+                  )}
+
                   {(selectedItem.acceptance ?? []).length > 0 && (
                     <section className="dag-drawer-sec">
                       <h4>验收条件</h4>
@@ -1484,6 +1745,16 @@ export function TaskDagView({
                             </div>
                           );
                         })}
+                      </div>
+                    </section>
+                  )}
+
+                  {selectedItem.kind === 'task' && selectedItem.commitSha && (
+                    <section className="dag-drawer-sec">
+                      <h4>增量集成 Git 提交证据</h4>
+                      <div className="dag-evidence-row">
+                        <span className="dag-pill dag-pill-passed">Commit {selectedItem.commitSha.slice(0, 8)}</span>
+                        <span className="dag-pill dag-pill-planned">实际落盘 {selectedItem.writtenFiles?.length ?? 0} 文件</span>
                       </div>
                     </section>
                   )}
@@ -1530,6 +1801,86 @@ export function TaskDagView({
         </div>
       )}
 
+      {subMode === 'gantt' && schedule && (
+        <div className="st-scroll-pane" data-testid="dag-gantt-view">
+          <div className="st-card dag-gantt-card">
+            <header className="st-card-head">
+              <div>
+                <h3>项目进度甘特图（PERT 三点估算 + CPM 关键路径）</h3>
+                <p className="st-flow-sub">
+                  红橙色条代表关键路径（TF = 0），浅色虚影段表示总浮动时间区间（[EF, LF]）。点击任务可跳转网络图查看详情。
+                </p>
+              </div>
+              {scheduleArtifact && run && (
+                <a
+                  className="st-btn st-btn-sm st-btn-ghost"
+                  href={`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(run.id)}/artifacts/schedule-plan.md?download=1`}
+                  download="schedule-plan.md"
+                >
+                  <Download size={13} /> schedule-plan.md
+                </a>
+              )}
+            </header>
+            <div className="dag-gantt-scroll">
+              <div className="dag-gantt-grid">
+                <div className="dag-gantt-header">
+                  <div className="dag-gantt-col-task">任务</div>
+                  <div className="dag-gantt-col-num">PERT E</div>
+                  <div className="dag-gantt-col-num">TF</div>
+                  <div className="dag-gantt-col-track">
+                    <span>0h</span>
+                    <span>{Number((schedule.totalExpectedHours * 0.25).toFixed(1))}h</span>
+                    <span>{Number((schedule.totalExpectedHours * 0.5).toFixed(1))}h</span>
+                    <span>{Number((schedule.totalExpectedHours * 0.75).toFixed(1))}h</span>
+                    <span>{schedule.totalExpectedHours}h</span>
+                  </div>
+                </div>
+                {schedule.tasks.map(t => {
+                  const total = Math.max(0.01, schedule.totalExpectedHours);
+                  const leftPct = (t.es / total) * 100;
+                  const widthPct = Math.max(2, ((t.ef - t.es) / total) * 100);
+                  const floatPct = Math.max(0, ((t.lf - t.ef) / total) * 100);
+                  return (
+                    <div
+                      key={t.id}
+                      className={`dag-gantt-row${t.isCritical ? ' is-critical' : ''}`}
+                      data-gantt-task={t.id}
+                      onClick={() => { setSelectedId(t.id); setSubMode('graph'); }}
+                    >
+                      <div className="dag-gantt-col-task">
+                        <code>{t.id}</code>
+                        <span>{t.title}</span>
+                        {t.isCritical && <em className="dag-gantt-cp-tag">CP</em>}
+                      </div>
+                      <div className="dag-gantt-col-num">{t.expectedHours}h</div>
+                      <div className="dag-gantt-col-num">{t.totalFloat}h</div>
+                      <div className="dag-gantt-col-track">
+                        <div className="dag-gantt-track-bg">
+                          {floatPct > 0.2 && (
+                            <div
+                              className="dag-gantt-float"
+                              style={{ left: `${leftPct + widthPct}%`, width: `${Math.min(100 - leftPct - widthPct, floatPct)}%` }}
+                              title={`总浮动区间：${t.ef}h → ${t.lf}h (TF ${t.totalFloat}h)`}
+                            />
+                          )}
+                          <div
+                            className={`dag-gantt-bar${t.isCritical ? ' is-critical' : ''}`}
+                            style={{ left: `${leftPct}%`, width: `${Math.min(100 - leftPct, widthPct)}%` }}
+                            title={`${t.id} ${t.title}：ES ${t.es}h → EF ${t.ef}h (PERT E=${t.expectedHours}h, σ=${t.stdDevHours}h)`}
+                          >
+                            <span>{t.es}–{t.ef}h</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {subMode === 'list' && (
         <div className="st-scroll-pane">
           <div className="st-table-card">
@@ -1563,10 +1914,16 @@ export function TaskDagView({
         </div>
       )}
 
+      {subMode === 'editor' && (
+        <div className="st-scroll-pane">
+          <WorkflowEditorPanel projectId={projectId} onLaunchVersion={onLaunchVersion} onToast={onToast} />
+        </div>
+      )}
+
       {subMode === 'docs' && (
         <div className="st-scroll-pane">
           <div className="st-doc-grid">
-            {[archArtifact, taskDocArtifact].filter((a, idx, arr): a is RunArtifact => Boolean(a) && arr.indexOf(a) === idx).map(art => (
+            {[archArtifact, taskDocArtifact, scheduleArtifact].filter((a, idx, arr): a is RunArtifact => Boolean(a) && arr.indexOf(a) === idx).map(art => (
               <section key={art.name} className="st-doc-card">
                 <header className="st-doc-head">
                   <div>

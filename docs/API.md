@@ -1,17 +1,52 @@
 # 本地原型接口约定
 
-## Agentic SE 工作流交付引擎（默认引擎）
+## Agentic SE 10 节点白盒工作流交付引擎（默认引擎）
 
-`GET /api/health` 提供 `agenticDelivery:{engine:"agentic",ready,default,modelConfigured,sandboxConfigured,budget,workflowTemplates}`。通过 `npm start`、`npm run dev` 或 `node server.mjs` 直接启动时默认开启新版 Agentic SE 工作流引擎（`default: true`，设置 `TASKFLOW_AGENTIC_DELIVERY=0` 可切回旧版）。`POST /api/projects/:projectId/runs` 提交 `{mode:"model",automaticDelivery:{modelUsageConfirmed:true,workflowTemplate?:"standard"|"fast"}}` 即可启动（显式传 `engine:"legacy"` 可切回旧流程，显式传 `engine:"agentic"` 强制走新版）：
-- **`standard`（默认 · 完整 SE 工作流）**：设计规格（`spec.md`/`spec.json`）→ PM Agent 架构与任务拆解编排 DAG（`lib/agentic-planning.mjs`，输出 `architecture.md`/`task.md`/`tasks.json`/`review.json` 并在工作台「任务图」渲染实时节点门禁）→ 受控工具循环编码与自检（`lib/agentic-coder.mjs`）→ 独立 `node:test`/Playwright Edge 验收与三分类审查（`lib/agentic-acceptance.mjs`）→ ZIP 封存与干净目录冷启复验（`lib/agentic-delivery.mjs`），全过程事件和每轮尝试回执写入 `run.events` 供「运行与追溯」复盘。
-- **`fast`（轻量快速工作流）**：跳过 PM 规划模型调用，直接由精简规格生成基础任务视图并推进编码、独立验收与 ZIP 复验。原有 `automaticDelivery` 与 `candidate` 引擎接口保持兼容。
+路由定义位于 `lib/server/routes-agentic.mjs`，核心服务与编排位于 `lib/agentic/delivery/service.mjs` 与 `lib/agentic/delivery.mjs`。`GET /api/health` 返回 `agenticDelivery:{engine:"agentic",ready,default:true,modelConfigured,sandboxConfigured,budget,workflowTemplates}`。通过 `npm start`、`npm run dev` 或 `node server.mjs` 启动时默认使用 10 节点 Agentic SE 白盒引擎。
+
+`POST /api/projects/:projectId/runs` 提交 `{mode:"model",automaticDelivery:{modelUsageConfirmed:true,workflowTemplate?:"standard"|"fast",requirePrdApproval?:boolean}}` 启动运行：
+
+- **`standard`（默认 · 10 节点完整 SE 白盒流水线）**：
+  1. `intake`（需求解析与项目冻结快照）
+  2. `meeting`（`lib/agentic/meeting.mjs`：产品 / 架构 / 测试三席并发需求讨论 + 主持人收敛 PRD 基线，含 `nabcd`、`personas`、`scenarios`、`inScope[].priority/personaIds`、`nonFunctionalRequirements`；生成 `meeting-minutes.md`、`prd.md`、`prd.json`）
+     - 若启动参数 `requirePrdApproval: true`，运行在此后暂停并持久化检查点，状态为 `awaiting_prd_approval`（跨服务重启保留），需调用 `approve-prd` 接口批准或带意见重开会议（最多 3 轮修订）。
+  3. `spec`（`lib/agentic/planning.mjs`：基于 PRD 基线生成结构化设计规格 `spec.md`、`spec.json`）
+  4. `planning`（`lib/agentic/planning.mjs` + `lib/agentic/schedule.mjs`：PM Agent 架构与无环任务 DAG 拆解 + 零 LLM 确定性 PERT 三点估算 `E=(O+4M+P)/6` & CPM 关键路径 `ES/EF/LS/LF/TF/FF` 与拓扑分层 `layers`，输出 `architecture.md`、`task.md`、`tasks.json`、`schedule-plan.md`）
+  5. `design_review`（`lib/agentic/design-review.mjs`：单次有界评审调用，生成前置设计评审 Checklist `design-review-report.md`、测试计划左移 `test-plan.md`（含 `testMatrix` 注入后续验收测试生成）与按风险曝光度 `RE=P×I` 降序的 RMMM 风险表 `risk-register.md`；若 `verdict === "revise"` 且存在阻塞项，触发有界 1 轮自动规划修订）
+  6. `coding`（`lib/agentic/coder.mjs` + `lib/agentic/coder/workspace.mjs`：首次编码按 `schedule.layers` 执行 DAG 拓扑分层增量编码，每层语法与单测回归并产生独立 `feat(layer-L)` Git Commit，实时记录 `taskStatuses` 与 `layerCommits`；返工轮次按全仓上下文定点修复）
+  7. `api_test`（`lib/agentic/acceptance.mjs` + `runner.mjs`：独立生成的 `node:test` HTTP 接口、SQLite 重启持久化与用例级响应延迟统计 `latencyStats`）
+  8. `e2e_test`（`lib/agentic/acceptance/runner.mjs`：独立生成的真实 Microsoft Edge 桌面 `1280×800` + 窄屏 `390×844` 端到端测试）
+  9. `review`（`lib/agentic/static-audit.mjs` + `lib/agentic/acceptance/review.mjs`：零 LLM 静态安全/规范审计 `static-check-report-r{N}.md` + 三席并发独立审查，输出每席 Checklist、缺陷密度 `defectDensity`（缺陷/KLOC）、Bug 三要素（`symptom`/`fault`/`rootCause`）与跨轮次 Bug 生命周期 `open → resolved → closed/reopened` 及 `review-report.md`；存在阻塞时按三分类路由自动返工）
+  10. `release`（`lib/agentic/reports.mjs` + `lib/agentic/delivery/archive.mjs`：零 LLM 聚合生成端到端 `rtm-matrix.md`、`integration-test-report.md` 与 `psp-postmortem.md` → 封存 SHA-256 ZIP → 干净目录 `npm start` 冷启与冻结脚本复验）
+- **`fast`（轻量快速工作流）**：跳过 PM 规划与前置设计评审等重型步骤，保留核心编码、静态审计、独立验收、三份零 LLM 正式报告与干净目录 ZIP 复验。
 
 | 接口 | 说明 |
 | --- | --- |
-| `GET /api/projects/:projectId/runs/:runId/automatic-delivery` | 返回 `engine:"agentic"`、`workflowTemplate`、当前阶段（`spec`/`planning`/`coding`/`acceptance`/`sealing`/`verifying_archive`/`completed`/`failed`/`interrupted`）、`specRevision`、`planRevision`、`taskCount`、实时 `progress`、各轮 `attempts`、按角色统计的真实 `usage`（未知用量标 `null` 且统计 `unknownUsageCalls`，不补零）、`delivery` 摘要与 `releaseVerification` 结果。 |
-| `POST /api/projects/:projectId/runs/:runId/automatic-delivery/stop` | 请求中止当前运行中的 Agentic 交付；服务重启时由 `agenticDelivery.init()` 将遗留 `running`/`stopping` 状态显式标为 `interrupted`。 |
-| `GET /api/projects/:projectId/runs/:runId/automatic-delivery/download` | 仅当 `status === "completed"` 且封存复验 `checks_passed`、文件 SHA-256 与记录一致时返回正式交付 ZIP（`format:"taskflow-agentic-delivery-v1"`，含源码、受保护启动外壳、`delivery/manifest.json`、`delivery/spec.md`、`delivery/architecture.md`、`delivery/task.md`、`delivery/tasks.json`、`delivery/evidence-index.md` 及冻结独立测试脚本 `delivery/acceptance/http.test.mjs` 与 `browser.test.mjs`）。 |
-| `POST /api/projects/:projectId/runs/:runId/automatic-delivery/verify-archive` | 对已封存 ZIP 执行独立的干净目录解包复验：核对所有文件 SHA-256 与受保护外壳一致性、以 `npm start` 冷启动并验证首页 HTTP 与 `STOP_CONFIRMED` / 端口关闭、重跑归档内冻结的独立 HTTP 与桌面（1280×800）/ 窄屏（390×844）Edge 脚本，返回 `checks_passed`/`checks_failed`、`terminationConfirmed` 和 `sourceUnchanged`。 |
+| `POST /api/projects/:projectId/runs` | 创建并启动一次 Agentic SE 交付运行；接受 `{mode:"model",automaticDelivery:{modelUsageConfirmed:true,workflowTemplate?:"standard"|"fast",requirePrdApproval?:boolean}}`，返回 `201 {run}`。 |
+| `GET /api/projects/:projectId/runs/:runId` | 获取持久化运行记录（含 `spec`、`tasks`、`schedule`、`rtm`、`integrationReport`、`psp`、`taskStatuses`、`layerCommits`、`prdApproval`、`nodeTraces`、`artifacts`、`events`、`decisions`）。 |
+| `GET /api/projects/:projectId/runs/:runId/artifacts/:name` | 按文件名读取单份运行产物（如 `prd.md`、`schedule-plan.md`、`design-review-report.md`、`test-plan.md`、`risk-register.md`、`review-report.md`、`rtm-matrix.md`、`integration-test-report.md`、`psp-postmortem.md`），带 `?download=1` 触发附件下载。 |
+| `GET /api/projects/:projectId/runs/:runId/automatic-delivery` | 返回完整实时交付状态：`engine:"agentic"`、`workflowTemplate`、`requirePrdApproval`、`prdApproval`、`meeting`、`status`（含 `awaiting_prd_approval`/`running`/`completed`/`failed`/`stopped`/`interrupted`）、`phase`（含 `meeting`/`awaiting_prd_approval`/`spec`/`planning`/`design_review`/`coding`/`coding_turn`/`self_check`/`acceptance`/`generate_tests`/`execute_tests`/`independent_review`/`sealing`/`verifying_archive`/`completed`）、`progress`、`spec`、`schedule`、`rtm`、`integrationReport`、`psp`、`taskStatuses`、`layerCommits`、`taskCount`、`specRevision`、`planRevision`、`nodeTraces`、`attempts`、`usage`（未知用量标 `null` 且统计 `unknownUsageCalls`）、`delivery`、`releaseVerification`、`previewAvailable`、`preview`、`manifestAvailable`、`canIterate`、`parentRunId`、`iterationFeedback`。 |
+| `POST /api/projects/:projectId/runs/:runId/automatic/approve-prd`（别名 `/automatic-delivery/approve-prd`） | PRD 人工确认门禁操作，仅当运行处于 `awaiting_prd_approval` 时允许：`{action:"approve",note?,expectedPrdHash?}` 记录确认人与 PRD 哈希并从检查点恢复执行 `spec → ... → release`；`{action:"revise",feedback}` 校验 `feedback` 非空（空则返回 `400`）且未超出 3 轮修订上限（第 4 轮返回 `409`），将修订意见注入三席与主持人重新召开需求会议并再次暂停等待确认。 |
+| `POST /api/projects/:projectId/runs/:runId/automatic-delivery/stop` | 请求中止当前运行中或处于 `awaiting_prd_approval` 的 Agentic 交付；服务重启时由 `agenticDelivery.init()` 将遗留 `running`/`stopping` 状态显式标为 `interrupted`，而 `awaiting_prd_approval` 检查点保留等待人工处理。 |
+| `GET /api/projects/:projectId/runs/:runId/automatic-delivery/download` | 仅当 `status === "completed"` 且封存复验 `checks_passed`、文件 SHA-256 与记录一致时返回正式交付 ZIP（`format:"taskflow-agentic-delivery-v1"`，含源码、受保护启动外壳、`delivery/manifest.json`、`delivery/meeting-minutes.md`、`delivery/prd.md`、`delivery/spec.md`、`delivery/architecture.md`、`delivery/task.md`、`delivery/tasks.json`、`delivery/schedule-plan.md`、`delivery/design-review-report.md`、`delivery/test-plan.md`、`delivery/risk-register.md`、`delivery/review-report.md`、`delivery/evidence-index.md`、`delivery/acceptance/http.test.mjs`、`delivery/acceptance/browser.test.mjs` 以及 `docs/rtm-matrix.md`、`docs/integration-test-report.md`、`docs/psp-postmortem.md`）。 |
+| `POST /api/projects/:projectId/runs/:runId/automatic-delivery/verify-archive` | 对已封存 ZIP 执行独立的干净目录解包复验：核对所有文件 SHA-256（忽略 `delivery/` 与 `GENERATED_DELIVERY_DOC_PATHS` 以保持纯源码 `sourceHash` 稳定）与受保护外壳一致性、以 `npm start` 冷启动并验证首页 HTTP 与 `STOP_CONFIRMED` / 端口关闭、重跑归档内冻结的独立 HTTP 与桌面（1280×800）/ 窄屏（390×844）Edge 脚本，返回 `checks_passed`/`checks_failed`、`terminationConfirmed` 和 `sourceUnchanged`。 |
+| `GET /api/projects/:projectId/runs/:runId/automatic-delivery/manifest` | 核验已封存 ZIP 的 SHA-256 并返回 `{manifest:{archiveHash,sourceHash,totalFiles,totalBytes,counts,files,verifyCommand}}`，供工作台展示交付包文件分类与摘要。 |
+| `GET /api/projects/:projectId/runs/:runId/automatic-delivery/file?path=...` | 核验已封存 ZIP 后只读返回包内指定相对路径文件的 UTF-8 内容（拒绝路径穿越），供工作台在线查看业务源码、规格与独立测试脚本。 |
+| `POST /api/projects/:projectId/runs/:runId/automatic-delivery/preview` | 将已验收并验签通过的交付 ZIP 解包到独立临时目录，在受控运行时中启动隔离在线预览，返回 `{preview:{active,url,...}}`（10 分钟会话自动回收，服务退出自动停止）。 |
+| `POST /api/projects/:projectId/runs/:runId/automatic-delivery/stop-preview` | 停止当前运行的受控在线预览并清理临时目录，返回 `{preview:{active:false,url:null}}`。 |
+| `POST /api/projects/:projectId/runs/:runId/automatic-delivery/iterate` | 提交 `{feedback,modelUsageConfirmed:true,workflowTemplate?}`，从当前已验收 ZIP 提取业务源码作为初始工作区，创建新运行（保留原运行与原 ZIP 只读）执行定向增量修改、独立验收、审查与 ZIP 复验，返回 `201 {run}`。 |
+| `GET /api/projects/:projectId/workflow-draft` | 读取项目当前可编辑工作流草稿（`WorkflowGraphDraft`）、已锁定不可变版本列表及三层静态校验结果 `{draft,versions,validation}`。 |
+| `PUT /api/projects/:projectId/workflow-draft` | 保存用户修改后的流程节点/依赖/人工门禁/写入范围与执行模式（`greenfield`/`brownfield`），返回最新三层校验与变更影响面 `{draft,versions,validation,impact}`。 |
+| `POST /api/projects/:projectId/workflow-versions/lock` | 校验通过后锁定不可变工作流版本快照（`v1.0`、`v2.0`...）并持久化至 `taskflow.sqlite`，返回 `201 {version}`；存在阻断错误时返回 `422 {error,validation}`。 |
+| `POST /api/git-repos/inspect` | 盘点本地已有 Git 仓库根目录（`{repoPath,expectedCommit?}`），返回 `{repo:{repoPath,sourceCommit,defaultBranch,existingPaths,entryPoints,packageJson,testCommands,notes}}`；提交漂移返回 `409`。 |
+| `GET /api/projects/:projectId/runs/:runId/events` | 实时 SSE 事件流（`text/event-stream`），推送 `run.status`、`node.status`、`node.log`、`node.artifact`、`checkpoint.created` 与心跳帧，支持 `Last-Event-ID` 或 `?sinceSeq=` 断线补发。 |
+| `GET /api/projects/:projectId/audit-events` | 查询 `taskflow.sqlite` 中的持久化审计事件与存储状态 `{events,storage}`（支持 `?runId=&eventType=&sinceSeq=&limit=`）。 |
+| `GET /api/projects/:projectId/runs/:runId/checkpoints` | 查询该运行在 SQLite 中记录的物理 Git 检查点及 Rescue Ref 列表 `{checkpoints}`。 |
+| `POST /api/projects/:projectId/runs/:runId/control/pause` | 请求在安全检查点暂停运行，返回 `200 {run}`。 |
+| `POST /api/projects/:projectId/runs/:runId/control/resume` | 从 `paused` 或 `interrupted_recoverable` 断点恢复执行，返回 `200 {run}`。 |
+| `POST /api/projects/:projectId/runs/:runId/control/human-decision` | 通用人工门禁决策（`{nodeId,action:"approve"\|"revise"\|"reject",feedback?}`），兼容绿地 PRD 门禁与任意节点自定义门禁。 |
+| `POST /api/projects/:projectId/runs/:runId/control/retry-node` | 重置指定节点及其受影响下游并局部重试（`{nodeId,feedback?}`）。 |
+| `POST /api/projects/:projectId/runs/:runId/control/rollback` | 调用 Git Worktree 非破坏性回滚至指定检查点（`{checkpointId}`），自动把失败现场存至 `refs/taskflow-rescue/...`，返回 `{run,rescueRef,restoredCommitSha}`。 |
 
 ## Factory 本机工作流
 

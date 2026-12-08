@@ -5,8 +5,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { runAgenticCoder } from '../lib/agentic-coder.mjs';
-import { verifyWebShell } from '../lib/web-delivery.mjs';
+import { runAgenticCoder } from '../lib/agentic/coder.mjs';
+import { verifyWebShell } from '../lib/runtime/web-delivery.mjs';
 
 function createLocalMockRuntime() {
   return async function startRuntime({ workspace }) {
@@ -370,6 +370,163 @@ test('agentic coder browserSmoke catches client JS pageerror in real Edge and le
 
     assert.equal(result.status, 'completed');
     assert.equal(result.turns, 3);
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('agentic coder probe_browser runs declarative Edge interaction steps and reports real DOM text', async () => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-coder-probe-'));
+  try {
+    const llm = scriptedLlm([
+      {
+        toolCalls: [
+          {
+            name: 'write_file',
+            arguments: {
+              path: 'src/app.mjs',
+              content: [
+                'import fs from "node:fs";',
+                'export async function createApp() {',
+                '  const html = fs.readFileSync(new URL("../public/index.html", import.meta.url), "utf8");',
+                '  const js = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");',
+                '  return {',
+                '    async handle(req) {',
+                '      if (req.path === "/") return { status: 200, headers: { "content-type": "text/html" }, body: html };',
+                '      if (req.path === "/app.js") return { status: 200, headers: { "content-type": "application/javascript" }, body: js };',
+                '      return { status: 404, headers: { "content-type": "text/plain" }, body: "not found" };',
+                '    },',
+                '    close() {},',
+                '  };',
+                '}',
+              ].join('\n'),
+            },
+          },
+          {
+            name: 'write_file',
+            arguments: {
+              path: 'public/index.html',
+              content: '<!doctype html><html><body><input data-testid="name-input"><button type="button" data-testid="add-btn">Add</button><div data-testid="greeting">Empty</div><script src="/app.js"></script></body></html>',
+            },
+          },
+          {
+            name: 'write_file',
+            arguments: {
+              path: 'public/app.js',
+              content: 'document.querySelector("[data-testid=add-btn]").addEventListener("click", () => { document.querySelector("[data-testid=greeting]").textContent = "Hi " + document.querySelector("[data-testid=name-input]").value; });',
+            },
+          },
+          { name: 'run_self_check', arguments: {} },
+        ],
+      },
+      {
+        toolCalls: [
+          {
+            name: 'probe_browser',
+            arguments: {
+              viewport: 'desktop',
+              steps: [
+                { action: 'fill', testId: 'name-input', value: 'Taskflow' },
+                { action: 'click', testId: 'add-btn' },
+                { action: 'text', testId: 'greeting' },
+                { action: 'assertNoOverflow' },
+              ],
+            },
+          },
+        ],
+      },
+      messages => {
+        const probeMsg = JSON.parse(messages.filter(m => m.role === 'tool').at(-1).content);
+        assert.equal(probeMsg.ok, true);
+        assert.equal(probeMsg.steps.length, 4);
+        assert.equal(probeMsg.steps[2].value, 'Hi Taskflow');
+        return {
+          toolCalls: [{ name: 'finish', arguments: { summary: 'Verified interactive flow via probe_browser.' } }],
+        };
+      },
+    ]);
+    const result = await runAgenticCoder({
+      llm,
+      requirements: 'Interactive greeting.',
+      rootDir,
+      useSandbox: false,
+      startRuntime: createLocalMockRuntime(),
+      browserSmoke: true,
+      maxTurns: 6,
+    });
+    assert.equal(result.status, 'completed');
+    assert.equal(result.turns, 3);
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('agentic coder browserSmoke tolerates expected HTTP 401 on /api/auth/me during unauthenticated initial load', async () => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-coder-auth401-'));
+  try {
+    const llm = scriptedLlm([
+      {
+        toolCalls: [
+          {
+            name: 'write_file',
+            arguments: {
+              path: 'src/app.mjs',
+              content: [
+                'import fs from "node:fs";',
+                'export async function createApp() {',
+                '  const html = fs.readFileSync(new URL("../public/index.html", import.meta.url), "utf8");',
+                '  const js = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");',
+                '  return {',
+                '    async handle(req) {',
+                '      if (req.path === "/") return { status: 200, headers: { "content-type": "text/html" }, body: html };',
+                '      if (req.path === "/app.js") return { status: 200, headers: { "content-type": "application/javascript" }, body: js };',
+                '      if (req.path === "/api/auth/me") return { status: 401, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: "unauthorized" }) };',
+                '      return { status: 404, headers: { "content-type": "text/plain" }, body: "not found" };',
+                '    },',
+                '    close() {},',
+                '  };',
+                '}',
+              ].join('\n'),
+            },
+          },
+          {
+            name: 'write_file',
+            arguments: {
+              path: 'public/index.html',
+              content: '<!doctype html><html><body><main data-testid="login-view">Please sign in</main><script src="/app.js"></script></body></html>',
+            },
+          },
+          {
+            name: 'write_file',
+            arguments: {
+              path: 'public/app.js',
+              content: 'fetch("/api/auth/me").catch(() => {});',
+            },
+          },
+          { name: 'run_self_check', arguments: {} },
+        ],
+      },
+      messages => {
+        const checkMsg = JSON.parse(messages.filter(m => m.role === 'tool').at(-1).content);
+        assert.equal(checkMsg.ok, true);
+        assert.equal(checkMsg.smoke.browserSmoke.ok, true);
+        assert.deepEqual(checkMsg.smoke.browserSmoke.failedRequests, []);
+        return {
+          toolCalls: [{ name: 'finish', arguments: { summary: 'Auth-gated homepage passed smoke cleanly.' } }],
+        };
+      },
+    ]);
+    const result = await runAgenticCoder({
+      llm,
+      requirements: 'Auth gated web app.',
+      rootDir,
+      useSandbox: false,
+      startRuntime: createLocalMockRuntime(),
+      browserSmoke: true,
+      maxTurns: 5,
+    });
+    assert.equal(result.status, 'completed');
+    assert.equal(result.turns, 2);
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }

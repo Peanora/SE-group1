@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { replaceFileAtomically } from '../lib/store.mjs';
+import { replaceFileAtomically } from '../lib/core/store.mjs';
 async function files(t) {
   const root=await mkdtemp(path.join(os.tmpdir(),'atomic-store-')),source=path.join(root,'new.tmp'),target=path.join(root,'project.json');
   await writeFile(source,'new');await writeFile(target,'old');t.after(async()=>{assert.equal(path.dirname(root),path.resolve(os.tmpdir()));await rm(root,{recursive:true,force:true})});return{source,target};

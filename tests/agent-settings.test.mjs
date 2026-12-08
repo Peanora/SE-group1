@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { mkdtemp, readFile, rm, symlink, writeFile, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { AGENT_ROLES, createAgentSettings } from '../lib/agent-settings.mjs';
+import { AGENT_ROLES, createAgentSettings } from '../lib/core/agent-settings.mjs';
 
 const secret = 'fixture-only-api-secret-123456';
 const allRoles = id => Object.fromEntries(AGENT_ROLES.map(role => [role.id, id]));

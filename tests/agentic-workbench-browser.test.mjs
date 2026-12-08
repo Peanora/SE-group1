@@ -7,7 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import { createApp } from '../server.mjs';
-import { minimalEnv } from '../lib/managed-process.mjs';
+import { minimalEnv } from '../lib/runtime/managed-process.mjs';
 
 function createLocalSqliteRuntime() {
   return async function startRuntime({ workspace }) {
@@ -159,7 +159,7 @@ test('workbench UI supports starting, observing, and downloading an Agentic deli
         assert.equal(await page.locator('#automatic-agentic-engine').isChecked(), true);
         await page.locator('#automatic-workflow-template-field').waitFor({ state: 'visible' });
         assert.equal(await page.locator('#automatic-workflow-template').inputValue(), 'standard');
-        assert.match(await page.locator('#automatic-budget').textContent(), /Agentic 引擎/u);
+        assert.match(await page.locator('#automatic-budget').textContent(), /Agentic.*引擎/u);
         await page.locator('#automatic-consent').check();
         await page.locator('#confirm-automatic').click();
 
@@ -179,6 +179,9 @@ test('workbench UI supports starting, observing, and downloading an Agentic deli
         await page.locator('[data-delivery-step="plan"]').click();
         const task1 = page.locator('[data-task="TASK-001"]').first();
         await task1.waitFor({ state: 'visible', timeout: 10_000 });
+        await page.getByTestId('cpm-summary-bar').waitFor({ state: 'visible' });
+        assert.match(await page.getByTestId('cpm-summary-bar').textContent(), /关键路径/u);
+        assert.ok(await page.locator('[data-critical="true"]').count() >= 1, 'At least one task should be marked critical');
         assert.ok(await page.locator('[data-task="TASK-002"]').count() >= 1);
         assert.ok(await page.locator('[data-task="TASK-003"]').count() >= 1);
         const beforeBox = await task1.boundingBox();
@@ -192,6 +195,12 @@ test('workbench UI supports starting, observing, and downloading an Agentic deli
         assert.ok(afterBox && Math.abs(afterBox.x - beforeBox.x) >= 32, 'Dragging TASK-001 should move the card');
         await page.getByRole('button', { name: '自动整理' }).click();
         await page.waitForTimeout(250);
+        // Switch to Gantt Chart view and verify bars render cleanly on desktop and 390px mobile
+        await page.getByTestId('dag-tab-gantt').click();
+        await page.getByTestId('dag-gantt-view').waitFor({ state: 'visible' });
+        assert.ok(await page.locator('[data-gantt-task="TASK-001"]').count() >= 1);
+        await page.getByTestId('dag-tab-graph').click();
+        await task1.waitFor({ state: 'visible' });
         // Verify stage band collapse/expand and dual-tab inspector (Details + Live Run Logs)
         await page.locator('.dag-band-toggle').first().click();
         await page.waitForTimeout(180);
@@ -213,14 +222,51 @@ test('workbench UI supports starting, observing, and downloading an Agentic deli
         await page.locator('.artifact-content').waitFor({ state: 'visible' });
         assert.match(await page.locator('.artifact-content').textContent(), /设计规格：Demo/u);
 
-        // Verify Homework 3: Observability & Retrospective Trace panel renders events and execution evidence
+        // Verify Homework 3: Observability & Retrospective Trace panel renders RTM Matrix, PSP Metrics, Formal Reports & Timeline
         await page.locator('[data-workspace-view="trace"]').click();
         await page.locator('#studio-trace-host').waitFor({ state: 'visible' });
         assert.match(await page.locator('#studio-trace-host').textContent(), /PM 任务拆解与编排完成|交付完成/u);
+        await page.getByTestId('psp-metrics-card').waitFor({ state: 'visible' });
+        await page.getByTestId('rtm-matrix-table').waitFor({ state: 'visible' });
+        await page.getByTestId('se-formal-reports-card').waitFor({ state: 'visible' });
+
+        // Verify Delivery Station: 9-Node White-Box Inspector (Meeting, API Test, E2E, 3-Agent Review + Report), Online Preview, Manifest & Iterate
+        await page.locator('[data-delivery-step="delivery"]').click();
+        await page.getByTestId('whitebox-node-inspector').waitFor({ state: 'visible', timeout: 10_000 });
+        await page.getByTestId('pipeline-node-meeting').click();
+        await page.getByTestId('inspector-tab-context').click();
+        await page.getByTestId('inspector-context-pane').waitFor({ state: 'visible', timeout: 5_000 });
+        await page.getByTestId('pipeline-node-design_review').click();
+        await page.getByTestId('inspector-artifacts-pane').waitFor({ state: 'visible', timeout: 5_000 });
+        assert.match(await page.getByTestId('inspector-artifacts-pane').textContent(), /design-review-report\.md/u);
+        await page.getByTestId('pipeline-node-api_test').click();
+        await page.getByTestId('inspector-evidence-pane').waitFor({ state: 'visible', timeout: 5_000 });
+        await page.getByTestId('pipeline-node-review').click();
+        await page.getByTestId('inspector-evidence-pane').waitFor({ state: 'visible', timeout: 5_000 });
+        assert.match(await page.getByTestId('inspector-evidence-pane').textContent(), /三席独立多 Agent 并行审查/u);
+        await page.getByTestId('review-metrics-strip').waitFor({ state: 'visible', timeout: 5_000 });
+        assert.match(await page.getByTestId('review-metrics-strip').textContent(), /缺陷密度 DD/u);
+
+        await page.getByTestId('agentic-preview-start').waitFor({ state: 'visible', timeout: 10_000 });
+        await page.getByTestId('agentic-preview-start').click();
+        await page.getByTestId('agentic-preview-banner').waitFor({ state: 'visible', timeout: 10_000 });
+        await page.getByTestId('agentic-preview-stop').click();
+        await page.getByTestId('agentic-preview-start').waitFor({ state: 'visible', timeout: 10_000 });
+
+        await page.getByTestId('delivery-load-manifest').click();
+        await page.locator('[data-archive-file="src/app.mjs"]').waitFor({ state: 'visible', timeout: 10_000 });
+        await page.locator('[data-archive-file="src/app.mjs"]').click();
+        await page.getByTestId('delivery-file-viewer').waitFor({ state: 'visible', timeout: 10_000 });
+        assert.match(await page.getByTestId('delivery-file-viewer').textContent(), /createApp/u);
+
+        await page.getByTestId('agentic-iterate-section').waitFor({ state: 'visible' });
       } else {
-        // On narrow 390px viewport, verify the completed Agentic run & download link render cleanly without overflow
+        // On narrow 390px viewport, verify the completed Agentic run, Gantt chart & download link render cleanly without overflow
         const downloadLink = page.locator('#automatic-download');
         await downloadLink.waitFor({ state: 'visible', timeout: 10_000 });
+        await page.locator('.st-mobile-tabs button', { hasText: '任务编排图' }).click();
+        await page.getByTestId('dag-tab-gantt').click();
+        await page.getByTestId('dag-gantt-view').waitFor({ state: 'visible', timeout: 10_000 });
       }
 
       const dims = await page.evaluate(() => ({
@@ -232,6 +278,102 @@ test('workbench UI supports starting, observing, and downloading an Agentic deli
       assert.deepEqual(consoleErrors, [], `${viewport.name} consoleErrors: ${consoleErrors.join('; ')}`);
       await context.close();
     }
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+    await app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('workbench UI supports PRD human-in-the-loop approval gate (revise + approve) on Desktop and Narrow Edge', async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-wb-prd-gate-'));
+  const app = await createApp({
+    dataDir,
+    agenticDeliveryDefault: true,
+    agenticLlmForRole: createMockLlmForRole(),
+    agenticUseSandbox: false,
+    agenticStartRuntime: createLocalSqliteRuntime(),
+    agenticRunBrowser: false,
+    agenticColdStartCheck: false,
+    agenticVerifyArchive: true,
+    automaticDeliveryReady: { available: true, ready: true },
+  });
+  let browser = null;
+
+  try {
+    await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${app.server.address().port}`;
+
+    const created = await (await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'PRD Gate UI Demo', filename: 'req.md', content: 'Build a minimal hello page with clear user personas.' }),
+    })).json();
+    const projectId = created.project.id;
+
+    browser = await chromium.launch({
+      channel: 'msedge',
+      headless: true,
+      chromiumSandbox: true,
+      env: minimalEnv(),
+    });
+
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' });
+    const page = await context.newPage();
+    const pageErrors = [];
+    const consoleErrors = [];
+    page.on('pageerror', err => pageErrors.push(String(err?.message || err)));
+    page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
+
+    await page.goto(`${baseUrl}/?project=${encodeURIComponent(projectId)}`, { waitUntil: 'networkidle' });
+    await page.locator('#start-automatic').click();
+    await page.locator('#automatic-delivery-dialog').waitFor({ state: 'visible' });
+    await page.locator('#automatic-require-prd-approval').check();
+    await page.locator('#automatic-consent').check();
+    await page.locator('#confirm-automatic').click();
+
+    // Pauses cleanly at PRD approval gate and auto-opens prd.md
+    const gate = page.getByTestId('prd-approval-gate');
+    await gate.waitFor({ state: 'visible', timeout: 15_000 });
+    assert.match(await gate.textContent(), /第 1 轮/u);
+    assert.match(await page.getByTestId('inspector-artifacts-pane').textContent(), /NABCD/u);
+
+    // Submitting revise without feedback shows inline validation error
+    await page.getByTestId('prd-revise-btn').click();
+    await page.getByTestId('prd-approval-error').waitFor({ state: 'visible' });
+
+    // Submit valid revision feedback and wait for round 2 pause
+    await page.getByTestId('prd-approval-feedback').fill('请补充典型用户痛点并把核心接口标为 P0');
+    await page.getByTestId('prd-revise-btn').click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="prd-approval-gate"]')?.textContent?.includes('第 2 轮'),
+      null,
+      { timeout: 15_000 },
+    );
+    assert.match(await gate.textContent(), /已修订 1 \/ 3 轮/u);
+
+    // Also check narrow 390px layout while paused at PRD gate has zero horizontal overflow
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(150);
+    const narrowDims = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    }));
+    assert.ok(narrowDims.scrollWidth <= narrowDims.innerWidth + 1, `narrow PRD gate overflow: ${narrowDims.scrollWidth} > ${narrowDims.innerWidth}`);
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // Approve PRD and verify full pipeline runs to completion
+    await page.getByTestId('prd-approval-feedback').fill('核对通过，准予进入设计规格');
+    await page.getByTestId('prd-approve-btn').click();
+    await page.locator('#automatic-download').waitFor({ state: 'visible', timeout: 15_000 });
+
+    await page.getByTestId('pipeline-node-meeting').click();
+    await page.getByTestId('prd-approved-badge').waitFor({ state: 'visible', timeout: 5_000 });
+    assert.match(await page.getByTestId('prd-approved-badge').textContent(), /第 2 轮/u);
+
+    assert.deepEqual(pageErrors, [], `pageErrors: ${pageErrors.join('; ')}`);
+    assert.deepEqual(consoleErrors, [], `consoleErrors: ${consoleErrors.join('; ')}`);
+    await context.close();
   } finally {
     if (browser) await browser.close().catch(() => {});
     await app.close();

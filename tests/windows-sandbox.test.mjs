@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { createWindowsSandbox } from '../lib/windows-sandbox.mjs';
+import { createWindowsSandbox } from '../lib/runtime/windows-sandbox.mjs';
 
 async function runTrustedScript(script) {
   return new Promise((resolve, reject) => {
@@ -28,7 +28,7 @@ test('unconfirmed sandbox stop preserves the owned control directory and process
   await writeFile(path.join(workspace, '.platform', 'runner.cjs'), '// trusted mock never executes candidate code');
   const script = `
     import {mock} from 'node:test';
-    const moduleUrl=${JSON.stringify(new URL('../lib/managed-process.mjs', import.meta.url).href)};
+    const moduleUrl=${JSON.stringify(new URL('../lib/runtime/managed-process.mjs', import.meta.url).href)};
     const {minimalEnv}=await import(moduleUrl);
     let calls=0;
     mock.module(moduleUrl,{namedExports:{minimalEnv,runProcess:async()=>{
@@ -38,7 +38,7 @@ test('unconfirmed sandbox stop preserves the owned control directory and process
       if(calls===2)return {...base,stdout:JSON.stringify({insideWrite:true,outsideReadDenied:true,outsideWriteDenied:true,networkDenied:true})};
       return {...base,exitCode:null,terminationConfirmed:false,stopReason:'timeout'};
     }}});
-    const {createWindowsSandbox}=await import(${JSON.stringify(new URL('../lib/windows-sandbox.mjs', import.meta.url).href)});
+    const {createWindowsSandbox}=await import(${JSON.stringify(new URL('../lib/runtime/windows-sandbox.mjs', import.meta.url).href)});
     const workspace=${JSON.stringify(workspace)};
     const sandbox=createWindowsSandbox({executable:process.execPath});await sandbox.preflight({workspace});
     process.stdout.write(JSON.stringify(await sandbox.run({workspace,runnerFile:workspace+'/.platform/runner.cjs'})));
@@ -60,7 +60,7 @@ test('unconfirmed preflight preserves probe and original stop evidence even when
   });
   const script = `
     import {mock} from 'node:test';
-    const moduleUrl=${JSON.stringify(new URL('../lib/managed-process.mjs', import.meta.url).href)};
+    const moduleUrl=${JSON.stringify(new URL('../lib/runtime/managed-process.mjs', import.meta.url).href)};
     const {minimalEnv}=await import(moduleUrl);
     const {default:unused,...fs}=await import('node:fs/promises');
     let cleanupAttempts=0,calls=0;
@@ -72,7 +72,7 @@ test('unconfirmed preflight preserves probe and original stop evidence even when
       calls++;return {exitCode:calls===1?0:null,signal:null,stdout:calls===1?'codex-cli mocked':'',stderr:'',truncated:false,
         terminationConfirmed:calls===1,stopReason:calls===1?null:'timeout',pid:424243,startedAt:'2026-01-01T00:00:00.000Z'};
     }}});
-    const {createWindowsSandbox}=await import(${JSON.stringify(new URL('../lib/windows-sandbox.mjs', import.meta.url).href)});
+    const {createWindowsSandbox}=await import(${JSON.stringify(new URL('../lib/runtime/windows-sandbox.mjs', import.meta.url).href)});
     try{await createWindowsSandbox({executable:process.execPath}).preflight({workspace:${JSON.stringify(workspace)}});throw new Error('unexpected success');}
     catch(error){process.stdout.write(JSON.stringify({reconciliationRequired:error.reconciliationRequired,result:error.result,probeDirectory:error.probeDirectory,cleanupAttempts}));}
   `;
