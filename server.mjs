@@ -28,6 +28,7 @@ import { createSpecificationMeetingModels, meetingModelReadiness } from './lib/s
 import { requiresPackagedBrowserEvidence } from './lib/specification-meeting.mjs';
 import { AUTOMATIC_BUDGET, createAutomaticDelivery } from './lib/automatic-delivery.mjs';
 import { createAgenticDeliveryService } from './lib/agentic-delivery.mjs';
+import { startLivePreview } from './lib/live-preview.mjs';
 import { createAgenticLlm } from './lib/agentic-llm.mjs';
 import { createCandidateDeliveryWorkbench } from './lib/candidate-delivery-workbench.mjs';
 import { createLightweightModel } from './lib/lightweight-model.mjs';
@@ -897,6 +898,11 @@ export async function createApp(options = {}) {
             }
             if (segments.length === 7 && segments[6] === 'verify-archive' && method === 'POST') {
               return respond(response, 200, await agenticDelivery.verifyArchive(project, run));
+            }
+            if (segments.length === 7 && segments[6] === 'preview' && method === 'POST') {
+              const file = await agenticDelivery.download(project, run);
+              const preview = await startLivePreview({ dataDir: store.directory, runId: run.id, zipBytes: file.bytes });
+              return respond(response, 200, preview);
             }
           }
           throw new HttpError(404, '该 Agentic 自动交付运行只提供进度、停止、归档复验和正式源码下载。');

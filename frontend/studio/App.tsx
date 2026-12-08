@@ -330,6 +330,28 @@ export function StudioApp() {
     }
   };
 
+  const handleLaunchPreview = async () => {
+    if (!project || !currentRun) return;
+    setBusy(true);
+    setError('');
+    try {
+      showToast('正在解压并在本地端口启动应用预览…');
+      const res = await fetch(`/api/projects/${encodeURIComponent(project.id)}/runs/${encodeURIComponent(currentRun.id)}/automatic-delivery/preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.url) throw new Error(data?.error || `预览启动失败（HTTP ${res.status}）`);
+      window.open(data.url, '_blank', 'noopener');
+      showToast(`已启动本地预览：${data.url}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '预览启动失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const steps = useMemo(() => computeCompactSteps(currentRun, automatic), [currentRun, automatic]);
   const ad = automatic ?? currentRun?.automaticDelivery ?? null;
   const downloadReady = Boolean(ad?.downloadReady || (ad?.status === 'completed' && ad?.delivery?.sha256));
@@ -537,6 +559,11 @@ export function StudioApp() {
               </button>
             )}
             {downloadUrl && (
+              <button type="button" id="automatic-preview" className="st-btn st-btn-primary st-btn-sm" onClick={() => void handleLaunchPreview()} disabled={busy}>
+                <Play size={13} /> 一键预览
+              </button>
+            )}
+            {downloadUrl && (
               <a id="automatic-download" className="st-btn st-btn-emerald st-btn-sm" href={downloadUrl}>
                 <Download size={13} /> 下载源码
               </a>
@@ -613,6 +640,7 @@ export function StudioApp() {
               onStartDelivery={() => setDeliveryModalOpen(true)}
               onStopDelivery={() => void handleStopDelivery()}
               onRetryArchive={() => void handleRetryArchive()}
+              onLaunchPreview={() => void handleLaunchPreview()}
               onToast={showToast}
             />
           ) : (
