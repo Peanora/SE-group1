@@ -37,3 +37,39 @@ test('B-8 disappearance without same-candidate passing tests cannot close a bug'
   assert.equal(next[0].closedInAttempt, undefined);
   assert.equal(old[0].status, 'open');
 });
+
+test('unverified non-blocking documentation advice does not invalidate a complete review', async () => {
+  const result = await reviewCandidateAndTests({ llm: llm({ verdict: 'fail',
+    checklist: [{ item: '接口实现', status: 'pass', note: '固定夹具的 value 导出与需求一致；仅建议补文档。' }],
+    issues: [{ category: 'documentation_evidence', severity: 'blocking', key: 'readme',
+      title: '补充文档示例', target: 'README.md' }] }),
+    requirements: '返回数字', candidateFiles, httpTestCode: '', browserTestCode: '', executionResult, parallelSeats: false });
+  assert.equal(result.complete, true);
+  assert.equal(result.routing, 'accepted');
+  assert.equal(result.advisories[0].evidenceStatus, 'unverified');
+  assert.equal(result.advisories[0].severity, 'advisory');
+  assert.equal(result.metrics.errTotal, 0);
+});
+
+test('a disappeared blocking code defect cannot authorize delivery until its linked regression passes on a new commit', async () => {
+  const sourceHash = 'c'.repeat(64), candidateCommit = 'b'.repeat(40);
+  const bug = { key: 'missing_validation', category: 'code_defect', severity: 'blocking',
+    status: 'open', originCommit: 'a'.repeat(40), history: [],
+    regressionTests: [{suite:'http',name:'rejects empty input'}] };
+  const input = {llm:llm({verdict:'pass',issues:[],checklist:[{item:'边界',status:'pass',note:'固定夹具代码已复核。'}]}),
+    requirements:'返回数字',candidateFiles,httpTestCode:'',browserTestCode:'',executionResult:{...executionResult,sourceHash},
+    parallelSeats:false,bugTracker:[bug],candidateCommit,sourceHash,attempt:2};
+  const unresolved = await reviewCandidateAndTests(input);
+  assert.equal(unresolved.bugTracker[0].status,'resolved_unverified');
+  assert.equal(unresolved.complete,false);
+  assert.notEqual(unresolved.routing,'accepted');
+  assert.equal(unresolved.pendingBugVerification[0].key,bug.key);
+  assert.match(unresolved.reportMarkdown,/missing_validation/u);
+  assert.match(unresolved.reportMarkdown,/不得自动改写源码或测试/u);
+  assert.equal(unresolved.blockingCodeDefects.length,0,'缺少关闭证据不应凭空派发编码返工');
+  const resolved = await reviewCandidateAndTests({...input,executionResult:{...input.executionResult,
+    http:{...executionResult.http,cases:[{name:'rejects empty input',passed:true}]}}});
+  assert.equal(resolved.bugTracker[0].status,'closed');
+  assert.equal(resolved.pendingBugVerification.length,0);
+  assert.equal(resolved.routing,'accepted');
+});
