@@ -1,0 +1,64 @@
+name: Taskflow PR Review Bot
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: pr-review-bot-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: Automated Checks & AI Code Review
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run typecheck & syntax check
+        id: check
+        continue-on-error: true
+        run: |
+          npm run check 2>&1 | tee /tmp/pr-bot-check.log
+          exit ${PIPESTATUS[0]}
+
+      - name: Build Studio UI
+        id: build
+        continue-on-error: true
+        run: |
+          npm run ui:build 2>&1 | tee /tmp/pr-bot-build.log
+          exit ${PIPESTATUS[0]}
+
+      - name: Run PR Review Bot
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CHECK_OUTCOME: ${{ steps.check.outcome }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          CHECK_LOG_PATH: /tmp/pr-bot-check.log
+          BUILD_LOG_PATH: /tmp/pr-bot-build.log
+          PR_BOT_API_KEY: ${{ secrets.PR_BOT_API_KEY }}
+          PR_BOT_BASE_URL: ${{ vars.PR_BOT_BASE_URL || 'https://api.deepseek.com/v1' }}
+          PR_BOT_MODEL: ${{ vars.PR_BOT_MODEL || 'deepseek-chat' }}
+        run: node scripts/pr-review-bot.mjs
