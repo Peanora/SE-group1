@@ -1,4 +1,4 @@
-# 李文宇的代码审查模块
+# 代码审查模块
 
 ## 目标与基线
 
@@ -65,4 +65,4 @@ node --test --test-reporter=tap tests/project-review-model.test.mjs tests/review
 
 ## 提交信息
 
-个人分支为 `codex/code-review`，PR 标题使用 `李文宇 - 完成第4人代码审查模块`。PR 请求将该分支合入 `codex/automatic-login-checklist`，正文开头说明预约执行器与验收样例的基线依赖，并列出本模块改动、自测结果和已知限制，供总负责人安排后续 main 集成。
+代码审查分支为 `codex/code-review`，PR 标题使用 `完成第4人代码审查模块`。PR 请求将该分支合入 `codex/automatic-login-checklist`，正文开头说明预约执行器与验收样例的基线依赖，并列出本模块改动、自测结果和已知限制，供总负责人安排后续 main 集成。
