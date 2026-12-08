@@ -106,12 +106,12 @@ test('web runtime rejects missing isolation and invalid configuration before lau
   }
   const controller = new AbortController(); controller.abort();
   await assert.rejects(startWebRuntime({ workspace, executable: process.execPath, signal: controller.signal }),
-    process.platform === 'win32' ? { code: 'cancelled' } : { code: 'unsupported_environment' });
+    ['win32', 'darwin'].includes(process.platform) ? { code: 'cancelled' } : { code: 'unsupported_environment' });
 });
 
-test('web runtime rejects linked workspaces and candidate-supplied workers before launching', { skip: process.platform !== 'win32' }, async t => {
+test('web runtime rejects linked workspaces and candidate-supplied workers before launching', { skip: !['win32', 'darwin'].includes(process.platform) }, async t => {
   const { root, workspace } = await fixture(t);
-  const linked = path.join(root, 'linked'); await symlink(workspace, linked, 'junction');
+  const linked = path.join(root, 'linked'); await symlink(workspace, linked, process.platform === 'win32' ? 'junction' : 'dir');
   await assert.rejects(startWebRuntime({ workspace: linked, executable: process.execPath }), { code: 'invalid_workspace' });
   await mkdir(path.join(workspace, '.platform')); await writeFile(path.join(workspace, '.platform', 'web-worker.cjs'), 'untrusted');
   await assert.rejects(startWebRuntime({ workspace, executable: process.execPath }), { code: 'invalid_worker' });
@@ -267,8 +267,13 @@ export async function createApp({databasePath}){const file=path.join(path.dirnam
   t.after(async () => {
     // The PID came from this exclusively owned probe. This cleanup also covers a failed assertion.
     if (!Number.isInteger(descendant)) return;
-    const killer = spawn(path.join(process.env.SystemRoot, 'System32', 'taskkill.exe'), ['/PID', String(descendant), '/T', '/F'], { windowsHide: true, shell: false, stdio: 'ignore' });
-    await new Promise(resolve => { killer.on('close', resolve); killer.on('error', resolve); });
+    if (process.platform === 'win32') {
+      const killer = spawn(path.join(process.env.SystemRoot, 'System32', 'taskkill.exe'), ['/PID', String(descendant), '/T', '/F'], { windowsHide: true, shell: false, stdio: 'ignore' });
+      await new Promise(resolve => { killer.on('close', resolve); killer.on('error', resolve); });
+    } else {
+      try { process.kill(-descendant, 'SIGKILL'); } catch {}
+      try { process.kill(descendant, 'SIGKILL'); } catch {}
+    }
   });
   const heartbeat = path.join(workspace, '.platform', 'tmp', 'heartbeat');
   let before = '';

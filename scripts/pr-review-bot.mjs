@@ -40,7 +40,7 @@ function inspectStaticRisks(changedFiles, diffText) {
   }
 
   if (addedLines.some(line => /execFile(?:Sync|Async)?\(\s*['"]unzip['"]/.test(line))) {
-    warnings.push('检测到调用外部 `unzip` 命令，Windows 环境默认缺失，建议改用 `lib/web-archive.mjs` 的 `readWebArchiveEntries`。');
+    warnings.push('检测到调用外部 `unzip` 命令，Windows 环境默认缺失，建议改用 `lib/runtime/web-archive.mjs` 的 `readWebArchiveEntries`。');
   }
 
   return { blockers, warnings };

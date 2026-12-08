@@ -1,5 +1,20 @@
 # 当前实现与开发交接
 
+## 2026-12-08 合并 PR #19 CI Review Bot 并移植 PR #12 macOS Seatbelt 沙盒至模块化运行时
+
+- **PR #19 合并（`feat/pr-review-bot`）**：
+  - 合入 `.github/workflows/pr-review-bot.yml` 与 `scripts/pr-review-bot.mjs`（同步更新 `lib/runtime/web-archive.mjs` 路径提示），PR 打开/更新自动执行 `npm run check`、`npm run ui:build`、静态密钥/跨平台风险扫描及可选 AI 独立审查，并置顶更新单条评论。
+- **PR #12 macOS 原生 Seatbelt 沙盒移植至新 `lib/runtime/` 架构**：
+  - 新增 `lib/runtime/sandbox-platform.mjs`（`defaultSandboxExecutable`、`isSupportedSandboxPlatform`、`buildMacosSeatbeltProfile`：默认 `(deny default)`、禁用网络、工作区只读、仅开放 `.platform/tmp`，使用 `path.posix` 确保跨平台生成合法 POSIX 策略）。
+  - 升级 `lib/runtime/windows-sandbox.mjs` 与 `lib/runtime/web-runtime.mjs`：100% 保持 Windows MXC 既有行为不变，同时在 `darwin` 平台自动使用 `/usr/bin/sandbox-exec` 完成 4 项隔离预检与隔离 Web 运行（含 POSIX 进程树及孤儿后代进程 `SIGKILL` 清理）。
+  - 升级 `lib/agentic/delivery.mjs`、`service.mjs`、`preview.mjs`、`coder.mjs`、`acceptance/runner.mjs`：默认经 `defaultSandboxExecutable()` 解析沙盒路径，macOS 无 Edge 时无头浏览器自动回退 `chrome`/Chromium，使 macOS 与 Windows 同样支持完整 0→1 绿地验收、ZIP 复验与在线预览。
+  - 新增 `tests/macos-sandbox.test.mjs` 并同步 `tests/web-runtime.test.mjs` 的 `['win32', 'darwin']` 跨平台测试覆盖。
+- **本轮实际验证与结果**：
+  - `npm run check`：`tsc --noEmit` 通过 + **98 个脚本**语法检查通过。
+  - `npm run ui:build`：Vite 生产构建 `362ms` 通过。
+  - `npm test`：共 **134 项测试**，**122 通过 / 0 失败 / 0 取消 / 12 跳过**（11 项为需本机 Windows MXC 的可选测试，1 项为仅在 macOS 宿主机执行的真实 Seatbelt 预检测试）。
+  - 注：当前在 Windows 宿主机验证了全部策略生成/路径边界/Windows 回归，真实 macOS 宿主机 `/usr/bin/sandbox-exec` 预检需在 Mac 机器运行 `node --test tests/macos-sandbox.test.mjs` 复核。
+
 ## 2026-12-08 四大深度优化落地（真并行多 Worktree / 画布拖拽设计器 / 绿地断点恢复 / 多技术栈与安全合入）
 
 - **本轮完成的 4 项深度优化**：

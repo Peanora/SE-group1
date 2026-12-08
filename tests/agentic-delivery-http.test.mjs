@@ -516,7 +516,7 @@ test('agenticDeliveryDefault routes default automatic runs to agentic and honors
     assert.equal(unconfirmed.status, 400);
   } finally {
     await app.close();
-    await rm(dataDir, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 });
 
