@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { CloudUpload, FolderGit2, FolderPlus, Play, X } from 'lucide-react';
 import { studioApi } from './api';
-import type { ExecutionMode, GitRepoInspection, HealthInfo } from './types';
+import type { ExecutionMode, GitRepoInspection, HealthInfo, WorkflowVersionRecord } from './types';
 
 const SAMPLE_REQUIREMENT = `# 个人任务管理系统
 
@@ -152,17 +152,20 @@ export function StartDeliveryModal({
   open,
   busy,
   health,
+  projectId,
   onClose,
   onStart,
 }: {
   open: boolean;
   busy: boolean;
   health: HealthInfo | null;
+  projectId?: string;
   onClose: () => void;
   onStart: (opts: {
     engine: 'agentic' | 'legacy';
     workflowTemplate: 'standard' | 'fast';
     requirePrdApproval: boolean;
+    workflowVersionId?: string;
     executionMode?: ExecutionMode;
     targetRepoPath?: string;
     sourceCommit?: string | null;
@@ -178,6 +181,8 @@ export function StartDeliveryModal({
   const [repoError, setRepoError] = useState('');
   const [template, setTemplate] = useState<'standard' | 'fast'>('standard');
   const [requirePrdApproval, setRequirePrdApproval] = useState(false);
+  const [lockedVersions, setLockedVersions] = useState<WorkflowVersionRecord[]>([]);
+  const [selectedVersionId, setSelectedVersionId] = useState('');
   const [consented, setConsented] = useState(false);
 
   useEffect(() => {
@@ -189,9 +194,18 @@ export function StartDeliveryModal({
       setRepoError('');
       setTemplate('standard');
       setRequirePrdApproval(false);
+      setSelectedVersionId('');
       setConsented(false);
+      if (projectId) {
+        studioApi
+          .getWorkflowDraft(projectId)
+          .then(res => setLockedVersions(res.versions || []))
+          .catch(() => setLockedVersions([]));
+      } else {
+        setLockedVersions([]);
+      }
     }
-  }, [open, agenticReady, agenticDefault, legacyReady]);
+  }, [open, projectId, agenticReady, agenticDefault, legacyReady]);
 
   if (!open) return null;
 
@@ -216,7 +230,7 @@ export function StartDeliveryModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!consented) return;
-    if (useAgentic && executionMode === 'brownfield' && !targetRepoPath.trim()) {
+    if (useAgentic && executionMode === 'brownfield' && !selectedVersionId && !targetRepoPath.trim()) {
       setRepoError('已有仓库增量改造模式必须填写本地 Git 仓库路径');
       return;
     }
@@ -224,8 +238,9 @@ export function StartDeliveryModal({
       engine: useAgentic ? 'agentic' : 'legacy',
       workflowTemplate: template,
       requirePrdApproval: useAgentic ? requirePrdApproval : false,
+      ...(useAgentic && selectedVersionId ? { workflowVersionId: selectedVersionId } : {}),
       executionMode: useAgentic ? executionMode : 'greenfield',
-      ...(useAgentic && executionMode === 'brownfield'
+      ...(useAgentic && executionMode === 'brownfield' && !selectedVersionId
         ? { targetRepoPath: targetRepoPath.trim(), sourceCommit: repoInfo?.sourceCommit ?? null }
         : {}),
     });
@@ -245,6 +260,33 @@ export function StartDeliveryModal({
           <div className="st-modal-body">
             {useAgentic && (
               <>
+                {lockedVersions.length > 0 && (
+                  <div className="st-field">
+                    <span>使用已锁定工作流版本（可选）</span>
+                    <select
+                      id="automatic-workflow-version"
+                      data-testid="start-modal-workflow-version"
+                      value={selectedVersionId}
+                      onChange={e => {
+                        const vid = e.target.value;
+                        setSelectedVersionId(vid);
+                        const found = lockedVersions.find(v => v.id === vid);
+                        if (found) {
+                          setExecutionMode(found.graph.executionMode);
+                          if (found.graph.targetRepoPath) setTargetRepoPath(found.graph.targetRepoPath);
+                        }
+                      }}
+                    >
+                      <option value="">不绑定锁版（使用下方默认配置启动）</option>
+                      {lockedVersions.map(v => (
+                        <option key={v.id} value={v.id}>
+                          {v.versionTag} · {v.label}（{v.graph.executionMode} · {v.graph.nodes.filter(n => n.enabled).length}/{v.graph.nodes.length} 节点）
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 <div className="st-field">
                   <span>选择研发执行模式</span>
                   <select

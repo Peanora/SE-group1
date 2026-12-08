@@ -35,18 +35,19 @@
 | `POST /api/projects/:projectId/runs/:runId/automatic-delivery/preview` | 将已验收并验签通过的交付 ZIP 解包到独立临时目录，在受控运行时中启动隔离在线预览，返回 `{preview:{active,url,...}}`（10 分钟会话自动回收，服务退出自动停止）。 |
 | `POST /api/projects/:projectId/runs/:runId/automatic-delivery/stop-preview` | 停止当前运行的受控在线预览并清理临时目录，返回 `{preview:{active:false,url:null}}`。 |
 | `POST /api/projects/:projectId/runs/:runId/automatic-delivery/iterate` | 提交 `{feedback,modelUsageConfirmed:true,workflowTemplate?}`，从当前已验收 ZIP 提取业务源码作为初始工作区，创建新运行（保留原运行与原 ZIP 只读）执行定向增量修改、独立验收、审查与 ZIP 复验，返回 `201 {run}`。 |
-| `GET /api/projects/:projectId/workflow-draft` | 读取项目当前可编辑工作流草稿（`WorkflowGraphDraft`）、已锁定不可变版本列表及三层静态校验结果 `{draft,versions,validation}`。 |
-| `PUT /api/projects/:projectId/workflow-draft` | 保存用户修改后的流程节点/依赖/人工门禁/写入范围与执行模式（`greenfield`/`brownfield`），返回最新三层校验与变更影响面 `{draft,versions,validation,impact}`。 |
+| `GET /api/projects/:projectId/workflow-draft` | 读取项目当前可编辑工作流草稿（`WorkflowGraphDraft`，含 `enableCrossCritique` 开关）、已锁定不可变版本列表及三层静态校验结果 `{draft,versions,validation}`。 |
+| `PUT /api/projects/:projectId/workflow-draft` | 保存用户修改后的流程节点/依赖/人工门禁/写入范围、`enableCrossCritique` 与执行模式（`greenfield`/`brownfield`），返回最新三层校验与变更影响面 `{draft,versions,validation,impact}`。 |
 | `POST /api/projects/:projectId/workflow-versions/lock` | 校验通过后锁定不可变工作流版本快照（`v1.0`、`v2.0`...）并持久化至 `taskflow.sqlite`，返回 `201 {version}`；存在阻断错误时返回 `422 {error,validation}`。 |
-| `POST /api/git-repos/inspect` | 盘点本地已有 Git 仓库根目录（`{repoPath,expectedCommit?}`），返回 `{repo:{repoPath,sourceCommit,defaultBranch,existingPaths,entryPoints,packageJson,testCommands,notes}}`；提交漂移返回 `409`。 |
+| `POST /api/git-repos/inspect` | 盘点本地已有 Git 仓库根目录（`{repoPath,expectedCommit?}`），自动识别 `techStack`（`node`/`python`/`go`/`rust`/`java-maven`/`unknown`）及对应测试命令，返回 `{repo:{repoPath,sourceCommit,defaultBranch,techStack,existingPaths,entryPoints,packageJson,testCommands,notes}}`；提交漂移返回 `409`。 |
 | `GET /api/projects/:projectId/runs/:runId/events` | 实时 SSE 事件流（`text/event-stream`），推送 `run.status`、`node.status`、`node.log`、`node.artifact`、`checkpoint.created` 与心跳帧，支持 `Last-Event-ID` 或 `?sinceSeq=` 断线补发。 |
 | `GET /api/projects/:projectId/audit-events` | 查询 `taskflow.sqlite` 中的持久化审计事件与存储状态 `{events,storage}`（支持 `?runId=&eventType=&sinceSeq=&limit=`）。 |
 | `GET /api/projects/:projectId/runs/:runId/checkpoints` | 查询该运行在 SQLite 中记录的物理 Git 检查点及 Rescue Ref 列表 `{checkpoints}`。 |
-| `POST /api/projects/:projectId/runs/:runId/control/pause` | 请求在安全检查点暂停运行，返回 `200 {run}`。 |
-| `POST /api/projects/:projectId/runs/:runId/control/resume` | 从 `paused` 或 `interrupted_recoverable` 断点恢复执行，返回 `200 {run}`。 |
+| `POST /api/projects/:projectId/runs/:runId/control/pause` | 请求在安全检查点暂停运行（支持绿地与存量模式），返回 `200 {run}`。 |
+| `POST /api/projects/:projectId/runs/:runId/control/resume` | 从 `paused` 或 `interrupted_recoverable` 断点恢复执行（绿地从 `greenfield-gate-checkpoint.json` 恢复），返回 `200 {run}`。 |
 | `POST /api/projects/:projectId/runs/:runId/control/human-decision` | 通用人工门禁决策（`{nodeId,action:"approve"\|"revise"\|"reject",feedback?}`），兼容绿地 PRD 门禁与任意节点自定义门禁。 |
-| `POST /api/projects/:projectId/runs/:runId/control/retry-node` | 重置指定节点及其受影响下游并局部重试（`{nodeId,feedback?}`）。 |
+| `POST /api/projects/:projectId/runs/:runId/control/retry-node` | 重置指定节点及其受影响下游并局部重试（`{nodeId,feedback?}`，支持绿地阶段快照重试与存量状态机重试）。 |
 | `POST /api/projects/:projectId/runs/:runId/control/rollback` | 调用 Git Worktree 非破坏性回滚至指定检查点（`{checkpointId}`），自动把失败现场存至 `refs/taskflow-rescue/...`，返回 `{run,rescueRef,restoredCommitSha}`。 |
+| `POST /api/projects/:projectId/runs/:runId/control/merge-branch` | 将已通过验收的存量仓库候选分支（含多 Worktree 集成分支）以 `--no-ff` 安全合并回本地宿主仓库；宿主工作区脏或存在合并冲突时自动 `git merge --abort` 并返回 `409`，成功返回 `{run,merge:{merged,mergeCommitSha,targetBranch,branchName,mergedAt}}`。 |
 
 ## Factory 本机工作流
 

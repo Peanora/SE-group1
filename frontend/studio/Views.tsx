@@ -395,6 +395,7 @@ export function ExecutionView({
   onResumeRun,
   onHumanDecision,
   onRollbackCheckpoint,
+  onMergeBranch,
   onRetryArchive,
   onTogglePreview,
   onIterate,
@@ -413,6 +414,7 @@ export function ExecutionView({
   onResumeRun?: () => void;
   onHumanDecision?: (nodeId: string, action: 'approve' | 'revise' | 'reject', feedback?: string) => Promise<void>;
   onRollbackCheckpoint?: (checkpointId: string) => Promise<void>;
+  onMergeBranch?: () => Promise<void>;
   onRetryArchive: () => void;
   onTogglePreview: (start: boolean) => void;
   onIterate: (feedback: string) => void;
@@ -674,15 +676,65 @@ export function ExecutionView({
       {run.brownfieldDiff && (
         <section className="st-card" data-testid="brownfield-diff-card">
           <header className="st-card-head">
-            <h3><GitBranch size={15} /> 存量仓库隔离 Worktree 增量 Diff</h3>
-            <span className="st-mono-muted">
-              分支 <code>{run.gitBranch || '—'}</code> · {run.brownfieldDiff.changedFiles.length} 个文件变更
-            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <h3><GitBranch size={15} /> 存量仓库隔离 Worktree 增量 Diff</h3>
+              {run.brownfieldTechStack && (
+                <span className="st-ni-badge">{run.brownfieldTechStack}</span>
+              )}
+              {run.parallelIntegration?.enabled && (
+                <span className="st-ni-badge st-st-passed">
+                  多 Worktree 并行 · {run.parallelIntegration.workerCount} 路
+                </span>
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span className="st-mono-muted">
+                分支 <code>{run.gitBranch || '—'}</code> · {run.brownfieldDiff.changedFiles.length} 个文件变更
+              </span>
+              {run.mergedBranchInfo?.mergeCommitSha ? (
+                <span className="st-ni-badge st-st-passed" data-testid="brownfield-merged-badge">
+                  已合并至 {run.mergedBranchInfo.targetBranch} ({run.mergedBranchInfo.mergeCommitSha.slice(0, 8)})
+                </span>
+              ) : run.status === 'completed' && onMergeBranch && (
+                <button
+                  type="button"
+                  className="st-btn st-btn-emerald st-btn-sm"
+                  data-testid="brownfield-merge-btn"
+                  disabled={busy}
+                  onClick={() => void onMergeBranch()}
+                >
+                  <GitBranch size={13} /> 合并候选分支到主仓库
+                </button>
+              )}
+            </div>
           </header>
           <div className="st-diff-meta">
             <span>基线 <code>{run.brownfieldDiff.baseCommitSha.slice(0, 10)}</code> → 候选 <code>{run.brownfieldDiff.headCommitSha.slice(0, 10)}</code></span>
             <span>{run.brownfieldDiff.statSummary}</span>
           </div>
+          {run.parallelIntegration?.enabled && (
+            <div className="st-parallel-summary" data-testid="parallel-integration-summary">
+              <div className="st-parallel-head">
+                <strong>多 Worktree 真并行集成摘要</strong>
+                <span>集成分支：<code>{run.parallelIntegration.integrationBranch}</code></span>
+                {run.parallelIntegration.conflicts.length > 0 ? (
+                  <span className="st-ni-badge st-st-failed">冲突：{run.parallelIntegration.conflicts.join(', ')}</span>
+                ) : (
+                  <span className="st-ni-badge st-st-passed">无冲突自动合并</span>
+                )}
+              </div>
+              <div className="st-parallel-workers">
+                {run.parallelIntegration.workers.map(w => (
+                  <div key={w.taskId} className="st-parallel-worker-chip">
+                    <code>{w.taskId}</code>
+                    <span>{w.title}</span>
+                    <code>{w.branchName}</code>
+                    <span className={`st-ni-badge st-st-${w.status === 'passed' || w.status === 'merged' ? 'passed' : 'failed'}`}>{w.status}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <pre className="st-diff-pre"><code>{run.brownfieldDiff.patch || '# No changes'}</code></pre>
         </section>
       )}

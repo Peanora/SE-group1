@@ -120,11 +120,22 @@ test('Final Integration E2E (Real Microsoft Edge Desktop + 390px Mobile): Workfl
   await page.getByTestId('dag-tab-editor').click();
   await page.getByTestId('workflow-editor-panel').waitFor({ state: 'visible' });
 
+  // Verify React Flow visual canvas editor, inspector, cross-critique toggle, and table view toggle
+  await page.getByTestId('wf-canvas-editor').waitFor({ state: 'visible' });
+  await page.getByTestId('wf-canvas-inspector').waitFor({ state: 'visible' });
+  assert.equal(await page.getByTestId('wf-cross-critique-toggle').isChecked(), true);
+  await page.getByTestId('wf-editor-view-table').click();
+  await page.waitForSelector('.wf-nodes-table');
+  await page.getByTestId('wf-editor-view-canvas').click();
+  await page.getByTestId('wf-canvas-editor').waitFor({ state: 'visible' });
+
   // Switch to brownfield mode, inspect local Git repo, validate, and lock v1.0
   await page.getByTestId('wf-execution-mode').selectOption('brownfield');
   await page.getByTestId('wf-repo-path-input').fill(repoDir);
   await page.getByTestId('wf-inspect-repo-btn').click();
   await page.waitForSelector('.wf-repo-meta');
+  const repoMetaText = await page.locator('.wf-repo-meta').innerText();
+  assert.match(repoMetaText, /node/u);
 
   await page.getByTestId('wf-validate-btn').click();
   await page.getByTestId('wf-validation-box').waitFor({ state: 'visible' });
@@ -134,11 +145,32 @@ test('Final Integration E2E (Real Microsoft Edge Desktop + 390px Mobile): Workfl
   await page.getByTestId('wf-lock-btn').click();
   await page.getByTestId('wf-launch-v1.0').waitFor({ state: 'visible' });
 
+  // Verify StartDeliveryModal loads locked version v1.0 in dropdown
+  await page.locator('#start-automatic').click();
+  await page.getByTestId('start-modal-workflow-version').waitFor({ state: 'visible' });
+  const versionOptionsText = await page.getByTestId('start-modal-workflow-version').innerText();
+  assert.match(versionOptionsText, /v1\.0/u);
+  await page.getByRole('button', { name: '取消' }).click();
+
   // Launch run directly from locked workflow version v1.0
   await page.getByTestId('wf-launch-v1.0').click();
   await page.getByTestId('brownfield-diff-card').waitFor({ state: 'visible', timeout: 15_000 });
   const diffText = await page.getByTestId('brownfield-diff-card').innerText();
   assert.match(diffText, /\+export const triple/u);
+
+  // Inspect meeting node structured Cross-Critique & Fail-Closed Evidence Audit card
+  await page.getByTestId('pipeline-node-meeting').click();
+  await page.getByTestId('meeting-critique-audit-card').waitFor({ state: 'visible' });
+  const auditCardText = await page.getByTestId('meeting-critique-audit-card').innerText();
+  assert.match(auditCardText, /三席交叉质疑/u);
+  assert.match(auditCardText, /原文分段/u);
+
+  // Merge accepted candidate branch cleanly back into host repo from UI
+  page.once('dialog', d => d.accept());
+  await page.getByTestId('brownfield-merge-btn').click();
+  await page.getByTestId('brownfield-merged-badge').waitFor({ state: 'visible', timeout: 10_000 });
+  const hostCalc = execFileSync('git', ['show', 'HEAD:calc.mjs'], { cwd: repoDir, encoding: 'utf8', windowsHide: true });
+  assert.match(hostCalc, /export const triple/u);
 
   // Verify desktop zero overflow
   const desktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

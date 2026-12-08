@@ -133,6 +133,14 @@ export const studioApi = {
       `/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/control/rollback`,
       { method: 'POST', body: JSON.stringify(payload) },
     ),
+  mergeBranch: (projectId: string, runId: string) =>
+    requestJson<{
+      run: RunRecord;
+      merge: { merged: boolean; mergeCommitSha: string; targetBranch: string; branchName: string; mergedAt: string };
+    }>(
+      `/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/control/merge-branch`,
+      { method: 'POST', body: '{}' },
+    ),
   queryAuditEvents: (projectId: string, runId?: string) =>
     requestJson<{ events: AuditEventRecord[]; storage?: { engine: string; journalMode: string; auditEvents: number } | null }>(
       `/api/projects/${encodeURIComponent(projectId)}/audit-events${runId ? `?runId=${encodeURIComponent(runId)}` : ''}`,

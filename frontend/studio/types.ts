@@ -2,6 +2,7 @@ export * from './contracts';
 import type {
   CheckpointRecord,
   ExecutionMode,
+  ParallelIntegrationSummary,
   WorkflowGraphDraft,
   WorktreeDiffSummary,
 } from './contracts';
@@ -252,6 +253,30 @@ export interface NodeReviewSeats {
   seats: ReviewSeatResult[];
 }
 
+export interface MeetingAuditInfo {
+  enableCrossCritique?: boolean;
+  critiques?: {
+    fromSeat: string;
+    targetSeat: string;
+    topic: string;
+    challenge: string;
+    severity?: string;
+    resolution?: string;
+  }[];
+  evidenceAudit?: {
+    totalSegments: number;
+    validCitations: number;
+    invalidCitationsRemoved: number;
+    warnings?: string[];
+  } | null;
+  baseline?: {
+    baselineId: string;
+    round: number;
+    sha256: string;
+    parentBaselineId?: string | null;
+  } | null;
+}
+
 export interface NodeTrace {
   nodeId: string;
   title: string;
@@ -270,6 +295,7 @@ export interface NodeTrace {
   artifacts?: { name: string; title?: string; kind?: string; sha256?: string; bytes?: number }[];
   testSuite?: NodeTestSuite | null;
   reviewSeats?: NodeReviewSeats | null;
+  meetingAudit?: MeetingAuditInfo | null;
 }
 
 export interface RunEvent {
@@ -611,6 +637,15 @@ export interface RunRecord {
   gitBranch?: string | null;
   baseCommitSha?: string | null;
   brownfieldDiff?: WorktreeDiffSummary | null;
+  brownfieldTechStack?: string | null;
+  parallelIntegration?: ParallelIntegrationSummary | null;
+  mergedBranchInfo?: {
+    merged: boolean;
+    mergeCommitSha: string;
+    targetBranch: string;
+    branchName: string;
+    mergedAt: string;
+  } | null;
   checkpoints?: CheckpointRecord[];
   controlMetrics?: { humanGates: number; pauses: number; retries: number; rollbacks: number } | null;
   lastRollback?: { checkpointId: string; rescueRef: string; restoredCommitSha: string; at: string } | null;

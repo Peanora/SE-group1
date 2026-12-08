@@ -1,5 +1,32 @@
 # 当前实现与开发交接
 
+## 2026-12-08 四大深度优化落地（真并行多 Worktree / 画布拖拽设计器 / 绿地断点恢复 / 多技术栈与安全合入）
+
+- **本轮完成的 4 项深度优化**：
+  1. **存量仓库工具链扩展、多语言自动识别、安全合入主仓库与交叉质疑开关**（`lib/runtime/git-worktree.mjs`、`lib/agentic/brownfield.mjs`、`lib/agentic/workflow-validator.mjs`、`lib/agentic/workflow-engine.mjs`、`lib/server/routes-agentic.mjs`）：
+     - `inspectLocalGitRepo` 自动识别 `node` / `python`（`pytest`） / `go`（`go test ./...`） / `rust`（`cargo test`） / `java-maven`（`mvn test`）技术栈与测试命令；
+     - 编码工具链新增 `grep_search`（全仓正则/子串检索，跳过 `.git`/`node_modules` 等目录），`edit_file` 支持 `startLine`/`endLine` 1-based 行号替换并在精确匹配失败时自动返回带行号片段，提升弱模型修复收敛率；
+     - 新增 `mergeWorktreeBranch` 与 `POST /api/projects/:id/runs/:runId/control/merge-branch`：仅允许已完成运行在宿主仓库洁净且基线一致时以 `--no-ff` 安全合入候选分支（冲突自动 `git merge --abort` 返回 `409`）；
+     - `WorkflowGraphDraft` 新增 `enableCrossCritique` 开关（默认 `true`），绿地与存量模式均按需启停第 2 轮三席交叉质疑。
+  2. **真并行多 Worktree 编码 + 顺序集成合并引擎**（新建 `lib/agentic/parallel-coder.mjs`，接入 `lib/agentic/workflow-engine.mjs`）：
+     - `selectParallelWorktreeBatch` 自动从 PM 计划首层挑选 `writePaths` 两两不重叠的独立任务（最多 4 路）；
+     - `runParallelWorktreeCoding` 并发 `Promise.all` 拉出多路独立物理 Git Worktree 并强制 `allowedWritePaths` 写边界隔离，完成后在集成分支顺序 `--no-ff` 自动合并；出现冲突时 fail-closed 自动中止并列出精确冲突文件路径，无冲突则执行集成回归测试并产出完整 `parallelIntegration` 摘要。
+  3. **绿地断点检查点统一恢复 & 会议审计结构化透出**（`lib/agentic/context.mjs`、`lib/agentic/delivery.mjs`、`lib/agentic/delivery/service.mjs`、`lib/agentic/workflow-engine.mjs`）：
+     - 绿地流水线在 `meeting` / `spec` / `planning` / `design_review` 节点完成后增量持久化 `greenfield-gate-checkpoint.json`，并支持安全边界暂停（`pause`）、断点续跑（`resume`）与单节点及下游重置重试（`retry-node`）；
+     - `nodeTraces.meeting` 挂载结构化 `meetingAudit`（`critiques`、`evidenceAudit`、`baseline`、`enableCrossCritique`）。
+  4. **Studio 工作台可视化画布编辑与验收体验升级**（`frontend/studio/WorkflowEditorPanel.tsx`、`Modals.tsx`、`NodeInspector.tsx`、`Views.tsx`、`App.tsx`、`api.ts`、`types.ts`、`contracts.ts`、`studio.css`）：
+     - 「流程设计器」升级为 **React Flow 拖拽连线画布 + 右侧属性检查器 / 表格编辑** 双模式（拖拽节点位置、拖圆点连线新增 `dependsOn`、点击连线删除依赖、错误红框与变更影响紫框高亮、交叉质疑开关）；
+     - 「启动自动交付」弹窗自动加载已锁定工作流版本（`v1.0`、`v2.0`...）供一键直启；
+     - `NodeInspector` 在 `meeting` 节点顶部高亮渲染「三席交叉质疑 & Fail-Closed 证据校验」结构化卡片；
+     - 执行页存量 Diff 卡片展示技术栈标签、多 Worktree 并行集成摘要与一键「合并候选分支到主仓库」按钮。
+- **本轮实际验证与结果**：
+  - `npm run check`：`tsc --noEmit` 通过 + **95 个脚本**语法检查通过。
+  - `npm run ui:build`：Vite 生产构建 `356ms` 通过。
+  - `npm test`：共 **131 项测试**，**120 通过 / 0 失败 / 0 取消 / 11 跳过**（含新增 `tests/parallel-worktree-coder.test.mjs` 4 项测试与扩展后的真实 Microsoft Edge E2E `tests/final-integration-e2e.test.mjs`，端到端实测画布/表格切换、技术栈识别、锁版弹窗直启、会议质疑审计卡、一键合入主仓库及 `1440×900` / `390×844` 零溢出零报错）。
+- **未运行项与已知边界**：
+  - 本轮未运行真实付费大模型调用（`npm run model:check`），所有自动化用例均以确定性模拟模型配合真实 SQLite / Git Worktree / `npm test` / HTTP SSE / Microsoft Edge 运行。
+  - 11 条跳过项为既有需本机 `EXECUTION_SANDBOX_EXE` 的可选 Windows MXC 沙盒测试。
+
 ## 2026-12-08 架构底座与可控编排全面升级（6 大模块全部落地验证）
 
 - **已完成 6 大模块升级**（契约源：[lib/core/contracts.mjs](../lib/core/contracts.mjs)、[frontend/studio/contracts.ts](../frontend/studio/contracts.ts)，规划记录：[final-team-plan.md](tasks/final-team-plan.md)）：

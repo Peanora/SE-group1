@@ -118,6 +118,7 @@ export interface WorkflowGraphDraft {
   projectId: string;
   baseVersionTag: string | null;
   executionMode: ExecutionMode;
+  enableCrossCritique?: boolean;
   targetRepoPath?: string | null;
   sourceCommit?: string | null;
   maxReworkRounds: number;
@@ -136,6 +137,7 @@ export interface WorkflowValidationIssue {
 export interface WorkflowValidationReport {
   valid: boolean;
   issues: WorkflowValidationIssue[];
+  layers?: string[][];
   affectedDownstreamIds?: string[];
 }
 
@@ -209,11 +211,33 @@ export interface GitRepoInspection {
   repoPath: string;
   sourceCommit: string;
   defaultBranch: string;
+  techStack?: string;
   existingPaths: string[];
   entryPoints: string[];
   packageJson: Record<string, unknown> | null;
   testCommands: Array<{ directory: string; command: string; source: string }>;
   notes: string[];
+}
+
+export interface ParallelWorkerResult {
+  taskId: string;
+  title: string;
+  branchName: string;
+  writePaths?: string[];
+  commitSha: string | null;
+  filesModified?: string[];
+  changedFiles?: string[];
+  status: 'passed' | 'merged' | 'conflict' | 'failed';
+  error?: string;
+}
+
+export interface ParallelIntegrationSummary {
+  enabled: boolean;
+  workerCount: number;
+  integrationBranch: string;
+  mergedCommitSha: string | null;
+  conflicts: string[];
+  workers: ParallelWorkerResult[];
 }
 
 export interface WorktreeDiffSummary {

@@ -362,6 +362,71 @@ export function NodeInspector({
         </div>
       )}
 
+      {/* Structured Cross-Critique & Fail-Closed Evidence Guard Highlight Card */}
+      {selectedNodeId === 'meeting' && activeNode.meetingAudit && (
+        <section className="st-meeting-audit" data-testid="meeting-critique-audit-card" aria-label="三席交叉质疑与证据校验">
+          <div className="st-meeting-audit-head">
+            <div className="st-ni-title-row">
+              <strong>三席交叉质疑 &amp; Fail-Closed 证据校验</strong>
+              <span className="st-ni-badge st-st-passed">
+                {activeNode.meetingAudit.enableCrossCritique === false ? '交叉质疑已按流程关闭' : `第 2 轮交叉质疑 ${activeNode.meetingAudit.critiques?.length ?? 0} 条`}
+              </span>
+              {activeNode.meetingAudit.baseline?.baselineId && (
+                <span className="st-ni-badge">
+                  基线 {activeNode.meetingAudit.baseline.baselineId} · SHA {activeNode.meetingAudit.baseline.sha256.slice(0, 10)}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {activeNode.meetingAudit.evidenceAudit && (
+            <div className="st-ni-metrics-strip" style={{ marginTop: 8 }}>
+              <div className="st-ni-metric-card">
+                <span>原文分段 (SRC)</span>
+                <strong>{activeNode.meetingAudit.evidenceAudit.totalSegments} 段</strong>
+              </div>
+              <div className="st-ni-metric-card">
+                <span>有效溯源引用</span>
+                <strong>{activeNode.meetingAudit.evidenceAudit.validCitations} 条</strong>
+              </div>
+              <div className="st-ni-metric-card">
+                <span>拦截伪造引用</span>
+                <strong style={{ color: activeNode.meetingAudit.evidenceAudit.invalidCitationsRemoved > 0 ? '#b45309' : '#15803d' }}>
+                  {activeNode.meetingAudit.evidenceAudit.invalidCitationsRemoved} 条
+                </strong>
+              </div>
+            </div>
+          )}
+
+          {(activeNode.meetingAudit.critiques?.length ?? 0) > 0 && (
+            <div className="st-critique-list">
+              {activeNode.meetingAudit.critiques!.map((c, idx) => (
+                <div key={idx} className="st-critique-item">
+                  <div className="st-critique-head">
+                    <code>{c.fromSeat} → {c.targetSeat}</code>
+                    <strong>{c.topic}</strong>
+                    {c.severity && <span className="st-ni-badge">{c.severity}</span>}
+                  </div>
+                  <p className="st-critique-body"><strong>质疑：</strong>{c.challenge}</p>
+                  {c.resolution && <p className="st-critique-res"><strong>收敛裁决：</strong>{c.resolution}</p>}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {(activeNode.meetingAudit.evidenceAudit?.warnings?.length ?? 0) > 0 && (
+            <div className="st-critique-warnings">
+              <strong>Fail-Closed 审计告警：</strong>
+              <ul>
+                {activeNode.meetingAudit.evidenceAudit!.warnings!.map((w, i) => (
+                  <li key={i}>{w}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Selected Node Summary Header */}
       <div className="st-ni-panel" data-testid="node-inspector-panel">
         <div className="st-ni-panel-head">

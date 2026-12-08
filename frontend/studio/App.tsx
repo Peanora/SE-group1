@@ -343,6 +343,7 @@ export function StudioApp() {
     engine: 'agentic' | 'legacy';
     workflowTemplate: 'standard' | 'fast';
     requirePrdApproval: boolean;
+    workflowVersionId?: string;
     executionMode?: ExecutionMode;
     targetRepoPath?: string;
     sourceCommit?: string | null;
@@ -357,6 +358,7 @@ export function StudioApp() {
         engine: opts.engine,
         workflowTemplate: opts.workflowTemplate,
         requirePrdApproval: opts.requirePrdApproval,
+        workflowVersionId: opts.workflowVersionId,
         executionMode: opts.executionMode,
         targetRepoPath: opts.targetRepoPath,
         sourceCommit: opts.sourceCommit,
@@ -457,6 +459,22 @@ export function StudioApp() {
       showToast(`已安全回滚至 ${res.restoredCommitSha.slice(0, 8)}，失败现场保留在 ${res.rescueRef}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : '检查点回滚失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMergeBranch = async () => {
+    if (!project || !currentRun) return;
+    if (!window.confirm(`确认将候选分支 ${currentRun.gitBranch || ''} 合并回本地主仓库？`)) return;
+    setBusy(true);
+    setError('');
+    try {
+      const res = await studioApi.mergeBranch(project.id, currentRun.id);
+      setProject(prev => (prev ? { ...prev, runs: prev.runs.map(r => (r.id === res.run.id ? res.run : r)) } : prev));
+      showToast(`已安全合并至 ${res.merge.targetBranch}（提交 ${res.merge.mergeCommitSha.slice(0, 8)}）`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '候选分支合并失败');
     } finally {
       setBusy(false);
     }
@@ -845,6 +863,7 @@ export function StudioApp() {
               onResumeRun={() => void handleResumeRun()}
               onHumanDecision={handleHumanDecision}
               onRollbackCheckpoint={handleRollbackCheckpoint}
+              onMergeBranch={handleMergeBranch}
               onRetryArchive={() => void handleRetryArchive()}
               onTogglePreview={start => void handleTogglePreview(start)}
               onIterate={feedback => void handleIterateDelivery(feedback)}
@@ -867,6 +886,7 @@ export function StudioApp() {
         open={deliveryModalOpen}
         busy={busy}
         health={health}
+        projectId={project?.id}
         onClose={() => setDeliveryModalOpen(false)}
         onStart={handleStartDelivery}
       />
