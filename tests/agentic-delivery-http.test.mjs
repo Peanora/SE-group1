@@ -6,8 +6,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createApp } from '../server.mjs';
+import { createAgenticDeliveryService } from '../lib/agentic/delivery.mjs';
 import { readWebArchiveEntries } from '../lib/runtime/web-archive.mjs';
 import { normalizeSpec, normalizeTaskDag } from '../lib/agentic/planning.mjs';
+
+async function removeTempDir(dir) {
+  await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+}
 
 function createLocalSqliteRuntime() {
   return async function startRuntime({ workspace }) {
@@ -35,6 +40,7 @@ function createLocalSqliteRuntime() {
       url: `http://127.0.0.1:${port}`,
       pid: process.pid,
       async stop() {
+        server.closeAllConnections?.();
         await new Promise(resolve => server.close(resolve));
         if (typeof app.close === 'function') await app.close();
         return { status: 'stopped', exitCode: 0, stopAcknowledged: true, sourceUnchanged: true, terminationConfirmed: true };
@@ -382,7 +388,7 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
     assert.equal(verified.sourceUnchanged, true);
   } finally {
     await app.close();
-    await rm(dataDir, { recursive: true, force: true });
+    await removeTempDir(dataDir);
   }
 });
 
@@ -455,7 +461,7 @@ test('agentic delivery stops after 2 consecutive attempts with identical blockin
     assert.match(status.error, /Stalled: identical blocking defects/u);
   } finally {
     await app.close();
-    await rm(dataDir, { recursive: true, force: true });
+    await removeTempDir(dataDir);
   }
 });
 
@@ -516,7 +522,7 @@ test('agenticDeliveryDefault routes default automatic runs to agentic and honors
     assert.equal(unconfirmed.status, 400);
   } finally {
     await app.close();
-    await rm(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    await removeTempDir(dataDir);
   }
 });
 
@@ -653,7 +659,7 @@ test('failed clean-directory ZIP re-verification blocks download and allows zero
     assert.equal(dlRes.status, 200);
   } finally {
     await app.close();
-    await rm(dataDir, { recursive: true, force: true });
+    await removeTempDir(dataDir);
   }
 });
 
@@ -846,7 +852,7 @@ test('agentic delivery supports manifest inspection, source viewing, live previe
     assert.match(file1Again.content, /<main>Notes<\/main>/u);
   } finally {
     await app.close();
-    await rm(dataDir, { recursive: true, force: true });
+    await removeTempDir(dataDir);
   }
 });
 
@@ -1129,7 +1135,7 @@ test('PRD approval gate pauses after meeting, validates empty feedback (400), su
     assert.match(entries.get('delivery/prd.md').content, /NABCD/u);
   } finally {
     await app.close();
-    await rm(dataDir, { recursive: true, force: true });
+    await removeTempDir(dataDir);
   }
 });
 
@@ -1331,6 +1337,60 @@ test('DAG topological layered coding executes Layer 0 -> Layer 1 -> Layer 2 incr
     assert.equal(done.taskStatuses['TASK-003'].commitSha, done.layerCommits[2].commitSha);
   } finally {
     await app.close();
-    await rm(dataDir, { recursive: true, force: true });
+    await removeTempDir(dataDir);
+  }
+});
+
+test('agenticDelivery.shutdown drains in-flight persist writes before store close', async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-shutdown-drain-'));
+  let saveCompleted = false;
+  let releaseSave;
+  const saveBlocked = new Promise(resolve => { releaseSave = resolve; });
+  const fakeProject = {
+    id: 'p1',
+    name: 'Drain',
+    source: { content: 'Notes app', revision: 1, generation: 1 },
+    runs: [],
+    updatedAt: new Date().toISOString(),
+  };
+  let saveCount = 0;
+  const fakeStore = {
+    get: () => fakeProject,
+    getRun: (_pid, rid) => ({ project: fakeProject, run: fakeProject.runs.find(r => r.id === rid) }),
+    getSourceVersion: () => ({ revision: 1, generation: 1 }),
+    async save() {
+      saveCount += 1;
+      if (saveCount >= 2) {
+        await saveBlocked;
+        saveCompleted = true;
+      }
+    },
+  };
+  let deliverySettled;
+  const deliveryDone = new Promise(resolve => { deliverySettled = resolve; });
+  const service = createAgenticDeliveryService({
+    store: fakeStore,
+    dataDir,
+    runDelivery: async () => {
+      deliverySettled();
+      return { status: 'failed', phase: 'spec', error: 'stub', usage: { calls: 0 }, receipts: [], durationMs: 1, attempts: [] };
+    },
+  });
+  try {
+    await service.start('p1', {
+      automaticDelivery: { modelUsageConfirmed: true, workflowTemplate: 'fast' },
+    });
+    await deliveryDone;
+    await new Promise(r => setTimeout(r, 20));
+    let shutdownResolved = false;
+    const shutdownPromise = service.shutdown().then(() => { shutdownResolved = true; });
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(shutdownResolved, false, 'shutdown must wait for in-flight persistence writes to finish');
+    releaseSave();
+    await shutdownPromise;
+    assert.equal(saveCompleted, true);
+  } finally {
+    releaseSave?.();
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
