@@ -10,6 +10,7 @@ import {
   runAgenticAcceptance,
   validateAcceptanceScript,
 } from '../lib/agentic/acceptance.mjs';
+import { buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
 
 function createLocalSqliteRuntime() {
   return async function startRuntime({ workspace }) {
@@ -143,6 +144,7 @@ test('independent acceptance verifies real SQLite restart persistence and downgr
           content: JSON.stringify({
             verdict: 'fail',
             summary: 'App works well; minor README note missing.',
+            checklist: buildValidReviewChecklist('Verified SQLite restart persistence and input checks.'),
             issues: [
               { category: 'documentation_evidence', severity: 'blocking', key: 'missing_readme', title: 'Add README notes', detail: 'Include API examples in README.', target: 'README.md' },
             ],
@@ -168,13 +170,13 @@ test('independent acceptance verifies real SQLite restart persistence and downgr
     assert.equal(result.execution.terminationConfirmed, true);
     assert.equal(result.execution.http.passed, 1);
     assert.equal(result.review.reviewMode, 'multi_agent_parallel');
-    assert.equal(result.review.seats.length, 3);
+    assert.equal(result.review.seats.length, 4);
     assert.equal(result.review.openBlockingIssues, 0);
     assert.equal(result.review.advisories.length, 1);
     assert.equal(result.review.advisories[0].severity, 'advisory');
-    assert.match(result.reportMarkdown, /多 Agent 三席并行独立审查/u);
+    assert.match(result.reportMarkdown, /多 Agent 并行独立审查（4 席并发）/u);
     assert.match(result.evidenceIndex, /Add README notes/u);
-    assert.equal(calls, 4); // 1 test generation + 3 parallel review seats
+    assert.equal(calls, 5); // 1 test generation + 4 parallel review seats
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }
@@ -206,7 +208,7 @@ test('verification_gap routes back to Test Agent and re-verifies the exact same 
     let verCalls = 0;
     let revCalls = 0;
     const llm = {
-      async chat({ role }) {
+      async chat({ role, purpose = '' }) {
         if (role === 'verification') {
           verCalls += 1;
           return {
@@ -219,18 +221,37 @@ test('verification_gap routes back to Test Agent and re-verifies the exact same 
           };
         }
         revCalls += 1;
-        if (revCalls === 1) {
+        if (verCalls === 1 && purpose === 'review_seat_test_ux_adequacy') {
           return {
             content: JSON.stringify({
               verdict: 'fail',
               summary: 'Test called /api/wrong-route instead of /api/items.',
-              issues: [{ category: 'verification_gap', severity: 'blocking', key: 'wrong_route_in_test', title: 'Test used wrong path', detail: 'Use /api/items.', target: 'http.test.mjs' }],
+              checklist: buildValidReviewChecklist('Located wrong route in http.test.mjs.'),
+              issues: [{
+                category: 'verification_gap',
+                severity: 'blocking',
+                key: 'wrong_route_in_test',
+                title: 'Test used wrong path',
+                detail: 'Use /api/items.',
+                target: 'http.test.mjs',
+                evidence: {
+                  path: 'http.test.mjs',
+                  startLine: 5,
+                  endLine: 5,
+                  quote: '  const res = await requestJson("/api/wrong-route");',
+                },
+              }],
             }),
             receipt: { role, purpose: 'rev_1', model: 'mock', finishReason: 'stop', inputTokens: 80, outputTokens: 40, usageKnown: true, durationMs: 5, error: null },
           };
         }
         return {
-          content: JSON.stringify({ verdict: 'pass', summary: 'All checks passed.', issues: [] }),
+          content: JSON.stringify({
+            verdict: 'pass',
+            summary: 'All checks passed.',
+            checklist: buildValidReviewChecklist('Verified fixed test and candidate.'),
+            issues: [],
+          }),
           receipt: { role, purpose: 'rev_2', model: 'mock', finishReason: 'stop', inputTokens: 80, outputTokens: 40, usageKnown: true, durationMs: 5, error: null },
         };
       },
@@ -251,7 +272,7 @@ test('verification_gap routes back to Test Agent and re-verifies the exact same 
     assert.equal(result.routing, 'accepted');
     assert.equal(result.rounds.length, 2);
     assert.equal(verCalls, 2);
-    assert.equal(revCalls, 6); // 2 rounds * 3 parallel review seats
+    assert.equal(revCalls, 8); // 2 rounds * 4 parallel review seats
     assert.equal(result.candidateCommit, 'b'.repeat(40));
   } finally {
     await rm(rootDir, { recursive: true, force: true });
@@ -280,7 +301,12 @@ test('failing tests cannot be overridden by a lenient review verdict and route t
           };
         }
         return {
-          content: JSON.stringify({ verdict: 'pass', summary: 'Looks fine to me!', issues: [] }),
+          content: JSON.stringify({
+            verdict: 'pass',
+            summary: 'Looks fine to me!',
+            checklist: buildValidReviewChecklist('Lenient seat completed checklist.'),
+            issues: [],
+          }),
           receipt: { role, purpose: 'rev', model: 'mock', finishReason: 'stop', inputTokens: 50, outputTokens: 20, usageKnown: true, durationMs: 5, error: null },
         };
       },
@@ -346,7 +372,12 @@ test('independent acceptance runs real Edge Desktop + Mobile browser verificatio
           };
         }
         return {
-          content: JSON.stringify({ verdict: 'pass', summary: 'Edge desktop and mobile passed.', issues: [] }),
+          content: JSON.stringify({
+            verdict: 'pass',
+            summary: 'Edge desktop and mobile passed.',
+            checklist: buildValidReviewChecklist('Verified Edge desktop and mobile viewports.'),
+            issues: [],
+          }),
           receipt: { role, purpose: 'rev', model: 'mock', finishReason: 'stop', inputTokens: 50, outputTokens: 20, usageKnown: true, durationMs: 5, error: null },
         };
       },

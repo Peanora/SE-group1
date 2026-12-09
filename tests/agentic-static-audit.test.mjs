@@ -86,7 +86,9 @@ test('runStaticAudit has zero false positives on clean code and computes accurat
   assert.equal(audit.metrics.testSloc, 2);
 });
 
-test('Bug lifecycle tracker transitions open -> resolved -> closed and supports reopened on regression', () => {
+test('Bug lifecycle tracker requires verified linked regression on a new commit before closing and supports reopened on regression', () => {
+  const originCommit = '1'.repeat(40);
+  const fixedCommit = '2'.repeat(40);
   let tracker = updateBugTracker([], {
     attempt: 1,
     issues: [{
@@ -100,17 +102,47 @@ test('Bug lifecycle tracker transitions open -> resolved -> closed and supports 
       symptom: 'POST /api/notes returns 201 on empty text',
       fault: 'Missing trim check',
       rootCause: 'Input validation omitted',
+      evidenceStatus: 'verified',
+      evidence: { candidateCommit: originCommit, sourceHash: 'a'.repeat(64) },
+      regressionTests: [{ suite: 'http', name: 'rejects empty note with 400' }],
     }],
   });
   assert.equal(tracker.length, 1);
   assert.equal(tracker[0].status, 'open');
 
   tracker = markBugTrackerResolvedForRework(tracker, 2);
-  assert.equal(tracker[0].status, 'resolved');
+  assert.equal(tracker[0].status, 'resolved_unverified');
 
+  // Disappearing without passing linked regression tests on a new commit keeps the bug resolved_unverified
   tracker = updateBugTracker(tracker, { attempt: 2, issues: [] });
+  assert.equal(tracker[0].status, 'resolved_unverified');
+
+  // Passing the linked regression test on a new commit with complete review closes the bug
+  tracker = updateBugTracker(tracker, {
+    attempt: 2,
+    issues: [],
+    closureEvidence: {
+      reviewComplete: true,
+      candidateCommit: fixedCommit,
+      sourceHash: 'b'.repeat(64),
+      executionResult: {
+        sourceHash: 'b'.repeat(64),
+        sourceUnchanged: true,
+        terminationConfirmed: true,
+        allPassed: true,
+        http: {
+          ok: true,
+          skipped: false,
+          failed: 0,
+          cases: [{ name: 'rejects empty note with 400', passed: true, skipped: false, todo: false }],
+          failures: [],
+        },
+        browserSuite: { ok: true, skipped: false, failed: 0, cases: [], failures: [] },
+      },
+    },
+  });
   assert.equal(tracker[0].status, 'closed');
-  assert.deepEqual(tracker[0].history.map(h => h.status), ['open', 'resolved', 'closed']);
+  assert.deepEqual(tracker[0].history.map(h => h.status), ['open', 'resolved_unverified', 'closed']);
 
   // Regression on attempt 3 reopens the same bug
   tracker = updateBugTracker(tracker, {
@@ -126,6 +158,7 @@ test('Bug lifecycle tracker transitions open -> resolved -> closed and supports 
       symptom: 'Regressed',
       fault: 'Check removed',
       rootCause: 'Refactor regression',
+      evidenceStatus: 'verified',
     }],
   });
   assert.equal(tracker[0].status, 'reopened');

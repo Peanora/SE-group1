@@ -9,6 +9,7 @@ import { createApp } from '../server.mjs';
 import { createAgenticDeliveryService } from '../lib/agentic/delivery.mjs';
 import { readWebArchiveEntries } from '../lib/runtime/web-archive.mjs';
 import { normalizeSpec, normalizeTaskDag } from '../lib/agentic/planning.mjs';
+import { buildValidCodingChecklist, buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
 
 async function removeTempDir(dir) {
   await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
@@ -170,12 +171,13 @@ function createReworkFlowLlm() {
       }
       if (role === 'coding') {
         codingTurn += 1;
+        const checklistSelfCheck = buildValidCodingChecklist('src/app.mjs', NOTES_APP_INITIAL_SOURCE, 1);
         if (codingTurn === 1) {
           return {
             content: '',
             toolCalls: [
               { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: NOTES_APP_INITIAL_SOURCE }, argumentsText: '{}', parseError: null },
-              { id: 'c2', name: 'finish', arguments: { summary: 'Initial notes app.' }, argumentsText: '{}', parseError: null },
+              { id: 'c2', name: 'finish', arguments: { summary: 'Initial notes app.', checklistSelfCheck }, argumentsText: '{}', parseError: null },
             ],
             finishReason: 'tool_calls', usage: usage100, receipt,
           };
@@ -192,7 +194,7 @@ function createReworkFlowLlm() {
               },
               argumentsText: '{}', parseError: null,
             },
-            { id: 'c4', name: 'finish', arguments: { summary: 'Added empty text validation.' }, argumentsText: '{}', parseError: null },
+            { id: 'c4', name: 'finish', arguments: { summary: 'Added empty text validation.', checklistSelfCheck }, argumentsText: '{}', parseError: null },
           ],
           finishReason: 'tool_calls', usage: usage100, receipt,
         };
@@ -224,7 +226,22 @@ function createReworkFlowLlm() {
         return {
           content: JSON.stringify({
             verdict: 'fail', summary: 'Empty note validation missing.',
-            issues: [{ category: 'code_defect', severity: 'blocking', key: 'empty_note_400', title: 'Reject empty note', detail: 'POST /api/notes must return 400 for empty text.', target: 'src/app.mjs' }],
+            checklist: buildValidReviewChecklist('Found missing empty text validation on POST /api/notes.'),
+            issues: [{
+              category: 'code_defect',
+              severity: 'blocking',
+              key: 'empty_note_400',
+              title: 'Reject empty note',
+              detail: 'POST /api/notes must return 400 for empty text.',
+              target: 'src/app.mjs',
+              evidence: {
+                path: 'src/app.mjs',
+                startLine: 11,
+                endLine: 11,
+                quote: '        const body = JSON.parse(req.body || "{}");',
+              },
+              regressionTests: [{ suite: 'http', name: 'notes CRUD + persistence across restart' }],
+            }],
           }),
           toolCalls: [], finishReason: 'stop', usage: usage100, receipt,
         };
@@ -232,6 +249,7 @@ function createReworkFlowLlm() {
       return {
         content: JSON.stringify({
           verdict: 'pass', summary: 'All checks passed.',
+          checklist: buildValidReviewChecklist('Verified empty text rejection and SQLite restart persistence.'),
           issues: [{ category: 'documentation_evidence', severity: 'advisory', key: 'readme_hint', title: 'Optional README note', detail: 'Document curl examples.', target: 'README.md' }],
         }),
         toolCalls: [], finishReason: 'stop', usage: usage100, receipt,
@@ -243,13 +261,13 @@ function createReworkFlowLlm() {
 function assertReworkReviewDetails(runDetail) {
   const reviewSeats = runDetail.nodeTraces?.review?.reviewSeats;
   assert.equal(reviewSeats?.mode, 'multi_agent_parallel');
-  assert.equal(reviewSeats?.seats?.length, 3);
+  assert.equal(reviewSeats?.seats?.length, 4);
   assert.ok(runDetail.nodeTraces?.api_test?.testSuite?.rawLog);
   const reviewReport2 = runDetail.artifacts.find(a => a.name === 'review-report-r2.md')?.content ?? '';
   assert.match(reviewReport2, /缺陷密度/u);
   assert.match(reviewReport2, /FTR Checklist/u);
   assert.match(reviewReport2, /empty_note_400/u);
-  assert.match(reviewReport2, /R1:open → R2:resolved → R2:closed/u);
+  assert.match(reviewReport2, /R1:open → R2:resolved_unverified → R2:closed/u);
   assert.ok(reviewSeats?.metrics);
   const trackedEmptyNote = (reviewSeats?.bugTracker || []).find(b => b.key === 'empty_note_400');
   assert.equal(trackedEmptyNote?.status, 'closed');
@@ -359,8 +377,8 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
     assert.equal(status.attempts[1].routing, 'accepted');
     assert.equal(status.releaseVerification.status, 'checks_passed');
     assert.equal(status.downloadReady, true);
-    // 7 meeting (3 seats + 3 cross-critiques + 1 moderator) + 1 spec + 1 PM + 1 design_review + 3 coding (L0 + L2 + rework) + 1 test gen + 6 review = 20
-    assert.equal(status.usage.calls, 20);
+    // 7 meeting (3 seats + 3 cross-critiques + 1 moderator) + 1 spec + 1 PM + 1 design_review + 3 coding (L0 + L2 + rework) + 1 test gen + 8 review (4 seats x 2 rounds) = 22
+    assert.equal(status.usage.calls, 22);
 
     await assertReworkDeliveryArtifacts(baseUrl, projectId, runId);
     await assertReworkZipAndVerify(baseUrl, projectId, runId);
@@ -379,11 +397,12 @@ test('agentic delivery stops after 2 consecutive attempts with identical blockin
         return { content: JSON.stringify({ title: 'Stall', summary: 'x', persistenceRequired: false, features: [], dataModel: [], apiRoutes: [], uiFlows: [], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
       }
       if (role === 'coding') {
+        const stubSource = 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>stub</main>" }; }, close(){} }; }';
         return {
           content: '',
           toolCalls: [
-            { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>stub</main>" }; }, close(){} }; }' }, argumentsText: '{}', parseError: null },
-            { id: 'c2', name: 'finish', arguments: { summary: 'stub' }, argumentsText: '{}', parseError: null },
+            { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: stubSource }, argumentsText: '{}', parseError: null },
+            { id: 'c2', name: 'finish', arguments: { summary: 'stub', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', stubSource, 1) }, argumentsText: '{}', parseError: null },
           ],
           finishReason: 'tool_calls',
           receipt,
@@ -401,7 +420,21 @@ test('agentic delivery stops after 2 consecutive attempts with identical blockin
         content: JSON.stringify({
           verdict: 'fail',
           summary: 'Still missing /api/notes.',
-          issues: [{ category: 'code_defect', severity: 'blocking', key: 'missing_api_notes', title: 'Missing API', detail: 'Implement /api/notes.', target: 'src/app.mjs' }],
+          checklist: buildValidReviewChecklist('Verified /api/notes is missing from src/app.mjs.'),
+          issues: [{
+            category: 'code_defect',
+            severity: 'blocking',
+            key: 'missing_api_notes',
+            title: 'Missing API',
+            detail: 'Implement /api/notes.',
+            target: 'src/app.mjs',
+            evidence: {
+              path: 'src/app.mjs',
+              startLine: 1,
+              endLine: 1,
+              quote: 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>stub</main>" }; }, close(){} }; }',
+            },
+          }],
         }),
         toolCalls: [],
         finishReason: 'stop',
@@ -575,14 +608,14 @@ test('failed clean-directory ZIP re-verification blocks download and allows zero
               argumentsText: '{}',
               parseError: null,
             },
-            { id: 'c2', name: 'finish', arguments: { summary: 'Done' }, argumentsText: '{}', parseError: null },
+            { id: 'c2', name: 'finish', arguments: { summary: 'Done', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', NOTES_APP_VALIDATED_SOURCE, 1) }, argumentsText: '{}', parseError: null },
           ],
           finishReason: 'tool_calls',
           receipt,
         };
       }
       if (role === 'verification') return { content: JSON.stringify({ coverageSummary: 'notes', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
-      return { content: JSON.stringify({ verdict: 'pass', summary: 'ok', issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
+      return { content: JSON.stringify({ verdict: 'pass', summary: 'ok', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
     },
   });
 
@@ -675,13 +708,14 @@ function createIterationFlowLlm(onIteration) {
         };
       }
       if (role === 'coding') {
+        const checklistSelfCheck = buildValidCodingChecklist('src/app.mjs', NOTES_APP_VALIDATED_SOURCE, 1);
         if (isIteration) {
           assert.match(allUserText, /Existing Workspace Files/u);
           return {
             content: '',
             toolCalls: [
               { id: 'i1', name: 'edit_file', arguments: { path: 'src/app.mjs', target: '<main>Notes</main>', replacement: "<main data-theme='dark'>Notes Dark Mode</main>" }, argumentsText: '{}', parseError: null },
-              { id: 'i2', name: 'finish', arguments: { summary: 'Added Dark Mode per user feedback.' }, argumentsText: '{}', parseError: null },
+              { id: 'i2', name: 'finish', arguments: { summary: 'Added Dark Mode per user feedback.', checklistSelfCheck }, argumentsText: '{}', parseError: null },
             ],
             finishReason: 'tool_calls', receipt,
           };
@@ -690,13 +724,13 @@ function createIterationFlowLlm(onIteration) {
           content: '',
           toolCalls: [
             { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: NOTES_APP_VALIDATED_SOURCE }, argumentsText: '{}', parseError: null },
-            { id: 'c2', name: 'finish', arguments: { summary: 'Done v1' }, argumentsText: '{}', parseError: null },
+            { id: 'c2', name: 'finish', arguments: { summary: 'Done v1', checklistSelfCheck }, argumentsText: '{}', parseError: null },
           ],
           finishReason: 'tool_calls', receipt,
         };
       }
       if (role === 'verification') return { content: JSON.stringify({ coverageSummary: 'notes', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
-      return { content: JSON.stringify({ verdict: 'pass', summary: 'ok', issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
+      return { content: JSON.stringify({ verdict: 'pass', summary: 'ok', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
     },
   });
 }
@@ -838,7 +872,7 @@ function createPrdGateLlm(state) {
           content: '',
           toolCalls: [
             { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: NOTES_APP_VALIDATED_SOURCE }, argumentsText: '{}', parseError: null },
-            { id: 'c2', name: 'finish', arguments: { summary: 'Done.' }, argumentsText: '{}', parseError: null },
+            { id: 'c2', name: 'finish', arguments: { summary: 'Done.', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', NOTES_APP_VALIDATED_SOURCE, 1) }, argumentsText: '{}', parseError: null },
           ],
           finishReason: 'tool_calls', receipt,
         };
@@ -846,7 +880,7 @@ function createPrdGateLlm(state) {
       if (role === 'verification') {
         return { content: JSON.stringify({ coverageSummary: 'notes', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
       }
-      return { content: JSON.stringify({ verdict: 'pass', summary: 'All passed.', issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
+      return { content: JSON.stringify({ verdict: 'pass', summary: 'All passed.', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
     },
   });
 }
@@ -1043,17 +1077,17 @@ function createLayeredDagLlm(observedLayerPurposes) {
       if (role === 'coding') {
         observedLayerPurposes.push(purpose);
         if (purpose.startsWith('coding_layer_0_')) {
-          return { content: '', toolCalls: [{ id: 'l0-1', name: 'write_file', arguments: { path: 'src/db.mjs', content: LAYERED_DB_SOURCE }, argumentsText: '{}', parseError: null }, { id: 'l0-2', name: 'finish', arguments: { summary: 'Layer 0 DB ready.' }, argumentsText: '{}', parseError: null }], finishReason: 'tool_calls', receipt };
+          return { content: '', toolCalls: [{ id: 'l0-1', name: 'write_file', arguments: { path: 'src/db.mjs', content: LAYERED_DB_SOURCE }, argumentsText: '{}', parseError: null }, { id: 'l0-2', name: 'finish', arguments: { summary: 'Layer 0 DB ready.', checklistSelfCheck: buildValidCodingChecklist('src/db.mjs', LAYERED_DB_SOURCE, 1) }, argumentsText: '{}', parseError: null }], finishReason: 'tool_calls', receipt };
         }
         if (purpose.startsWith('coding_layer_1_')) {
-          return { content: '', toolCalls: [{ id: 'l1-1', name: 'write_file', arguments: { path: 'src/app.mjs', content: LAYERED_APP_SOURCE }, argumentsText: '{}', parseError: null }, { id: 'l1-2', name: 'finish', arguments: { summary: 'Layer 1 HTTP API ready.' }, argumentsText: '{}', parseError: null }], finishReason: 'tool_calls', receipt };
+          return { content: '', toolCalls: [{ id: 'l1-1', name: 'write_file', arguments: { path: 'src/app.mjs', content: LAYERED_APP_SOURCE }, argumentsText: '{}', parseError: null }, { id: 'l1-2', name: 'finish', arguments: { summary: 'Layer 1 HTTP API ready.', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', LAYERED_APP_SOURCE, 1) }, argumentsText: '{}', parseError: null }], finishReason: 'tool_calls', receipt };
         }
-        return { content: '', toolCalls: [{ id: 'l2-1', name: 'write_file', arguments: { path: 'tests/app.test.mjs', content: LAYERED_TEST_SOURCE }, argumentsText: '{}', parseError: null }, { id: 'l2-2', name: 'finish', arguments: { summary: 'Layer 2 integration tests ready.' }, argumentsText: '{}', parseError: null }], finishReason: 'tool_calls', receipt };
+        return { content: '', toolCalls: [{ id: 'l2-1', name: 'write_file', arguments: { path: 'tests/app.test.mjs', content: LAYERED_TEST_SOURCE }, argumentsText: '{}', parseError: null }, { id: 'l2-2', name: 'finish', arguments: { summary: 'Layer 2 integration tests ready.', checklistSelfCheck: buildValidCodingChecklist('tests/app.test.mjs', LAYERED_TEST_SOURCE, 1) }, argumentsText: '{}', parseError: null }], finishReason: 'tool_calls', receipt };
       }
       if (role === 'verification') {
         return { content: JSON.stringify({ coverageSummary: 'layered notes', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
       }
-      return { content: JSON.stringify({ verdict: 'pass', summary: 'Passed', issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
+      return { content: JSON.stringify({ verdict: 'pass', summary: 'Passed', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
     },
   });
 }
