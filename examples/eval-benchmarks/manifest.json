@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "benchmarks": [
+    {
+      "id": "01-light-crud",
+      "title": "轻量书签与标签管理器",
+      "scaleTier": "small-zero-dep",
+      "expectedFileRange": "5-8",
+      "requirementsFile": "01-light-crud.md",
+      "changeRequirementsFile": null,
+      "changeScenario": "无（单期基线）"
+    },
+    {
+      "id": "02-stateful-workflow",
+      "title": "实验室设备借用与多角色审批流",
+      "scaleTier": "small-zero-dep",
+      "expectedFileRange": "8-14",
+      "requirementsFile": "02-stateful-workflow.md",
+      "changeRequirementsFile": "02-stateful-workflow.change-v2.md",
+      "changeScenario": "二期增量变更：新增逾期催还标记、借用次数统计与驳回原因必填校验，保留一期登录/审批/库存扣减回归基线"
+    },
+    {
+      "id": "03-medium-multi-entity",
+      "title": "校园创客工坊多实体运营平台",
+      "scaleTier": "medium-modular",
+      "expectedFileRange": "20-45",
+      "requirementsFile": "03-medium-multi-entity.md",
+      "changeRequirementsFile": null,
+      "changeScenario": "无（中型多实体扩展基准）"
+    }
+  ]
+}
