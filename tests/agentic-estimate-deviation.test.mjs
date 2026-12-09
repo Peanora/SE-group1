@@ -84,6 +84,62 @@ test('zero estimate does not divide by zero', () => {
   assert.equal(result.summary.perMetric.modelCalls.sampleCount, 1);
 });
 
+const pastRun = (id, meanDeviation, mae, stdDev = 0, sampleCount = 2) => ({
+  id,
+  summary: {
+    perMetric: {
+      modelCalls: { sampleCount, mae, stdDev, meanDeviation },
+    },
+  },
+});
+
+test('跨运行累积：用历史偏差校正下一次估算', () => {
+  const result = computeEstimateDeviation({
+    tasks: [task('TASK-001', 4)],
+    actuals: { 'TASK-001': { modelCalls: 5 } },
+    history: [pastRun('run-1', 0.2, 0.3), pastRun('run-2', 0.2, 0.3)],
+  });
+
+  const accumulated = result.history.perMetric.modelCalls;
+  assert.equal(result.history.runCount, 2);
+  assert.equal(accumulated.sampleCount, 4);
+  assert.equal(accumulated.mae, 0.3);
+  assert.equal(accumulated.meanDeviation, 0.2);
+  assert.equal(accumulated.stdDev, 0);
+  assert.equal(accumulated.suggestedMultiplier, 1.2);
+  assert.equal(result.history.overall.suggestedMultiplier, 1.2);
+});
+
+test('没有历史时不编数：累积值与校正系数都是 null', () => {
+  const result = computeEstimateDeviation({ tasks: [], actuals: {} });
+
+  assert.equal(result.history.runCount, 0);
+  assert.equal(result.history.perMetric.modelCalls.sampleCount, 0);
+  assert.equal(result.history.perMetric.modelCalls.mae, null);
+  assert.equal(result.history.perMetric.modelCalls.suggestedMultiplier, null);
+  assert.equal(result.history.overall.mae, null);
+});
+
+test('坏的历史记录被跳过，历史只统计往期运行不含本次结果', () => {
+  const result = computeEstimateDeviation({
+    tasks: [task('TASK-001', 2)],
+    actuals: { 'TASK-001': { modelCalls: 10 } },
+    history: [
+      null,
+      {},
+      { summary: null },
+      { summary: { perMetric: { modelCalls: { sampleCount: 1, mae: null, meanDeviation: null } } } },
+      pastRun('ok', -0.1, 0.1, 0, 1),
+    ],
+  });
+
+  assert.equal(result.history.runCount, 1);
+  assert.equal(result.history.perMetric.modelCalls.sampleCount, 1);
+  assert.equal(result.history.perMetric.modelCalls.meanDeviation, -0.1);
+  assert.equal(result.history.perMetric.modelCalls.suggestedMultiplier, 0.9);
+  assert.equal(result.summary.perMetric.modelCalls.deviationRate ?? result.tasks[0].metrics.modelCalls.deviationRate, 4);
+});
+
 test('actuals may be supplied as a Map and as raw metric values', () => {
   const result = computeEstimateDeviation({
     tasks: [task('TASK-001', 2, 2, 100)],
