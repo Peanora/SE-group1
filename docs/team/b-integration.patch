@@ -1,0 +1,85 @@
+diff --git a/lib/agentic/coder.mjs b/lib/agentic/coder.mjs
+index 826e719..2a7195b 100644
+--- a/lib/agentic/coder.mjs
++++ b/lib/agentic/coder.mjs
+@@ -1,3 +1,5 @@
++import { readReviewKnowledge } from './review/knowledge.mjs';
++import { buildCodingChecklistPrompt, validateCodingChecklist } from './review/self-check.mjs';
+ import { mkdir, mkdtemp, realpath, unlink } from 'node:fs/promises';
+ import path from 'node:path';
+ import { applyProjectFiles, readProjectFiles, validateProjectFiles } from '../runtime/project-files.mjs';
+@@ -64,6 +66,7 @@ export async function runAgenticCoder({
+   signal?.addEventListener('abort', onAbort, { once: true });
+   const combinedSignal = controller.signal;
+
++  const checklistKnowledge = await readReviewKnowledge(path.resolve('data'));
+   const receipts = [];
+   const wrappedChat = async opts => {
+     const res = await llm.chat({ ...opts, signal: combinedSignal, role: 'coding' });
+@@ -207,7 +210,7 @@ export async function runAgenticCoder({
+     const runCodingStageLoop = async ({ stageMaxTurns, requireFullSelfCheck, layerContext = null }) => {
+       const existingFiles = await readProjectFiles(workspace);
+       const messages = [
+-        { role: 'system', content: buildCoderSystemPrompt() },
++        { role: 'system', content: buildCoderSystemPrompt() + '\n' + buildCodingChecklistPrompt(checklistKnowledge) },
+         { role: 'user', content: buildCoderUserPrompt({ requirements, spec, taskPlan, layerContext, existingFiles, feedback }) },
+       ];
+
+@@ -418,7 +421,11 @@ export async function runAgenticCoder({
+             }
+           } else if (call.name === 'finish') {
+             const files = await readProjectFiles(workspace);
+-            if (!requireFullSelfCheck) {
++            const checklist = validateCodingChecklist(call.arguments.checklistSelfCheck, checklistKnowledge, files);
++            tracer?.registerArtifact({nodeId:'coding',name:`coding-checklist-r${attempt}-t${turns}.json`,kind:'json',title:'编码提交前逐项自查',content:{...checklist,sourceHash:computeSourceHash(files)}});
++            if (!checklist.ok) {
++              output = {ok:false,accepted:false,error:'Cannot submit: incomplete or unverified coding checklist.',checklist};
++            } else if (!requireFullSelfCheck) {
+               ranCheckInTurn = true;
+               const layerCheck = await executeIncrementalLayerCheck();
+               if (layerCheck.ok) {
+
+diff --git a/lib/agentic/prompts/coder.mjs b/lib/agentic/prompts/coder.mjs
+index 8d93ad0..32994c5 100644
+--- a/lib/agentic/prompts/coder.mjs
++++ b/lib/agentic/prompts/coder.mjs
+@@ -122,8 +122,11 @@ export const CODER_TOOLS = Object.freeze([
+         type: 'object',
+         properties: {
+           summary: { type: 'string', description: 'Concise summary of implemented routes, data model, UI testids, and fixes.' },
++          checklistSelfCheck: { type: 'object', description: 'Complete every item in the current coding checklist; exact source quotations required for pass.',
++            properties: {checklistVersion:{type:'integer'},checks:{type:'array',items:{type:'object',properties:{id:{type:'string'},status:{enum:['pass','fail','na']},note:{type:'string'},evidence:{type:'object',properties:{path:{type:'string'},startLine:{type:'integer'},endLine:{type:'integer'},quote:{type:'string'}},required:['path','startLine','endLine','quote'],additionalProperties:false}},required:['id','status','note'],additionalProperties:false}}},
++            required:['checklistVersion','checks'],additionalProperties:false },
+         },
+-        required: ['summary'],
++        required: ['summary', 'checklistSelfCheck'],
+         additionalProperties: false,
+       },
+     },
+
+diff --git a/lib/agentic/acceptance.mjs b/lib/agentic/acceptance.mjs
+index 2cdb978..2acb045 100644
+--- a/lib/agentic/acceptance.mjs
++++ b/lib/agentic/acceptance.mjs
+@@ -404,6 +404,8 @@ export async function runAgenticAcceptance({
+         sourceHash,
+         tracer,
+         signal,
++        reviewDataDir: path.resolve('data'),
++        reviewIdentity: {runId:rootDir,reviewId:`${rootDir}/${candidateCommit}/${attempt}/${round}`},
+       });
+       allReceipts.push(...lastReview.receipts);
+
+@@ -452,6 +454,12 @@ export async function runAgenticAcceptance({
+       });
+
+       rounds.push({ round, execution: lastExecution, review: lastReview });
++      if (!lastReview.complete) return {
++        status:'failed',routing:'stalled',candidateCommit,sourceHash,scripts,execution:lastExecution,review:lastReview,
++        reportMarkdown:lastReview.reportMarkdown,evidenceIndex:null,rounds,stalled:true,
++        receipts:allReceipts,usage:summarizeReceipts(allReceipts),
++        error:'Independent review incomplete: retry review after fixing missing evidence; do not regenerate code or acceptance scripts.',
++      };
+
+       if (lastReview.routing === 'accepted') {
+         const evidenceIndex = buildEvidenceIndexMarkdown({

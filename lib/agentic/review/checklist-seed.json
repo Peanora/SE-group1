@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "items": [
+    { "id": "REV-INPUT", "title": "验证正常、非法和边界输入", "rootCauses": ["缺少输入校验"], "ruleIds": [] },
+    { "id": "REV-AUTH", "title": "验证服务端权限和数据归属", "rootCauses": ["权限校验遗漏"], "ruleIds": [] },
+    { "id": "REV-PERSIST", "title": "验证事务、读回和重启持久化", "rootCauses": ["事务边界错误"], "ruleIds": [] },
+    { "id": "REV-FUNCTION", "title": "控制函数长度和复杂度", "rootCauses": ["函数职责过多"], "ruleIds": ["max-lines-per-function", "complexity"] },
+    { "id": "REV-ERROR", "title": "错误处理不能吞掉异常", "rootCauses": ["异常被吞掉"], "ruleIds": ["no-empty"] },
+    { "id": "REV-CLEAN", "title": "清理未使用变量并保持命名一致", "rootCauses": ["变量与命名规范遗漏"], "ruleIds": ["no-unused-vars", "camelcase"] }
+  ]
+}
