@@ -1,0 +1,40 @@
+name: Repository quality
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Taskflow quality
+    runs-on: ubuntu-latest
+    env:
+      LINT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run lint
+      - name: Run tests
+        shell: bash
+        run: |
+          set -o pipefail
+          npm test | tee "$RUNNER_TEMP/tests.tap"
+      - name: List skipped tests
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f "$RUNNER_TEMP/tests.tap" ]]; then
+            awk '/# SKIP/ { print; n++ } END { print "Skip entries reported:", n+0 }' "$RUNNER_TEMP/tests.tap"
+          else
+            echo "Test step did not produce a log"
+          fi
