@@ -99,6 +99,9 @@ export interface AuditEventRecord {
 export const EXECUTION_MODES = ['greenfield', 'brownfield'] as const;
 export type ExecutionMode = (typeof EXECUTION_MODES)[number];
 
+export const PROJECT_PROFILE_IDS = ['small-zero-dep', 'medium-modular'] as const;
+export type ProjectProfileId = (typeof PROJECT_PROFILE_IDS)[number];
+
 export const WORKFLOW_NODE_KINDS = ['stage', 'task', 'human_gate', 'checkpoint'] as const;
 export type WorkflowNodeKind = (typeof WORKFLOW_NODE_KINDS)[number];
 
@@ -171,6 +174,7 @@ export interface WorkflowGraphDraft {
   projectId: string;
   baseVersionTag: string | null;
   executionMode: ExecutionMode;
+  projectProfile?: ProjectProfileId;
   enableCrossCritique?: boolean;
   targetRepoPath?: string | null;
   sourceCommit?: string | null;
