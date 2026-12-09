@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import { createApp } from '../server.mjs';
 import { minimalEnv } from '../lib/runtime/managed-process.mjs';
+import { buildValidCodingChecklist, buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
 
 function createLocalSqliteRuntime() {
   return async function startRuntime({ workspace }) {
@@ -85,11 +86,12 @@ function createMockLlmForRole() {
         };
       }
       if (role === 'coding') {
+        const appSource = 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>Demo</main>" }; }, close(){} }; }';
         return {
           content: '',
           toolCalls: [
-            { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>Demo</main>" }; }, close(){} }; }' }, argumentsText: '{}', parseError: null },
-            { id: 'c2', name: 'finish', arguments: { summary: 'Done' }, argumentsText: '{}', parseError: null },
+            { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: appSource }, argumentsText: '{}', parseError: null },
+            { id: 'c2', name: 'finish', arguments: { summary: 'Done', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', appSource, 1) }, argumentsText: '{}', parseError: null },
           ],
           finishReason: 'tool_calls',
           receipt,
@@ -98,7 +100,7 @@ function createMockLlmForRole() {
       if (role === 'verification') {
         return { content: JSON.stringify({ coverageSummary: 'home', httpTestCode: httpScript, browserTestCode: browserScript }), toolCalls: [], finishReason: 'stop', receipt };
       }
-      return { content: JSON.stringify({ verdict: 'pass', summary: 'All passed.', issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
+      return { content: JSON.stringify({ verdict: 'pass', summary: 'All passed.', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
     },
   });
 }
