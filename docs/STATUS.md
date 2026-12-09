@@ -14,7 +14,9 @@
 
 ## 发布证据
 
-本次冲刺最终真实模型运行的编号、耗时、调用次数、ZIP SHA-256 和最终 CI 结果均待集成后登记。环境跳过项另列。过往结果见[历史交接记录](archive/STATUS-before-sprint.md)。
+- 阶段版本 `v0.3.0` 已发布，标签指向 `5bb2ac3`。发布条件和证据见[冲刺发布说明](team/release-notes.md)。
+- `main` 集成基线 `c602b71` 已纳入 F、A 和 B。[主分支 CI](https://github.com/Peanora/SE-group1/actions/runs/48245393385) 中安装、前后端类型检查、lint 和全量测试通过，157 项中 145 通过、0 失败、12 环境跳过。
+- `v1.0.0` 待 C、D、E 集成后复验。本次冲刺最终真实模型运行的编号、耗时、调用次数、ZIP SHA-256 和最终 CI 结果均待登记。过往结果见[历史交接记录](archive/STATUS-before-sprint.md)。
 
 ## 已知边界与范围外说明
 
