@@ -17,6 +17,8 @@
 
 ## main 合并门禁验收
 
-2026-12-09 针对 `main` 的 `c602b71` 查询 GitHub 分支元数据与有效规则。保护为关闭，必需检查和有效规则列表均为空。该提交的 [Taskflow quality](https://github.com/Peanora/SE-group1/actions/runs/48245393385) 已运行通过，F-1 和 F-3 的合并权限证据待仓库管理员配置后获取。
+2026-12-09 仓库管理员已为 `main` 启用 Classic 分支保护规则（必需 PR、至少 1 名独立评审批准、必需状态检查 `Taskflow quality`、禁用强推与删除），F-1、F-2、F-3 全部反例与截图证据已归档于 [evidence/README.md](evidence/README.md)：
 
-管理员将 `Taskflow quality` 设为必需状态检查，并要求至少 1 名独立评审批准。配置后以实际 PR 取证。F-1 核对测试失败时合并入口被阻止。F-3 核对取得独立批准后作者账号仍无法执行合并，记录有效规则与 PR 页面。F-2 的 200 行函数反例见 [lint 失败日志](https://github.com/Peanora/SE-group1/actions/runs/48220535956/job/148019267990)。
+- **F-1（测试失败禁止合并）**：反例 PR [#33](https://github.com/Peanora/SE-group1/pull/33)（`feat/F-test-fail-proof`，提交 `c3cd250`）在 `check` 与 `lint` 通过后于 `Run tests` 故意失败（[失败作业日志](https://github.com/Peanora/SE-group1/actions/runs/48262228796/job/148158710778)），合并按钮被 `Taskflow quality` 必需检查锁定（见 [f-1-merge-blocked.png](evidence/f-1-merge-blocked.png)），取证后已关闭。
+- **F-2（200 行函数触发 lint 失败）**：反例 PR [#27](https://github.com/Peanora/SE-group1/pull/27) 触发 `max-lines-per-function` 报错（[lint 失败日志](https://github.com/Peanora/SE-group1/actions/runs/48220535956/job/148019267990)），截图归档见 [f-2-lint-failure.png](evidence/f-2-lint-failure.png)，取证后已关闭。
+- **F-3（禁止作者自合）**：开启 `Require approvals: 1` 与 `Do not allow bypassing the above settings` 后实测 API `protected: true`、`enforcement_level: "everyone"`（设置截图见 [f-3-branch-protection-top.jpg](evidence/f-3-branch-protection-top.jpg) 与 [f-3-branch-protection-bottom.png](evidence/f-3-branch-protection-bottom.png)），PR #33 页面显示 `Review required` 且禁止作者自合；后续集成阶段管理员仅对组员持续保持 PR + CI + 审批强制生效，终版发布前可再次恢复管理员同级拦截。
