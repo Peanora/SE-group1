@@ -1,0 +1,142 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  MAX_TASK_WRITE_PATHS,
+  analyzeTaskDag,
+  generatePmTaskPlan,
+  validateRequirementCoverage,
+  validateTaskDagStructure,
+} from '../lib/agentic/planning.mjs';
+import { buildPmPlanSystemPrompt } from '../lib/agentic/prompts/planning.mjs';
+
+const task = (id, dependsOn = [], writePaths = ['src/app.mjs'], requirementIds = ['REQ-001']) => ({
+  id,
+  title: id,
+  description: id,
+  dependsOn,
+  requirementIds,
+  writePaths,
+});
+
+test('PM prompt no longer hardcodes the diamond template', () => {
+  const prompt = buildPmPlanSystemPrompt();
+
+  assert.doesNotMatch(prompt, /Layer 0 \(1 task\)/u);
+  assert.doesNotMatch(prompt, /2 to 3 PARALLEL/u);
+  assert.doesNotMatch(prompt, /Layer 2 \(1 convergence task\)/u);
+  assert.match(prompt, /product.*feature.*module/iu);
+  assert.match(prompt, /never a fixed template/iu);
+});
+
+test('long sequential requirements produce a DAG deeper than 3 layers', () => {
+  const tasks = [
+    task('TASK-001', []),
+    task('TASK-002', ['TASK-001']),
+    task('TASK-003', ['TASK-002']),
+    task('TASK-004', ['TASK-003']),
+    task('TASK-005', ['TASK-004']),
+  ];
+
+  const analysis = analyzeTaskDag(tasks);
+
+  assert.equal(analysis.acyclic, true);
+  assert.equal(analysis.depth, 5);
+  assert.equal(analysis.width, 1);
+  assert.deepEqual(analysis.layers, [['TASK-001'], ['TASK-002'], ['TASK-003'], ['TASK-004'], ['TASK-005']]);
+});
+
+test('wide parallel requirements produce at least 4 tasks in one layer', () => {
+  const tasks = [
+    task('TASK-001', []),
+    task('TASK-002', ['TASK-001']),
+    task('TASK-003', ['TASK-001']),
+    task('TASK-004', ['TASK-001']),
+    task('TASK-005', ['TASK-001']),
+    task('TASK-006', ['TASK-002', 'TASK-003', 'TASK-004', 'TASK-005']),
+  ];
+
+  const analysis = analyzeTaskDag(tasks);
+
+  assert.equal(analysis.depth, 3);
+  assert.equal(analysis.width, 4);
+  assert.deepEqual(analysis.layers[1], ['TASK-002', 'TASK-003', 'TASK-004', 'TASK-005']);
+});
+
+test('analyzeTaskDag reports cycles instead of pretending the DAG is valid', () => {
+  const analysis = analyzeTaskDag([
+    task('TASK-001', ['TASK-003']),
+    task('TASK-002', ['TASK-001']),
+    task('TASK-003', ['TASK-002']),
+  ]);
+
+  assert.equal(analysis.acyclic, false);
+  assert.equal(analysis.depth, 0);
+  assert.deepEqual(analysis.cyclicTaskIds, ['TASK-001', 'TASK-002', 'TASK-003']);
+});
+
+test('requirement coverage is measured from the model output, not the repaired plan', () => {
+  const spec = {
+    requirements: [
+      { id: 'REQ-001', title: 'A', description: 'A' },
+      { id: 'REQ-002', title: 'B', description: 'B' },
+    ],
+  };
+  const rawTasks = [task('TASK-001', [], ['src/app.mjs'], ['REQ-001'])];
+
+  const coverage = validateRequirementCoverage(rawTasks, spec);
+
+  assert.deepEqual(coverage.required, ['REQ-001', 'REQ-002']);
+  assert.deepEqual(coverage.covered, ['REQ-001']);
+  assert.deepEqual(coverage.uncovered, ['REQ-002']);
+});
+
+test('structure validation flags oversized tasks and reports depth and width', () => {
+  const spec = { requirements: [{ id: 'REQ-001', title: 'A', description: 'A' }] };
+  const normalized = [
+    task('TASK-001', [], ['src/a.mjs', 'src/b.mjs', 'src/c.mjs']),
+    task('TASK-002', ['TASK-001'], ['src/d.mjs', 'src/e.mjs', 'src/f.mjs', 'src/g.mjs']),
+  ];
+
+  const report = validateTaskDagStructure({ rawTasks: normalized, tasks: normalized, spec });
+
+  assert.equal(MAX_TASK_WRITE_PATHS, 3);
+  assert.equal(report.ok, false);
+  assert.deepEqual(report.oversizedTaskIds, ['TASK-002']);
+  assert.deepEqual(report.uncoveredRequirementIds, []);
+  assert.equal(report.depth, 2);
+  assert.equal(report.width, 1);
+});
+
+test('generatePmTaskPlan exposes the measured DAG structure for the model plan', async () => {
+  const llm = {
+    async chat({ purpose }) {
+      assert.equal(purpose, 'pm_task_plan');
+      return {
+        content: JSON.stringify({
+          architecture: { overview: 'free-form DAG' },
+          tasks: [
+            task('TASK-001', [], ['src/a.mjs'], ['REQ-001']),
+            task('TASK-002', ['TASK-001'], ['src/b.mjs'], ['REQ-001']),
+            task('TASK-003', ['TASK-002'], ['src/c.mjs'], ['REQ-001']),
+            task('TASK-004', ['TASK-003'], ['src/d.mjs'], ['REQ-001']),
+            task('TASK-005', ['TASK-004'], ['src/e.mjs'], ['REQ-001']),
+          ],
+        }),
+        receipt: { model: 'mock' },
+      };
+    },
+  };
+  const spec = {
+    title: 'D3 chain',
+    persistenceRequired: false,
+    requirements: [{ id: 'REQ-001', title: 'A', description: 'A' }],
+  };
+
+  const plan = await generatePmTaskPlan({ llm, requirements: 'A', spec });
+
+  assert.equal(plan.source, 'model');
+  assert.equal(plan.structure.depth, 5);
+  assert.equal(plan.structure.width, 1);
+  assert.equal(plan.structure.ok, true);
+  assert.deepEqual(plan.structure.uncoveredRequirementIds, []);
+});
