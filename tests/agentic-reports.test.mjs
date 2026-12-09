@@ -126,3 +126,101 @@ test('buildPspPostmortemReport sums effort percentages to 100% and generates def
   assert.ok(psp.pipRecommendations.some(r => r.includes('返工根因改进')));
   assert.match(psp.markdown, /PSP 过程度量与 Postmortem/u);
 });
+
+test('E2: buildRtmMatrix never falls back to prdItems[0] or slice(0, 3) source files', () => {
+  const rtm = buildRtmMatrix({
+    prd: { inScope: [{ id: 'PRD-001', title: '用户登录', priority: 'P0' }] },
+    spec: {
+      title: 'Shop',
+      requirements: [
+        { id: 'REQ-001', title: '用户登录' },
+        { id: 'REQ-002', title: '完全不匹配的导出功能' },
+      ],
+    },
+    tasks: [
+      { id: 'TASK-001', requirementIds: ['REQ-001'], writePaths: ['src/auth.mjs'] },
+      { id: 'TASK-002', requirementIds: ['REQ-002'], writePaths: ['src/missing-export.mjs'] },
+    ],
+    candidateFiles: [{ path: 'src/auth.mjs' }, { path: 'src/other1.mjs' }, { path: 'src/other2.mjs' }],
+    attempts: [{ http: { passed: 2, failed: 0 }, browser: { passed: 2, failed: 0 } }],
+    review: { openBlockingIssues: 0, blockingCodeDefects: [] },
+  });
+
+  const req2 = rtm.rows.find(r => r.reqId === 'REQ-002');
+  assert.equal(req2.prdId, '—');
+  assert.deepEqual(req2.sourceFiles, []);
+  assert.equal(req2.sourceLinkStatus, 'unlinked');
+  assert.equal(req2.status, 'uncovered');
+  assert.match(rtm.markdown, /\| unlinked \|/u);
+});
+
+test('E2 & E5: skipped E2E and missing selfCheck fail structured Exit Criteria', () => {
+  const report = buildIntegrationTestReport({
+    spec: { title: 'Notes App' },
+    attempts: [{
+      candidateCommit: 'abc123',
+      http: { passed: 4, failed: 0 },
+      browser: { passed: 0, failed: 0, skipped: true },
+      review: { verdict: 'pass', openBlockingIssues: 0 },
+    }],
+    releaseVerification: { status: 'checks_passed', coldStart: { skipped: false, httpStatus: 200 }, http: { passed: 4 }, browserSuite: { passed: 0 } },
+  });
+
+  const l1 = report.layers[0];
+  const l3 = report.layers[2];
+  assert.equal(l1.status, 'no_data');
+  assert.equal(l1.ok, false);
+  assert.equal(l1.detail, '无数据');
+  assert.equal(l3.status, 'skipped');
+  assert.equal(l3.ok, false);
+  assert.equal(report.exitCriteria.e2e_not_skipped, false);
+  assert.equal(report.overallPassed, false);
+  assert.match(report.markdown, /`SKIPPED`/u);
+  assert.match(report.markdown, /`NO_DATA`/u);
+});
+
+test('E5: structured Exit Criteria checks P0 verified status from RTM without regex matching', () => {
+  const rtm = {
+    rows: [
+      { reqId: 'REQ-001', priority: 'P0', status: 'verified' },
+      { reqId: 'REQ-002', priority: 'P0', status: 'uncovered' },
+    ],
+  };
+  const report = buildIntegrationTestReport({
+    spec: { title: 'Notes App' },
+    rtm,
+    attempts: [{
+      selfCheck: { ok: true, testsPassed: 2, testsFailed: 0, smokeOk: true },
+      http: { passed: 4, failed: 0 },
+      browser: { passed: 2, failed: 0 },
+      review: { verdict: 'pass', openBlockingIssues: 0 },
+    }],
+    testPlan: {
+      exitCriteria: [
+        { id: 'p0_verified', key: 'p0_verified', criterion: '全部 P0 需求已验证' },
+        { id: 'e2e_not_skipped', key: 'e2e_not_skipped', criterion: 'E2E 未跳过且通过' },
+      ],
+    },
+    releaseVerification: { status: 'checks_passed', coldStart: { skipped: false, httpStatus: 200 }, http: { passed: 4 }, browserSuite: { passed: 2 } },
+  });
+
+  assert.equal(report.exitCriteria.p0_verified, false);
+  assert.equal(report.overallPassed, false);
+  assert.equal(report.exitEvaluations.find(e => e.id === 'p0_verified')?.passed, false);
+  assert.equal(report.exitEvaluations.find(e => e.id === 'e2e_not_skipped')?.passed, true);
+});
+
+test('E7: buildPspPostmortemReport outputs factual PIP items without hardcoded causal template claims', () => {
+  const psp = buildPspPostmortemReport({
+    spec: { title: 'Clean Run', requirements: [{ id: 'REQ-001' }] },
+    tasks: [{ id: 'TASK-001' }],
+    attempts: [{ routing: 'accepted' }],
+    bugTracker: [],
+    staticAudit: { metrics: { totalFiles: 2, totalLoc: 120, totalSloc: 100, kloc: 0.1, testSloc: 30, testToCodeRatio: 0.3 }, warnCount: 0 },
+  });
+
+  assert.doesNotMatch(psp.markdown, /前置需求会议、设计评审与测试左移使本次实现一次性通过/u);
+  assert.doesNotMatch(psp.markdown, /本次流程各项度量指标健康/u);
+  assert.ok(psp.pipRecommendations.some(item => item.includes('实际返工轮次：0 轮')));
+  assert.ok(psp.pipRecommendations.some(item => item.includes('测试代码比 0.3')));
+});
