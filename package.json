@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node scripts/start-local.mjs",
     "dev": "node --watch server.mjs",
-    "check": "npm run ui:typecheck && node scripts/check-syntax.mjs",
+    "check": "npm run ui:typecheck && npm run server:typecheck && node scripts/check-syntax.mjs",
     "test": "node --test --test-concurrency=4 tests/*.test.mjs",
     "agentic:test": "node --test --test-concurrency=2 tests/agentic-coder.test.mjs tests/agentic-acceptance.test.mjs tests/agentic-delivery-http.test.mjs tests/agentic-workbench-browser.test.mjs",
     "model:check": "node scripts/check-model.mjs",
@@ -20,7 +20,8 @@
     "ui:watch": "vite build --watch",
     "pretest": "npm run ui:build",
     "preagentic:test": "npm run ui:build",
-    "predev": "npm run ui:build"
+    "predev": "npm run ui:build",
+    "server:typecheck": "tsc --project tsconfig.server.json"
   },
   "dependencies": {
     "@radix-ui/react-slot": "1.2.4",
@@ -34,6 +35,7 @@
     "undici": "6.29.1"
   },
   "devDependencies": {
+    "@types/node": "^22.20.7",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "typescript": "7.0.2",
