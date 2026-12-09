@@ -1,6 +1,6 @@
 {
   "name": "taskflow-requirements-workbench",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "面向全栈 Web 业务的透明多 Agent 软件研发编排与受控交付工作台",
