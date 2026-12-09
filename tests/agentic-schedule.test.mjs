@@ -124,6 +124,34 @@ test('normalizeTaskEstimate does not derive story points from human hours', () =
   assert.equal(estimate.hoursSource, 'provided');
 });
 
+test('normalizeTaskEstimate treats null and empty metric values as missing, not zero', () => {
+  const estimate = normalizeTaskEstimate({
+    metrics: { modelCalls: { optimistic: '', mostLikely: '', pessimistic: '' } },
+  });
+
+  assert.equal(estimate.metrics.modelCalls.source, 'omitted');
+  assert.equal(estimate.metrics.modelCalls.expected, undefined);
+});
+
+test('measurable totals report sample counts and missing dimensions as 未提供', () => {
+  const schedule = computeCpmSchedule([{ id: 'T1', title: 'T1', duration: 1 }]);
+
+  assert.equal(schedule.measurableSampleCounts.modelCalls, 0);
+  const markdown = renderSchedulePlanMarkdown(schedule, { title: 'empty metrics' });
+  assert.match(markdown, /模型调用次数 `未提供`/u);
+  assert.doesNotMatch(markdown, /模型调用次数 `0 次`/u);
+});
+
+test('fallback human hours render as 未提供 instead of a fabricated fallback', () => {
+  const schedule = computeCpmSchedule([{ id: 'T1', title: 'T1', duration: 3 }]);
+  schedule.tasks[0].estimate.hoursSource = 'fallback';
+
+  const markdown = renderSchedulePlanMarkdown(schedule, { title: 'fallback hours' });
+
+  assert.doesNotMatch(markdown, /\(fallback\)/u);
+  assert.match(markdown, /\| 未提供 \|/u);
+});
+
 test('renderSchedulePlanMarkdown reports measurable estimates and labels hours as reference', () => {
   const schedule = computeCpmSchedule([
     {
