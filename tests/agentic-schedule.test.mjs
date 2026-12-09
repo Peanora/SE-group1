@@ -96,3 +96,54 @@ test('computeCpmSchedule rejects dependency cycles explicitly', () => {
     /cycle/iu,
   );
 });
+
+test('normalizeTaskEstimate keeps measurable three-point estimates for D1 dimensions', () => {
+  const estimate = normalizeTaskEstimate({
+    modelCalls: { optimistic: 4, mostLikely: 8, pessimistic: 12 },
+    codingRounds: { optimistic: 2, mostLikely: 3, pessimistic: 4 },
+    changedLoc: { optimistic: 50, mostLikely: 100, pessimistic: 150 },
+  });
+
+  assert.equal(estimate.metrics.modelCalls.source, 'provided');
+  assert.equal(estimate.metrics.modelCalls.expected, 8);
+  assert.equal(estimate.metrics.modelCalls.stdDev, 1.33);
+  assert.equal(estimate.metrics.codingRounds.expected, 3);
+  assert.equal(estimate.metrics.changedLoc.expected, 100);
+  assert.equal(estimate.metrics.changedLoc.stdDev, 16.67);
+});
+
+test('normalizeTaskEstimate does not derive story points from human hours', () => {
+  const estimate = normalizeTaskEstimate({
+    optimisticHours: 1,
+    mostLikelyHours: 2,
+    pessimisticHours: 4,
+  });
+
+  assert.equal(estimate.storyPointsProvided, false);
+  assert.equal(estimate.storyPoints, undefined);
+  assert.equal(estimate.hoursSource, 'provided');
+});
+
+test('renderSchedulePlanMarkdown reports measurable estimates and labels hours as reference', () => {
+  const schedule = computeCpmSchedule([
+    {
+      id: 'T1',
+      title: '可度量估算任务',
+      estimate: {
+        modelCalls: { optimistic: 4, mostLikely: 8, pessimistic: 12 },
+        codingRounds: { optimistic: 2, mostLikely: 3, pessimistic: 4 },
+        changedLoc: { optimistic: 50, mostLikely: 100, pessimistic: 150 },
+        optimisticHours: 1,
+        mostLikelyHours: 2,
+        pessimisticHours: 4,
+      },
+    },
+  ]);
+  const markdown = renderSchedulePlanMarkdown(schedule, { title: 'D1 示例' });
+
+  assert.match(markdown, /模型调用次数/u);
+  assert.match(markdown, /编码轮次/u);
+  assert.match(markdown, /改动行数/u);
+  assert.match(markdown, /人工等价工时.*参考/u);
+  assert.doesNotMatch(markdown, /故事点由工时换算/u);
+});
