@@ -7,6 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createDefaultWorkflowGraphDraft } from '../lib/core/contracts.mjs';
 import { runAgenticDelivery } from '../lib/agentic/delivery.mjs';
+import { validateWorkflowGraph } from '../lib/agentic/workflow-validator.mjs';
 
 function createLocalRuntime() {
   return async function startRuntime({ workspace }) {
@@ -158,6 +159,45 @@ test('greenfield delivery follows workflowGraph dependsOn order when design_revi
       ['spec', 'design_review', 'planning'],
       `Expected design_review to run before planning per workflowGraph dependsOn, got: ${executionOrder.join(' -> ')}`,
     );
+  } finally {
+    await rm(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test('greenfield validator and scheduler reject cross-phase dependency putting planning after coding instead of silently reordering', async () => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'a2-cross-phase-reject-'));
+  const executionOrder = [];
+  const draft = createDefaultWorkflowGraphDraft({ projectId: 'p-a2-invalid', executionMode: 'greenfield' });
+  for (const node of draft.nodes) {
+    node.writePaths = [];
+    if (node.id === 'coding') node.dependsOn = ['spec'];
+    if (node.id === 'planning') node.dependsOn = ['coding'];
+    if (node.id === 'design_review') node.dependsOn = ['planning'];
+  }
+  const validation = validateWorkflowGraph(draft);
+  assert.equal(validation.valid, false, 'Expected cross-phase planning-after-coding graph to fail validation');
+  assert.ok(
+    validation.issues.some(issue => issue.level === 'error' && issue.nodeId === 'planning'),
+    `Expected contract error targeting planning, got: ${JSON.stringify(validation.issues)}`,
+  );
+  try {
+    const result = await runAgenticDelivery({
+      projectId: 'p-a2-invalid',
+      requirements: 'Build a minimal page returning ok on GET /.',
+      workflowTemplate: 'standard',
+      workflowGraph: draft,
+      enableRequirementsMeeting: false,
+      llmForRole: createOrderTrackingLlm(executionOrder),
+      rootDir,
+      useSandbox: false,
+      startRuntime: createLocalRuntime(),
+      runBrowser: false,
+      verifyArchive: false,
+      coldStartCheck: false,
+    });
+    assert.equal(result.status, 'failed');
+    assert.match(String(result.error || ''), /工作流图静态校验未通过/u);
+    assert.deepEqual(executionOrder, [], 'Scheduler must not run any node when workflowGraph fails validation');
   } finally {
     await rm(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }

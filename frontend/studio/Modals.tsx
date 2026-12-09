@@ -174,7 +174,9 @@ export function StartDeliveryModal({
   const agenticReady = health?.agenticDelivery?.ready === true;
   const agenticDefault = health?.agenticDelivery?.default !== false;
   const legacyReady = health?.automaticDelivery?.ready === true && health?.automaticDelivery?.available === true;
-  const [useAgentic, setUseAgentic] = useState(agenticReady && (agenticDefault || !legacyReady));
+  const defaultUseAgentic = agenticReady && (agenticDefault || !legacyReady);
+  const [useAgenticOverride, setUseAgenticOverride] = useState<boolean | null>(null);
+  const useAgentic = useAgenticOverride ?? defaultUseAgentic;
   const [executionMode, setExecutionMode] = useState<ExecutionMode>('greenfield');
   const [targetRepoPath, setTargetRepoPath] = useState('');
   const [repoInfo, setRepoInfo] = useState<GitRepoInspection | null>(null);
@@ -187,7 +189,7 @@ export function StartDeliveryModal({
 
   useEffect(() => {
     if (open) {
-      setUseAgentic(agenticReady && (agenticDefault || !legacyReady));
+      setUseAgenticOverride(null);
       setExecutionMode('greenfield');
       setTargetRepoPath('');
       setRepoInfo(null);
@@ -359,7 +361,7 @@ export function StartDeliveryModal({
                   id="automatic-agentic-engine"
                   type="checkbox"
                   checked={useAgentic}
-                  onChange={e => setUseAgentic(e.target.checked)}
+                  onChange={e => setUseAgenticOverride(e.target.checked)}
                 />
                 <span>使用 Agentic 工具循环执行引擎（默认推荐，取消可切回旧流程）</span>
               </label>
