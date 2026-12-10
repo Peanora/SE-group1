@@ -7,12 +7,15 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import {
   aggregateRequirementTestResults,
+  buildDefectAmplificationStats,
   buildIntegrationTestReport,
   buildPspPostmortemReport,
   buildRtmMatrix,
+  classifyErrorsAndDefects,
   computeLatencyStats,
   extractReqIdsFromTestName,
   generatePairwiseMatrix,
+  resolveDefectOriginPhase,
 } from '../lib/agentic/reports.mjs';
 import {
   buildAcceptanceTestSystemPrompt,
@@ -700,4 +703,91 @@ test('E-3 regressions: untagged/empty cases, bare REQ-002, skipped runner test, 
   const blockedReport = buildIntegrationTestReport({ spec: baseSpec, rtm: blockedRtm, attempts: allTaggedAttempts, releaseVerification: okRelease });
   assert.equal(blockedReport.exitCriteria.no_blocking_review, false);
   assert.equal(blockedReport.overallPassed, false);
+});
+
+test('E4 / E-5: buildDefectAmplificationStats computes per-phase detections, escaped counts, and DRE without fake numbers', () => {
+  assert.equal(resolveDefectOriginPhase({ originPhase: 'design_review' }), 'design_review');
+  assert.equal(resolveDefectOriginPhase({ rootCause: '需求规格遗漏边界条件' }), 'requirements');
+  assert.equal(resolveDefectOriginPhase({ rootCause: '缺少输入校验逻辑' }), 'self_check');
+  assert.equal(resolveDefectOriginPhase({ rootCause: 'other miscellaneous note' }), 'unknown');
+
+  const psp = buildPspPostmortemReport({
+    spec: { title: 'Amplification App', requirements: [{ id: 'REQ-001' }] },
+    meetingResult: { openIssues: [{ id: 'OI-1' }, { id: 'OI-2' }] },
+    designReview: { blockingFindings: [{ id: 'DR-1' }] },
+    attempts: [
+      { selfCheck: { testsPassed: 3, testsFailed: 2 }, http: { passed: 4, failed: 1 }, browser: { passed: 2, failed: 0 }, routing: 'rework_code' },
+      { selfCheck: { testsPassed: 5, testsFailed: 0 }, http: { passed: 5, failed: 0 }, browser: { passed: 2, failed: 0 }, routing: 'accepted' },
+    ],
+    bugTracker: [
+      { key: 'b1', sev: 'Sev2', status: 'closed', rootCause: '需求理解偏差' },
+      { key: 'b2', sev: 'Sev2', status: 'closed', originPhase: 'design_review', rootCause: '架构契约不一致' },
+      { key: 'b3', sev: 'Sev3', status: 'closed', rootCause: 'unclassified mystery' },
+    ],
+  });
+
+  const amp = psp.defectAmplification;
+  assert.equal(amp.hasEvidence, true);
+  assert.equal(amp.totalDetected, 9); // 2 + 1 + 2 + 1 + 0 + 3
+  assert.equal(amp.totalAttributedOrigins, 2);
+  assert.equal(amp.unknownOriginCount, 1);
+
+  const reqPhase = amp.phases.find(p => p.phaseId === 'requirements');
+  // 2 found in requirements, 1 escaped from requirements to code_review -> DRE = 2 / (2 + 1) = 66.7%
+  assert.equal(reqPhase.found, 2);
+  assert.equal(reqPhase.injected, 1);
+  assert.equal(reqPhase.escapedToLater, 1);
+  assert.equal(reqPhase.detectionEfficiencyPct, 66.7);
+
+  const designPhase = amp.phases.find(p => p.phaseId === 'design_review');
+  // 1 found in design_review, 2 escaped past design_review (b1 from req + b2 from design) -> DRE = 1 / 3 = 33.3%
+  assert.equal(designPhase.found, 1);
+  assert.equal(designPhase.escapedToLater, 2);
+  assert.equal(designPhase.detectionEfficiencyPct, 33.3);
+
+  const reviewPhase = amp.phases.find(p => p.phaseId === 'code_review');
+  assert.equal(reviewPhase.found, 3);
+  assert.equal(reviewPhase.detectionEfficiencyPct, 100);
+
+  assert.match(psp.markdown, /## 七、Defect Amplification（缺陷放大统计与各阶段检出效率）/u);
+  assert.match(psp.markdown, /\| 需求会议 \| 2 \| 1 \| 1 \| `66\.7%` \|/u);
+  assert.match(psp.markdown, /\| 设计评审 \| 1 \| 1 \| 2 \| `33\.3%` \|/u);
+
+  const emptyAmp = buildDefectAmplificationStats({});
+  assert.equal(emptyAmp.hasEvidence, false);
+  assert.ok(emptyAmp.phases.every(p => p.detectionEfficiencyPct === null));
+  const emptyPsp = buildPspPostmortemReport({});
+  assert.match(emptyPsp.markdown, /统计状态\*\*：未提供/u);
+});
+
+test('E6: classifyErrorsAndDefects separates pre-delivery Errors from post-delivery Defects', () => {
+  const preDelivery = classifyErrorsAndDefects({
+    isIteration: false,
+    attempts: [{ routing: 'accepted' }],
+    bugTracker: [
+      { key: 'e1', sev: 'Sev2', status: 'closed' },
+      { key: 'd1', sev: 'Sev1', status: 'closed', stage: 'post_delivery' },
+    ],
+  });
+  assert.equal(preDelivery.hasEvidence, true);
+  assert.equal(preDelivery.errorCount, 1);
+  assert.equal(preDelivery.defectCount, 1);
+
+  const postDeliveryPsp = buildPspPostmortemReport({
+    isIteration: true,
+    previousDeliveryCommit: 'abc1234',
+    attempts: [{ routing: 'accepted' }],
+    bugTracker: [
+      { key: 'd1', sev: 'Sev2', status: 'closed', rootCause: '旧版边界缺陷' },
+      { key: 'e2', sev: 'Sev3', status: 'closed', classification: 'error' },
+    ],
+  });
+  assert.equal(postDeliveryPsp.errorDefectSplit.errorCount, 1);
+  assert.equal(postDeliveryPsp.errorDefectSplit.defectCount, 1);
+  assert.match(postDeliveryPsp.markdown, /Error \/ Defect 区分\*\*：交付前 Error `1` 项 \/ 交付后 Defect `1` 项/u);
+
+  const emptySplit = classifyErrorsAndDefects({});
+  assert.equal(emptySplit.hasEvidence, false);
+  const emptyPsp = buildPspPostmortemReport({});
+  assert.match(emptyPsp.markdown, /Error \/ Defect 区分\*\*：未提供/u);
 });
