@@ -706,6 +706,7 @@ test('E-3 regressions: untagged/empty cases, bare REQ-002, skipped runner test, 
 });
 
 test('E4 / E-5: buildDefectAmplificationStats computes per-phase detections, escaped counts, and DRE without fake numbers', () => {
+  assert.equal(resolveDefectOriginPhase({ sourceStage: 'design_review', rootCause: '未提供' }), 'design_review');
   assert.equal(resolveDefectOriginPhase({ originPhase: 'design_review' }), 'design_review');
   assert.equal(resolveDefectOriginPhase({ rootCause: '需求规格遗漏边界条件' }), 'requirements');
   assert.equal(resolveDefectOriginPhase({ rootCause: '缺少输入校验逻辑' }), 'self_check');
@@ -713,7 +714,7 @@ test('E4 / E-5: buildDefectAmplificationStats computes per-phase detections, esc
 
   const psp = buildPspPostmortemReport({
     spec: { title: 'Amplification App', requirements: [{ id: 'REQ-001' }] },
-    meetingResult: { openIssues: [{ id: 'OI-1' }, { id: 'OI-2' }] },
+    meetingResult: { prd: { openIssues: [{ id: 'OI-1' }, { id: 'OI-2' }] } },
     designReview: { blockingFindings: [{ id: 'DR-1' }] },
     attempts: [
       { selfCheck: { testsPassed: 3, testsFailed: 2 }, http: { passed: 4, failed: 1 }, browser: { passed: 2, failed: 0 }, routing: 'rework_code' },
@@ -721,7 +722,7 @@ test('E4 / E-5: buildDefectAmplificationStats computes per-phase detections, esc
     ],
     bugTracker: [
       { key: 'b1', sev: 'Sev2', status: 'closed', rootCause: '需求理解偏差' },
-      { key: 'b2', sev: 'Sev2', status: 'closed', originPhase: 'design_review', rootCause: '架构契约不一致' },
+      { key: 'b2', sev: 'Sev2', status: 'closed', sourceStage: 'design_review', rootCause: '未提供' },
       { key: 'b3', sev: 'Sev3', status: 'closed', rootCause: 'unclassified mystery' },
     ],
   });
@@ -775,11 +776,12 @@ test('E6: classifyErrorsAndDefects separates pre-delivery Errors from post-deliv
 
   const postDeliveryPsp = buildPspPostmortemReport({
     isIteration: true,
+    parentRunId: 'run-prev-1',
     previousDeliveryCommit: 'abc1234',
     attempts: [{ routing: 'accepted' }],
     bugTracker: [
-      { key: 'd1', sev: 'Sev2', status: 'closed', rootCause: '旧版边界缺陷' },
-      { key: 'e2', sev: 'Sev3', status: 'closed', classification: 'error' },
+      { key: 'd1', sev: 'Sev2', status: 'closed', fromPreviousRelease: true, rootCause: '旧版边界缺陷' },
+      { key: 'e2', sev: 'Sev3', status: 'closed', rootCause: '本轮交付前新引入错误' },
     ],
   });
   assert.equal(postDeliveryPsp.errorDefectSplit.errorCount, 1);

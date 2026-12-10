@@ -134,3 +134,95 @@ test('releaseNode.run builds rtmReport and integrationReport cleanly during rele
     await rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('releaseNode.run forwards meetingResult, designReview, B sourceStage, and per-issue Error/Defect split to PSP report', async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'release-psp-e4-e6-'));
+  try {
+    const tracer = createPipelineTracer({ workflowTemplate: 'standard' });
+    const files = [
+      { path: 'src/app.mjs', content: 'export function createApp() { return { handle: () => ({ status: 200, body: "ok" }) }; }\n' },
+      { path: 'public/index.html', content: '<!doctype html><html><body>ok</body></html>\n' },
+    ];
+    const sourceHash = computeSourceHash(files);
+    const candidateCommit = '0123456789abcdef0123456789abcdef01234567';
+    const ctx = {
+      projectId: 'proj-psp',
+      runId: 'run-iter-2',
+      parentRunId: 'run-prev-1',
+      previousCommit: 'prev0001',
+      isIteration: true,
+      rootDir: tmpDir,
+      estimateHistoryDir: path.join(tmpDir, 'history'),
+      attemptNumber: 1,
+      startedAt: Date.now() - 500,
+      priorDurationMs: 0,
+      effectiveRequirements: 'Iterate on minimal app',
+      meetingResult: { prd: { openIssues: [{ id: 'OI-1', question: '分页边界' }] } },
+      specResult: {
+        spec: {
+          title: 'Iter Demo',
+          requirements: [{ id: 'REQ-001', title: 'Core', priority: 'P0', description: 'Core flow' }],
+        },
+        specMarkdown: '# Spec\n',
+      },
+      taskPlan: {
+        tasks: [{ id: 'T1', title: 'Implement app', requirementIds: ['REQ-001'], writePaths: ['src/app.mjs'] }],
+      },
+      designReview: {
+        blockingFindings: [{ id: 'DR-02', detail: 'Schema mismatch' }],
+        testPlan: { testMatrix: [{ id: 'TM-001', reqId: 'REQ-001', scenario: 'Core works' }], exitCriteria: [] },
+      },
+      attempts: [{
+        candidateCommit: 'abc12345',
+        selfCheck: { ok: true, testsPassed: 1, testsFailed: 0, smokeOk: true },
+        http: { passed: 1, failed: 0, cases: [{ name: '[REQ-001] core flow works', passed: true }] },
+        browser: { passed: 1, failed: 0, skipped: false, cases: [{ name: '[REQ-001] browser core flow', passed: true }] },
+        review: { verdict: 'pass', openBlockingIssues: 0 },
+        routing: 'accepted',
+      }],
+      lastCoding: { files, candidateCommit, sourceHash },
+      lastAcceptance: {
+        status: 'passed',
+        routing: 'accepted',
+        candidateCommit,
+        sourceHash,
+        reportMarkdown: '# Review Report\n',
+        evidenceIndex: '# Evidence Index\n',
+        scripts: {
+          httpHash: 'a'.repeat(64),
+          browserHash: 'b'.repeat(64),
+          httpTestCode: 'import test from "node:test"; test("[REQ-001] ok", () => {});\n',
+          browserTestCode: 'import test from "node:test"; test("[REQ-001] ok", () => {});\n',
+        },
+        review: { verdict: 'pass', openBlockingIssues: 0, blockingCodeDefects: [], advisories: [], summary: 'ok' },
+        execution: {
+          http: { passed: 1, failed: 0, cases: [{ name: '[REQ-001] ok', passed: true }], latencyStats: { count: 1, avgMs: 12, p95Ms: 12, maxMs: 12 } },
+          browserSuite: { passed: 1, failed: 0, skipped: false, cases: [{ name: '[REQ-001] ok', passed: true }] },
+          terminationConfirmed: true,
+          sourceUnchanged: true,
+        },
+      },
+      allReceipts: [],
+      bugTracker: [
+        { bugId: 'BUG-1', sev: 'Sev2', status: 'closed', sourceStage: 'design_review', rootCause: '未提供', firstSeenRunId: 'run-prev-1' },
+        { bugId: 'BUG-2', sev: 'Sev3', status: 'closed', sourceStage: 'coding', rootCause: '未提供' },
+      ],
+      tracer,
+      verifyArchive: false,
+      onProgress() {},
+    };
+
+    await releaseNode.run(ctx);
+    const amp = ctx.pspReport.defectAmplification;
+    const reqPhase = amp.phases.find(p => p.phaseId === 'requirements');
+    const designPhase = amp.phases.find(p => p.phaseId === 'design_review');
+    assert.equal(reqPhase.found, 1);
+    assert.equal(designPhase.found, 1);
+    assert.equal(designPhase.injected, 1);
+    assert.equal(designPhase.escapedToLater, 1);
+    assert.equal(ctx.pspReport.errorDefectSplit.defectCount, 1);
+    assert.equal(ctx.pspReport.errorDefectSplit.errorCount, 1);
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
