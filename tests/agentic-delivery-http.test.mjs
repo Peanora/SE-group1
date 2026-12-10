@@ -761,8 +761,8 @@ function createIterationFlowLlm(onIteration) {
           content: JSON.stringify({
             architecture: { overview: 'SQLite notes', layers: [{ name: '后端', responsibility: 'API', files: ['package.json', 'src/server.js', 'src/app.mjs', 'tests/app.test.js'] }], dataFlow: 'UI -> API', persistence: 'node:sqlite', verificationStrategy: 'HTTP' },
             tasks: [
-              { id: 'TASK-001', title: '存储与接口', description: 'API', phase: '后端', owner: '后端', dependsOn: [], requirementIds: ['REQ-001'], acceptance: ['OK'], writePaths: ['package.json', 'src/app.mjs'] },
-              { id: 'TASK-002', title: '测试', description: 'Tests', phase: '测试', owner: 'QA', dependsOn: ['TASK-001'], requirementIds: ['REQ-001'], acceptance: ['OK'], writePaths: ['tests/app.test.js'] },
+              { id: 'TASK-001', title: '存储与接口', description: 'API', phase: '后端', owner: '后端', dependsOn: [], requirementIds: ['REQ-001'], acceptance: ['GET /api/notes returns HTTP 200'], writePaths: ['package.json', 'src/app.mjs'] },
+              { id: 'TASK-002', title: '测试', description: 'Tests', phase: '测试', owner: 'QA', dependsOn: ['TASK-001'], requirementIds: ['REQ-001'], acceptance: ['Tests assert empty notes return HTTP 400'], writePaths: ['tests/app.test.js'] },
             ],
           }),
           toolCalls: [], finishReason: 'stop', receipt,
@@ -924,8 +924,8 @@ function createPrdGateLlm(state) {
           content: JSON.stringify({
             architecture: { overview: 'SQLite backed Notes API.', layers: [{ name: '数据与接口层', responsibility: 'SQLite CRUD', files: ['src/app.mjs'] }], dataFlow: 'UI -> /api/notes -> SQLite', persistence: 'node:sqlite', verificationStrategy: 'HTTP restart test' },
             tasks: [
-              { id: 'TASK-001', title: '数据与接口', description: 'Notes CRUD', phase: '接口层', owner: '后端工程师', dependsOn: [], requirementIds: ['REQ-001', 'REQ-002', 'REQ-003'], acceptance: ['通过单测'], writePaths: ['src/app.mjs'] },
-              { id: 'TASK-002', title: '集成验收', description: 'Verify notes', phase: '集成层', owner: '测试工程师', dependsOn: ['TASK-001'], requirementIds: ['REQ-001'], acceptance: ['通过验收'], writePaths: ['tests/app.test.mjs'] },
+              { id: 'TASK-001', title: '数据与接口', description: 'Notes CRUD', phase: '接口层', owner: '后端工程师', dependsOn: [], requirementIds: ['REQ-001', 'REQ-002', 'REQ-003'], acceptance: ['创建笔记返回 201 且可重新读取'], writePaths: ['src/app.mjs'] },
+              { id: 'TASK-002', title: '集成验收', description: 'Verify notes', phase: '集成层', owner: '测试工程师', dependsOn: ['TASK-001'], requirementIds: ['REQ-001'], acceptance: ['断言空标题返回 HTTP 400'], writePaths: ['tests/app.test.mjs'] },
             ],
           }),
           toolCalls: [], finishReason: 'stop', receipt,
@@ -1130,7 +1130,7 @@ function createLayeredDagLlm(observedLayerPurposes) {
           content: JSON.stringify({
             architecture: { overview: '3-layer modular app', layers: [{ name: 'DB', responsibility: 'SQLite', files: ['src/db.mjs'] }], dataFlow: 'UI->API->DB', persistence: 'SQLite', verificationStrategy: 'HTTP+Edge' },
             tasks: [
-              { id: 'TASK-001', title: 'SQLite 数据层', description: 'DB module', phase: '数据层', owner: '后端', dependsOn: [], requirementIds: ['REQ-001'], acceptance: ['Init DB'], writePaths: ['src/db.mjs'] },
+              { id: 'TASK-001', title: 'SQLite 数据层', description: 'DB module', phase: '数据层', owner: '后端', dependsOn: [], requirementIds: ['REQ-001'], acceptance: ['SQLite opens and creates the notes table'], writePaths: ['src/db.mjs'] },
               { id: 'TASK-002', title: 'HTTP 接口层', description: 'App module', phase: '接口层', owner: '后端', dependsOn: ['TASK-001'], requirementIds: ['REQ-001', 'REQ-002'], acceptance: ['CRUD 200/201/400'], writePaths: ['src/app.mjs'] },
               { id: 'TASK-003', title: '单元集成测试层', description: 'Tests', phase: '测试层', owner: '测试', dependsOn: ['TASK-002'], requirementIds: ['REQ-002'], acceptance: ['Unit tests pass'], writePaths: ['tests/app.test.mjs'] },
             ],

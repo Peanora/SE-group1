@@ -255,8 +255,8 @@ test('greenfield mode enforces locked WorkflowVersion custom human gate on plann
           content: JSON.stringify({
             architecture: { overview: '单模块 Web 应用' },
             tasks: [
-              { id: 'TASK-001', title: '后端服务', dependsOn: [], requirementIds: ['REQ-001'], writePaths: ['src/app.mjs'], estimate: { optimisticHours: 1, mostLikelyHours: 2, pessimisticHours: 3, storyPoints: 2 } },
-              { id: 'TASK-002', title: '前端界面', dependsOn: ['TASK-001'], requirementIds: ['REQ-001'], writePaths: ['public/index.html'], estimate: { optimisticHours: 1, mostLikelyHours: 2, pessimisticHours: 3, storyPoints: 2 } },
+              { id: 'TASK-001', title: '后端服务', dependsOn: [], requirementIds: ['REQ-001'], writePaths: ['src/app.mjs'], acceptance: ['请求 GET /，返回 HTTP 200'], estimate: { optimisticHours: 1, mostLikelyHours: 2, pessimisticHours: 3, storyPoints: 2 } },
+              { id: 'TASK-002', title: '前端界面', dependsOn: ['TASK-001'], requirementIds: ['REQ-001'], writePaths: ['public/index.html'], acceptance: ['打开首页后可见欢迎文案'], estimate: { optimisticHours: 1, mostLikelyHours: 2, pessimisticHours: 3, storyPoints: 2 } },
             ],
           }),
           receipt,

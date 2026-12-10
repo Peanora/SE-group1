@@ -50,3 +50,22 @@ jobs:
           } else {
             Write-Output 'Test step did not produce a log'
           }
+      - name: Summarize tests
+        if: always()
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'tests.tap'
+          '### Taskflow test results' >> $env:GITHUB_STEP_SUMMARY
+          $totals = if (Test-Path -LiteralPath $log) {
+            Select-String -LiteralPath $log -Pattern '^# (tests|pass|fail|cancelled|skipped|todo) \d+$'
+          }
+          if ($totals) {
+            $totals.Line | ForEach-Object { '- ' + $_.Substring(2) } >> $env:GITHUB_STEP_SUMMARY
+          } else {
+            'TAP totals unavailable. See the test step log.' >> $env:GITHUB_STEP_SUMMARY
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: taskflow-tests-tap
+          path: ${{ runner.temp }}/tests.tap

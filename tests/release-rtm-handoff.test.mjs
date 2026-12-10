@@ -1,15 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { parse } from 'acorn';
+import { hashAcceptanceScripts } from '../lib/agentic/acceptance.mjs';
 import { releaseNode } from '../lib/agentic/nodes/release.mjs';
 import { createPipelineTracer } from '../lib/agentic/context.mjs';
 import { computeSourceHash } from '../lib/agentic/coder/workspace.mjs';
 import { attachIssueEvidence } from '../lib/agentic/review/evidence.mjs';
 import { normalizeSeatIssues } from '../lib/agentic/review/issues.mjs';
 import { updateBugTracker } from '../lib/agentic/review/lifecycle.mjs';
+import { readWebArchiveEntries } from '../lib/runtime/web-archive.mjs';
 
 function registerReviewIssue(tracker, { key, sourceStage, candidateCommit, files }) {
   const file = files[0];
@@ -23,50 +24,7 @@ function registerReviewIssue(tracker, { key, sourceStage, candidateCommit, files
   return updateBugTracker(tracker, { issues: [verifiedIssue] });
 }
 
-function walkAst(node, visit) {
-  if (!node || typeof node !== 'object') return;
-  visit(node);
-  for (const value of Object.values(node)) {
-    if (Array.isArray(value)) {
-      for (const item of value) walkAst(item, visit);
-    } else if (value && typeof value === 'object' && typeof value.type === 'string') {
-      walkAst(value, visit);
-    }
-  }
-}
-
-function isCtxRtmReportExpr(expr) {
-  return expr?.type === 'MemberExpression'
-    && !expr.computed
-    && expr.object?.type === 'Identifier'
-    && expr.object.name === 'ctx'
-    && expr.property?.type === 'Identifier'
-    && expr.property.name === 'rtmReport';
-}
-
-test('release.mjs passes rtm: ctx.rtmReport to both pre-seal and post-seal buildIntegrationTestReport calls', async () => {
-  const source = await readFile(path.resolve('lib/agentic/nodes/release.mjs'), 'utf8');
-  const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
-  const calls = [];
-  walkAst(ast, node => {
-    if (node.type === 'CallExpression' && node.callee?.type === 'Identifier' && node.callee.name === 'buildIntegrationTestReport') {
-      calls.push(node);
-    }
-  });
-
-  assert.equal(calls.length, 2, 'expected both pre-seal and post-seal buildIntegrationTestReport calls');
-  for (const [idx, call] of calls.entries()) {
-    const arg = call.arguments[0];
-    assert.equal(arg?.type, 'ObjectExpression', `call #${idx + 1} must pass an options object`);
-    const rtmProp = arg.properties.find(
-      prop => prop.type === 'Property' && !prop.computed && prop.key?.type === 'Identifier' && prop.key.name === 'rtm',
-    );
-    assert.ok(rtmProp, `call #${idx + 1} must include rtm property`);
-    assert.ok(isCtxRtmReportExpr(rtmProp.value), `call #${idx + 1} must pass rtm: ctx.rtmReport`);
-  }
-});
-
-test('releaseNode.run reports a first delivery after rework and builds RTM and integration reports', async () => {
+test('releaseNode.run uses RTM in both archived pre-seal and final integration reports after rework', async () => {
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'release-rtm-handoff-'));
   try {
     const tracer = createPipelineTracer({ workflowTemplate: 'standard' });
@@ -91,12 +49,7 @@ test('releaseNode.run reports a first delivery after rework and builds RTM and i
       sourceHash,
       reportMarkdown: '# Review Report\n',
       evidenceIndex: '# Evidence Index\n',
-      scripts: {
-        httpHash: 'a'.repeat(64),
-        browserHash: 'b'.repeat(64),
-        httpTestCode: 'import test from "node:test"; test("ok", () => {});\n',
-        browserTestCode: 'import test from "node:test"; test("ok", () => {});\n',
-      },
+      scripts: hashAcceptanceScripts('', ''),
       review: { verdict: 'pass', openBlockingIssues: 0, blockingCodeDefects: [], advisories: [], summary: 'ok' },
       execution: {
         http: { passed: 1, failed: 0, cases: [], latencyStats: { count: 1, avgMs: 12, p95Ms: 12, maxMs: 12 } },
@@ -118,12 +71,15 @@ test('releaseNode.run reports a first delivery after rework and builds RTM and i
       specResult: {
         spec: {
           title: 'Demo',
-          requirements: [{ id: 'REQ-001', title: 'Core', priority: 'P0', description: 'Core flow' }],
+          requirements: [
+            { id: 'REQ-001', title: 'Core', priority: 'P0', description: 'Core flow' },
+            { id: 'REQ-002', title: 'Fallback', priority: 'P0', description: 'Fallback flow' },
+          ],
         },
         specMarkdown: '# Spec\n',
       },
       taskPlan: {
-        tasks: [{ id: 'T1', title: 'Implement app', requirementIds: ['REQ-001'], writePaths: ['src/app.mjs'] }],
+        tasks: [{ id: 'T1', title: 'Implement app', requirementIds: ['REQ-001', 'REQ-002'], writePaths: ['src/app.mjs'] }],
       },
       designReview: {
         testPlan: {
@@ -144,15 +100,31 @@ test('releaseNode.run reports a first delivery after rework and builds RTM and i
       allReceipts: [],
       bugTracker,
       tracer,
-      verifyArchive: false,
+      verifyArchive: true,
+      coldStartCheck: false,
+      runBrowser: false,
+      runApiTest: false,
       onProgress() {},
     };
 
     await releaseNode.run(ctx);
     assert.equal(ctx.terminalResult?.status, 'completed');
-    assert.equal(ctx.rtmReport?.rows?.length, 1);
+    assert.equal(ctx.rtmReport?.rows?.length, 2);
     assert.equal(ctx.rtmReport?.rows?.[0]?.status, 'verified');
     assert.ok(ctx.integrationReport?.markdown?.includes('集成测试报告'));
+    assert.deepEqual(ctx.rtmReport.untestedReqIds, ['REQ-002']);
+    const { entries } = readWebArchiveEntries(ctx.terminalResult.zipBytes);
+    const archived = entries.get('docs/integration-test-report.md').content;
+    const final = ctx.integrationReport.markdown;
+    for (const report of [archived, final]) {
+      assert.match(report, /`p0_verified`[^\n]+`FAIL`/u);
+    }
+    assert.match(archived, /`zip_verified`[^\n]+`PENDING`/u);
+    assert.notEqual(archived, final);
+    const summary = ctx.terminalResult.artifacts.find(artifact => artifact.name === 'executive-summary.md');
+    assert.match(summary.content, /\*\*Conditional Passed\*\*/u);
+    assert.match(summary.content, /未测需求（1）：REQ-002/u);
+    assert.equal(entries.get('delivery/executive-summary.md').content, summary.content);
     assert.equal(ctx.pspReport.errorDefectSplit.isIteration, false);
     assert.equal(ctx.pspReport.errorDefectSplit.errorCount, 1);
     assert.equal(ctx.pspReport.errorDefectSplit.defectCount, 0);

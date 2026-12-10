@@ -76,8 +76,8 @@ function createMockLlmForRole() {
             architecture: { overview: 'Demo modular web app', layers: [{ name: '应用层', responsibility: 'HTTP & UI', files: ['src/app.mjs'] }], dataFlow: 'Browser -> App', persistence: 'Stateless', verificationStrategy: 'HTTP + Edge' },
             tasks: [
               { id: 'TASK-001', title: '基础页面路由', description: 'Implement homepage', phase: '接口层', owner: '后端工程师', dependsOn: [], requirementIds: ['REQ-001'], acceptance: ['首页返回 200'], writePaths: ['src/app.mjs'] },
-              { id: 'TASK-002', title: '状态展示组件', description: 'Render main content', phase: '前端层', owner: '前端工程师', dependsOn: ['TASK-001'], requirementIds: ['REQ-002'], acceptance: ['页面无报错'], writePaths: ['src/app.mjs'] },
-              { id: 'TASK-003', title: '集成验收检查', description: 'Verify homepage & UI', phase: '集成层', owner: '测试工程师', dependsOn: ['TASK-002'], requirementIds: ['REQ-001', 'REQ-002'], acceptance: ['通过独立验收'], writePaths: ['tests/app.test.mjs'] },
+              { id: 'TASK-002', title: '状态展示组件', description: 'Render main content', phase: '前端层', owner: '前端工程师', dependsOn: ['TASK-001'], requirementIds: ['REQ-002'], acceptance: ['打开页面显示状态组件，无控制台错误'], writePaths: ['src/app.mjs'] },
+              { id: 'TASK-003', title: '集成验收检查', description: 'Verify homepage & UI', phase: '集成层', owner: '测试工程师', dependsOn: ['TASK-002'], requirementIds: ['REQ-001', 'REQ-002'], acceptance: ['断言首页状态组件在窄屏下可见'], writePaths: ['tests/app.test.mjs'] },
             ],
           }),
           toolCalls: [],

@@ -16,6 +16,7 @@ const task = (id, dependsOn = [], writePaths = ['src/app.mjs'], requirementIds =
   dependsOn,
   requirementIds,
   writePaths,
+  acceptance: [`Run the unit tests for ${writePaths.join(', ')} and confirm the exported behavior passes.`],
 });
 
 test('PM prompt no longer hardcodes the diamond template', () => {

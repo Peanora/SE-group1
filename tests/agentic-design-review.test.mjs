@@ -134,8 +134,8 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
           content: JSON.stringify({
             architecture: { overview: `Arch v${pmCalls}`, layers: [{ name: 'App', responsibility: 'HTTP', files: ['src/app.mjs'] }], dataFlow: 'Browser->App', persistence: 'None', verificationStrategy: 'HTTP' },
             tasks: [
-              { id: 'TASK-001', title: `首页实现 v${pmCalls}`, description: 'Home', phase: '接口层', owner: '后端', dependsOn: [], requirementIds: ['REQ-001'], acceptance: ['200'], writePaths: ['src/app.mjs'] },
-              { id: 'TASK-002', title: `验收测试 v${pmCalls}`, description: 'Tests', phase: '验收层', owner: '测试', dependsOn: ['TASK-001'], requirementIds: ['REQ-001'], acceptance: ['PASS'], writePaths: ['tests/app.test.mjs'] },
+              { id: 'TASK-001', title: `首页实现 v${pmCalls}`, description: 'Home', phase: '接口层', owner: '后端', dependsOn: [], requirementIds: ['REQ-001'], acceptance: ['GET / returns HTTP 200'], writePaths: ['src/app.mjs'] },
+              { id: 'TASK-002', title: `验收测试 v${pmCalls}`, description: 'Tests', phase: '验收层', owner: '测试', dependsOn: ['TASK-001'], requirementIds: ['REQ-001'], acceptance: ['Tests assert HTTP 200 and the homepage content'], writePaths: ['tests/app.test.mjs'] },
             ],
           }),
           toolCalls: [],
@@ -158,7 +158,7 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
               exitCriteria: ['TM-SHIFT-001 必须通过'],
             },
             risks: [
-              { id: 'RSK-001', category: 'technical', description: '静态路由错误', probability: 0.4, impact: 3, mitigation: '单测拦截', monitoring: 'CI', contingency: '返工' },
+              { id: 'RSK-001', category: 'technical', description: '静态路由错误', taskIds: ['TASK-001'], probability: 0.4, impact: 3, mitigation: '单测拦截', monitoring: 'CI', contingency: '返工' },
             ],
           }),
           toolCalls: [],
@@ -215,6 +215,13 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
     assert.ok(result.artifacts.some(a => a.name === 'design-review-report.md'));
     assert.ok(result.artifacts.some(a => a.name === 'test-plan.md'));
     assert.ok(result.artifacts.some(a => a.name === 'risk-register.md'));
+    const byName = new Map(result.artifacts.map(artifact => [artifact.name, artifact.content]));
+    const tasks = JSON.parse(byName.get('tasks.json'));
+    assert.deepEqual(tasks[0].riskIds, ['RSK-001']);
+    assert.deepEqual(tasks[1].riskIds, []);
+    assert.deepEqual(tasks[0].testCaseIds, ['TC-001']);
+    assert.match(byName.get('task.md'), /TC-001/u);
+    assert.match(byName.get('task.md'), /RSK-001/u);
     assert.ok(result.nodeTraces.design_review.logs.some(l => l.category === 'shift_left_revise'));
   } finally {
     await rm(rootDir, { recursive: true, force: true });

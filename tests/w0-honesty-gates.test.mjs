@@ -22,12 +22,12 @@ import { buildValidCodingChecklist } from './helpers/b-review-fixtures.mjs';
 const { spec } = normalizeSpec({ title: 'Delivery fixture', features: ['Homepage', 'List notes', 'Reject empty notes'] });
 const requirements = 'Build a homepage and a notes API.';
 const rawTasks = [
-  { id: 'TASK-001', title: 'Homepage', dependsOn: ['TASK-002', 'TASK-999'], requirementIds: ['REQ-001'], writePaths: ['src/home.mjs'] },
+  { id: 'TASK-001', title: 'Homepage', dependsOn: ['TASK-002', 'TASK-999'], requirementIds: ['REQ-001'], writePaths: ['src/home.mjs'], acceptance: ['GET / returns the homepage with HTTP 200'] },
   { id: 'TASK-002', title: 'Notes API', dependsOn: ['TASK-001'], requirementIds: ['REQ-002'], writePaths: ['src/app.mjs', 'src/db.mjs', 'src/notes.mjs', 'src/errors.mjs'] },
 ];
 const validTasks = [
   { ...rawTasks[0], dependsOn: [] },
-  { ...rawTasks[1], requirementIds: ['REQ-002', 'REQ-003'], writePaths: ['src/app.mjs'] },
+  { ...rawTasks[1], requirementIds: ['REQ-002', 'REQ-003'], writePaths: ['src/app.mjs'], acceptance: ['List notes returns HTTP 200 and an empty note returns HTTP 400'] },
 ];
 
 async function testRoot(t) {
