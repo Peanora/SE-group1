@@ -1,7 +1,7 @@
 # 模块 D 验收自查核对表（第四节第 1 步存档）
 
 - **核对日期**：2026-12-10
-- **核对基线**：`main`（阶段 4 合入 `afc350e` + D4 跨运行 PIP 校准闭环）
+- **核对基线**：`main` 最新 `17461ce`（含 `afc350e` 阶段 4 门禁收口、`0452b50` D3/D4 合入、`b26a89f` C 落位、`17461ce` E PR #45 合入）
 - **核对范围**：[schedule.mjs](../../lib/agentic/schedule.mjs)、[planning.mjs](../../lib/agentic/planning.mjs)、[prompts/planning.mjs](../../lib/agentic/prompts/planning.mjs)、[risk.mjs](../../lib/agentic/risk.mjs)、[estimate-history.mjs](../../lib/agentic/estimate-history.mjs)，以及 A 侧授权接线（`lib/agentic/coder.mjs`、`lib/agentic/nodes/{context,planning,coding,design-review,acceptance,release}.mjs`）和团队文档（[wbs-estimate.md](wbs-estimate.md)、[schedule.md](schedule.md)、[risk-register.md](risk-register.md)）。
 
 ## 一、逐条验收条件核对（D-1 ~ D-7）
@@ -12,11 +12,11 @@
 | **D-2** | `node --test tests/agentic-wbs-dag.test.mjs` (`long sequential requirements produce a DAG deeper than 3 layers`、`wide parallel requirements produce at least 4 tasks in one layer`、`generatePmTaskPlan exposes a wide parallel layer for the fixed wide sample`) | 长链样本深度 ≥ 4、宽并行样本同层 ≥ 4；10/10 通过 | **达标** |
 | **D-3** | `node --test tests/agentic-wideband-delphi.test.mjs` (`runWidebandDelphi triggers round 2 only for high-spread tasks and keeps both rounds`、`round 2 prompt carries the highest and lowest seat details`) | 三席差异超过阈值 0.5 触发第 2 轮并保留两轮记录；10/10 通过 | **达标** |
 | **D-4** | `Select-String -Path lib\**\*.mjs -Pattern "nearestStoryPoints"` + `tests/agentic-schedule.test.mjs` | `nearestStoryPoints` 命中数 `0`；工时不再推导故事点，缺失估算/工时显示 `未提供`；9/9 通过 | **达标** |
-| **D-5** | `node --test tests/agentic-estimate-deviation.test.mjs`（含逐任务偏差率、MAE、总体标准差、跨运行累积与隔离持久化/PM 校准提示词测试） | D 侧计算、A 侧实测采集与跨运行 PIP 历史持久化 **9/9 通过**；PSP Markdown 报告渲染位于 E 独占文件 `lib/agentic/reports.mjs`（PR #45 已切回 `main`，待 E 修 lint 并经 F 审批合入） | **D 侧达标；报告渲染待 E #45 合入** |
-| **D-6** | `node --test tests/agentic-risk.test.mjs` (`D-6：返工 3 轮上调“需求理解偏差”概率、RE 重算、排序变化`、`风险分类固定为 PPT09 第 7 页的 7 类`、`缺失信息不补默认风险`) | 返工 3 轮上调概率、RE 重算与排序变化 **9/9 通过**；全流程设计评审侧删除 3 条默认风险与 7 类归一位于 C 独占文件 `lib/agentic/design-review.mjs`（待 C 提交） | **D 侧达标；设计评审源头待 C 改造** |
+| **D-5** | `node --test tests/agentic-estimate-deviation.test.mjs`（含逐任务偏差率、MAE、总体标准差、跨运行累积与隔离持久化/PM 校准提示词测试） | D 侧计算、A 侧实测采集与跨运行 PIP 历史持久化 **9/9 通过**；E 的 PR #45 已合入 `main`，`lib/agentic/reports.mjs` 已含 `Estimate vs Actual`、MAE、标准差与历史对比 | **达标（E #45 已合入，报告渲染已落地）** |
+| **D-6** | `node --test tests/agentic-risk.test.mjs` (`D-6：返工 3 轮上调“需求理解偏差”概率、RE 重算、排序变化`、`风险分类固定为 PPT09 第 7 页的 7 类`、`缺失信息不补默认风险`) | 返工 3 轮上调概率、RE 重算与排序变化 **9/9 通过**；C 的提交 `b26a89f` 已在 `main`，设计评审源头已改为 7 类并删除 3 条默认风险 | **达标（C `b26a89f` 已落位；C 无 PR 另记流程缺口）** |
 | **D-7** | `node --test tests/agentic-risk-integration.test.mjs` (`planning → 每轮返工 → review 三个时间点各留一份快照`、`D-7：planning / rework / review 三个时间点各留一份快照`) | `design-review` / `coding` / `acceptance` 三个节点时间点各留快照并输出至交付结果 `riskRegister.snapshots`；5/5 通过 | **达标** |
 
-模块 D 专项 6 个测试文件汇总：**52/52 通过、0 失败、0 跳过**（耗时约 119 ms）。
+模块 D 专项 6 个测试文件汇总：**52/52 通过、0 失败、0 跳过**；2026-12-10 在 `main` 最新 `17461ce` 内容上复跑同样为 **52/52 通过、0 失败、0 跳过**。
 
 ## 二、问题清单逐项检查
 
@@ -36,8 +36,9 @@
 - `LINT_BASE=origin/main npm run lint` / `npm run lint`：通过（改动/新增文件 0 警告，基线 86）
 - `npm test`：全量通过（0 失败，12 项既有沙盒用例按环境条件跳过）
 
-## 四、剩余待外部协同项
+## 四、外部协同项收口状态
 
-1. **D-5 完整闭环**：待 E 修复 PR #45 的 `npm run lint` 并经 F 审批合入 `main` 后，复跑一次带实测 `actuals` 与 `deviationHistory` 的 PSP 报告样例。
-2. **D-6 端到端闭环**：待 C 修改 `lib/agentic/design-review.mjs` 删除 3 条默认风险并按 PPT09 7 类归一后，验证完整运行中自动生成“需求理解偏差”并在返工 >2 轮时自动上调排序。
-3. **团队人工数据与交叉评审**：[wbs-estimate.md](wbs-estimate.md) 里的 3 人独立报数中位数与 [schedule.md](schedule.md) 的计划基线日期需真人提供后填报；模块 C 提 PR 后由 D（`QI-LGTM`）完成交叉评审。
+1. **D-5 报告渲染**：E 的 PR #45 已合入 `main`（`17461ce`），`reports.mjs` 已具备 `Estimate vs Actual`、MAE、标准差与历史对比；带真实 `actuals` / `deviationHistory` 的报告样例可在终验时按实际数据复跑，D 侧不再阻塞。
+2. **D-6 源头改造**：C 的提交 `b26a89f` 已在 `main`，`lib/agentic/design-review.mjs` 已按 PPT09 7 类归一并删除 3 条默认风险；D-6 端到端条件具备。
+3. **PR 账面**：D 的 7 个 PR 中 `#30/#37/#41/#43/#44` 已合并，`#38/#42` 已关闭并注明由 `0452b50` 合入 `main`；`feat/D2-wideband-delphi` 上的 `fc30bd5` 是重复修复，未进入 `main`，可忽略。
+4. **仍需真人决定 / 提供**：[wbs-estimate.md](wbs-estimate.md) 的 3 人独立报数中位数、[schedule.md](schedule.md) 的计划基线日期仍为 `未提供`，不得编造；C 提交 `b26a89f` 未关联 PR（GitHub API 返回空），因此“C 提 PR 后由 D 交叉评审”的形式留痕缺失，需组长决定如何处理。
