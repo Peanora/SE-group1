@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import { createApp } from '../server.mjs';
 import { minimalEnv } from '../lib/runtime/managed-process.mjs';
+import { buildValidCodingChecklist, buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
 
 function createLocalSqliteRuntime() {
   return async function startRuntime({ workspace }) {
@@ -85,11 +86,12 @@ function createMockLlmForRole() {
         };
       }
       if (role === 'coding') {
+        const appSource = 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>Demo</main>" }; }, close(){} }; }';
         return {
           content: '',
           toolCalls: [
-            { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>Demo</main>" }; }, close(){} }; }' }, argumentsText: '{}', parseError: null },
-            { id: 'c2', name: 'finish', arguments: { summary: 'Done' }, argumentsText: '{}', parseError: null },
+            { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: appSource }, argumentsText: '{}', parseError: null },
+            { id: 'c2', name: 'finish', arguments: { summary: 'Done', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', appSource, 1) }, argumentsText: '{}', parseError: null },
           ],
           finishReason: 'tool_calls',
           receipt,
@@ -98,9 +100,121 @@ function createMockLlmForRole() {
       if (role === 'verification') {
         return { content: JSON.stringify({ coverageSummary: 'home', httpTestCode: httpScript, browserTestCode: browserScript }), toolCalls: [], finishReason: 'stop', receipt };
       }
-      return { content: JSON.stringify({ verdict: 'pass', summary: 'All passed.', issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
+      return { content: JSON.stringify({ verdict: 'pass', summary: 'All passed.', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
     },
   });
+}
+
+async function verifyDesktopWorkbenchFlow(page, startBtn) {
+  await startBtn.click();
+  await page.locator('#automatic-delivery-dialog').waitFor({ state: 'visible' });
+  const agenticOption = page.locator('#automatic-agentic-option');
+  await agenticOption.waitFor({ state: 'visible' });
+  // Default mode pre-checks Agentic engine and selects full SE workflow template automatically
+  assert.equal(await page.locator('#automatic-agentic-engine').isChecked(), true);
+  await page.locator('#automatic-workflow-template-field').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#automatic-workflow-template').inputValue(), 'standard');
+  assert.match(await page.locator('#automatic-budget').textContent(), /Agentic.*引擎/u);
+  await page.locator('#automatic-consent').check();
+  await page.locator('#confirm-automatic').click();
+
+  // Wait for live polling to complete and expose download link
+  const downloadLink = page.locator('#automatic-download');
+  await downloadLink.waitFor({ state: 'visible', timeout: 15_000 });
+  const href = await downloadLink.getAttribute('href');
+  assert.match(href || '', /\/automatic-delivery\/download$/u);
+  assert.match(await page.locator('#run-select').textContent(), /Agentic · 已通过验收/u);
+
+  // Verify the compact 6-step inline workflow stepper renders cleanly in the 52px header
+  for (const stepId of ['source', 'spec', 'plan', 'coding', 'testing', 'delivery']) {
+    assert.equal(await page.locator(`[data-delivery-step="${stepId}"]`).count(), 1, `Missing workflow step ${stepId}`);
+  }
+
+  // Verify Homework 2: clicking 编排 opens the draggable PM Task DAG, dragging moves nodes, clicking opens the drawer
+  await page.locator('[data-delivery-step="plan"]').click();
+  const task1 = page.locator('[data-task="TASK-001"]').first();
+  await task1.waitFor({ state: 'visible', timeout: 10_000 });
+  await page.getByTestId('cpm-summary-bar').waitFor({ state: 'visible' });
+  assert.match(await page.getByTestId('cpm-summary-bar').textContent(), /关键路径/u);
+  assert.ok(await page.locator('[data-critical="true"]').count() >= 1, 'At least one task should be marked critical');
+  assert.ok(await page.locator('[data-task="TASK-002"]').count() >= 1);
+  assert.ok(await page.locator('[data-task="TASK-003"]').count() >= 1);
+  const beforeBox = await task1.boundingBox();
+  assert.ok(beforeBox, 'TASK-001 should have a bounding box');
+  await page.mouse.move(beforeBox.x + beforeBox.width / 2, beforeBox.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(beforeBox.x + beforeBox.width / 2 + 96, beforeBox.y + 64, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  const afterBox = await task1.boundingBox();
+  assert.ok(afterBox && Math.abs(afterBox.x - beforeBox.x) >= 32, 'Dragging TASK-001 should move the card');
+  await page.getByRole('button', { name: '自动整理' }).click();
+  await page.waitForTimeout(250);
+  // Switch to Gantt Chart view and verify bars render cleanly on desktop and 390px mobile
+  await page.getByTestId('dag-tab-gantt').click();
+  await page.getByTestId('dag-gantt-view').waitFor({ state: 'visible' });
+  assert.ok(await page.locator('[data-gantt-task="TASK-001"]').count() >= 1);
+  await page.getByTestId('dag-tab-graph').click();
+  await task1.waitFor({ state: 'visible' });
+  // Verify stage band collapse/expand and dual-tab inspector (Details + Live Run Logs)
+  await page.locator('.dag-band-toggle').first().click();
+  await page.waitForTimeout(180);
+  assert.ok(await page.locator('[data-task^="COLLAPSED-"]').count() >= 1, 'Collapsing stage should show summary card');
+  await page.locator('.dag-expand-link').first().click();
+  await page.waitForTimeout(180);
+  await task1.click();
+  await page.locator('.dag-drawer').waitFor({ state: 'visible' });
+  await page.locator('.dag-drawer-tabs button').nth(1).click();
+  await page.locator('.dag-mini-timeline').waitFor({ state: 'visible' });
+  // Verify Ctrl+K Command Palette opens cleanly
+  await page.locator('#open-command-palette').click();
+  await page.locator('.st-palette').waitFor({ state: 'visible' });
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(120);
+
+  // Verify Homework 1: clicking 规格 opens the Requirements & Design Spec split view
+  await page.locator('[data-delivery-step="spec"]').click();
+  await page.locator('.artifact-content').waitFor({ state: 'visible' });
+  assert.match(await page.locator('.artifact-content').textContent(), /设计规格：Demo/u);
+
+  // Verify Homework 3: Observability & Retrospective Trace panel renders RTM Matrix, PSP Metrics, Formal Reports & Timeline
+  await page.locator('[data-workspace-view="trace"]').click();
+  await page.locator('#studio-trace-host').waitFor({ state: 'visible' });
+  assert.match(await page.locator('#studio-trace-host').textContent(), /PM 任务拆解与编排完成|交付完成/u);
+  await page.getByTestId('psp-metrics-card').waitFor({ state: 'visible' });
+  await page.getByTestId('rtm-matrix-table').waitFor({ state: 'visible' });
+  await page.getByTestId('se-formal-reports-card').waitFor({ state: 'visible' });
+
+  // Verify Delivery Station: 9-Node White-Box Inspector (Meeting, API Test, E2E, 3-Agent Review + Report), Online Preview, Manifest & Iterate
+  await page.locator('[data-delivery-step="delivery"]').click();
+  await page.getByTestId('whitebox-node-inspector').waitFor({ state: 'visible', timeout: 10_000 });
+  await page.getByTestId('pipeline-node-meeting').click();
+  await page.getByTestId('inspector-tab-context').click();
+  await page.getByTestId('inspector-context-pane').waitFor({ state: 'visible', timeout: 5_000 });
+  await page.getByTestId('pipeline-node-design_review').click();
+  await page.getByTestId('inspector-artifacts-pane').waitFor({ state: 'visible', timeout: 5_000 });
+  assert.match(await page.getByTestId('inspector-artifacts-pane').textContent(), /design-review-report\.md/u);
+  await page.getByTestId('pipeline-node-api_test').click();
+  await page.getByTestId('inspector-evidence-pane').waitFor({ state: 'visible', timeout: 5_000 });
+  await page.getByTestId('pipeline-node-review').click();
+  await page.getByTestId('inspector-evidence-pane').waitFor({ state: 'visible', timeout: 5_000 });
+  assert.match(await page.getByTestId('inspector-evidence-pane').textContent(), /三席独立多 Agent 并行审查/u);
+  await page.getByTestId('review-metrics-strip').waitFor({ state: 'visible', timeout: 5_000 });
+  assert.match(await page.getByTestId('review-metrics-strip').textContent(), /缺陷密度 DD/u);
+
+  await page.getByTestId('agentic-preview-start').waitFor({ state: 'visible', timeout: 10_000 });
+  await page.getByTestId('agentic-preview-start').click();
+  await page.getByTestId('agentic-preview-banner').waitFor({ state: 'visible', timeout: 10_000 });
+  await page.getByTestId('agentic-preview-stop').click();
+  await page.getByTestId('agentic-preview-start').waitFor({ state: 'visible', timeout: 10_000 });
+
+  await page.getByTestId('delivery-load-manifest').click();
+  await page.locator('[data-archive-file="src/app.mjs"]').waitFor({ state: 'visible', timeout: 10_000 });
+  await page.locator('[data-archive-file="src/app.mjs"]').click();
+  await page.getByTestId('delivery-file-viewer').locator('pre.st-file-code').waitFor({ state: 'visible', timeout: 10_000 });
+  assert.match(await page.getByTestId('delivery-file-viewer').textContent(), /createApp/u);
+
+  await page.getByTestId('agentic-iterate-section').waitFor({ state: 'visible' });
 }
 
 test('workbench UI supports starting, observing, and downloading an Agentic delivery run on Desktop (1440px) and Narrow (390px) Edge', async () => {
@@ -151,115 +265,7 @@ test('workbench UI supports starting, observing, and downloading an Agentic deli
       await startBtn.waitFor({ state: 'visible' });
 
       if (viewport.name === 'desktop') {
-        await startBtn.click();
-        await page.locator('#automatic-delivery-dialog').waitFor({ state: 'visible' });
-        const agenticOption = page.locator('#automatic-agentic-option');
-        await agenticOption.waitFor({ state: 'visible' });
-        // Default mode pre-checks Agentic engine and selects full SE workflow template automatically
-        assert.equal(await page.locator('#automatic-agentic-engine').isChecked(), true);
-        await page.locator('#automatic-workflow-template-field').waitFor({ state: 'visible' });
-        assert.equal(await page.locator('#automatic-workflow-template').inputValue(), 'standard');
-        assert.match(await page.locator('#automatic-budget').textContent(), /Agentic.*引擎/u);
-        await page.locator('#automatic-consent').check();
-        await page.locator('#confirm-automatic').click();
-
-        // Wait for live polling to complete and expose download link
-        const downloadLink = page.locator('#automatic-download');
-        await downloadLink.waitFor({ state: 'visible', timeout: 15_000 });
-        const href = await downloadLink.getAttribute('href');
-        assert.match(href || '', /\/automatic-delivery\/download$/u);
-        assert.match(await page.locator('#run-select').textContent(), /Agentic · 已通过验收/u);
-
-        // Verify the compact 6-step inline workflow stepper renders cleanly in the 52px header
-        for (const stepId of ['source', 'spec', 'plan', 'coding', 'testing', 'delivery']) {
-          assert.equal(await page.locator(`[data-delivery-step="${stepId}"]`).count(), 1, `Missing workflow step ${stepId}`);
-        }
-
-        // Verify Homework 2: clicking 编排 opens the draggable PM Task DAG, dragging moves nodes, clicking opens the drawer
-        await page.locator('[data-delivery-step="plan"]').click();
-        const task1 = page.locator('[data-task="TASK-001"]').first();
-        await task1.waitFor({ state: 'visible', timeout: 10_000 });
-        await page.getByTestId('cpm-summary-bar').waitFor({ state: 'visible' });
-        assert.match(await page.getByTestId('cpm-summary-bar').textContent(), /关键路径/u);
-        assert.ok(await page.locator('[data-critical="true"]').count() >= 1, 'At least one task should be marked critical');
-        assert.ok(await page.locator('[data-task="TASK-002"]').count() >= 1);
-        assert.ok(await page.locator('[data-task="TASK-003"]').count() >= 1);
-        const beforeBox = await task1.boundingBox();
-        assert.ok(beforeBox, 'TASK-001 should have a bounding box');
-        await page.mouse.move(beforeBox.x + beforeBox.width / 2, beforeBox.y + 20);
-        await page.mouse.down();
-        await page.mouse.move(beforeBox.x + beforeBox.width / 2 + 96, beforeBox.y + 64, { steps: 8 });
-        await page.mouse.up();
-        await page.waitForTimeout(200);
-        const afterBox = await task1.boundingBox();
-        assert.ok(afterBox && Math.abs(afterBox.x - beforeBox.x) >= 32, 'Dragging TASK-001 should move the card');
-        await page.getByRole('button', { name: '自动整理' }).click();
-        await page.waitForTimeout(250);
-        // Switch to Gantt Chart view and verify bars render cleanly on desktop and 390px mobile
-        await page.getByTestId('dag-tab-gantt').click();
-        await page.getByTestId('dag-gantt-view').waitFor({ state: 'visible' });
-        assert.ok(await page.locator('[data-gantt-task="TASK-001"]').count() >= 1);
-        await page.getByTestId('dag-tab-graph').click();
-        await task1.waitFor({ state: 'visible' });
-        // Verify stage band collapse/expand and dual-tab inspector (Details + Live Run Logs)
-        await page.locator('.dag-band-toggle').first().click();
-        await page.waitForTimeout(180);
-        assert.ok(await page.locator('[data-task^="COLLAPSED-"]').count() >= 1, 'Collapsing stage should show summary card');
-        await page.locator('.dag-expand-link').first().click();
-        await page.waitForTimeout(180);
-        await task1.click();
-        await page.locator('.dag-drawer').waitFor({ state: 'visible' });
-        await page.locator('.dag-drawer-tabs button').nth(1).click();
-        await page.locator('.dag-mini-timeline').waitFor({ state: 'visible' });
-        // Verify Ctrl+K Command Palette opens cleanly
-        await page.locator('#open-command-palette').click();
-        await page.locator('.st-palette').waitFor({ state: 'visible' });
-        await page.keyboard.press('Escape');
-        await page.waitForTimeout(120);
-
-        // Verify Homework 1: clicking 规格 opens the Requirements & Design Spec split view
-        await page.locator('[data-delivery-step="spec"]').click();
-        await page.locator('.artifact-content').waitFor({ state: 'visible' });
-        assert.match(await page.locator('.artifact-content').textContent(), /设计规格：Demo/u);
-
-        // Verify Homework 3: Observability & Retrospective Trace panel renders RTM Matrix, PSP Metrics, Formal Reports & Timeline
-        await page.locator('[data-workspace-view="trace"]').click();
-        await page.locator('#studio-trace-host').waitFor({ state: 'visible' });
-        assert.match(await page.locator('#studio-trace-host').textContent(), /PM 任务拆解与编排完成|交付完成/u);
-        await page.getByTestId('psp-metrics-card').waitFor({ state: 'visible' });
-        await page.getByTestId('rtm-matrix-table').waitFor({ state: 'visible' });
-        await page.getByTestId('se-formal-reports-card').waitFor({ state: 'visible' });
-
-        // Verify Delivery Station: 9-Node White-Box Inspector (Meeting, API Test, E2E, 3-Agent Review + Report), Online Preview, Manifest & Iterate
-        await page.locator('[data-delivery-step="delivery"]').click();
-        await page.getByTestId('whitebox-node-inspector').waitFor({ state: 'visible', timeout: 10_000 });
-        await page.getByTestId('pipeline-node-meeting').click();
-        await page.getByTestId('inspector-tab-context').click();
-        await page.getByTestId('inspector-context-pane').waitFor({ state: 'visible', timeout: 5_000 });
-        await page.getByTestId('pipeline-node-design_review').click();
-        await page.getByTestId('inspector-artifacts-pane').waitFor({ state: 'visible', timeout: 5_000 });
-        assert.match(await page.getByTestId('inspector-artifacts-pane').textContent(), /design-review-report\.md/u);
-        await page.getByTestId('pipeline-node-api_test').click();
-        await page.getByTestId('inspector-evidence-pane').waitFor({ state: 'visible', timeout: 5_000 });
-        await page.getByTestId('pipeline-node-review').click();
-        await page.getByTestId('inspector-evidence-pane').waitFor({ state: 'visible', timeout: 5_000 });
-        assert.match(await page.getByTestId('inspector-evidence-pane').textContent(), /三席独立多 Agent 并行审查/u);
-        await page.getByTestId('review-metrics-strip').waitFor({ state: 'visible', timeout: 5_000 });
-        assert.match(await page.getByTestId('review-metrics-strip').textContent(), /缺陷密度 DD/u);
-
-        await page.getByTestId('agentic-preview-start').waitFor({ state: 'visible', timeout: 10_000 });
-        await page.getByTestId('agentic-preview-start').click();
-        await page.getByTestId('agentic-preview-banner').waitFor({ state: 'visible', timeout: 10_000 });
-        await page.getByTestId('agentic-preview-stop').click();
-        await page.getByTestId('agentic-preview-start').waitFor({ state: 'visible', timeout: 10_000 });
-
-        await page.getByTestId('delivery-load-manifest').click();
-        await page.locator('[data-archive-file="src/app.mjs"]').waitFor({ state: 'visible', timeout: 10_000 });
-        await page.locator('[data-archive-file="src/app.mjs"]').click();
-        await page.getByTestId('delivery-file-viewer').waitFor({ state: 'visible', timeout: 10_000 });
-        assert.match(await page.getByTestId('delivery-file-viewer').textContent(), /createApp/u);
-
-        await page.getByTestId('agentic-iterate-section').waitFor({ state: 'visible' });
+        await verifyDesktopWorkbenchFlow(page, startBtn);
       } else {
         // On narrow 390px viewport, verify the completed Agentic run, Gantt chart & download link render cleanly without overflow
         const downloadLink = page.locator('#automatic-download');

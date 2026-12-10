@@ -7,6 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runAgenticCoder } from '../lib/agentic/coder.mjs';
 import { verifyWebShell } from '../lib/runtime/web-delivery.mjs';
+import { buildValidCodingChecklist } from './helpers/b-review-fixtures.mjs';
 
 function createLocalMockRuntime() {
   return async function startRuntime({ workspace }) {
@@ -148,7 +149,13 @@ test('agentic coder self-debugs a failing unit test via tool loop and freezes ve
         assert.equal(parsed.tests.passed, 1);
         assert.equal(parsed.smoke.ok, true);
         return {
-          toolCalls: [{ name: 'finish', arguments: { summary: 'Fixed /api/add to return 3.' } }],
+          toolCalls: [{
+            name: 'finish',
+            arguments: {
+              summary: 'Fixed /api/add to return 3.',
+              checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', 'export async function createApp() {', 1),
+            },
+          }],
         };
       },
     ]);
@@ -186,7 +193,7 @@ test('agentic coder blocks protected shell writes and rejects premature finish()
           { name: 'write_file', arguments: { path: 'package.json', content: '{}' } },
           { name: 'write_file', arguments: { path: '../outside.mjs', content: 'x' } },
           { name: 'write_file', arguments: { path: 'src/app.mjs', content: 'export function broken( {' } },
-          { name: 'finish', arguments: { summary: 'Pretend done' } },
+          { name: 'finish', arguments: { summary: 'Pretend done', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', 'export function broken( {', 1) } },
         ],
       },
       messages => {
@@ -199,16 +206,25 @@ test('agentic coder blocks protected shell writes and rejects premature finish()
         assert.equal(toolResults[4].ok, false);
         assert.equal(toolResults[4].accepted, false);
         assert.equal(toolResults[4].selfCheck.syntax.ok, false);
+        const fixedSource = 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>ok</main>" }; }, close(){} }; }\n';
         return {
           toolCalls: [
-            {
-              name: 'write_file',
-              arguments: {
-                path: 'src/app.mjs',
-                content: 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>ok</main>" }; }, close(){} }; }\n',
-              },
-            },
-            { name: 'finish', arguments: { summary: 'Actually fixed now.' } },
+            { name: 'write_file', arguments: { path: 'src/app.mjs', content: fixedSource } },
+            // Missing checklistSelfCheck must also be rejected before accepting a valid build
+            { name: 'finish', arguments: { summary: 'Missing checklist.' } },
+          ],
+        };
+      },
+      messages => {
+        const toolResults = messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content));
+        const rejectedFinish = toolResults.at(-1);
+        assert.equal(rejectedFinish.ok, false);
+        assert.equal(rejectedFinish.accepted, false);
+        assert.match(rejectedFinish.error, /incomplete or unverified coding checklist/u);
+        const fixedSource = 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>ok</main>" }; }, close(){} }; }\n';
+        return {
+          toolCalls: [
+            { name: 'finish', arguments: { summary: 'Actually fixed now.', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', fixedSource, 1) } },
           ],
         };
       },
@@ -224,7 +240,7 @@ test('agentic coder blocks protected shell writes and rejects premature finish()
     });
 
     assert.equal(result.status, 'completed');
-    assert.equal(result.turns, 2);
+    assert.equal(result.turns, 3);
     await verifyWebShell({ workspace: result.workspace });
   } finally {
     await rm(rootDir, { recursive: true, force: true });
@@ -264,7 +280,7 @@ test('agentic coder allows inspecting multiple files before editing during rewor
     const llm = scriptedLlm([
       { toolCalls: [{ name: 'read_file', arguments: { path: 'src/app.mjs' } }] },
       { toolCalls: [{ name: 'read_file', arguments: { path: 'public/index.html' } }] },
-      { toolCalls: [{ name: 'edit_file', arguments: { path: 'src/app.mjs', target: 'old', replacement: 'fixed' } }, { name: 'finish', arguments: { summary: 'Fixed after reading both files.' } }] },
+      { toolCalls: [{ name: 'edit_file', arguments: { path: 'src/app.mjs', target: 'old', replacement: 'fixed' } }, { name: 'finish', arguments: { summary: 'Fixed after reading both files.', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>fixed</main>" }; }, close(){} }; }\n', 1) } }] },
     ]);
     const result = await runAgenticCoder({
       llm,
@@ -353,7 +369,13 @@ test('agentic coder browserSmoke catches client JS pageerror in real Edge and le
         assert.equal(checkMsg.smoke.browserSmoke.ok, true);
         assert.ok(checkMsg.smoke.browserSmoke.visibleTestIds.includes('empty-state'));
         return {
-          toolCalls: [{ name: 'finish', arguments: { summary: 'Fixed client JS error and unhid empty state.' } }],
+          toolCalls: [{
+            name: 'finish',
+            arguments: {
+              summary: 'Fixed client JS error and unhid empty state.',
+              checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', 'import fs from "node:fs";', 1),
+            },
+          }],
         };
       },
     ]);
@@ -441,7 +463,13 @@ test('agentic coder probe_browser runs declarative Edge interaction steps and re
         assert.equal(probeMsg.steps.length, 4);
         assert.equal(probeMsg.steps[2].value, 'Hi Taskflow');
         return {
-          toolCalls: [{ name: 'finish', arguments: { summary: 'Verified interactive flow via probe_browser.' } }],
+          toolCalls: [{
+            name: 'finish',
+            arguments: {
+              summary: 'Verified interactive flow via probe_browser.',
+              checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', 'import fs from "node:fs";', 1),
+            },
+          }],
         };
       },
     ]);
@@ -512,7 +540,13 @@ test('agentic coder browserSmoke tolerates expected HTTP 401 on /api/auth/me dur
         assert.equal(checkMsg.smoke.browserSmoke.ok, true);
         assert.deepEqual(checkMsg.smoke.browserSmoke.failedRequests, []);
         return {
-          toolCalls: [{ name: 'finish', arguments: { summary: 'Auth-gated homepage passed smoke cleanly.' } }],
+          toolCalls: [{
+            name: 'finish',
+            arguments: {
+              summary: 'Auth-gated homepage passed smoke cleanly.',
+              checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', 'import fs from "node:fs";', 1),
+            },
+          }],
         };
       },
     ]);
