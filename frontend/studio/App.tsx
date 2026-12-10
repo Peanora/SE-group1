@@ -526,6 +526,7 @@ export function StudioApp() {
       const rv = await studioApi.verifyArchive(project.id, currentRun.id);
       await loadProject(project.id, currentRun.id);
       if (rv.status === 'checks_passed') showToast('ZIP 复验已通过，现在可直接下载源码');
+      else if (rv.status === 'checks_passed_cold_start_skipped') showToast('ZIP 套件复验已通过（冷启动已跳过，属有条件交付）');
       else setError('干净目录 ZIP 复验仍未通过，请查看详情');
     } catch (err) {
       setError(err instanceof Error ? err.message : '复验失败');

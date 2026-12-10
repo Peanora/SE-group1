@@ -362,11 +362,16 @@ export interface UsageSummary {
 
 export interface ReleaseVerification {
   status: string;
+  coldStartSkipped?: boolean;
+  coldStartVerified?: boolean;
   coldStart?: {
-    passed?: boolean;
+    passed?: boolean | null;
+    skipped?: boolean;
+    status?: string;
     httpStatus?: number | null;
     stopAcknowledged?: boolean;
     portClosed?: boolean;
+    terminationConfirmed?: boolean | null;
     error?: string | null;
   };
   http?: { ok?: boolean; passed: number; failed: number; cases?: AttemptCase[]; failures?: { name: string; message: string }[] };
@@ -375,6 +380,14 @@ export interface ReleaseVerification {
   terminationConfirmed?: boolean;
   durationMs?: number;
   error?: string | null;
+}
+
+export interface ReleaseGate {
+  status: 'passed' | 'conditional_passed' | 'blocked' | string;
+  untestedReqIds?: string[];
+  integrationStatus?: string;
+  coldStartSkipped?: boolean;
+  warnings?: string[];
 }
 
 export interface PrdApprovalHistoryEntry {
@@ -580,6 +593,7 @@ export interface AutomaticDeliveryStatus {
     sourceHash?: string;
   } | null;
   releaseVerification?: ReleaseVerification | null;
+  releaseGate?: ReleaseGate | null;
   durationMs?: number | null;
   error?: string | null;
   canRequestStop?: boolean;

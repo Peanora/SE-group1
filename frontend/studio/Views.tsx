@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   Clock,
   Copy,
@@ -749,6 +750,19 @@ export function ExecutionView({
           <button type="button" className="st-btn st-btn-ghost" onClick={() => onTogglePreview(false)} disabled={busy}>
             <Square size={13} /> 停止预览
           </button>
+        </section>
+      )}
+
+      {ad?.releaseGate?.status === 'conditional_passed' && (ad.releaseGate.warnings?.length ?? 0) > 0 && (
+        <section className="st-card st-warning-banner" role="status" data-testid="release-gate-warning">
+          <header className="st-card-head">
+            <h3><AlertTriangle size={15} /> 有条件交付告警（部分准出项未验证或跳过）</h3>
+          </header>
+          <ul className="st-bullet-list">
+            {ad.releaseGate.warnings!.map((warning, idx) => (
+              <li key={idx}>{warning}</li>
+            ))}
+          </ul>
         </section>
       )}
 
