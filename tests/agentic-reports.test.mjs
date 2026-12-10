@@ -126,3 +126,108 @@ test('buildPspPostmortemReport sums effort percentages to 100% and generates def
   assert.ok(psp.pipRecommendations.some(r => r.includes('返工根因改进')));
   assert.match(psp.markdown, /PSP 过程度量与 Postmortem/u);
 });
+
+test('buildPspPostmortemReport renders Estimate vs Actual section and handles missing actuals as 未提供', () => {
+  const psp = buildPspPostmortemReport({
+    tasks: [
+      {
+        id: 'TASK-001',
+        title: '登录|接口',
+        estimate: {
+          metrics: {
+            modelCalls: { expected: 6, source: 'provided' },
+            codingRounds: { expected: 2, source: 'provided' },
+            changedLoc: { expected: 100, source: 'provided' },
+          },
+        },
+      },
+    ],
+    actuals: {
+      'TASK-001': { modelCalls: 8, changedLoc: 88 },
+    },
+  });
+
+  assert.equal(psp.estimateDeviation.summary.sampleCount, 2);
+  assert.match(psp.markdown, /## 五、Estimate vs Actual（估算与实际偏差）/u);
+  assert.match(psp.markdown, /## 六、Postmortem 复盘与 PIP 过程改进建议/u);
+  assert.match(psp.markdown, /\| TASK-001 登录\\\|接口 \| 模型调用次数 \| 6 次 \| 8 次 \| \+33\.33% \|/u);
+  assert.match(psp.markdown, /\| TASK-001 登录\\\|接口 \| 编码轮次 \| 2 轮 \| 未提供 \| 未提供 \|/u);
+  assert.match(psp.markdown, /\| TASK-001 登录\\\|接口 \| 改动行数 \| 100 行 \| 88 行 \| -12\.00% \|/u);
+  assert.match(psp.markdown, /平均绝对偏差率（MAE）.*`22\.66%`（样本 2）/u);
+  assert.match(psp.markdown, /历史对比.*未提供/u);
+});
+
+test('buildPspPostmortemReport defaults actuals cleanly when omitted', () => {
+  const psp = buildPspPostmortemReport({
+    tasks: [
+      {
+        id: 'TASK-001',
+        title: 'x',
+        estimate: { metrics: { modelCalls: { expected: 4, source: 'provided' } } },
+      },
+    ],
+  });
+
+  assert.equal(psp.estimateDeviation.summary.sampleCount, 0);
+  assert.equal(psp.estimateDeviation.summary.mae, null);
+  assert.match(psp.markdown, /平均绝对偏差率（MAE）\*\*：未提供（样本 0）/u);
+  assert.match(psp.markdown, /偏差率标准差（总体）\*\*：未提供（样本 0）/u);
+});
+
+test('buildPspPostmortemReport forwards deviationHistory and renders cross-run historical comparison', () => {
+  const psp = buildPspPostmortemReport({
+    tasks: [
+      {
+        id: 'TASK-001',
+        title: '接口实现',
+        estimate: { metrics: { modelCalls: { expected: 4, source: 'provided' } } },
+      },
+    ],
+    actuals: { 'TASK-001': { modelCalls: 5 } },
+    deviationHistory: [
+      {
+        id: 'run-prev-1',
+        summary: {
+          perMetric: {
+            modelCalls: { sampleCount: 2, mae: 0.5, stdDev: 0.1, meanDeviation: 0.5 },
+          },
+        },
+      },
+    ],
+  });
+
+  assert.equal(psp.estimateDeviation.history.runCount, 1);
+  assert.equal(psp.estimateDeviation.history.overall.mae, 0.5);
+  assert.equal(psp.estimateDeviation.history.overall.suggestedMultiplier, 1.5);
+  assert.match(psp.markdown, /历史对比.*已累积 1 次历史运行（样本 2）/u);
+  assert.match(psp.markdown, /历史 MAE `50\.00%`/u);
+  assert.match(psp.markdown, /建议校正系数 `1\.5x`/u);
+});
+
+test('buildPspPostmortemReport preserves measured actuals when estimate is missing or zero', () => {
+  const psp = buildPspPostmortemReport({
+    tasks: [
+      {
+        id: 'TASK-001',
+        title: '边界实测',
+        estimate: {
+          metrics: {
+            modelCalls: { expected: 4, source: 'provided' },
+            codingRounds: { source: 'omitted' },
+            changedLoc: { expected: 0, source: 'provided' },
+          },
+        },
+      },
+    ],
+    actuals: {
+      'TASK-001': { modelCalls: 6, codingRounds: 3, changedLoc: 12 },
+    },
+  });
+
+  assert.equal(psp.estimateDeviation.tasks[0].metrics.codingRounds.actual, 3);
+  assert.equal(psp.estimateDeviation.tasks[0].metrics.codingRounds.deviationRate, null);
+  assert.equal(psp.estimateDeviation.tasks[0].metrics.changedLoc.actual, 12);
+  assert.equal(psp.estimateDeviation.tasks[0].metrics.changedLoc.deviationRate, null);
+  assert.match(psp.markdown, /\| TASK-001 边界实测 \| 编码轮次 \| 未提供 \| 3 轮 \| 未提供 \|/u);
+  assert.match(psp.markdown, /\| TASK-001 边界实测 \| 改动行数 \| 0 行 \| 12 行 \| 未提供 \|/u);
+});
