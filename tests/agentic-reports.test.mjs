@@ -391,3 +391,41 @@ test('E7: buildPspPostmortemReport outputs factual PIP items and avoids claiming
   assert.ok(emptyPsp.pipRecommendations.some(item => item.includes('暂无执行轮次')));
   assert.match(emptyPsp.markdown, /一次通过率.*未提供（无执行记录）/u);
 });
+
+test('E5: pre-seal ZIP report shows PENDING (待复验) instead of FAIL before L4 cold-start, then PASS after staging succeeds', () => {
+  const baseInput = {
+    spec: { title: 'Release Flow' },
+    rtm: { rows: [{ reqId: 'REQ-001', priority: 'P0', status: 'verified' }] },
+    attempts: [{
+      candidateCommit: 'abc999',
+      selfCheck: { ok: true, testsPassed: 4, testsFailed: 0, smokeOk: true },
+      http: { passed: 6, failed: 0 },
+      browser: { passed: 3, failed: 0 },
+      review: { verdict: 'pass', openBlockingIssues: 0 },
+    }],
+    testPlan: {
+      exitCriteria: [
+        { id: 'p0_verified', key: 'p0_verified', criterion: '所有 P0 核心需求已验证' },
+        { id: 'zip_verified', key: 'zip_verified', criterion: '干净目录 ZIP 冷启动复验通过' },
+      ],
+    },
+  };
+
+  // Pre-seal report written into ZIP before L4 cold-start runs
+  const preSeal = buildIntegrationTestReport({ ...baseInput, releaseVerification: null });
+  assert.equal(preSeal.overallPassed, false);
+  assert.equal(preSeal.overallStatus, 'pending');
+  assert.equal(preSeal.layers[3].status, 'pending');
+  assert.equal(preSeal.exitEvaluations.find(e => e.key === 'zip_verified')?.status, 'pending');
+  assert.match(preSeal.markdown, /`PENDING`（封包前报告.*待复验）/u);
+  assert.doesNotMatch(preSeal.markdown, /拦截交付/u);
+
+  // Final report after L4 cold-start verification passes
+  const finalReport = buildIntegrationTestReport({
+    ...baseInput,
+    releaseVerification: { status: 'checks_passed', coldStart: { skipped: false, httpStatus: 200 }, http: { passed: 6 }, browserSuite: { passed: 3 } },
+  });
+  assert.equal(finalReport.overallPassed, true);
+  assert.equal(finalReport.overallStatus, 'passed');
+  assert.match(finalReport.markdown, /`PASS`（满足全部测试准出标准/u);
+});
