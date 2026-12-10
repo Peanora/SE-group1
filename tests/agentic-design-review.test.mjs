@@ -13,6 +13,7 @@ import {
   renderTestPlanMarkdown,
   runDesignReviewGate,
 } from '../lib/agentic/design-review.mjs';
+import { buildDesignReviewMessages } from '../lib/agentic/prompts/design-review.mjs';
 import { buildRtmMatrix } from '../lib/agentic/reports.mjs';
 import { advanceRiskRegister } from '../lib/agentic/risk.mjs';
 import { runAgenticDelivery } from '../lib/agentic/delivery.mjs';
@@ -353,4 +354,53 @@ test('C2 parse failure marks design review incomplete; C4/C-6 & C5/C-7 map NFRs 
   const md = renderDesignReviewMarkdown(dr, spec);
   assert.match(md, /测试计划评审/u);
   assert.match(md, /negative, boundary/u);
+});
+
+test('design-review prompt specifies structured exitCriteria with #46 supported gate keys', () => {
+  const messages = buildDesignReviewMessages({
+    requirements: 'Build a todo app',
+    spec: { title: 'Todo', requirements: [{ id: 'REQ-001', title: 'Add', description: 'Add item' }] },
+    taskPlan: { tasks: [] },
+  });
+  const systemPrompt = messages[0]?.content || '';
+  for (const key of ['p0_verified', 'unit_passed', 'api_passed', 'e2e_not_skipped', 'no_blocking_review', 'zip_verified']) {
+    assert.ok(systemPrompt.includes(key), `prompt should mention gate key ${key}`);
+  }
+  assert.match(systemPrompt, /"exitCriteria":\s*\[\{\s*"key":/u);
+  assert.match(systemPrompt, /"criterion":\s*string/u);
+});
+
+test('normalizeDesignReviewOutput preserves structured { key, criterion } exitCriteria and legacy strings, and renders criterion text', () => {
+  const dr = normalizeDesignReviewOutput(
+    {
+      verdict: 'pass',
+      testPlan: {
+        testStrategy: { unit: 'node --test', api: 'http.test.mjs', e2e: 'Edge' },
+        testMatrix: [],
+        exitCriteria: [
+          { key: 'p0_verified', criterion: '所有 P0 核心需求通过验证' },
+          { key: ' api_passed ', criterion: ' 接口与持久化测试全部通过 ' },
+          '旧版纯文本准出标准',
+          { criterion: '缺少键的旧对象标准' },
+          '',
+        ],
+      },
+      risks: [],
+    },
+    { spec: { title: 'Exit Criteria Demo', requirements: [] } },
+  );
+
+  assert.deepEqual(dr.testPlan.exitCriteria, [
+    { key: 'p0_verified', criterion: '所有 P0 核心需求通过验证' },
+    { key: 'api_passed', criterion: '接口与持久化测试全部通过' },
+    '旧版纯文本准出标准',
+    '缺少键的旧对象标准',
+  ]);
+
+  const md = renderTestPlanMarkdown(dr.testPlan, { title: 'Exit Criteria Demo' });
+  assert.match(md, /1\. 所有 P0 核心需求通过验证/u);
+  assert.match(md, /2\. 接口与持久化测试全部通过/u);
+  assert.match(md, /3\. 旧版纯文本准出标准/u);
+  assert.match(md, /4\. 缺少键的旧对象标准/u);
+  assert.doesNotMatch(md, /\[object Object\]/u);
 });

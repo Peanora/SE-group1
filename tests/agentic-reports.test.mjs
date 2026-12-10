@@ -73,6 +73,7 @@ test('buildIntegrationTestReport computes API latency stats and exit criteria ve
 
   const report = buildIntegrationTestReport({
     spec: { title: 'Notes App' },
+    rtm: { rows: [{ reqId: 'REQ-001', priority: 'P0', status: 'verified' }] },
     attempts: [{
       candidateCommit: 'abcdef123456',
       selfCheck: { ok: true, testsPassed: 3, testsFailed: 0, smokeOk: true },
@@ -81,7 +82,11 @@ test('buildIntegrationTestReport computes API latency stats and exit criteria ve
       review: { verdict: 'pass', openBlockingIssues: 0 },
     }],
     testPlan: {
-      exitCriteria: ['P0 接口通过', '审查阻塞清零', 'ZIP 冷启复验通过'],
+      exitCriteria: [
+        { id: 'p0_verified', key: 'p0_verified', criterion: 'P0 核心需求已验证' },
+        { id: 'no_blocking_review', key: 'no_blocking_review', criterion: '审查阻塞清零' },
+        { id: 'zip_verified', key: 'zip_verified', criterion: 'ZIP 冷启复验通过' },
+      ],
     },
     releaseVerification: { status: 'checks_passed', coldStart: { skipped: false, httpStatus: 200 }, http: { passed: 5 }, browserSuite: { passed: 2 } },
   });
@@ -230,4 +235,197 @@ test('buildPspPostmortemReport preserves measured actuals when estimate is missi
   assert.equal(psp.estimateDeviation.tasks[0].metrics.changedLoc.deviationRate, null);
   assert.match(psp.markdown, /\| TASK-001 边界实测 \| 编码轮次 \| 未提供 \| 3 轮 \| 未提供 \|/u);
   assert.match(psp.markdown, /\| TASK-001 边界实测 \| 改动行数 \| 0 行 \| 12 行 \| 未提供 \|/u);
+});
+
+test('E2: buildRtmMatrix never falls back to prdItems[0] or slice(0, 3) and prefers exact prdId over title substring', () => {
+  const rtm = buildRtmMatrix({
+    prd: {
+      inScope: [
+        { id: 'PRD-OTHER', title: '登录', priority: 'P1' },
+        { id: 'PRD-TARGET', title: '用户账号认证模块', priority: 'P0' },
+      ],
+    },
+    spec: {
+      title: 'Shop',
+      requirements: [
+        { id: 'REQ-001', prdId: 'PRD-TARGET', title: '用户登录' },
+        { id: 'REQ-002', title: '完全不匹配的导出功能' },
+      ],
+    },
+    tasks: [
+      { id: 'TASK-001', requirementIds: ['REQ-001'], writePaths: ['src/auth.mjs'] },
+      { id: 'TASK-002', requirementIds: ['REQ-002'], writePaths: ['src/missing-export.mjs'] },
+    ],
+    candidateFiles: [{ path: 'src/auth.mjs' }, { path: 'src/other1.mjs' }, { path: 'src/other2.mjs' }],
+    attempts: [{ http: { passed: 2, failed: 0 }, browser: { passed: 2, failed: 0 } }],
+    review: { openBlockingIssues: 0, blockingCodeDefects: [] },
+  });
+
+  const req1 = rtm.rows.find(r => r.reqId === 'REQ-001');
+  assert.equal(req1.prdId, 'PRD-TARGET');
+  assert.equal(req1.priority, 'P0');
+
+  const req2 = rtm.rows.find(r => r.reqId === 'REQ-002');
+  assert.equal(req2.prdId, '—');
+  assert.deepEqual(req2.sourceFiles, []);
+  assert.equal(req2.sourceLinkStatus, 'unlinked');
+  assert.equal(req2.status, 'uncovered');
+  assert.match(rtm.markdown, /\| unlinked \|/u);
+});
+
+test('E2 & E5: skipped E2E, missing selfCheck, and smoke-only selfCheck fail structured Exit Criteria', () => {
+  const missingReport = buildIntegrationTestReport({
+    spec: { title: 'Notes App' },
+    rtm: { rows: [{ reqId: 'REQ-001', priority: 'P0', status: 'verified' }] },
+    attempts: [{
+      candidateCommit: 'abc123',
+      http: { passed: 4, failed: 0 },
+      browser: { passed: 0, failed: 0, skipped: true },
+      review: { verdict: 'pass', openBlockingIssues: 0 },
+    }],
+    releaseVerification: { status: 'checks_passed', coldStart: { skipped: false, httpStatus: 200 }, http: { passed: 4 }, browserSuite: { passed: 0 } },
+  });
+
+  assert.equal(missingReport.layers[0].status, 'no_data');
+  assert.equal(missingReport.layers[0].ok, false);
+  assert.equal(missingReport.layers[0].detail, '无数据');
+  assert.equal(missingReport.layers[2].status, 'skipped');
+  assert.equal(missingReport.layers[2].ok, false);
+  assert.equal(missingReport.exitCriteria.e2e_not_skipped, false);
+  assert.equal(missingReport.overallPassed, false);
+  assert.match(missingReport.markdown, /`SKIPPED`/u);
+  assert.match(missingReport.markdown, /`NO_DATA`/u);
+
+  const smokeOnlyReport = buildIntegrationTestReport({
+    spec: { title: 'Smoke Only' },
+    rtm: { rows: [{ reqId: 'REQ-001', priority: 'P0', status: 'verified' }] },
+    attempts: [{
+      selfCheck: { ok: true, testsPassed: 0, testsFailed: 0, smokeOk: true },
+      http: { passed: 4, failed: 0 },
+      browser: { passed: 2, failed: 0 },
+      review: { verdict: 'pass', openBlockingIssues: 0 },
+    }],
+    releaseVerification: { status: 'checks_passed', coldStart: { skipped: false, httpStatus: 200 }, http: { passed: 4 }, browserSuite: { passed: 2 } },
+  });
+
+  assert.equal(smokeOnlyReport.layers[0].status, 'skipped');
+  assert.equal(smokeOnlyReport.layers[0].ok, false);
+  assert.equal(smokeOnlyReport.layers[0].smokeStatus, 'passed');
+  assert.equal(smokeOnlyReport.exitCriteria.unit_passed, false);
+  assert.equal(smokeOnlyReport.overallPassed, false);
+});
+
+test('E5: missing RTM, omitted P0 custom gate, legacy string criteria, and skipped coldStart never pass', () => {
+  const baseAttempt = {
+    selfCheck: { ok: true, testsPassed: 2, testsFailed: 0, smokeOk: true },
+    http: { passed: 4, failed: 0 },
+    browser: { passed: 2, failed: 0 },
+    review: { verdict: 'pass', openBlockingIssues: 0 },
+  };
+  const okRelease = { status: 'checks_passed', coldStart: { skipped: false, httpStatus: 200 }, http: { passed: 4 }, browserSuite: { passed: 2 } };
+
+  // 1. Missing RTM cannot pass p0_verified
+  const noRtm = buildIntegrationTestReport({
+    spec: { title: 'No RTM' },
+    attempts: [baseAttempt],
+    releaseVerification: okRelease,
+  });
+  assert.equal(noRtm.exitCriteria.p0_verified, false);
+  assert.equal(noRtm.overallPassed, false);
+  assert.equal(noRtm.exitEvaluations.find(e => e.key === 'p0_verified')?.status, 'unverified');
+
+  // 2. Custom criteria omitting p0_verified cannot bypass uncovered P0
+  const omittedP0 = buildIntegrationTestReport({
+    spec: { title: 'Omitted P0 Gate' },
+    rtm: { rows: [{ reqId: 'REQ-001', priority: 'P0', status: 'uncovered' }] },
+    attempts: [baseAttempt],
+    testPlan: { exitCriteria: [{ id: 'e2e_not_skipped', key: 'e2e_not_skipped', criterion: 'E2E 未跳过且通过' }] },
+    releaseVerification: okRelease,
+  });
+  assert.equal(omittedP0.exitCriteria.p0_verified, false);
+  assert.equal(omittedP0.overallPassed, false);
+  assert.ok(omittedP0.exitEvaluations.some(e => e.key === 'p0_verified' && e.passed === false));
+
+  // 3. Legacy string exitCriteria are preserved visibly as unverified (never dropped or regex-faked)
+  const legacyStrings = buildIntegrationTestReport({
+    spec: { title: 'Legacy Plan' },
+    rtm: { rows: [{ reqId: 'REQ-001', priority: 'P0', status: 'verified' }] },
+    attempts: [baseAttempt],
+    testPlan: { exitCriteria: ['P0 接口全部通过', '桌面端无报错'] },
+    releaseVerification: okRelease,
+  });
+  assert.ok(legacyStrings.exitEvaluations.some(e => e.criterion === 'P0 接口全部通过' && e.status === 'unverified'));
+  assert.equal(legacyStrings.overallPassed, false);
+  assert.match(legacyStrings.markdown, /`UNVERIFIED`/u);
+
+  // 4. Skipped coldStart in releaseVerification fails L4 and zip_verified
+  const skippedColdStart = buildIntegrationTestReport({
+    spec: { title: 'Skipped Cold Start' },
+    rtm: { rows: [{ reqId: 'REQ-001', priority: 'P0', status: 'verified' }] },
+    attempts: [baseAttempt],
+    releaseVerification: { status: 'checks_passed', coldStart: { skipped: true }, http: { passed: 4 }, browserSuite: { passed: 2 } },
+  });
+  assert.equal(skippedColdStart.layers[3].status, 'skipped');
+  assert.equal(skippedColdStart.layers[3].coldStartStatus, 'skipped');
+  assert.equal(skippedColdStart.exitCriteria.zip_verified, false);
+  assert.equal(skippedColdStart.overallPassed, false);
+});
+
+test('E7: buildPspPostmortemReport outputs factual PIP items and avoids claiming 0 rework when no attempts exist', () => {
+  const psp = buildPspPostmortemReport({
+    spec: { title: 'Clean Run', requirements: [{ id: 'REQ-001' }] },
+    tasks: [{ id: 'TASK-001' }],
+    attempts: [{ routing: 'accepted' }],
+    bugTracker: [],
+    staticAudit: { metrics: { totalFiles: 2, totalLoc: 120, totalSloc: 100, kloc: 0.1, testSloc: 30, testToCodeRatio: 0.3 }, warnCount: 0 },
+  });
+
+  assert.doesNotMatch(psp.markdown, /前置需求会议、设计评审与测试左移使本次实现一次性通过/u);
+  assert.doesNotMatch(psp.markdown, /本次流程各项度量指标健康/u);
+  assert.ok(psp.pipRecommendations.some(item => item.includes('实际返工轮次：0 轮')));
+  assert.ok(psp.pipRecommendations.some(item => item.includes('测试代码比 0.3')));
+
+  const emptyPsp = buildPspPostmortemReport({});
+  assert.equal(emptyPsp.quality.hasAttemptEvidence, false);
+  assert.ok(!emptyPsp.pipRecommendations.some(item => item.includes('实际返工轮次：0 轮')));
+  assert.ok(emptyPsp.pipRecommendations.some(item => item.includes('暂无执行轮次')));
+  assert.match(emptyPsp.markdown, /一次通过率.*未提供（无执行记录）/u);
+});
+
+test('E5: pre-seal ZIP report shows PENDING (待复验) instead of FAIL before L4 cold-start, then PASS after staging succeeds', () => {
+  const baseInput = {
+    spec: { title: 'Release Flow' },
+    rtm: { rows: [{ reqId: 'REQ-001', priority: 'P0', status: 'verified' }] },
+    attempts: [{
+      candidateCommit: 'abc999',
+      selfCheck: { ok: true, testsPassed: 4, testsFailed: 0, smokeOk: true },
+      http: { passed: 6, failed: 0 },
+      browser: { passed: 3, failed: 0 },
+      review: { verdict: 'pass', openBlockingIssues: 0 },
+    }],
+    testPlan: {
+      exitCriteria: [
+        { id: 'p0_verified', key: 'p0_verified', criterion: '所有 P0 核心需求已验证' },
+        { id: 'zip_verified', key: 'zip_verified', criterion: '干净目录 ZIP 冷启动复验通过' },
+      ],
+    },
+  };
+
+  // Pre-seal report written into ZIP before L4 cold-start runs
+  const preSeal = buildIntegrationTestReport({ ...baseInput, releaseVerification: null });
+  assert.equal(preSeal.overallPassed, false);
+  assert.equal(preSeal.overallStatus, 'pending');
+  assert.equal(preSeal.layers[3].status, 'pending');
+  assert.equal(preSeal.exitEvaluations.find(e => e.key === 'zip_verified')?.status, 'pending');
+  assert.match(preSeal.markdown, /`PENDING`（封包前报告.*待复验）/u);
+  assert.doesNotMatch(preSeal.markdown, /拦截交付/u);
+
+  // Final report after L4 cold-start verification passes
+  const finalReport = buildIntegrationTestReport({
+    ...baseInput,
+    releaseVerification: { status: 'checks_passed', coldStart: { skipped: false, httpStatus: 200 }, http: { passed: 6 }, browserSuite: { passed: 3 } },
+  });
+  assert.equal(finalReport.overallPassed, true);
+  assert.equal(finalReport.overallStatus, 'passed');
+  assert.match(finalReport.markdown, /`PASS`（满足全部测试准出标准/u);
 });
