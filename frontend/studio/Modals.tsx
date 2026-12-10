@@ -182,7 +182,7 @@ export function StartDeliveryModal({
   const [repoInfo, setRepoInfo] = useState<GitRepoInspection | null>(null);
   const [repoError, setRepoError] = useState('');
   const [template, setTemplate] = useState<'standard' | 'fast'>('standard');
-  const [requirePrdApproval, setRequirePrdApproval] = useState(false);
+  const [requirePrdApproval, setRequirePrdApproval] = useState(true);
   const [lockedVersions, setLockedVersions] = useState<WorkflowVersionRecord[]>([]);
   const [selectedVersionId, setSelectedVersionId] = useState('');
   const [consented, setConsented] = useState(false);
@@ -195,7 +195,7 @@ export function StartDeliveryModal({
       setRepoInfo(null);
       setRepoError('');
       setTemplate('standard');
-      setRequirePrdApproval(false);
+      setRequirePrdApproval(true);
       setSelectedVersionId('');
       setConsented(false);
       if (projectId) {
@@ -330,7 +330,11 @@ export function StartDeliveryModal({
                   <select
                     id="automatic-workflow-template"
                     value={template}
-                    onChange={e => setTemplate(e.target.value === 'fast' ? 'fast' : 'standard')}
+                    onChange={e => {
+                      const next = e.target.value === 'fast' ? 'fast' : 'standard';
+                      setTemplate(next);
+                      setRequirePrdApproval(next === 'standard');
+                    }}
                   >
                     <option value="standard">完整 SE 工作流（多角色需求会议 → 设计规格 → PM 任务图 → 编码单测 → 接口/Edge E2E → 三席并行审查 → ZIP 复验）</option>
                     <option value="fast">轻量快速工作流（跳过需求会议与 PM 模型调用，保留独立测试、三席审查与白盒追踪）</option>
@@ -345,9 +349,21 @@ export function StartDeliveryModal({
                     onChange={e => setRequirePrdApproval(e.target.checked)}
                   />
                   <span>
-                    需求讨论会后暂停，等待人工确认 PRD（Product Owner 审阅门禁，可批准进入规格或提出修订意见重开讨论会）
+                    需求讨论会后暂停，等待人工确认 PRD（标准模板默认开启；可批准进入规格或提出修订意见重开讨论会）
                   </span>
                 </label>
+
+                {template === 'standard' && !requirePrdApproval && (
+                  <div
+                    id="automatic-prd-gate-warning"
+                    data-testid="prd-gate-disabled-warning"
+                    className="st-callout"
+                    role="alert"
+                    style={{ borderColor: '#f59e0b', background: 'rgba(245, 158, 11, 0.12)', color: '#b45309' }}
+                  >
+                    ⚠ 警告：当前已关闭标准模板下的 PRD 人工确认门禁，需求会议收敛后将跳过人工审阅直接进入设计与编码，可能放大需求理解偏差与返工风险。
+                  </div>
+                )}
               </>
             )}
 

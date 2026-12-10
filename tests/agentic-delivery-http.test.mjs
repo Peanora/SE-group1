@@ -205,6 +205,12 @@ function createReworkFlowLlm() {
           toolCalls: [], finishReason: 'stop', usage: usage100, receipt,
         };
       }
+      if (purpose === 'design_review_test_plan_audit') {
+        return {
+          content: JSON.stringify({ verdict: 'pass', summary: 'QA seat verified test plan.', findings: [] }),
+          toolCalls: [], finishReason: 'stop', usage: usage100, receipt,
+        };
+      }
       if (purpose === 'design_review_gate') {
         return {
           content: JSON.stringify({
@@ -377,8 +383,8 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
     assert.equal(status.attempts[1].routing, 'accepted');
     assert.equal(status.releaseVerification.status, 'checks_passed');
     assert.equal(status.downloadReady, true);
-    // 7 meeting (3 seats + 3 cross-critiques + 1 moderator) + 1 spec + 1 PM + 1 design_review + 3 coding (L0 + L2 + rework) + 1 test gen + 8 review (4 seats x 2 rounds) = 22
-    assert.equal(status.usage.calls, 22);
+    // 7 meeting (3 seats + 3 cross-critiques + 1 moderator; no inScope -> 0 votes) + 1 spec + 1 PM + 2 design_review (gate + QA test plan audit) + 3 coding (L0 + L2 + rework) + 1 test gen + 8 review (4 seats x 2 rounds) = 23
+    assert.equal(status.usage.calls, 23);
 
     await assertReworkDeliveryArtifacts(baseUrl, projectId, runId);
     await assertReworkZipAndVerify(baseUrl, projectId, runId);
@@ -851,6 +857,9 @@ function createPrdGateLlm(state) {
         }
         if (purpose.startsWith('meeting_critique_')) {
           return { content: JSON.stringify({ critiques: [{ targetRole: 'product_manager', severity: 'advisory', issue: '确认空笔记必须返回 400 并覆盖 SQLite 重启验证', sourceIds: ['SRC-01'], suggestedResolution: '纳入 PRD-001 与 NFR-001' }] }), toolCalls: [], finishReason: 'stop', receipt };
+        }
+        if (purpose.startsWith('meeting_vote_')) {
+          return { content: JSON.stringify({ votes: [{ prdId: 'PRD-001', vote: 'agree', reason: '范围明确且可测' }] }), toolCalls: [], finishReason: 'stop', receipt };
         }
         state.specCalls += 1;
         return { content: JSON.stringify({ title: 'Notes App', summary: 'Persistent notes with validation.', persistenceRequired: true, features: ['Create note', 'List notes', 'Reject empty note'], dataModel: ['notes(id, text)'], apiRoutes: ['GET /api/notes', 'POST /api/notes'], uiFlows: ['Add note and reload'], edgeCases: ['Empty note returns 400'] }), toolCalls: [], finishReason: 'stop', receipt };

@@ -82,7 +82,7 @@ export const studioApi = {
           modelUsageConfirmed: true,
           ...(payload.engine ? { engine: payload.engine } : {}),
           ...(payload.workflowTemplate ? { workflowTemplate: payload.workflowTemplate } : {}),
-          ...(payload.requirePrdApproval ? { requirePrdApproval: true } : {}),
+          ...(typeof payload.requirePrdApproval === 'boolean' ? { requirePrdApproval: payload.requirePrdApproval } : {}),
         },
       }),
     }),
