@@ -36,7 +36,10 @@ test('persisted planning reads are isolated from live and returned references an
   context.run.approvals.plan = { revision: 'external-context' };
   assert.equal(store.getPersistedRunContext(project.id, 'run1').project.source.content, 'original');
   assert.equal(store.getPersistedRunContext(project.id, 'run1').run.approvals.plan, null);
-  assert.deepEqual(store.getPersistedSimulations(project.id, 'run1'), [{ id: 'sim-selected', planningId: 'run1' }]);
+  assert.deepEqual(store.getPersistedRun(project.id, 'run1').project.simulations, [
+    { id: 'sim-selected', planningId: 'run1' },
+    { id: 'sim-older', planningId: 'older' },
+  ]);
   selected.approvals.plan = { revision: 'external-run-snapshot' };
   assert.equal(store.getPersistedRunSnapshot(project.id, 'run1').approvals.plan, null);
   assert.throws(() => store.getPersistedRunSnapshot(project.id, 'unpublished'), { status: 409 });

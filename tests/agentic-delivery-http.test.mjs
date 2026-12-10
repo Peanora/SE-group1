@@ -6,8 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createApp } from '../server.mjs';
+import { createAgenticDeliveryService } from '../lib/agentic/delivery.mjs';
 import { readWebArchiveEntries } from '../lib/runtime/web-archive.mjs';
 import { normalizeSpec, normalizeTaskDag } from '../lib/agentic/planning.mjs';
+import { buildValidCodingChecklist, buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
+
+async function removeTempDir(dir) {
+  await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+}
 
 function createLocalSqliteRuntime() {
   return async function startRuntime({ workspace }) {
@@ -35,6 +41,7 @@ function createLocalSqliteRuntime() {
       url: `http://127.0.0.1:${port}`,
       pid: process.pid,
       async stop() {
+        server.closeAllConnections?.();
         await new Promise(resolve => server.close(resolve));
         if (typeof app.close === 'function') await app.close();
         return { status: 'stopped', exitCode: 0, stopAcknowledged: true, sourceUnchanged: true, terminationConfirmed: true };
@@ -83,30 +90,66 @@ const HTTP_TEST_SCRIPT = [
   '});',
 ].join('\n');
 
-test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-verifies clean archive', async () => {
-  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-http-test-'));
+const NOTES_APP_INITIAL_SOURCE = [
+  'import { DatabaseSync } from "node:sqlite";',
+  'export async function createApp({ databasePath }) {',
+  '  const db = new DatabaseSync(databasePath);',
+  '  db.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL)");',
+  '  return {',
+  '    async handle(req) {',
+  '      const url = new URL(req.path, "http://localhost");',
+  '      if (req.method === "GET" && url.pathname === "/") return { status: 200, headers: { "content-type": "text/html" }, body: "<main>Notes</main>" };',
+  '      if (req.method === "GET" && url.pathname === "/api/notes") return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ notes: db.prepare("SELECT id, text FROM notes").all() }) };',
+  '      if (req.method === "POST" && url.pathname === "/api/notes") {',
+  '        const body = JSON.parse(req.body || "{}");',
+  '        const info = db.prepare("INSERT INTO notes (text) VALUES (?)").run(String(body.text || ""));',
+  '        return { status: 201, headers: { "content-type": "application/json" }, body: JSON.stringify({ id: Number(info.lastInsertRowid), text: String(body.text || "") }) };',
+  '      }',
+  '      return { status: 404, headers: { "content-type": "application/json" }, body: "{}" };',
+  '    },',
+  '    close() { db.close(); },',
+  '  };',
+  '}',
+].join('\n');
+
+const NOTES_APP_VALIDATED_SOURCE = [
+  'import { DatabaseSync } from "node:sqlite";',
+  'export async function createApp({ databasePath }) {',
+  '  const db = new DatabaseSync(databasePath);',
+  '  db.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL)");',
+  '  return {',
+  '    async handle(req) {',
+  '      const url = new URL(req.path, "http://localhost");',
+  '      if (req.method === "GET" && url.pathname === "/") return { status: 200, headers: { "content-type": "text/html" }, body: "<main>Notes</main>" };',
+  '      if (req.method === "GET" && url.pathname === "/api/notes") return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ notes: db.prepare("SELECT id, text FROM notes").all() }) };',
+  '      if (req.method === "POST" && url.pathname === "/api/notes") {',
+  '        const body = JSON.parse(req.body || "{}");',
+  '        if (!String(body.text || "").trim()) return { status: 400, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: "text required" }) };',
+  '        const info = db.prepare("INSERT INTO notes (text) VALUES (?)").run(String(body.text));',
+  '        return { status: 201, headers: { "content-type": "application/json" }, body: JSON.stringify({ id: Number(info.lastInsertRowid), text: String(body.text) }) };',
+  '      }',
+  '      return { status: 404, headers: { "content-type": "application/json" }, body: "{}" };',
+  '    },',
+  '    close() { db.close(); },',
+  '  };',
+  '}',
+].join('\n');
+
+function createReworkFlowLlm() {
   let codingTurn = 0;
   let reviewCalls = 0;
-
-  const llmForRole = role => ({
+  const usage100 = { inputTokens: 100, outputTokens: 60, usageKnown: true };
+  return role => ({
     async chat({ purpose }) {
       const receipt = { role, purpose, model: 'mock-agentic', finishReason: 'stop', inputTokens: 100, outputTokens: 60, usageKnown: true, durationMs: 5, error: null };
       if (role === 'spec') {
         return {
           content: JSON.stringify({
-            title: 'Notes App',
-            summary: 'Persistent notes with validation.',
-            persistenceRequired: true,
-            features: ['Create note', 'List notes', 'Reject empty note'],
-            dataModel: ['notes(id, text)'],
-            apiRoutes: ['GET /api/notes', 'POST /api/notes'],
-            uiFlows: ['Add note and reload'],
-            edgeCases: ['Empty note returns 400'],
+            title: 'Notes App', summary: 'Persistent notes with validation.', persistenceRequired: true,
+            features: ['Create note', 'List notes', 'Reject empty note'], dataModel: ['notes(id, text)'],
+            apiRoutes: ['GET /api/notes', 'POST /api/notes'], uiFlows: ['Add note and reload'], edgeCases: ['Empty note returns 400'],
           }),
-          toolCalls: [],
-          finishReason: 'stop',
-          usage: { inputTokens: 100, outputTokens: 60, usageKnown: true },
-          receipt,
+          toolCalls: [], finishReason: 'stop', usage: usage100, receipt,
         };
       }
       if (role === 'engineering') {
@@ -115,9 +158,7 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
             architecture: {
               overview: 'SQLite backed Notes API with static UI.',
               layers: [{ name: '数据与接口层', responsibility: 'SQLite CRUD & validation', files: ['src/app.mjs'] }],
-              dataFlow: 'UI -> /api/notes -> SQLite',
-              persistence: 'node:sqlite',
-              verificationStrategy: 'HTTP restart test + Edge test',
+              dataFlow: 'UI -> /api/notes -> SQLite', persistence: 'node:sqlite', verificationStrategy: 'HTTP restart test + Edge test',
             },
             tasks: [
               { id: 'TASK-001', title: 'SQLite 存储与表结构', description: 'Init notes table', phase: '数据层', owner: '后端工程师', dependsOn: [], requirementIds: ['REQ-001'], acceptance: ['重启保留笔记'], writePaths: ['src/app.mjs'] },
@@ -125,97 +166,49 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
               { id: 'TASK-003', title: '页面渲染与联调验证', description: 'Render homepage & test', phase: '集成层', owner: '全栈工程师', dependsOn: ['TASK-002'], requirementIds: ['REQ-001'], acceptance: ['首页返回 200'], writePaths: ['src/app.mjs', 'tests/app.test.mjs'] },
             ],
           }),
-          toolCalls: [],
-          finishReason: 'stop',
-          usage: { inputTokens: 120, outputTokens: 80, usageKnown: true },
-          receipt,
+          toolCalls: [], finishReason: 'stop', usage: { inputTokens: 120, outputTokens: 80, usageKnown: true }, receipt,
         };
       }
       if (role === 'coding') {
         codingTurn += 1;
+        const checklistSelfCheck = buildValidCodingChecklist('src/app.mjs', NOTES_APP_INITIAL_SOURCE, 1);
         if (codingTurn === 1) {
-          // Attempt 1: forgets empty text validation (returns 201 instead of 400)
           return {
             content: '',
             toolCalls: [
-              {
-                id: 'c1',
-                name: 'write_file',
-                arguments: {
-                  path: 'src/app.mjs',
-                  content: [
-                    'import { DatabaseSync } from "node:sqlite";',
-                    'export async function createApp({ databasePath }) {',
-                    '  const db = new DatabaseSync(databasePath);',
-                    '  db.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL)");',
-                    '  return {',
-                    '    async handle(req) {',
-                    '      const url = new URL(req.path, "http://localhost");',
-                    '      if (req.method === "GET" && url.pathname === "/") return { status: 200, headers: { "content-type": "text/html" }, body: "<main>Notes</main>" };',
-                    '      if (req.method === "GET" && url.pathname === "/api/notes") return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ notes: db.prepare("SELECT id, text FROM notes").all() }) };',
-                    '      if (req.method === "POST" && url.pathname === "/api/notes") {',
-                    '        const body = JSON.parse(req.body || "{}");',
-                    '        const info = db.prepare("INSERT INTO notes (text) VALUES (?)").run(String(body.text || ""));',
-                    '        return { status: 201, headers: { "content-type": "application/json" }, body: JSON.stringify({ id: Number(info.lastInsertRowid), text: String(body.text || "") }) };',
-                    '      }',
-                    '      return { status: 404, headers: { "content-type": "application/json" }, body: "{}" };',
-                    '    },',
-                    '    close() { db.close(); },',
-                    '  };',
-                    '}',
-                  ].join('\n'),
-                },
-                argumentsText: '{}',
-                parseError: null,
-              },
-              { id: 'c2', name: 'finish', arguments: { summary: 'Initial notes app.' }, argumentsText: '{}', parseError: null },
+              { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: NOTES_APP_INITIAL_SOURCE }, argumentsText: '{}', parseError: null },
+              { id: 'c2', name: 'finish', arguments: { summary: 'Initial notes app.', checklistSelfCheck }, argumentsText: '{}', parseError: null },
             ],
-            finishReason: 'tool_calls',
-            usage: { inputTokens: 100, outputTokens: 60, usageKnown: true },
-            receipt,
+            finishReason: 'tool_calls', usage: usage100, receipt,
           };
         }
-        // Attempt 2: targeted edit_file adds 400 validation
         return {
           content: '',
           toolCalls: [
             {
-              id: 'c3',
-              name: 'edit_file',
+              id: 'c3', name: 'edit_file',
               arguments: {
                 path: 'src/app.mjs',
                 target: 'const body = JSON.parse(req.body || "{}");',
                 replacement: 'const body = JSON.parse(req.body || "{}");\n        if (!String(body.text || "").trim()) return { status: 400, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: "text required" }) };',
               },
-              argumentsText: '{}',
-              parseError: null,
+              argumentsText: '{}', parseError: null,
             },
-            { id: 'c4', name: 'finish', arguments: { summary: 'Added empty text validation.' }, argumentsText: '{}', parseError: null },
+            { id: 'c4', name: 'finish', arguments: { summary: 'Added empty text validation.', checklistSelfCheck }, argumentsText: '{}', parseError: null },
           ],
-          finishReason: 'tool_calls',
-          usage: { inputTokens: 100, outputTokens: 60, usageKnown: true },
-          receipt,
+          finishReason: 'tool_calls', usage: usage100, receipt,
         };
       }
       if (role === 'verification') {
         return {
-          content: JSON.stringify({
-            coverageSummary: 'Notes CRUD + validation + restart persistence',
-            httpTestCode: HTTP_TEST_SCRIPT,
-            browserTestCode: VALID_BROWSER_SCRIPT,
-          }),
-          toolCalls: [],
-          finishReason: 'stop',
-          usage: { inputTokens: 100, outputTokens: 60, usageKnown: true },
-          receipt,
+          content: JSON.stringify({ coverageSummary: 'Notes CRUD + validation + restart persistence', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }),
+          toolCalls: [], finishReason: 'stop', usage: usage100, receipt,
         };
       }
-      // review
       if (purpose === 'design_review_gate') {
         return {
           content: JSON.stringify({
-            verdict: 'pass',
-            summary: 'Pre-coding design review passed.',
+            verdict: 'pass', summary: 'Pre-coding design review passed.',
             checklist: [{ id: 'DR-01', item: '需求覆盖完整性', status: 'pass', evidence: '全覆盖' }],
             blockingFindings: [],
             testPlan: {
@@ -225,43 +218,126 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
             },
             risks: [{ id: 'RSK-001', category: 'technical', description: '空文本校验缺失风险', probability: 0.4, impact: 4, mitigation: '接口 400 校验', monitoring: 'HTTP 验收', contingency: '定向返工' }],
           }),
-          toolCalls: [],
-          finishReason: 'stop',
-          usage: { inputTokens: 100, outputTokens: 60, usageKnown: true },
-          receipt,
+          toolCalls: [], finishReason: 'stop', usage: usage100, receipt,
         };
       }
       reviewCalls += 1;
       if (reviewCalls === 1) {
         return {
           content: JSON.stringify({
-            verdict: 'fail',
-            summary: 'Empty note validation missing.',
-            issues: [{ category: 'code_defect', severity: 'blocking', key: 'empty_note_400', title: 'Reject empty note', detail: 'POST /api/notes must return 400 for empty text.', target: 'src/app.mjs' }],
+            verdict: 'fail', summary: 'Empty note validation missing.',
+            checklist: buildValidReviewChecklist('Found missing empty text validation on POST /api/notes.'),
+            issues: [{
+              category: 'code_defect',
+              severity: 'blocking',
+              key: 'empty_note_400',
+              title: 'Reject empty note',
+              detail: 'POST /api/notes must return 400 for empty text.',
+              target: 'src/app.mjs',
+              evidence: {
+                path: 'src/app.mjs',
+                startLine: 11,
+                endLine: 11,
+                quote: '        const body = JSON.parse(req.body || "{}");',
+              },
+              regressionTests: [{ suite: 'http', name: 'notes CRUD + persistence across restart' }],
+            }],
           }),
-          toolCalls: [],
-          finishReason: 'stop',
-          usage: { inputTokens: 100, outputTokens: 60, usageKnown: true },
-          receipt,
+          toolCalls: [], finishReason: 'stop', usage: usage100, receipt,
         };
       }
       return {
         content: JSON.stringify({
-          verdict: 'pass',
-          summary: 'All checks passed.',
+          verdict: 'pass', summary: 'All checks passed.',
+          checklist: buildValidReviewChecklist('Verified empty text rejection and SQLite restart persistence.'),
           issues: [{ category: 'documentation_evidence', severity: 'advisory', key: 'readme_hint', title: 'Optional README note', detail: 'Document curl examples.', target: 'README.md' }],
         }),
-        toolCalls: [],
-        finishReason: 'stop',
-        usage: { inputTokens: 100, outputTokens: 60, usageKnown: true },
-        receipt,
+        toolCalls: [], finishReason: 'stop', usage: usage100, receipt,
       };
     },
   });
+}
 
+function assertReworkReviewDetails(runDetail) {
+  const reviewSeats = runDetail.nodeTraces?.review?.reviewSeats;
+  assert.equal(reviewSeats?.mode, 'multi_agent_parallel');
+  assert.equal(reviewSeats?.seats?.length, 4);
+  assert.ok(runDetail.nodeTraces?.api_test?.testSuite?.rawLog);
+  const reviewReport2 = runDetail.artifacts.find(a => a.name === 'review-report-r2.md')?.content ?? '';
+  assert.match(reviewReport2, /缺陷密度/u);
+  assert.match(reviewReport2, /FTR Checklist/u);
+  assert.match(reviewReport2, /empty_note_400/u);
+  assert.match(reviewReport2, /R1:open → R2:resolved_unverified → R2:closed/u);
+  assert.ok(reviewSeats?.metrics);
+  const trackedEmptyNote = (reviewSeats?.bugTracker || []).find(b => b.key === 'empty_note_400');
+  assert.equal(trackedEmptyNote?.status, 'closed');
+}
+
+function assertReworkScheduleAndTasks(runDetail) {
+  assert.ok(Array.isArray(runDetail.layerCommits) && runDetail.layerCommits.length >= 3, 'Expected incremental commits across all 3 topological layers');
+  assert.equal(runDetail.taskStatuses?.['TASK-001']?.status, 'passed');
+  assert.ok(runDetail.taskStatuses?.['TASK-001']?.commitSha);
+  assert.equal(runDetail.taskStatuses?.['TASK-003']?.status, 'passed');
+  assert.ok(runDetail.schedule && runDetail.schedule.totalExpectedHours > 0);
+  assert.ok(runDetail.schedule.criticalPaths.length >= 1);
+}
+
+async function assertReworkDeliveryArtifacts(baseUrl, projectId, runId) {
+  const runDetail = (await (await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}`)).json()).run;
+  assert.equal(runDetail.tasks.length, 3);
+  assert.deepEqual(runDetail.tasks.map(t => t.id), ['TASK-001', 'TASK-002', 'TASK-003']);
+  assert.ok(runDetail.stages.every(s => s.status === 'succeeded'));
+  assert.ok(runDetail.events.length >= 6);
+  assert.ok(runDetail.nodeTraces?.meeting?.handoffToNext?.nextPromptPreview);
+  const artifactNames = new Set(runDetail.artifacts.map(a => a.name));
+  for (const expected of ['meeting-minutes.md', 'prd.md', 'spec.md', 'architecture.md', 'task.md', 'schedule-plan.md', 'design-review-report.md', 'test-plan.md', 'risk-register.md', 'static-check-report-r1.md', 'static-check-report-r2.md', 'tasks.json', 'review.json', 'http-tests-r1.test.mjs', 'http-test-log-r1.txt', 'review-report-r1.md', 'review-report-r2.md', 'evidence-index.md', 'rtm-matrix.md', 'integration-test-report.md', 'psp-postmortem.md']) {
+    assert.ok(artifactNames.has(expected), `Missing artifact ${expected}`);
+  }
+  assert.ok(runDetail.rtm && runDetail.rtm.summary.verificationPassPct === 100);
+  assert.ok(runDetail.psp && runDetail.psp.quality.closedDefects >= 1);
+  assertReworkReviewDetails(runDetail);
+  assertReworkScheduleAndTasks(runDetail);
+}
+
+async function assertReworkZipAndVerify(baseUrl, projectId, runId) {
+  const zipCheckBytes = Buffer.from(await (await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/automatic-delivery/download`)).arrayBuffer());
+  const { entries: zipCheckEntries } = readWebArchiveEntries(zipCheckBytes);
+  for (const docPath of [
+    'delivery/meeting-minutes.md', 'delivery/prd.md', 'delivery/schedule-plan.md',
+    'delivery/design-review-report.md', 'delivery/test-plan.md', 'delivery/risk-register.md',
+    'delivery/review-report.md', 'docs/rtm-matrix.md', 'docs/integration-test-report.md', 'docs/psp-postmortem.md',
+  ]) {
+    assert.ok(zipCheckEntries.has(docPath), `Missing archived SE report ${docPath}`);
+  }
+  const specArtifactRes = await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/artifacts/spec.md`);
+  assert.equal(specArtifactRes.status, 200);
+  assert.match(await specArtifactRes.text(), /设计规格：Notes/u);
+
+  const zipRes = await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/automatic-delivery/download`);
+  assert.equal(zipRes.status, 200);
+  const { entries } = readWebArchiveEntries(Buffer.from(await zipRes.arrayBuffer()));
+  for (const entryPath of [
+    'src/app.mjs', 'server.mjs', 'delivery/manifest.json', 'delivery/meeting-minutes.md',
+    'delivery/prd.md', 'delivery/review-report.md', 'delivery/spec.md', 'delivery/architecture.md',
+    'delivery/task.md', 'delivery/tasks.json', 'delivery/evidence-index.md',
+    'delivery/acceptance/http.test.mjs', 'delivery/acceptance/browser.test.mjs',
+  ]) {
+    assert.ok(entries.has(entryPath));
+  }
+
+  const verifyRes = await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/automatic-delivery/verify-archive`, { method: 'POST' });
+  assert.equal(verifyRes.status, 200);
+  const verified = await verifyRes.json();
+  assert.equal(verified.status, 'checks_passed');
+  assert.equal(verified.terminationConfirmed, true);
+  assert.equal(verified.sourceUnchanged, true);
+}
+
+test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-verifies clean archive', async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-http-test-'));
   const app = await createApp({
     dataDir,
-    agenticLlmForRole: llmForRole,
+    agenticLlmForRole: createReworkFlowLlm(),
     agenticUseSandbox: false,
     agenticStartRuntime: createLocalSqliteRuntime(),
     agenticRunBrowser: false,
@@ -301,88 +377,14 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
     assert.equal(status.attempts[1].routing, 'accepted');
     assert.equal(status.releaseVerification.status, 'checks_passed');
     assert.equal(status.downloadReady, true);
-    // 7 meeting (3 seats + 3 cross-critiques + 1 moderator) + 1 spec + 1 PM + 1 design_review + 3 coding (L0 + L2 + rework) + 1 test gen + 6 review = 20
-    assert.equal(status.usage.calls, 20);
+    // 7 meeting (3 seats + 3 cross-critiques + 1 moderator) + 1 spec + 1 PM + 1 design_review + 3 coding (L0 + L2 + rework) + 1 test gen + 8 review (4 seats x 2 rounds) = 22
+    assert.equal(status.usage.calls, 22);
 
-    // Verify full white-box SE workflow state (Meeting PRD + Spec + PM DAG + Split API/E2E Tests + 3-Agent Review Report + NodeTraces)
-    const runDetail = (await (await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}`)).json()).run;
-    assert.equal(runDetail.tasks.length, 3);
-    assert.deepEqual(runDetail.tasks.map(t => t.id), ['TASK-001', 'TASK-002', 'TASK-003']);
-    assert.ok(runDetail.stages.every(s => s.status === 'succeeded'));
-    assert.ok(runDetail.events.length >= 6);
-    assert.ok(runDetail.nodeTraces?.meeting?.handoffToNext?.nextPromptPreview);
-    assert.equal(runDetail.nodeTraces?.review?.reviewSeats?.mode, 'multi_agent_parallel');
-    assert.equal(runDetail.nodeTraces?.review?.reviewSeats?.seats?.length, 3);
-    assert.ok(runDetail.nodeTraces?.api_test?.testSuite?.rawLog);
-    const artifactNames = new Set(runDetail.artifacts.map(a => a.name));
-    for (const expected of ['meeting-minutes.md', 'prd.md', 'spec.md', 'architecture.md', 'task.md', 'schedule-plan.md', 'design-review-report.md', 'test-plan.md', 'risk-register.md', 'static-check-report-r1.md', 'static-check-report-r2.md', 'tasks.json', 'review.json', 'http-tests-r1.test.mjs', 'http-test-log-r1.txt', 'review-report-r1.md', 'review-report-r2.md', 'evidence-index.md', 'rtm-matrix.md', 'integration-test-report.md', 'psp-postmortem.md']) {
-      assert.ok(artifactNames.has(expected), `Missing artifact ${expected}`);
-    }
-    assert.ok(runDetail.rtm && runDetail.rtm.summary.verificationPassPct === 100);
-    assert.ok(runDetail.psp && runDetail.psp.quality.closedDefects >= 1);
-    const reviewReport2 = runDetail.artifacts.find(a => a.name === 'review-report-r2.md')?.content ?? '';
-    assert.match(reviewReport2, /缺陷密度/u);
-    assert.match(reviewReport2, /FTR Checklist/u);
-    assert.match(reviewReport2, /empty_note_400/u);
-    assert.match(reviewReport2, /R1:open → R2:resolved → R2:closed/u);
-    assert.ok(runDetail.nodeTraces?.review?.reviewSeats?.metrics);
-    // Verify archived ZIP contains all formal SE documents including Step 1-5 reports
-    const zipCheckBytes = Buffer.from(await (await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/automatic-delivery/download`)).arrayBuffer());
-    const { entries: zipCheckEntries } = readWebArchiveEntries(zipCheckBytes);
-    for (const docPath of [
-      'delivery/meeting-minutes.md',
-      'delivery/prd.md',
-      'delivery/schedule-plan.md',
-      'delivery/design-review-report.md',
-      'delivery/test-plan.md',
-      'delivery/risk-register.md',
-      'delivery/review-report.md',
-      'docs/rtm-matrix.md',
-      'docs/integration-test-report.md',
-      'docs/psp-postmortem.md',
-    ]) {
-      assert.ok(zipCheckEntries.has(docPath), `Missing archived SE report ${docPath}`);
-    }
-
-    const trackedEmptyNote = (runDetail.nodeTraces?.review?.reviewSeats?.bugTracker || []).find(b => b.key === 'empty_note_400');
-    assert.equal(trackedEmptyNote?.status, 'closed');
-    assert.ok(Array.isArray(runDetail.layerCommits) && runDetail.layerCommits.length >= 3, 'Expected incremental commits across all 3 topological layers');
-    assert.equal(runDetail.taskStatuses?.['TASK-001']?.status, 'passed');
-    assert.ok(runDetail.taskStatuses?.['TASK-001']?.commitSha);
-    assert.equal(runDetail.taskStatuses?.['TASK-003']?.status, 'passed');
-    assert.ok(runDetail.schedule && runDetail.schedule.totalExpectedHours > 0);
-    assert.ok(runDetail.schedule.criticalPaths.length >= 1);
-    const specArtifactRes = await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/artifacts/spec.md`);
-    assert.equal(specArtifactRes.status, 200);
-    assert.match(await specArtifactRes.text(), /设计规格：Notes/u);
-
-    const zipRes = await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/automatic-delivery/download`);
-    assert.equal(zipRes.status, 200);
-    const zipBytes = Buffer.from(await zipRes.arrayBuffer());
-    const { entries } = readWebArchiveEntries(zipBytes);
-    assert.ok(entries.has('src/app.mjs'));
-    assert.ok(entries.has('server.mjs'));
-    assert.ok(entries.has('delivery/manifest.json'));
-    assert.ok(entries.has('delivery/meeting-minutes.md'));
-    assert.ok(entries.has('delivery/prd.md'));
-    assert.ok(entries.has('delivery/review-report.md'));
-    assert.ok(entries.has('delivery/spec.md'));
-    assert.ok(entries.has('delivery/architecture.md'));
-    assert.ok(entries.has('delivery/task.md'));
-    assert.ok(entries.has('delivery/tasks.json'));
-    assert.ok(entries.has('delivery/evidence-index.md'));
-    assert.ok(entries.has('delivery/acceptance/http.test.mjs'));
-    assert.ok(entries.has('delivery/acceptance/browser.test.mjs'));
-
-    const verifyRes = await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/automatic-delivery/verify-archive`, { method: 'POST' });
-    assert.equal(verifyRes.status, 200);
-    const verified = await verifyRes.json();
-    assert.equal(verified.status, 'checks_passed');
-    assert.equal(verified.terminationConfirmed, true);
-    assert.equal(verified.sourceUnchanged, true);
+    await assertReworkDeliveryArtifacts(baseUrl, projectId, runId);
+    await assertReworkZipAndVerify(baseUrl, projectId, runId);
   } finally {
     await app.close();
-    await rm(dataDir, { recursive: true, force: true });
+    await removeTempDir(dataDir);
   }
 });
 
@@ -395,11 +397,12 @@ test('agentic delivery stops after 2 consecutive attempts with identical blockin
         return { content: JSON.stringify({ title: 'Stall', summary: 'x', persistenceRequired: false, features: [], dataModel: [], apiRoutes: [], uiFlows: [], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
       }
       if (role === 'coding') {
+        const stubSource = 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>stub</main>" }; }, close(){} }; }';
         return {
           content: '',
           toolCalls: [
-            { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>stub</main>" }; }, close(){} }; }' }, argumentsText: '{}', parseError: null },
-            { id: 'c2', name: 'finish', arguments: { summary: 'stub' }, argumentsText: '{}', parseError: null },
+            { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: stubSource }, argumentsText: '{}', parseError: null },
+            { id: 'c2', name: 'finish', arguments: { summary: 'stub', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', stubSource, 1) }, argumentsText: '{}', parseError: null },
           ],
           finishReason: 'tool_calls',
           receipt,
@@ -417,7 +420,21 @@ test('agentic delivery stops after 2 consecutive attempts with identical blockin
         content: JSON.stringify({
           verdict: 'fail',
           summary: 'Still missing /api/notes.',
-          issues: [{ category: 'code_defect', severity: 'blocking', key: 'missing_api_notes', title: 'Missing API', detail: 'Implement /api/notes.', target: 'src/app.mjs' }],
+          checklist: buildValidReviewChecklist('Verified /api/notes is missing from src/app.mjs.'),
+          issues: [{
+            category: 'code_defect',
+            severity: 'blocking',
+            key: 'missing_api_notes',
+            title: 'Missing API',
+            detail: 'Implement /api/notes.',
+            target: 'src/app.mjs',
+            evidence: {
+              path: 'src/app.mjs',
+              startLine: 1,
+              endLine: 1,
+              quote: 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>stub</main>" }; }, close(){} }; }',
+            },
+          }],
         }),
         toolCalls: [],
         finishReason: 'stop',
@@ -455,7 +472,7 @@ test('agentic delivery stops after 2 consecutive attempts with identical blockin
     assert.match(status.error, /Stalled: identical blocking defects/u);
   } finally {
     await app.close();
-    await rm(dataDir, { recursive: true, force: true });
+    await removeTempDir(dataDir);
   }
 });
 
@@ -516,7 +533,7 @@ test('agenticDeliveryDefault routes default automatic runs to agentic and honors
     assert.equal(unconfirmed.status, 400);
   } finally {
     await app.close();
-    await rm(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    await removeTempDir(dataDir);
   }
 });
 
@@ -591,14 +608,14 @@ test('failed clean-directory ZIP re-verification blocks download and allows zero
               argumentsText: '{}',
               parseError: null,
             },
-            { id: 'c2', name: 'finish', arguments: { summary: 'Done' }, argumentsText: '{}', parseError: null },
+            { id: 'c2', name: 'finish', arguments: { summary: 'Done', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', NOTES_APP_VALIDATED_SOURCE, 1) }, argumentsText: '{}', parseError: null },
           ],
           finishReason: 'tool_calls',
           receipt,
         };
       }
       if (role === 'verification') return { content: JSON.stringify({ coverageSummary: 'notes', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
-      return { content: JSON.stringify({ verdict: 'pass', summary: 'ok', issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
+      return { content: JSON.stringify({ verdict: 'pass', summary: 'ok', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
     },
   });
 
@@ -653,20 +670,17 @@ test('failed clean-directory ZIP re-verification blocks download and allows zero
     assert.equal(dlRes.status, 200);
   } finally {
     await app.close();
-    await rm(dataDir, { recursive: true, force: true });
+    await removeTempDir(dataDir);
   }
 });
 
-test('agentic delivery supports manifest inspection, source viewing, live preview lifecycle, and iterative refinement', async () => {
-  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-iter-test-'));
-  let iterationRunSeen = false;
-
-  const llmForRole = role => ({
+function createIterationFlowLlm(onIteration) {
+  return role => ({
     async chat({ purpose, messages }) {
       const receipt = { role, purpose, model: 'mock-iter', finishReason: 'stop', inputTokens: 90, outputTokens: 50, usageKnown: true, durationMs: 4, error: null };
       const allUserText = (messages || []).filter(m => m.role === 'user').map(m => m.content).join('\n');
       const isIteration = allUserText.includes('Dark Mode') || allUserText.includes('user_iteration');
-      if (isIteration) iterationRunSeen = true;
+      if (isIteration) onIteration();
 
       if (role === 'spec') {
         return {
@@ -674,18 +688,11 @@ test('agentic delivery supports manifest inspection, source viewing, live previe
             title: isIteration ? 'Notes App v2' : 'Notes App',
             summary: isIteration ? 'Notes with dark mode.' : 'Notes app.',
             persistenceRequired: true,
-            requirements: [
-              { id: 'REQ-001', title: 'Notes CRUD', description: 'Create and list notes', sourceQuote: 'Notes' },
-            ],
-            features: ['Notes CRUD'],
-            dataModel: ['notes(id, text)'],
-            apiRoutes: ['GET /api/notes', 'POST /api/notes'],
-            uiFlows: ['Create note'],
-            edgeCases: ['Empty note returns 400'],
+            requirements: [{ id: 'REQ-001', title: 'Notes CRUD', description: 'Create and list notes', sourceQuote: 'Notes' }],
+            features: ['Notes CRUD'], dataModel: ['notes(id, text)'],
+            apiRoutes: ['GET /api/notes', 'POST /api/notes'], uiFlows: ['Create note'], edgeCases: ['Empty note returns 400'],
           }),
-          toolCalls: [],
-          finishReason: 'stop',
-          receipt,
+          toolCalls: [], finishReason: 'stop', receipt,
         };
       }
       if (role === 'engineering') {
@@ -697,75 +704,45 @@ test('agentic delivery supports manifest inspection, source viewing, live previe
               { id: 'TASK-002', title: '测试', description: 'Tests', phase: '测试', owner: 'QA', dependsOn: ['TASK-001'], requirementIds: ['REQ-001'], acceptance: ['OK'], writePaths: ['tests/app.test.js'] },
             ],
           }),
-          toolCalls: [],
-          finishReason: 'stop',
-          receipt,
+          toolCalls: [], finishReason: 'stop', receipt,
         };
       }
       if (role === 'coding') {
+        const checklistSelfCheck = buildValidCodingChecklist('src/app.mjs', NOTES_APP_VALIDATED_SOURCE, 1);
         if (isIteration) {
-          // Verify previous files were pre-populated in prompt
           assert.match(allUserText, /Existing Workspace Files/u);
           return {
             content: '',
             toolCalls: [
               { id: 'i1', name: 'edit_file', arguments: { path: 'src/app.mjs', target: '<main>Notes</main>', replacement: "<main data-theme='dark'>Notes Dark Mode</main>" }, argumentsText: '{}', parseError: null },
-              { id: 'i2', name: 'finish', arguments: { summary: 'Added Dark Mode per user feedback.' }, argumentsText: '{}', parseError: null },
+              { id: 'i2', name: 'finish', arguments: { summary: 'Added Dark Mode per user feedback.', checklistSelfCheck }, argumentsText: '{}', parseError: null },
             ],
-            finishReason: 'tool_calls',
-            receipt,
+            finishReason: 'tool_calls', receipt,
           };
         }
         return {
           content: '',
           toolCalls: [
-            {
-              id: 'c1',
-              name: 'write_file',
-              arguments: {
-                path: 'src/app.mjs',
-                content: [
-                  'import { DatabaseSync } from "node:sqlite";',
-                  'export async function createApp({ databasePath }) {',
-                  '  const db = new DatabaseSync(databasePath);',
-                  '  db.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL)");',
-                  '  return {',
-                  '    async handle(req) {',
-                  '      const url = new URL(req.path, "http://localhost");',
-                  '      if (req.method === "GET" && url.pathname === "/") return { status: 200, headers: { "content-type": "text/html" }, body: "<main>Notes</main>" };',
-                  '      if (req.method === "GET" && url.pathname === "/api/notes") return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ notes: db.prepare("SELECT id, text FROM notes").all() }) };',
-                  '      if (req.method === "POST" && url.pathname === "/api/notes") {',
-                  '        const body = JSON.parse(req.body || "{}");',
-                  '        const text = String(body.text || "").trim();',
-                  '        if (!text) return { status: 400, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: "required" }) };',
-                  '        const info = db.prepare("INSERT INTO notes (text) VALUES (?)").run(text);',
-                  '        return { status: 201, headers: { "content-type": "application/json" }, body: JSON.stringify({ id: Number(info.lastInsertRowid), text }) };',
-                  '      }',
-                  '      return { status: 404, headers: { "content-type": "application/json" }, body: "{}" };',
-                  '    },',
-                  '    close() { db.close(); },',
-                  '  };',
-                  '}',
-                ].join('\n'),
-              },
-              argumentsText: '{}',
-              parseError: null,
-            },
-            { id: 'c2', name: 'finish', arguments: { summary: 'Done v1' }, argumentsText: '{}', parseError: null },
+            { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: NOTES_APP_VALIDATED_SOURCE }, argumentsText: '{}', parseError: null },
+            { id: 'c2', name: 'finish', arguments: { summary: 'Done v1', checklistSelfCheck }, argumentsText: '{}', parseError: null },
           ],
-          finishReason: 'tool_calls',
-          receipt,
+          finishReason: 'tool_calls', receipt,
         };
       }
       if (role === 'verification') return { content: JSON.stringify({ coverageSummary: 'notes', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
-      return { content: JSON.stringify({ verdict: 'pass', summary: 'ok', issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
+      return { content: JSON.stringify({ verdict: 'pass', summary: 'ok', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
     },
   });
+}
+
+test('agentic delivery supports manifest inspection, source viewing, live preview lifecycle, and iterative refinement', async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-iter-test-'));
+  let iterationRunSeen = false;
 
   const app = await createApp({
     dataDir,
     agenticDeliveryDefault: true,
-    agenticLlmForRole: llmForRole,
+    agenticLlmForRole: createIterationFlowLlm(() => { iterationRunSeen = true; }),
     agenticUseSandbox: false,
     agenticStartRuntime: createLocalSqliteRuntime(),
     agenticRunBrowser: false,
@@ -793,14 +770,12 @@ test('agentic delivery supports manifest inspection, source viewing, live previe
     assert.equal(status1.manifestAvailable, true);
     assert.equal(status1.canIterate, true);
 
-    // Verify PM task paths were sanitized (no package.json/src/server.js, .test.js -> .test.mjs)
     const run1Detail = (await (await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${run1.id}`)).json()).run;
     const allPaths = run1Detail.tasks.flatMap(t => t.writePaths);
     assert.ok(!allPaths.includes('package.json'));
     assert.ok(!allPaths.includes('src/server.js'));
     assert.ok(allPaths.includes('tests/app.test.mjs'));
 
-    // Manifest & source file viewer
     const manifestRes = await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${run1.id}/automatic-delivery/manifest`);
     assert.equal(manifestRes.status, 200);
     const { manifest } = await manifestRes.json();
@@ -815,7 +790,6 @@ test('agentic delivery supports manifest inspection, source viewing, live previe
     const traversalRes = await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${run1.id}/automatic-delivery/file?path=../.env`);
     assert.equal(traversalRes.status, 400);
 
-    // Start & verify live preview, then stop it
     const startPrev = await (await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${run1.id}/automatic-delivery/preview`, { method: 'POST', body: '{}' })).json();
     assert.equal(startPrev.preview.active, true);
     assert.match(startPrev.preview.url, /^http:\/\/127\.0\.0\.1:\d+$/u);
@@ -825,7 +799,6 @@ test('agentic delivery supports manifest inspection, source viewing, live previe
     const stopPrev = await (await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${run1.id}/automatic-delivery/stop-preview`, { method: 'POST', body: '{}' })).json();
     assert.equal(stopPrev.preview.active, false);
 
-    // Iterate from run1 with user feedback
     const iterRes = await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${run1.id}/automatic-delivery/iterate`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -841,190 +814,94 @@ test('agentic delivery supports manifest inspection, source viewing, live previe
 
     const file2 = await (await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${run2.id}/automatic-delivery/file?path=src/app.mjs`)).json();
     assert.match(file2.content, /Notes Dark Mode/u);
-    // Original run1 remains untouched
     const file1Again = await (await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${run1.id}/automatic-delivery/file?path=src/app.mjs`)).json();
     assert.match(file1Again.content, /<main>Notes<\/main>/u);
   } finally {
     await app.close();
-    await rm(dataDir, { recursive: true, force: true });
+    await removeTempDir(dataDir);
   }
 });
 
-test('PRD approval gate pauses after meeting, validates empty feedback (400), supports up to 3 revisions, and resumes to completion on approval', async () => {
-  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-prd-gate-'));
-  let meetingModeratorCalls = 0;
-  let specCalls = 0;
-  const moderatorUserPrompts = [];
-
-  const llmForRole = role => ({
+function createPrdGateLlm(state) {
+  return role => ({
     async chat({ purpose, messages }) {
       const receipt = { role, purpose, model: 'mock-gate', finishReason: 'stop', inputTokens: 60, outputTokens: 40, usageKnown: true, durationMs: 4, error: null };
       if (role === 'spec') {
         if (purpose === 'meeting_moderator_converge') {
-          meetingModeratorCalls += 1;
-          moderatorUserPrompts.push(messages[1]?.content || '');
+          state.meetingModeratorCalls += 1;
+          state.moderatorUserPrompts.push(messages[1]?.content || '');
+          const round = state.meetingModeratorCalls;
           return {
             content: JSON.stringify({
-              projectTitle: `Notes PRD Round ${meetingModeratorCalls}`,
-              executiveSummary: `Converged PRD round ${meetingModeratorCalls}.`,
-              roles: ['个人用户'],
-              nabcd: {
-                need: '快速记录待办与笔记',
-                approach: '本地 Node.js + SQLite',
-                benefit: '重启不丢失',
-                competitors: '轻量化无外部依赖',
-                delivery: '本地浏览器应用',
-              },
+              projectTitle: `Notes PRD Round ${round}`, executiveSummary: `Converged PRD round ${round}.`, roles: ['个人用户'],
+              nabcd: { need: '快速记录待办与笔记', approach: '本地 Node.js + SQLite', benefit: '重启不丢失', competitors: '轻量化无外部依赖', delivery: '本地浏览器应用' },
               personas: [{ id: 'PER-001', name: '张敏', role: '个人用户', background: '高频记录笔记', painPoints: ['易丢草稿'], goals: ['随时增查'] }],
               scenarios: [{ id: 'SCN-001', personaId: 'PER-001', title: '新建并重启校验', context: '打开首页', steps: ['创建笔记', '重启查询'], expectedOutcome: '笔记保留', relatedPrdIds: ['PRD-001'] }],
-              inScope: [{ id: 'PRD-001', title: `笔记增查 R${meetingModeratorCalls}`, priority: 'P0', personaIds: ['PER-001'], requirement: '支持 GET/POST /api/notes 并拒绝空文本', sourceBasis: '原始需求' }],
+              inScope: [{ id: 'PRD-001', title: `笔记增查 R${round}`, priority: 'P0', personaIds: ['PER-001'], requirement: '支持 GET/POST /api/notes 并拒绝空文本', sourceBasis: '原始需求' }],
               nonFunctionalRequirements: [{ id: 'NFR-001', category: 'reliability', requirement: '重启保留数据', metric: 'SQLite 持久化测试通过' }],
               outOfScope: ['云同步'],
-              decisions: [{ topic: `轮次 ${meetingModeratorCalls}`, resolution: '收敛完成', rationale: '贴合需求与 PO 反馈' }],
+              decisions: [{ topic: `轮次 ${round}`, resolution: '收敛完成', rationale: '贴合需求与 PO 反馈' }],
               acceptanceCriteria: [{ id: 'AC-001', given: '空库', when: '提交非空笔记', then: '返回 201 且重启后仍可见' }],
             }),
-            toolCalls: [],
-            finishReason: 'stop',
-            receipt,
+            toolCalls: [], finishReason: 'stop', receipt,
           };
         }
         if (purpose.startsWith('meeting_seat_')) {
-          return {
-            content: JSON.stringify({
-              stanceSummary: '支持基于 SQLite 持久化',
-              proposals: [{ topic: '接口校验', detail: '拒绝空笔记', sourceBasis: 'SRC-01', sourceIds: ['SRC-01'] }],
-              risksAndQuestions: [],
-              nonGoals: ['云同步'],
-            }),
-            toolCalls: [],
-            finishReason: 'stop',
-            receipt,
-          };
+          return { content: JSON.stringify({ stanceSummary: '支持基于 SQLite 持久化', proposals: [{ topic: '接口校验', detail: '拒绝空笔记', sourceBasis: 'SRC-01', sourceIds: ['SRC-01'] }], risksAndQuestions: [], nonGoals: ['云同步'] }), toolCalls: [], finishReason: 'stop', receipt };
         }
         if (purpose.startsWith('meeting_critique_')) {
-          return {
-            content: JSON.stringify({
-              critiques: [{
-                targetRole: 'product_manager',
-                severity: 'advisory',
-                issue: '确认空笔记必须返回 400 并覆盖 SQLite 重启验证',
-                sourceIds: ['SRC-01'],
-                suggestedResolution: '纳入 PRD-001 与 NFR-001',
-              }],
-            }),
-            toolCalls: [],
-            finishReason: 'stop',
-            receipt,
-          };
+          return { content: JSON.stringify({ critiques: [{ targetRole: 'product_manager', severity: 'advisory', issue: '确认空笔记必须返回 400 并覆盖 SQLite 重启验证', sourceIds: ['SRC-01'], suggestedResolution: '纳入 PRD-001 与 NFR-001' }] }), toolCalls: [], finishReason: 'stop', receipt };
         }
-        specCalls += 1;
-        return {
-          content: JSON.stringify({
-            title: 'Notes App',
-            summary: 'Persistent notes with validation.',
-            persistenceRequired: true,
-            features: ['Create note', 'List notes', 'Reject empty note'],
-            dataModel: ['notes(id, text)'],
-            apiRoutes: ['GET /api/notes', 'POST /api/notes'],
-            uiFlows: ['Add note and reload'],
-            edgeCases: ['Empty note returns 400'],
-          }),
-          toolCalls: [],
-          finishReason: 'stop',
-          receipt,
-        };
+        state.specCalls += 1;
+        return { content: JSON.stringify({ title: 'Notes App', summary: 'Persistent notes with validation.', persistenceRequired: true, features: ['Create note', 'List notes', 'Reject empty note'], dataModel: ['notes(id, text)'], apiRoutes: ['GET /api/notes', 'POST /api/notes'], uiFlows: ['Add note and reload'], edgeCases: ['Empty note returns 400'] }), toolCalls: [], finishReason: 'stop', receipt };
       }
       if (role === 'engineering') {
         return {
           content: JSON.stringify({
-            architecture: {
-              overview: 'SQLite backed Notes API.',
-              layers: [{ name: '数据与接口层', responsibility: 'SQLite CRUD', files: ['src/app.mjs'] }],
-              dataFlow: 'UI -> /api/notes -> SQLite',
-              persistence: 'node:sqlite',
-              verificationStrategy: 'HTTP restart test',
-            },
+            architecture: { overview: 'SQLite backed Notes API.', layers: [{ name: '数据与接口层', responsibility: 'SQLite CRUD', files: ['src/app.mjs'] }], dataFlow: 'UI -> /api/notes -> SQLite', persistence: 'node:sqlite', verificationStrategy: 'HTTP restart test' },
             tasks: [
               { id: 'TASK-001', title: '数据与接口', description: 'Notes CRUD', phase: '接口层', owner: '后端工程师', dependsOn: [], requirementIds: ['REQ-001'], acceptance: ['通过单测'], writePaths: ['src/app.mjs'] },
               { id: 'TASK-002', title: '集成验收', description: 'Verify notes', phase: '集成层', owner: '测试工程师', dependsOn: ['TASK-001'], requirementIds: ['REQ-001'], acceptance: ['通过验收'], writePaths: ['tests/app.test.mjs'] },
             ],
           }),
-          toolCalls: [],
-          finishReason: 'stop',
-          receipt,
+          toolCalls: [], finishReason: 'stop', receipt,
         };
       }
       if (role === 'coding') {
         return {
           content: '',
           toolCalls: [
-            {
-              id: 'c1',
-              name: 'write_file',
-              arguments: {
-                path: 'src/app.mjs',
-                content: [
-                  'import { DatabaseSync } from "node:sqlite";',
-                  'export async function createApp({ databasePath }) {',
-                  '  const db = new DatabaseSync(databasePath);',
-                  '  db.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL)");',
-                  '  return {',
-                  '    async handle(req) {',
-                  '      const url = new URL(req.path, "http://localhost");',
-                  '      if (req.method === "GET" && url.pathname === "/") return { status: 200, headers: { "content-type": "text/html" }, body: "<main>Notes</main>" };',
-                  '      if (req.method === "GET" && url.pathname === "/api/notes") return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ notes: db.prepare("SELECT id, text FROM notes").all() }) };',
-                  '      if (req.method === "POST" && url.pathname === "/api/notes") {',
-                  '        const body = JSON.parse(req.body || "{}");',
-                  '        if (!String(body.text || "").trim()) return { status: 400, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: "text required" }) };',
-                  '        const info = db.prepare("INSERT INTO notes (text) VALUES (?)").run(String(body.text));',
-                  '        return { status: 201, headers: { "content-type": "application/json" }, body: JSON.stringify({ id: Number(info.lastInsertRowid), text: String(body.text) }) };',
-                  '      }',
-                  '      return { status: 404, headers: { "content-type": "application/json" }, body: "{}" };',
-                  '    },',
-                  '    close() { db.close(); },',
-                  '  };',
-                  '}',
-                ].join('\n'),
-              },
-              argumentsText: '{}',
-              parseError: null,
-            },
-            { id: 'c2', name: 'finish', arguments: { summary: 'Done.' }, argumentsText: '{}', parseError: null },
+            { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: NOTES_APP_VALIDATED_SOURCE }, argumentsText: '{}', parseError: null },
+            { id: 'c2', name: 'finish', arguments: { summary: 'Done.', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', NOTES_APP_VALIDATED_SOURCE, 1) }, argumentsText: '{}', parseError: null },
           ],
-          finishReason: 'tool_calls',
-          receipt,
+          finishReason: 'tool_calls', receipt,
         };
       }
       if (role === 'verification') {
-        return {
-          content: JSON.stringify({ coverageSummary: 'notes', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }),
-          toolCalls: [],
-          finishReason: 'stop',
-          receipt,
-        };
+        return { content: JSON.stringify({ coverageSummary: 'notes', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
       }
-      return {
-        content: JSON.stringify({ verdict: 'pass', summary: 'All passed.', issues: [] }),
-        toolCalls: [],
-        finishReason: 'stop',
-        receipt,
-      };
+      return { content: JSON.stringify({ verdict: 'pass', summary: 'All passed.', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
     },
   });
+}
 
-  const pollUntilStatus = async (baseUrl, projectId, runId, targetStatuses, timeoutMs = 15_000) => {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const body = await (await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/automatic-delivery`)).json();
-      if (targetStatuses.includes(body.status)) return body;
-      await new Promise(r => setTimeout(r, 60));
-    }
-    throw new Error(`Timed out waiting for statuses ${targetStatuses.join(',')}`);
-  };
+async function pollUntilStatus(baseUrl, projectId, runId, targetStatuses, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const body = await (await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/automatic-delivery`)).json();
+    if (targetStatuses.includes(body.status)) return body;
+    await new Promise(r => setTimeout(r, 60));
+  }
+  throw new Error(`Timed out waiting for statuses ${targetStatuses.join(',')}`);
+}
+
+test('PRD approval gate pauses after meeting, validates empty feedback (400), supports up to 3 revisions, and resumes to completion on approval', async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-prd-gate-'));
+  const state = { meetingModeratorCalls: 0, specCalls: 0, moderatorUserPrompts: [] };
 
   const app = await createApp({
     dataDir,
-    agenticLlmForRole: llmForRole,
+    agenticLlmForRole: createPrdGateLlm(state),
     agenticUseSandbox: false,
     agenticStartRuntime: createLocalSqliteRuntime(),
     agenticRunBrowser: false,
@@ -1057,11 +934,10 @@ test('PRD approval gate pauses after meeting, validates empty feedback (400), su
     assert.equal(paused1.prdApproval.round, 1);
     assert.equal(paused1.prdApproval.revisionCount, 0);
     assert.equal(paused1.nodeTraces.meeting.status, 'awaiting_approval');
-    assert.equal(specCalls, 0, 'Spec must not run before human PRD approval');
+    assert.equal(state.specCalls, 0, 'Spec must not run before human PRD approval');
     const firstHash = paused1.prdApproval.prdHash;
     assert.ok(firstHash);
 
-    // Check prd.md artifact contains NABCD, Persona, Scenario, Priority, NFR, Given/When/Then
     const prdMdText = await (await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${started.id}/artifacts/prd.md`)).text();
     assert.match(prdMdText, /NABCD/u);
     assert.match(prdMdText, /PER-001/u);
@@ -1070,7 +946,6 @@ test('PRD approval gate pauses after meeting, validates empty feedback (400), su
     assert.match(prdMdText, /NFR-001/u);
     assert.match(prdMdText, /Given 空库；When 提交非空笔记；Then 返回 201/u);
 
-    // Empty revision feedback must return 400
     const badRevise = await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${started.id}/automatic/approve-prd`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -1078,7 +953,6 @@ test('PRD approval gate pauses after meeting, validates empty feedback (400), su
     });
     assert.equal(badRevise.status, 400);
 
-    // Valid revisions up to max 3 rounds
     for (let rev = 1; rev <= 3; rev += 1) {
       const revRes = await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${started.id}/automatic/approve-prd`, {
         method: 'POST',
@@ -1091,19 +965,17 @@ test('PRD approval gate pauses after meeting, validates empty feedback (400), su
       assert.equal(pausedNext.prdApproval.round, rev + 1);
       assert.equal(pausedNext.prdApproval.revisionCount, rev);
       assert.equal(pausedNext.prdApproval.history.length, rev);
-      assert.match(moderatorUserPrompts.at(-1), new RegExp(`强化边界规则 #${rev}`, 'u'));
+      assert.match(state.moderatorUserPrompts.at(-1), new RegExp(`强化边界规则 #${rev}`, 'u'));
     }
 
-    // 4th revision must be blocked with 409 (max 3 revisions)
     const fourthRevise = await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${started.id}/automatic/approve-prd`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ action: 'revise', feedback: '第 4 次修订应被拦截' }),
     });
     assert.equal(fourthRevise.status, 409);
-    assert.equal(specCalls, 0);
+    assert.equal(state.specCalls, 0);
 
-    // Approve latest PRD and resume full pipeline
     const approveRes = await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${started.id}/automatic/approve-prd`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -1113,7 +985,7 @@ test('PRD approval gate pauses after meeting, validates empty feedback (400), su
 
     const done = await pollUntilDone(baseUrl, proj.id, started.id);
     assert.equal(done.status, 'completed', `Unexpected failure: ${done.phase} - ${done.error}`);
-    assert.equal(specCalls, 1);
+    assert.equal(state.specCalls, 1);
     assert.equal(done.prdApproval.status, 'approved');
     assert.equal(done.prdApproval.note, 'PO 最终审阅通过');
     assert.ok(done.prdApproval.approvedAt);
@@ -1122,40 +994,72 @@ test('PRD approval gate pauses after meeting, validates empty feedback (400), su
     assert.equal(done.releaseVerification.status, 'checks_passed');
     assert.equal(done.downloadReady, true);
 
-    // Verify archived delivery/prd.md has latest revised round (Round 4)
     const zipBytes = Buffer.from(await (await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${started.id}/automatic-delivery/download`)).arrayBuffer());
     const { entries } = readWebArchiveEntries(zipBytes);
     assert.match(entries.get('delivery/prd.md').content, /Notes PRD Round 4/u);
     assert.match(entries.get('delivery/prd.md').content, /NABCD/u);
   } finally {
     await app.close();
-    await rm(dataDir, { recursive: true, force: true });
+    await removeTempDir(dataDir);
   }
 });
 
-test('DAG topological layered coding executes Layer 0 -> Layer 1 -> Layer 2 incrementally with distinct Git commits and persisted taskStatuses', async () => {
-  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-layered-dag-'));
-  const observedLayerPurposes = [];
+const LAYERED_DB_SOURCE = [
+  'import { DatabaseSync } from "node:sqlite";',
+  'export function openNotesDb(databasePath) {',
+  '  const db = new DatabaseSync(databasePath);',
+  '  db.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL)");',
+  '  return {',
+  '    list: () => db.prepare("SELECT id, text FROM notes").all(),',
+  '    create: text => Number(db.prepare("INSERT INTO notes (text) VALUES (?)").run(text).lastInsertRowid),',
+  '    close: () => db.close(),',
+  '  };',
+  '}',
+].join('\n');
 
-  const llmForRole = role => ({
+const LAYERED_APP_SOURCE = [
+  'import { openNotesDb } from "./db.mjs";',
+  'export async function createApp({ databasePath }) {',
+  '  const store = openNotesDb(databasePath);',
+  '  return {',
+  '    async handle(req) {',
+  '      const url = new URL(req.path, "http://localhost");',
+  '      if (req.method === "GET" && url.pathname === "/") return { status: 200, headers: { "content-type": "text/html" }, body: "<main>Layered Notes</main>" };',
+  '      if (req.method === "GET" && url.pathname === "/api/notes") return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ notes: store.list() }) };',
+  '      if (req.method === "POST" && url.pathname === "/api/notes") {',
+  '        const body = JSON.parse(req.body || "{}");',
+  '        if (!String(body.text || "").trim()) return { status: 400, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: "text required" }) };',
+  '        const id = store.create(String(body.text));',
+  '        return { status: 201, headers: { "content-type": "application/json" }, body: JSON.stringify({ id, text: String(body.text) }) };',
+  '      }',
+  '      return { status: 404, headers: { "content-type": "application/json" }, body: "{}" };',
+  '    },',
+  '    close() { store.close(); },',
+  '  };',
+  '}',
+].join('\n');
+
+const LAYERED_TEST_SOURCE = [
+  'import test from "node:test";',
+  'import assert from "node:assert/strict";',
+  'import os from "node:os";',
+  'import path from "node:path";',
+  'import { createApp } from "../src/app.mjs";',
+  'test("layered app smoke", async () => {',
+  '  const db = path.join(os.tmpdir(), `layered-${Date.now()}.sqlite`);',
+  '  const app = await createApp({ databasePath: db });',
+  '  const res = await app.handle({ method: "GET", path: "/", headers: {}, body: "" });',
+  '  assert.equal(res.status, 200);',
+  '  app.close();',
+  '});',
+].join('\n');
+
+function createLayeredDagLlm(observedLayerPurposes) {
+  return role => ({
     async chat({ purpose }) {
       const receipt = { role, purpose, model: 'mock-layer', finishReason: 'stop', inputTokens: 60, outputTokens: 40, usageKnown: true, durationMs: 4, error: null };
       if (role === 'spec') {
-        return {
-          content: JSON.stringify({
-            title: 'Layered Notes',
-            summary: 'Multi-layer incremental notes app.',
-            persistenceRequired: true,
-            features: ['Create note', 'List notes'],
-            dataModel: ['notes(id, text)'],
-            apiRoutes: ['GET /api/notes', 'POST /api/notes'],
-            uiFlows: ['Open homepage'],
-            edgeCases: ['Reject empty text with 400'],
-          }),
-          toolCalls: [],
-          finishReason: 'stop',
-          receipt,
-        };
+        return { content: JSON.stringify({ title: 'Layered Notes', summary: 'Multi-layer incremental notes app.', persistenceRequired: true, features: ['Create note', 'List notes'], dataModel: ['notes(id, text)'], apiRoutes: ['GET /api/notes', 'POST /api/notes'], uiFlows: ['Open homepage'], edgeCases: ['Reject empty text with 400'] }), toolCalls: [], finishReason: 'stop', receipt };
       }
       if (role === 'engineering') {
         return {
@@ -1167,131 +1071,34 @@ test('DAG topological layered coding executes Layer 0 -> Layer 1 -> Layer 2 incr
               { id: 'TASK-003', title: '单元集成测试层', description: 'Tests', phase: '测试层', owner: '测试', dependsOn: ['TASK-002'], requirementIds: ['REQ-002'], acceptance: ['Unit tests pass'], writePaths: ['tests/app.test.mjs'] },
             ],
           }),
-          toolCalls: [],
-          finishReason: 'stop',
-          receipt,
+          toolCalls: [], finishReason: 'stop', receipt,
         };
       }
       if (role === 'coding') {
         observedLayerPurposes.push(purpose);
         if (purpose.startsWith('coding_layer_0_')) {
-          return {
-            content: '',
-            toolCalls: [
-              {
-                id: 'l0-1',
-                name: 'write_file',
-                arguments: {
-                  path: 'src/db.mjs',
-                  content: [
-                    'import { DatabaseSync } from "node:sqlite";',
-                    'export function openNotesDb(databasePath) {',
-                    '  const db = new DatabaseSync(databasePath);',
-                    '  db.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL)");',
-                    '  return {',
-                    '    list: () => db.prepare("SELECT id, text FROM notes").all(),',
-                    '    create: text => Number(db.prepare("INSERT INTO notes (text) VALUES (?)").run(text).lastInsertRowid),',
-                    '    close: () => db.close(),',
-                    '  };',
-                    '}',
-                  ].join('\n'),
-                },
-                argumentsText: '{}',
-                parseError: null,
-              },
-              { id: 'l0-2', name: 'finish', arguments: { summary: 'Layer 0 DB ready.' }, argumentsText: '{}', parseError: null },
-            ],
-            finishReason: 'tool_calls',
-            receipt,
-          };
+          return { content: '', toolCalls: [{ id: 'l0-1', name: 'write_file', arguments: { path: 'src/db.mjs', content: LAYERED_DB_SOURCE }, argumentsText: '{}', parseError: null }, { id: 'l0-2', name: 'finish', arguments: { summary: 'Layer 0 DB ready.', checklistSelfCheck: buildValidCodingChecklist('src/db.mjs', LAYERED_DB_SOURCE, 1) }, argumentsText: '{}', parseError: null }], finishReason: 'tool_calls', receipt };
         }
         if (purpose.startsWith('coding_layer_1_')) {
-          return {
-            content: '',
-            toolCalls: [
-              {
-                id: 'l1-1',
-                name: 'write_file',
-                arguments: {
-                  path: 'src/app.mjs',
-                  content: [
-                    'import { openNotesDb } from "./db.mjs";',
-                    'export async function createApp({ databasePath }) {',
-                    '  const store = openNotesDb(databasePath);',
-                    '  return {',
-                    '    async handle(req) {',
-                    '      const url = new URL(req.path, "http://localhost");',
-                    '      if (req.method === "GET" && url.pathname === "/") return { status: 200, headers: { "content-type": "text/html" }, body: "<main>Layered Notes</main>" };',
-                    '      if (req.method === "GET" && url.pathname === "/api/notes") return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ notes: store.list() }) };',
-                    '      if (req.method === "POST" && url.pathname === "/api/notes") {',
-                    '        const body = JSON.parse(req.body || "{}");',
-                    '        if (!String(body.text || "").trim()) return { status: 400, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: "text required" }) };',
-                    '        const id = store.create(String(body.text));',
-                    '        return { status: 201, headers: { "content-type": "application/json" }, body: JSON.stringify({ id, text: String(body.text) }) };',
-                    '      }',
-                    '      return { status: 404, headers: { "content-type": "application/json" }, body: "{}" };',
-                    '    },',
-                    '    close() { store.close(); },',
-                    '  };',
-                    '}',
-                  ].join('\n'),
-                },
-                argumentsText: '{}',
-                parseError: null,
-              },
-              { id: 'l1-2', name: 'finish', arguments: { summary: 'Layer 1 HTTP API ready.' }, argumentsText: '{}', parseError: null },
-            ],
-            finishReason: 'tool_calls',
-            receipt,
-          };
+          return { content: '', toolCalls: [{ id: 'l1-1', name: 'write_file', arguments: { path: 'src/app.mjs', content: LAYERED_APP_SOURCE }, argumentsText: '{}', parseError: null }, { id: 'l1-2', name: 'finish', arguments: { summary: 'Layer 1 HTTP API ready.', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', LAYERED_APP_SOURCE, 1) }, argumentsText: '{}', parseError: null }], finishReason: 'tool_calls', receipt };
         }
-        return {
-          content: '',
-          toolCalls: [
-            {
-              id: 'l2-1',
-              name: 'write_file',
-              arguments: {
-                path: 'tests/app.test.mjs',
-                content: [
-                  'import test from "node:test";',
-                  'import assert from "node:assert/strict";',
-                  'import os from "node:os";',
-                  'import path from "node:path";',
-                  'import { createApp } from "../src/app.mjs";',
-                  'test("layered app smoke", async () => {',
-                  '  const db = path.join(os.tmpdir(), `layered-${Date.now()}.sqlite`);',
-                  '  const app = await createApp({ databasePath: db });',
-                  '  const res = await app.handle({ method: "GET", path: "/", headers: {}, body: "" });',
-                  '  assert.equal(res.status, 200);',
-                  '  app.close();',
-                  '});',
-                ].join('\n'),
-              },
-              argumentsText: '{}',
-              parseError: null,
-            },
-            { id: 'l2-2', name: 'finish', arguments: { summary: 'Layer 2 integration tests ready.' }, argumentsText: '{}', parseError: null },
-          ],
-          finishReason: 'tool_calls',
-          receipt,
-        };
+        return { content: '', toolCalls: [{ id: 'l2-1', name: 'write_file', arguments: { path: 'tests/app.test.mjs', content: LAYERED_TEST_SOURCE }, argumentsText: '{}', parseError: null }, { id: 'l2-2', name: 'finish', arguments: { summary: 'Layer 2 integration tests ready.', checklistSelfCheck: buildValidCodingChecklist('tests/app.test.mjs', LAYERED_TEST_SOURCE, 1) }, argumentsText: '{}', parseError: null }], finishReason: 'tool_calls', receipt };
       }
       if (role === 'verification') {
-        return {
-          content: JSON.stringify({ coverageSummary: 'layered notes', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }),
-          toolCalls: [],
-          finishReason: 'stop',
-          receipt,
-        };
+        return { content: JSON.stringify({ coverageSummary: 'layered notes', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
       }
-      return { content: JSON.stringify({ verdict: 'pass', summary: 'Passed', issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
+      return { content: JSON.stringify({ verdict: 'pass', summary: 'Passed', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
     },
   });
+}
+
+test('DAG topological layered coding executes Layer 0 -> Layer 1 -> Layer 2 incrementally with distinct Git commits and persisted taskStatuses', async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-layered-dag-'));
+  const observedLayerPurposes = [];
 
   const app = await createApp({
     dataDir,
-    agenticLlmForRole: llmForRole,
+    agenticLlmForRole: createLayeredDagLlm(observedLayerPurposes),
     agenticUseSandbox: false,
     agenticStartRuntime: createLocalSqliteRuntime(),
     agenticRunBrowser: false,
@@ -1320,7 +1127,6 @@ test('DAG topological layered coding executes Layer 0 -> Layer 1 -> Layer 2 incr
     assert.match(done.layerCommits[0].message, /feat\(layer-0\): TASK-001/u);
     assert.match(done.layerCommits[1].message, /feat\(layer-1\): TASK-002/u);
     assert.match(done.layerCommits[2].message, /feat\(layer-2\): TASK-003/u);
-    // Distinct incremental commit SHAs across layers
     const uniqueShas = new Set(done.layerCommits.map(c => c.commitSha));
     assert.equal(uniqueShas.size, 3);
     assert.ok(observedLayerPurposes.some(p => p.startsWith('coding_layer_0_')));
@@ -1331,6 +1137,60 @@ test('DAG topological layered coding executes Layer 0 -> Layer 1 -> Layer 2 incr
     assert.equal(done.taskStatuses['TASK-003'].commitSha, done.layerCommits[2].commitSha);
   } finally {
     await app.close();
-    await rm(dataDir, { recursive: true, force: true });
+    await removeTempDir(dataDir);
+  }
+});
+
+test('agenticDelivery.shutdown drains in-flight persist writes before store close', async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-shutdown-drain-'));
+  let saveCompleted = false;
+  let releaseSave;
+  const saveBlocked = new Promise(resolve => { releaseSave = resolve; });
+  const fakeProject = {
+    id: 'p1',
+    name: 'Drain',
+    source: { content: 'Notes app', revision: 1, generation: 1 },
+    runs: [],
+    updatedAt: new Date().toISOString(),
+  };
+  let saveCount = 0;
+  const fakeStore = {
+    get: () => fakeProject,
+    getRun: (_pid, rid) => ({ project: fakeProject, run: fakeProject.runs.find(r => r.id === rid) }),
+    getSourceVersion: () => ({ revision: 1, generation: 1 }),
+    async save() {
+      saveCount += 1;
+      if (saveCount >= 2) {
+        await saveBlocked;
+        saveCompleted = true;
+      }
+    },
+  };
+  let deliverySettled;
+  const deliveryDone = new Promise(resolve => { deliverySettled = resolve; });
+  const service = createAgenticDeliveryService({
+    store: fakeStore,
+    dataDir,
+    runDelivery: async () => {
+      deliverySettled();
+      return { status: 'failed', phase: 'spec', error: 'stub', usage: { calls: 0 }, receipts: [], durationMs: 1, attempts: [] };
+    },
+  });
+  try {
+    await service.start('p1', {
+      automaticDelivery: { modelUsageConfirmed: true, workflowTemplate: 'fast' },
+    });
+    await deliveryDone;
+    await new Promise(r => setTimeout(r, 20));
+    let shutdownResolved = false;
+    const shutdownPromise = service.shutdown().then(() => { shutdownResolved = true; });
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(shutdownResolved, false, 'shutdown must wait for in-flight persistence writes to finish');
+    releaseSave();
+    await shutdownPromise;
+    assert.equal(saveCompleted, true);
+  } finally {
+    releaseSave?.();
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

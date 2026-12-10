@@ -1,0 +1,12 @@
+# Shared write ownership from the sprint plan. Module review rotation is separate.
+/lib/core/contracts.mjs @Peanora
+/frontend/studio/contracts.ts @Peanora
+/frontend/studio/NodeInspector.tsx @Peanora
+/frontend/studio/Views.tsx @Peanora
+/frontend/studio/App.tsx @Peanora
+/frontend/studio/types.ts @Peanora
+/frontend/studio/api.ts @Peanora
+/tests/agentic-delivery-http.test.mjs @Peanora
+/package.json @wyli99709
+/package-lock.json @wyli99709
+/docs/STATUS.md @wyli99709

@@ -1,6 +1,6 @@
 {
   "name": "taskflow-requirements-workbench",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "面向全栈 Web 业务的透明多 Agent 软件研发编排与受控交付工作台",
@@ -10,17 +10,21 @@
   "scripts": {
     "start": "node scripts/start-local.mjs",
     "dev": "node --watch server.mjs",
-    "check": "npm run ui:typecheck && node scripts/check-syntax.mjs",
-    "test": "node --test --test-concurrency=4 tests/*.test.mjs",
+    "check": "npm run ui:typecheck && npm run server:typecheck && node scripts/check-syntax.mjs",
+    "test": "node --test --test-reporter=tap --test-concurrency=4 tests/*.test.mjs",
     "agentic:test": "node --test --test-concurrency=2 tests/agentic-coder.test.mjs tests/agentic-acceptance.test.mjs tests/agentic-delivery-http.test.mjs tests/agentic-workbench-browser.test.mjs",
     "model:check": "node scripts/check-model.mjs",
+    "postcheck": "node scripts/check-doc-links.mjs",
     "factory:install": "node scripts/install-factory.mjs",
     "ui:build": "vite build",
     "ui:typecheck": "tsc --noEmit",
     "ui:watch": "vite build --watch",
     "pretest": "npm run ui:build",
     "preagentic:test": "npm run ui:build",
-    "predev": "npm run ui:build"
+    "predev": "npm run ui:build",
+    "lint": "node scripts/lint.mjs",
+    "format": "prettier --write",
+    "server:typecheck": "tsc --project tsconfig.server.json"
   },
   "dependencies": {
     "@radix-ui/react-slot": "1.2.4",
@@ -34,8 +38,11 @@
     "undici": "6.29.1"
   },
   "devDependencies": {
+    "@types/node": "^22.20.7",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "eslint": "^9.39.5",
+    "prettier": "^3.10.1",
     "typescript": "7.0.2",
     "vite": "8.3.8"
   }

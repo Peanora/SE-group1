@@ -33,19 +33,20 @@ jobs:
 
       - name: Run typecheck & syntax check
         id: check
-        continue-on-error: true
+        if: ${{ !cancelled() }}
         run: |
           npm run check 2>&1 | tee /tmp/pr-bot-check.log
           exit ${PIPESTATUS[0]}
 
       - name: Build Studio UI
         id: build
-        continue-on-error: true
+        if: ${{ !cancelled() }}
         run: |
           npm run ui:build 2>&1 | tee /tmp/pr-bot-build.log
           exit ${PIPESTATUS[0]}
 
       - name: Run PR Review Bot
+        if: ${{ !cancelled() }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}

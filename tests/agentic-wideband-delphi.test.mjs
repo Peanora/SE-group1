@@ -7,6 +7,7 @@ import {
   median,
   runWidebandDelphi,
 } from '../lib/agentic/planning.mjs';
+import { buildWidebandDelphiMessages } from '../lib/agentic/prompts/planning.mjs';
 
 const metrics = (modelCalls, codingRounds = [2, 3, 4], changedLoc = [50, 100, 150]) => ({
   modelCalls: { optimistic: modelCalls[0], mostLikely: modelCalls[1], pessimistic: modelCalls[2] },
@@ -106,7 +107,7 @@ test('runWidebandDelphi marks estimates unavailable when no LLM is provided', as
 
   assert.equal(result.source, 'unavailable');
   assert.deepEqual(result.summary.secondRoundTaskIds, []);
-  assert.equal(result.tasks[0].final.metrics.modelCalls.source, '未提供');
+  assert.equal(result.tasks[0].final.metrics.modelCalls.source, 'omitted');
   assert.equal(result.tasks[0].final.metrics.modelCalls.expected, undefined);
 });
 
@@ -130,6 +131,109 @@ function pmPlanWithSeats() {
     },
   });
 }
+
+test('runWidebandDelphi returns unavailable when every seat call fails', async () => {
+  const llm = {
+    async chat() {
+      throw new Error('model down');
+    },
+  };
+
+  const result = await runWidebandDelphi({ tasks: [{ id: 'TASK-001', title: 'A' }], spec: {}, llm });
+
+  assert.equal(result.source, 'unavailable');
+  assert.equal(result.reason, 'all_seats_failed');
+});
+
+test('runWidebandDelphi does not swallow an aborted seat call', async () => {
+  const llm = {
+    async chat() {
+      throw new Error('aborted by caller');
+    },
+  };
+
+  await assert.rejects(
+    () => runWidebandDelphi({ tasks: [{ id: 'TASK-001', title: 'A' }], spec: {}, llm, signal: { aborted: true } }),
+    /aborted by caller/u,
+  );
+});
+
+test('empty Delphi metrics use the English omitted enum', async () => {
+  const result = await runWidebandDelphi({
+    tasks: [{ id: 'TASK-001', title: 'A' }],
+    spec: {},
+    llm: {
+      async chat() {
+        throw new Error('should not be called');
+      },
+    },
+    providedSeats: [{ seat: 'estimator-1', estimates: [] }],
+    allowSeatCalls: false,
+  });
+
+  assert.equal(result.tasks[0].rounds[0].seats[0].metrics.modelCalls.source, 'omitted');
+});
+
+test('round 2 prompt carries the highest and lowest seat details', () => {
+  const messages = buildWidebandDelphiMessages({
+    round: 2,
+    seat: 'estimator-1',
+    tasks: [{ id: 'TASK-001', title: 'A' }],
+    spec: {},
+    spreadsById: { 'TASK-001': { modelCalls: 0.5 } },
+    highestLowestById: {
+      'TASK-001': { modelCalls: { highSeat: 'estimator-1', lowSeat: 'estimator-2', high: 12, low: 4 } },
+    },
+  });
+
+  assert.match(messages[1].content, /estimator-1 \(12\)/u);
+  assert.match(messages[1].content, /estimator-2 \(4\)/u);
+  assert.match(messages[1].content, /Previous round highest \/ lowest seats/u);
+});
+
+test('generatePmTaskPlan keeps the two-seat median instead of recomputing one seat PERT', async () => {
+  const content = JSON.stringify({
+    architecture: { overview: 'two seats' },
+    tasks: [
+      { id: 'TASK-001', title: 'A', description: 'A', dependsOn: [], requirementIds: ['REQ-001'], writePaths: ['src/a.mjs'] },
+      { id: 'TASK-002', title: 'B', description: 'B', dependsOn: ['TASK-001'], requirementIds: ['REQ-001'], writePaths: ['src/b.mjs'] },
+    ],
+    delphi: {
+      seats: [
+        {
+          seat: 'estimator-1',
+          estimates: [
+            { taskId: 'TASK-001', metrics: metrics([2, 2, 2]) },
+            { taskId: 'TASK-002', metrics: metrics([4, 8, 12]) },
+          ],
+        },
+        {
+          seat: 'estimator-2',
+          estimates: [
+            { taskId: 'TASK-001', metrics: metrics([2, 3, 4]) },
+            { taskId: 'TASK-002', metrics: metrics([4, 8, 12]) },
+          ],
+        },
+      ],
+    },
+  });
+  const llm = {
+    async chat() {
+      return { content, receipt: { model: 'mock' } };
+    },
+  };
+  const spec = {
+    title: 'D2 median',
+    persistenceRequired: false,
+    requirements: [{ id: 'REQ-001', title: 'A', description: 'A' }],
+  };
+
+  const plan = await generatePmTaskPlan({ llm, requirements: 'A', spec });
+
+  assert.equal(plan.tasks[0].delphi.final.medians.modelCalls, 2.5);
+  assert.equal(plan.tasks[0].estimate.metrics.modelCalls.expected, 2.5);
+  assert.equal(plan.tasks[0].estimate.metrics.modelCalls.source, 'delphi');
+});
 
 test('generatePmTaskPlan consumes PM-embedded seats without extra estimator calls', async () => {
   const calls = [];

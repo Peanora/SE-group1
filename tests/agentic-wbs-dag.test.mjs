@@ -107,6 +107,78 @@ test('structure validation flags oversized tasks and reports depth and width', (
   assert.equal(report.width, 1);
 });
 
+test('analyzeTaskDag keeps self-loops instead of filtering them away', () => {
+  const analysis = analyzeTaskDag([
+    task('TASK-001', ['TASK-001']),
+    task('TASK-002', []),
+  ]);
+
+  assert.equal(analysis.acyclic, false);
+  assert.deepEqual(analysis.cyclicTaskIds, ['TASK-001']);
+});
+
+test('generatePmTaskPlan detects cycles from raw model output after normalization', async () => {
+  const llm = {
+    async chat() {
+      return {
+        content: JSON.stringify({
+          architecture: { overview: 'cyclic plan' },
+          tasks: [
+            task('TASK-001', ['TASK-002'], ['src/a.mjs'], ['REQ-001']),
+            task('TASK-002', ['TASK-001'], ['src/b.mjs'], ['REQ-001']),
+          ],
+        }),
+        receipt: { model: 'mock' },
+      };
+    },
+  };
+  const spec = {
+    title: 'D3 cycle',
+    persistenceRequired: false,
+    requirements: [{ id: 'REQ-001', title: 'A', description: 'A' }],
+  };
+
+  const plan = await generatePmTaskPlan({ llm, requirements: 'A', spec });
+
+  assert.equal(plan.structure.ok, false);
+  assert.equal(plan.structure.acyclic, false);
+  assert.deepEqual(new Set(plan.structure.cyclicTaskIds), new Set(['TASK-001', 'TASK-002']));
+  assert.equal(plan.structure.status, 'invalid');
+});
+
+test('generatePmTaskPlan exposes a wide parallel layer for the fixed wide sample', async () => {
+  const llm = {
+    async chat() {
+      return {
+        content: JSON.stringify({
+          architecture: { overview: 'wide plan' },
+          tasks: [
+            task('TASK-001', [], ['src/a.mjs'], ['REQ-001']),
+            task('TASK-002', ['TASK-001'], ['src/b.mjs'], ['REQ-001']),
+            task('TASK-003', ['TASK-001'], ['src/c.mjs'], ['REQ-001']),
+            task('TASK-004', ['TASK-001'], ['src/d.mjs'], ['REQ-001']),
+            task('TASK-005', ['TASK-001'], ['src/e.mjs'], ['REQ-001']),
+            task('TASK-006', ['TASK-002', 'TASK-003', 'TASK-004', 'TASK-005'], ['src/f.mjs'], ['REQ-001']),
+          ],
+        }),
+        receipt: { model: 'mock' },
+      };
+    },
+  };
+  const spec = {
+    title: 'D3 wide',
+    persistenceRequired: false,
+    requirements: [{ id: 'REQ-001', title: 'A', description: 'A' }],
+  };
+
+  const plan = await generatePmTaskPlan({ llm, requirements: 'A', spec });
+
+  assert.equal(plan.structure.ok, true);
+  assert.equal(plan.structure.depth, 3);
+  assert.equal(plan.structure.width, 4);
+  assert.equal(plan.structure.layers[1].length, 4);
+});
+
 test('generatePmTaskPlan exposes the measured DAG structure for the model plan', async () => {
   const llm = {
     async chat({ purpose }) {

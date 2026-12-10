@@ -1,0 +1,52 @@
+name: Repository quality
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Taskflow quality
+    runs-on: windows-2025
+    env:
+      LINT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run lint
+      - name: Run tests
+        shell: pwsh
+        run: |
+          $testTemp = Join-Path $env:RUNNER_TEMP 'taskflow-tests'
+          New-Item -ItemType Directory -Force -Path $testTemp | Out-Null
+          $canonicalTemp = node -e "console.log(require('node:fs').realpathSync(process.argv[1]))" $testTemp
+          if ($LASTEXITCODE -ne 0 -or -not $canonicalTemp) {
+            throw 'Could not resolve the test temp directory'
+          }
+          $env:TEMP = $canonicalTemp
+          $env:TMP = $canonicalTemp
+          $env:TMPDIR = $canonicalTemp
+          npm.cmd test | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'tests.tap')
+          exit $LASTEXITCODE
+      - name: List skipped tests
+        if: always()
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'tests.tap'
+          if (Test-Path -LiteralPath $log) {
+            $skipped = @(Select-String -LiteralPath $log -CaseSensitive -Pattern '^\s*ok [0-9]+ .* # SKIP(?:\s|$)')
+            $skipped.Line
+            Write-Output "Skip entries reported: $($skipped.Count)"
+          } else {
+            Write-Output 'Test step did not produce a log'
+          }
