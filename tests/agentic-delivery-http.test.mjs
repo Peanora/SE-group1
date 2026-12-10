@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { createApp } from '../server.mjs';
 import { createAgenticDeliveryService } from '../lib/agentic/delivery.mjs';
 import { readWebArchiveEntries } from '../lib/runtime/web-archive.mjs';
-import { normalizeSpec, normalizeTaskDag } from '../lib/agentic/planning.mjs';
+import { buildPlanReview, normalizeSpec, normalizeTaskDag, validateTaskDagStructure } from '../lib/agentic/planning.mjs';
 import { buildValidCodingChecklist, buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
 
 async function removeTempDir(dir) {
@@ -162,7 +162,7 @@ function createReworkFlowLlm() {
             },
             tasks: [
               { id: 'TASK-001', title: 'SQLite 存储与表结构', description: 'Init notes table', phase: '数据层', owner: '后端工程师', dependsOn: [], requirementIds: ['REQ-001'], acceptance: ['重启保留笔记'], writePaths: ['src/app.mjs'] },
-              { id: 'TASK-002', title: '笔记接口与空值校验', description: 'GET/POST /api/notes', phase: '接口层', owner: '后端工程师', dependsOn: ['TASK-001'], requirementIds: ['REQ-001'], acceptance: ['空文本返回 400'], writePaths: ['src/app.mjs'] },
+              { id: 'TASK-002', title: '笔记接口与空值校验', description: 'GET/POST /api/notes', phase: '接口层', owner: '后端工程师', dependsOn: ['TASK-001'], requirementIds: ['REQ-001', 'REQ-002', 'REQ-003'], acceptance: ['空文本返回 400'], writePaths: ['src/app.mjs'] },
               { id: 'TASK-003', title: '页面渲染与联调验证', description: 'Render homepage & test', phase: '集成层', owner: '全栈工程师', dependsOn: ['TASK-002'], requirementIds: ['REQ-001'], acceptance: ['首页返回 200'], writePaths: ['src/app.mjs', 'tests/app.test.mjs'] },
             ],
           }),
@@ -334,9 +334,15 @@ async function assertReworkZipAndVerify(baseUrl, projectId, runId) {
   const verifyRes = await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/automatic-delivery/verify-archive`, { method: 'POST' });
   assert.equal(verifyRes.status, 200);
   const verified = await verifyRes.json();
-  assert.equal(verified.status, 'checks_passed');
+  assertSkippedColdStart(verified);
   assert.equal(verified.terminationConfirmed, true);
   assert.equal(verified.sourceUnchanged, true);
+}
+
+function assertSkippedColdStart(verification) {
+  assert.equal(verification.status, 'checks_passed_cold_start_skipped');
+  assert.equal(verification.coldStart.skipped, true);
+  assert.equal(verification.coldStart.passed, null);
 }
 
 test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-verifies clean archive', async () => {
@@ -381,7 +387,7 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
     assert.equal(status.attempts.length, 2);
     assert.equal(status.attempts[0].routing, 'rework_code');
     assert.equal(status.attempts[1].routing, 'accepted');
-    assert.equal(status.releaseVerification.status, 'checks_passed');
+    assertSkippedColdStart(status.releaseVerification);
     assert.equal(status.downloadReady, true);
     // 7 meeting (3 seats + 3 cross-critiques + 1 moderator; no inScope -> 0 votes) + 1 spec + 1 PM + 2 design_review (gate + QA test plan audit) + 3 coding (L0 + L2 + rework) + 1 test gen + 8 review (4 seats x 2 rounds) = 23
     assert.equal(status.usage.calls, 23);
@@ -543,21 +549,30 @@ test('agenticDeliveryDefault routes default automatic runs to agentic and honors
   }
 });
 
-test('normalizeTaskDag strips cyclic/invalid edges and guarantees full requirement coverage', () => {
+test('normalizeTaskDag strips cyclic/invalid edges while structure review preserves the original cycle and coverage gap', () => {
   const { spec } = normalizeSpec({
     title: 'Sample',
     features: ['Feature A', 'Feature B', 'Feature C'],
   });
-  const tasks = normalizeTaskDag([
+  const rawTasks = [
     { id: 'TASK-001', title: 'Core', dependsOn: ['TASK-002', 'TASK-999'], requirementIds: ['REQ-001'] },
     { id: 'TASK-002', title: 'API', dependsOn: ['TASK-001'], requirementIds: ['REQ-002'] },
-  ], spec);
+  ];
+  const tasks = normalizeTaskDag(rawTasks, spec);
   assert.equal(tasks.length, 2);
   // First edge TASK-001 -> TASK-002 is kept (since TASK-002 hasn't processed yet), then reverse edge TASK-002 -> TASK-001 is rejected as cyclic!
   assert.ok(!(tasks[0].dependsOn.includes('TASK-002') && tasks[1].dependsOn.includes('TASK-001')));
   assert.ok(!tasks[0].dependsOn.includes('TASK-999'));
   const covered = new Set(tasks.flatMap(t => t.requirementIds));
-  assert.deepEqual([...covered].sort(), ['REQ-001', 'REQ-002', 'REQ-003']);
+  assert.deepEqual([...covered].sort(), ['REQ-001', 'REQ-002']);
+  const structure = validateTaskDagStructure({ rawTasks, tasks, spec });
+  assert.equal(structure.acyclic, false);
+  assert.deepEqual(structure.cyclicTaskIds, ['TASK-001', 'TASK-002']);
+  assert.deepEqual(structure.uncoveredRequirementIds, ['REQ-003']);
+  const review = buildPlanReview(spec, tasks, structure);
+  assert.equal(review.passed, false);
+  assert.equal(review.hasCycles, true);
+  assert.deepEqual(review.uncoveredRequirements, ['REQ-003']);
 });
 
 test('failed clean-directory ZIP re-verification blocks download and allows zero-call retry via verify-archive', async () => {
@@ -664,7 +679,7 @@ test('failed clean-directory ZIP re-verification blocks download and allows zero
     const retryRes = await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${started.id}/automatic-delivery/verify-archive`, { method: 'POST', body: '{}' });
     assert.equal(retryRes.status, 200);
     const rv = await retryRes.json();
-    assert.equal(rv.status, 'checks_passed');
+    assertSkippedColdStart(rv);
     assert.equal(totalLlmCalls, callsBeforeRetry); // ZERO extra model calls!
 
     const passedStatus = await (await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${started.id}/automatic-delivery`)).json();
@@ -869,7 +884,7 @@ function createPrdGateLlm(state) {
           content: JSON.stringify({
             architecture: { overview: 'SQLite backed Notes API.', layers: [{ name: '数据与接口层', responsibility: 'SQLite CRUD', files: ['src/app.mjs'] }], dataFlow: 'UI -> /api/notes -> SQLite', persistence: 'node:sqlite', verificationStrategy: 'HTTP restart test' },
             tasks: [
-              { id: 'TASK-001', title: '数据与接口', description: 'Notes CRUD', phase: '接口层', owner: '后端工程师', dependsOn: [], requirementIds: ['REQ-001'], acceptance: ['通过单测'], writePaths: ['src/app.mjs'] },
+              { id: 'TASK-001', title: '数据与接口', description: 'Notes CRUD', phase: '接口层', owner: '后端工程师', dependsOn: [], requirementIds: ['REQ-001', 'REQ-002', 'REQ-003'], acceptance: ['通过单测'], writePaths: ['src/app.mjs'] },
               { id: 'TASK-002', title: '集成验收', description: 'Verify notes', phase: '集成层', owner: '测试工程师', dependsOn: ['TASK-001'], requirementIds: ['REQ-001'], acceptance: ['通过验收'], writePaths: ['tests/app.test.mjs'] },
             ],
           }),
@@ -1000,7 +1015,7 @@ test('PRD approval gate pauses after meeting, validates empty feedback (400), su
     assert.ok(done.prdApproval.approvedAt);
     assert.notEqual(done.prdApproval.prdHash, firstHash);
     assert.equal(done.nodeTraces.meeting.status, 'passed');
-    assert.equal(done.releaseVerification.status, 'checks_passed');
+    assertSkippedColdStart(done.releaseVerification);
     assert.equal(done.downloadReady, true);
 
     const zipBytes = Buffer.from(await (await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${started.id}/automatic-delivery/download`)).arrayBuffer());
