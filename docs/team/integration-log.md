@@ -2,17 +2,17 @@
 
 > 说明：本文件按真实日期如实记录各模块 PR 合并至 `main` 后的提交号、全量回归结果与冲突处理。尚未提 PR 或尚未合入 `main` 的模块如实标为 `待提交 / 待合入`，不提前伪造通过记录。
 
-## 当前各模块实时合入状态（更新于 2026-12-09）
+## 当前各模块实时合入状态（更新于 2026-12-10）
 
 | 集成顺序 | 模块 / 子任务 | 分支 / PR | 当前状态 | 合并至 `main` 提交号 | 实测回归结果 | 冲突与处理说明 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | F（CI / ESLint / checkJs / 文档治理 / 仓库规范 / 清理） | PR #22–#26, #28, #29（跳过演示 PR #27）+ `v0.3.0` / 分支归档 | **本地交付全部完成**（仅剩 GitHub 网页端开 `main` 分支保护与关演示 PR #27） | `64d0bbf`..`c1691b8` + `5bb2ac3`（tag `v0.3.0`） | `npm ci` + `npm run check`（0 错、101 脚本、0 断链）+ `npm run lint`（161 基线、改动 0 警告）+ `npm test` 122 通过 / 0 失败 / 12 跳过；本地分支 214→1（`docs/team/branch-archive.md` 已归档） | 解决 #22 与 #28 的 `package.json`/`package-lock.json` 冲突；`c1691b8` 清零 65 处 `checkJs` 诊断；`5bb2ac3` 完成 `CHANGELOG.md`/`release-notes.md`、`v0.3.0` 标签及 213 条历史本地分支清理 |
-| 2 | A1 / A5 / A3 / A6 / A2 / A7（编排重构、排空修复、拓扑调度、自检与契约/前端拆分） | PR #31 `merge/a1-a7-integration` + 评审阻塞收口修复 | **已合入并完成评审阻塞修复** | `908da0f` + `d752709` | `npm run check`（0 错、128 脚本、126 MD/140 路径 0 断链）+ `npm run lint`（135 文件，基线降至 108，改动 0 警告）+ `npm test` 140 项：128 通过 / 0 失败 / 12 跳过 | 合并阶段解决 A5/A3 `delivery/service.mjs` 冲突；`d752709` 按 [b-review-a1-a7.md](b-review-a1-a7.md) 清零全部 ESLint 警告、补齐 A2 绿地跨阶段校验/反例测试、修复 A7 `Modals.tsx` 首帧竞态与文件查看器等待 |
-| 3 | B（代码审查子系统：4 席证据审查、Bug 状态机、编码自检与审查知识库） | PR #20 (`feat/B-review-evidence` `c2981ac`)、PR #21 (`feat/B-review-process` `947a744`) | **已合入并通过全量门禁** | `2f7489b` + 阶段 3 接线收口（合入 `main`） | `npm run check`（0 错、143 脚本、131 MD/146 路径 0 断链）+ `npm run lint`（150 文件，基线降至 94，改动 0 警告）+ `npm test` **157 项：145 通过 / 0 失败 / 12 跳过**（含 B 17/17 反假通过回归与原 F01–F14 全部修复） | 无合并冲突；将 `b-integration.patch` 接线至 A1–A7 重构后的 `coder`/`acceptance`/`nodes` 并保持隔离 `reviewDataDir`；拆分清理 B 新增及修改模块全部 ESLint 警告；按新严格审查契约升级旧测试夹具（不弱化任何断言） |
-| 4 | C（需求工程与设计评审） | — | **未收到 PR（待提交）** | 未合入 | 未验证 | 等待角色 C 提交 PR 并评审 B |
-| 5 | D（估算、进度与风险） | PR #30 (`feat/D1-estimate-metrics` `53a31a1`) | **已提 D1 PR（待 E 评审与 D2–D5）** | 未合入 | 待评审复验 | 仅 D1 已推送，D2–D5 待续 |
-| 6 | E（测试、验收与度量报告） | — | **未收到 PR（待提交）** | 未合入 | 未验证 | 等待角色 E 提交 PR 及协同 B 接线 `acceptance.mjs` |
-| 7 | 前端新面板统一挂载 | — | **待 B–E 就位** | 未合入 | 未验证 | 待 B–E 提交 `frontend/studio/panels/*.tsx` 后由 A 统一挂载 |
+| 1 | F（CI / ESLint / checkJs / 文档治理 / 仓库规范 / 清理） | PR #22–#26, #28, #29, #32, #34, #35, **#36**（跳过演示 PR #27/#33）+ `v0.3.0` / 分支归档 | **已全部合入**（仅剩终版 `v1.0.0` 发布、`STATUS.md` 汇总与贡献统计） | `64d0bbf`..`100ca3b` + `c62f532`（#36） | `npm ci` + `npm run check`（0 错、0 断链）+ `npm run lint` + `npm test` 通过；F-1/F-2/F-3 门禁与截图已归档 | #36 无冲突合入 `docs/archive/STATUS-before-sprint.md`；#22/#28 锁文件冲突及 `checkJs` 诊断均已收口 |
+| 2 | A1 / A5 / A3 / A6 / A2 / A7 + A 侧实测接入 | PR #31 + `d752709` + PR **#40** (`feat/a-task-actuals`) | **主体已合入**（待补 `integration-test-report.md` 与后续模块集成） | `908da0f` + `d752709` + `bfbae13`（#40） | `npm run check` + `npm run lint`（改动 0 警告）+ `npm test` 通过 | #40 无冲突合入，记录每任务实测 `modelCalls`/`codingRounds`/`changedLoc` 并透传至 PSP 报告 |
+| 3 | B（代码审查子系统：4 席证据审查、Bug 状态机、编码自检与审查知识库） | PR #20 (`c2981ac`)、PR #21 (`947a744`) | **已合入并通过全量门禁** | `2f7489b` + `c602b71` | `npm run check` + `npm run lint`（基线 94）+ `npm test` 157 项（145 通过 / 0 失败 / 12 跳过） | 零冲突合并并完成 A1–A7 架构接线与 F01–F14 夹具升级 |
+| 4 | C（需求工程与设计评审） | — | **未收到 PR（0 分支 / 0 PR）** | 未合入 | 未验证 | 等待角色 C 提交 C1–C6、团队简报与用户调查；同时阻塞 D-6 端到端（`design-review.mjs`） |
+| 5 | D（估算、进度与风险：D1–D5、风险快照接入与 3 份团队文档） | PR **#43**、**#41**、**#30**、**#44**、**#37**、**#38**、**#42**（均获 E Approve） | **已合入并通过全量门禁**（留团队报数/计划基线与 D-6 联调尾巴） | `68b3082`..`e1ae2a2` + `07a52e7` + `0452b50` + 阶段 4 门禁收口 | `npm run check`（0 错、149 脚本、136 MD/184 路径 0 断链）+ `npm run lint`（156 文件，基线降至 86，改动 0 警告）+ `npm test` **205 项：193 通过 / 0 失败 / 12 跳过** | 无合并冲突；收口修复 #37/#38/#42 合并引入的 `prompts/planning.mjs` 1 处 `checkJs` 报错与 `planning.mjs` 7 处复杂度警告（纯函数拆分、0 行为/断言改动） |
+| 6 | E（测试、验收与度量报告） | PR #45（PSP 偏差）、#46（PR-E1，CI 绿待 F 审）、#47（PR-E2，测试红灯） | **部分提交，待 F 评审与补齐 E4/E6/E8** | 未合入 | #46 CI 绿灯；#47 失败于 `Run tests` | 按交叉评审门禁，等待 F 审批 #46/#45、E 修复 #47 并补齐 E4/E6/E8 与 `integration-test-plan.md` |
+| 7 | 前端新面板统一挂载 | — | **待 B–E 提供 `frontend/studio/panels/*.tsx`** | 未合入 | 未验证 | 当前尚无模块提交 `frontend/studio/panels/*.tsx` |
 
 ---
 
@@ -39,6 +39,16 @@
   3. **ESLint 门禁清零**：拆分重构 `lib/agentic/review/{decision,issues,knowledge,lifecycle,metrics,scope,seats}.mjs`、`lib/agentic/prompts/review.mjs`、`lib/agentic/acceptance.mjs`、`lib/agentic/acceptance/review.mjs`、`lib/agentic/static-audit.mjs` 等，改动/新增文件 0 警告（0 `eslint-disable`），将 `scripts/lint-baseline.json` 由 108 收紧至 94。
   4. **F01–F14 旧测试夹具升级**：新增 `tests/helpers/b-review-fixtures.mjs` 提供真实逐字引用源码的编码自检与审查清单夹具，并同步更新 `agentic-acceptance`、`agentic-delivery-http`、`agentic-static-audit`、`agentic-coder`、`agentic-design-review`、`agentic-workbench-browser`、`a2-workflow-driven-delivery`、`a6-coder-selfcheck` 8 个测试文件（保留严格状态机 `open -> resolved_unverified -> closed`、`reopened` 与缺失自检拦截断言）。
 - **实测全量回归**：`npm run check` 通过（`ui:typecheck` + `server:typecheck` + 143 脚本 + 131 MD / 146 路径 0 失效）；`npm run lint` 通过（150 文件、94 基线警告、改动/新增文件 0 警告）；`npm test` **157 项：145 通过 / 0 失败 / 0 取消 / 12 环境跳过**（11 项 Windows MXC + 1 项 macOS Seatbelt，未伪造为通过）。
+
+### 4. 2026-12-10 · 阶段 4：合入 F #36、A 侧实测 #40 与模块 D 全量已批 PR（`68b3082`..`0452b50` + 门禁收口）
+- **合入范围**：
+  1. GitHub 端评审合入模块 D PR #43（`68b3082`）、#41（`d6cad01`）、#30（`7480e76`）、#44（`e1ae2a2`）；
+  2. 本地续合并 PR #36（`feat/F-status-archive` → `c62f532`）、PR #40（`feat/a-task-actuals` → `bfbae13`）、PR #37（`feat/D2-wideband-delphi` → `07a52e7`）、PR #38/#42（`feat/D4a-estimate-deviation` → `0452b50`），模块 D 全部 7 个 PR 均已获评审人 E（`uly609`）Approve。
+- **冲突与门禁收口**：
+  - 全程零合并冲突；
+  - 因 #37/#38/#42 链式 PR 基线早于 F 的 `Taskflow quality` 门禁，合并后本地全量门禁检出 1 处 `server:typecheck` 诊断（`lib/agentic/prompts/planning.mjs:67`）与 7 处 ESLint `complexity` 警告（`lib/agentic/planning.mjs` 6 处、`lib/agentic/prompts/planning.mjs` 1 处）；
+  - 通过纯函数拆分与补齐 JSDoc 参数类型清零全部诊断（0 `eslint-disable`、0 行为/接口/断言变更），并将 `scripts/lint-baseline.json` 由 94 收紧至 86（移除已清零的 `planning.mjs` 与 `schedule.mjs`）。
+- **实测全量回归**：`npm run check` 通过（`ui:typecheck` + `server:typecheck` + 149 脚本 + 136 MD / 184 路径 0 失效）；`LINT_BASE=origin/main npm run lint` 与 `npm run lint` 均通过（156 文件、86 基线警告、改动/新增文件 0 警告）；`npm test` **205 项：193 通过 / 0 失败 / 0 取消 / 12 环境跳过**（+48 项模块 D 测试全绿）。
 
 ---
 
