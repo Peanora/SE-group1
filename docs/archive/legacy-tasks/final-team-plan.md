@@ -2,9 +2,9 @@
 
 > **契约状态**：**FROZEN v1.0（已锁死）** — 无需再开会讨论字段名，6 个成员的 Coding Agent 直接按本文件与代码契约源开工。  
 > **唯一代码契约源（Single Source of Truth）**：
-> - 后端共享契约：[lib/core/contracts.mjs](file:///e:/学习资料（绝密）/不要点开/SE/teamwork/lib/core/contracts.mjs)（所有后端模块直接 `import`，严禁手拼枚举/路径字符串）
-> - 前端共享类型：[frontend/studio/contracts.ts](file:///e:/学习资料（绝密）/不要点开/SE/teamwork/frontend/studio/contracts.ts)（前端直接 `import type`，由 `tsc --noEmit` 强校验）
-> - 统一 HTTP 错误格式：沿用 [server.mjs](file:///e:/学习资料（绝密）/不要点开/SE/teamwork/server.mjs) 既有规范 `throw new HttpError(status, message)` → 返回 `{ "error": "..." }`；校验失败用 `400`/`422`，越界用 `403`，不存在用 `404`，版本/提交冲突用 `409`。
+> - 后端共享契约：[lib/core/contracts.mjs](../../../lib/core/contracts.mjs)（所有后端模块直接 `import`，严禁手拼枚举/路径字符串）
+> - 前端共享类型：[frontend/studio/contracts.ts](../../../frontend/studio/contracts.ts)（前端直接 `import type`，由 `tsc --noEmit` 强校验）
+> - 统一 HTTP 错误格式：沿用 [server.mjs](../../../server.mjs) 既有规范 `throw new HttpError(status, message)` → 返回 `{ "error": "..." }`；校验失败用 `400`/`422`，越界用 `403`，不存在用 `404`，版本/提交冲突用 `409`。
 >
 > **目标定位**：保留现有「0→1 全栈 Web 生成 + 独立 HTTP/SQLite & 真实 Edge E2E + 三席并行 Review + PERT/CPM/RTM/PSP 全套软工量化度量」核心优势，并行补齐 4 块最影响终期答辩评分的工程能力：
 > 1. **`node:sqlite`（WAL 事务）+ SSE 实时事件推流底座**；
@@ -25,7 +25,7 @@
 | **成员 5** | Studio 前端工作台升级 | `feat/studio-editor` | `frontend/studio/TaskDagView.tsx`、`ExecutionFlowChart.tsx`、`NodeInspector.tsx`、`Modals.tsx`、`Views.tsx`、`App.tsx`、`api.ts`、`types.ts`、`studio.css` | `lib/*`、`server.mjs` |
 | **成员 6** | 独立验收、软工度量、集成测试与答辩交付 | `feat/qa-integration` | `lib/agentic/acceptance.mjs`、`lib/agentic/acceptance/review.mjs`、`lib/agentic/reports.mjs`、`lib/agentic/static-audit.mjs`、`tests/final-integration-e2e.test.mjs`（新）、`docs/STATUS.md`、`docs/API.md`、`README.md` | 不改 1~5 号核心引擎实现 |
 
-> **共享基线文件保护**：[lib/core/contracts.mjs](file:///e:/学习资料（绝密）/不要点开/SE/teamwork/lib/core/contracts.mjs) 与 [frontend/studio/contracts.ts](file:///e:/学习资料（绝密）/不要点开/SE/teamwork/frontend/studio/contracts.ts) 已冻结为 `v1.0.0`，**所有分支禁止私自改名或删字段**；确需新增可选字段须统一同步这两个文件。
+> **共享基线文件保护**：[lib/core/contracts.mjs](../../../lib/core/contracts.mjs) 与 [frontend/studio/contracts.ts](../../../frontend/studio/contracts.ts) 已冻结为 `v1.0.0`，**所有分支禁止私自改名或删字段**；确需新增可选字段须统一同步这两个文件。
 
 ---
 
@@ -62,7 +62,7 @@
 
 ### 契约 B：可编辑工作流图 & 运行控制 API（成员 3 实现后端，成员 5 实现前端）
 
-所有数据结构严格对应 [frontend/studio/contracts.ts](file:///e:/学习资料（绝密）/不要点开/SE/teamwork/frontend/studio/contracts.ts) 与 [lib/core/contracts.mjs](file:///e:/学习资料（绝密）/不要点开/SE/teamwork/lib/core/contracts.mjs)：
+所有数据结构严格对应 [frontend/studio/contracts.ts](../../../frontend/studio/contracts.ts) 与 [lib/core/contracts.mjs](../../../lib/core/contracts.mjs)：
 
 | 接口 | 方法 | 请求体 | 成功响应 | 错误码约定 |
 | --- | --- | --- | --- | --- |

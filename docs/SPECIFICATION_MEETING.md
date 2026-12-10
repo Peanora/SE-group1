@@ -76,4 +76,4 @@ npm start
 
 离线单次席位等待默认 3 秒。每运行最多 20 轮、每节点最多 20 次尝试，单份节点产物上限 2MB。当前角色逻辑固定，同一个模型服务可承接多个独立角色。模型适配通过本机模拟 HTTP 服务回归，多模型语义审阅质量及供应商实际计费待实测。后续开发、测试及交付门禁在本工作台展示定义。
 
-免费回归命令为 `npm run spec-review:test`。可查看 [验证记录](VERIFICATION.md) 和 [分层 Review 任务记录](tasks/specification-review-chain.md)。
+免费回归命令为 `npm run spec-review:test`。可查看 [验证记录](VERIFICATION.md) 和 [分层 Review 任务记录](archive/legacy-tasks/specification-review-chain.md)。

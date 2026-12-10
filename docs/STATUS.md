@@ -2,24 +2,37 @@
 
 ## 当前基线
 
-冲刺任务卡基线为 `62200b9`，分工文档修订至 `a978ea8`。本轮团队实现与验收按各自 PR 的提交和日志汇总。
+- **工作分支**：`feat/remediation-all`（基于已合入全部 6 模块 F/A/B/C/D/E 的 `main` + 架构演进 Step 1–4 `b7d935c`，完成全量整改 Wave 0 ～ Wave 4A）。
+- **核心入口对照**：
 
-| 当前入口 | 实现位置 |
+| 模块域 | 实现位置 |
 | --- | --- |
-| 本机服务和路由装配 | [服务入口](../server.mjs) |
-| 交付运行生命周期、编排和工作流执行 | [交付服务](../lib/agentic/delivery/service.mjs)、[编排](../lib/agentic/delivery.mjs)、[工作流](../lib/agentic/workflow-engine.mjs) |
-| 项目存储和索引 | [项目存储](../lib/core/store.mjs)、[SQLite 台账](../lib/core/sqlite-store.mjs) |
-| 模型角色配置和凭据保存 | [角色设置](../lib/core/agent-settings.mjs) |
-| 沙盒适配与独立检查 | [平台选择](../lib/runtime/sandbox-platform.mjs)、[验收执行](../lib/agentic/acceptance/runner.mjs) |
+| 本机服务、SSE 与分域路由 | [server.mjs](../server.mjs)、`lib/server/routes-*.mjs` |
+| 绿地交付编排、共享拓扑调度与一等节点 | [delivery.mjs](../lib/agentic/delivery.mjs)、[scheduler.mjs](../lib/agentic/workflow/scheduler.mjs)、`lib/agentic/nodes/*.mjs` |
+| 单 Dev 子工作流与绿地多 Worktree 并发编码 | [coder.mjs](../lib/agentic/coder.mjs)、[parallel-subworkflow.mjs](../lib/agentic/coder/parallel-subworkflow.mjs)、[write-scope.mjs](../lib/agentic/coder/write-scope.mjs) |
+| 独立测试、AST 校验、截图、JUnit 与四席审查 | [acceptance.mjs](../lib/agentic/acceptance.mjs)、[validation.mjs](../lib/agentic/acceptance/validation.mjs)、[junit.mjs](../lib/agentic/acceptance/junit.mjs)、[review.mjs](../lib/agentic/acceptance/review.mjs) |
+| Acorn AST 静态安全审计与零 LLM 报告聚合 | [static-audit.mjs](../lib/agentic/static-audit.mjs)、[reports.mjs](../lib/agentic/reports.mjs) |
+| 存储、SQLite 台账、规模档位与沙盒隔离 | [store.mjs](../lib/core/store.mjs)、[sqlite-store.mjs](../lib/core/sqlite-store.mjs)、[project-profile.mjs](../lib/runtime/project-profile.mjs)、[web-runtime.mjs](../lib/runtime/web-runtime.mjs) |
 
-## 发布证据
+## 当前验证证据（离线全量门禁 · 零付费模型调用）
 
-- 阶段版本 `v0.3.0` 已发布，标签指向 `5bb2ac3`。发布条件和证据见[冲刺发布说明](team/release-notes.md)。
-- `main` 集成基线 `c602b71` 已纳入 F、A 和 B。[主分支 CI](https://github.com/Peanora/SE-group1/actions/runs/48245393385) 中安装、前后端类型检查、lint 和全量测试通过，157 项中 145 通过、0 失败、12 环境跳过。
-- `v1.0.0` 待 C、D、E 集成后复验。本次冲刺最终真实模型运行的编号、耗时、调用次数、ZIP SHA-256 和最终 CI 结果均待登记。过往结果见[历史交接记录](archive/STATUS-before-sprint.md)。
+- **静态检查与文档守卫（`npm run check`）**：前端 `tsc --noEmit` 0 错、后端 `tsconfig.server.json` 0 错、全部 `.mjs`/`.cjs` 脚本语法检查通过、Markdown 断链及禁止 `file://` 绝对路径检查 0 错。
+- **代码规范门禁（`npm run lint`）**：ESLint 基线警告已由冲刺初期 `186` 收紧至 `55`，所有改动与新增文件 **0 警告**（无 `eslint-disable`）。
+- **自动化测试（`npm test`）**：**300 项（288 通过 / 0 失败 / 0 取消 / 12 环境跳过）**，新增覆盖：
+  - Wave 0 诚实性与安全门禁（[w0-honesty-gates.test.mjs](../tests/w0-honesty-gates.test.mjs)、[w0-security-and-switches.test.mjs](../tests/w0-security-and-switches.test.mjs)）；
+  - Wave 1 一等验收节点拆解、三级短路回退、测试左移 `test-cases.json`、Acorn AST 反放宽、轮次日志、E2E 失败截图与 JUnit XML（[split-acceptance-routing.test.mjs](../tests/split-acceptance-routing.test.mjs)、[w1-shift-left-and-artifacts.test.mjs](../tests/w1-shift-left-and-artifacts.test.mjs)）；
+  - Wave 2 工程级 `task.md`、紧凑机器交接、检查点引用化、一页 `executive-summary.md`、Acorn AST 静态审计与三阶段取消路径（[w2-quality-and-summary.test.mjs](../tests/w2-quality-and-summary.test.mjs)、[delivery-cancel.test.mjs](../tests/delivery-cancel.test.mjs)）；
+  - Wave 3 绿地多 Worktree 单 Dev 子工作流真并行、越界写拒绝、冲突 fail-closed、受控同层并发调度与大仓上下文压缩（[greenfield-parallel-dev.test.mjs](../tests/greenfield-parallel-dev.test.mjs)）。
+- **12 项环境跳过明细（如实记录，未伪造通过）**：1 项 macOS Seatbelt 隔离预检（当前验证机为 Windows）；11 项 Windows MXC 真实沙盒与运行时用例（需显式开启 `TASKFLOW_TEST_REAL_SANDBOX=1` 及本机 MXC 执行器）。
+
+## 待完成与发版前检查（Wave 4B）
+
+- **真实模型 3 项目基准与消融实测（待人工授权模型用量）**：运行 `node scripts/eval-pipeline.mjs --live --confirm-model-usage --cases all`，登记真实 `runId`、耗时、各节点模型调用次数、`unknownUsageCalls`、缺陷拦截与返工收敛数据及交付 ZIP SHA-256，随后再打 `v1.0.0` 标签。
+- **团队人工调研项**：[product-brief.md](team/product-brief.md) 的 3 份用户访谈记录需由小组成员真实调研填写（严禁 AI 编造）。
+- 过往阶段与历史验证档案见 [STATUS-before-sprint.md](archive/STATUS-before-sprint.md) 与 [integration-test-report.md](team/integration-test-report.md)。
 
 ## 已知边界与范围外说明
 
-交付范围为零依赖 Node 小型 Web 应用的自动交付。控制器运行在单机，本地 JSON 为项目主存储，SQLite WAL 提供索引和台账镜像。模型凭据使用本机同目录对称加密以避免明文存储，能读取密钥和密文的主体仍可解密。会议与审查通过多角色提示词并发调用，可按角色绑定模型，默认复用角色配置。
-
-沙盒用例受平台、执行器及 `TASKFLOW_TEST_REAL_SANDBOX` 开关约束。任务卡列出的 12 项跳过是环境相关记录，每次回归按 TAP 日志分别登记跳过项和原因。已实现的接口与浏览器场景用于功能验收，压力与负载测试另需工作负载和独立环境。排程采用完成到开始（FS）关系，本期不建模其他依赖类型。需求到设计的确认由 PRD 和设计评审承担，本期没有单独的 SDR 角色与签核。团队按模块并行开发，并用带记录的异步 PR 交叉评审覆盖本期协作，无单列的结对编程或走查环节。进度用 WBS、甘特图和计划与实际对比，冲刺没有每日采集剩余故事点用于 Scrum 燃尽图。
+- 绿地交付范围为零依赖原生 Node.js Web 应用（`small-zero-dep` / `medium-modular` 档位）；存量模式支持本地 Git 仓库隔离 Worktree 增量改造，其测试命令采用最小白名单环境剥离密钥变量运行（`envIsolated: true`），在未配置外部沙盒执行器时诚实标注 `sandboxed: false`。
+- 未配置 `EXECUTION_SANDBOX_EXE` 时，ZIP 冷启动复验标注为 `skipped`（`passed: null`、`checks_passed_cold_start_skipped`）并使 `releaseGate` 进入 `conditional_passed`，不伪装全绿。
+- MCP 服务器当前仅支持配置、探测与手工试调用，未接入自动交付主链路。

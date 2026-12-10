@@ -13,7 +13,14 @@ let checked = 0;
 let broken = 0;
 function check(file, line, raw, directory) {
   const target = raw.split(/[?#]/u, 1)[0];
-  if (!target || /^(?:[a-z][a-z+.-]*:|\/\/)/iu.test(target)) return;
+  if (!target) return;
+  if (/^file:/iu.test(target)) {
+    checked++;
+    broken++;
+    console.error(`${file}:${line} → ${target}（禁止提交本机 file:// 绝对路径）`);
+    return;
+  }
+  if (/^(?:[a-z][a-z+.-]*:|\/\/)/iu.test(target)) return;
   checked++;
   let decoded;
   try {

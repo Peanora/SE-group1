@@ -31,7 +31,7 @@
 - **痛点**：当前 `meeting` 生成的 `prd.md` 只有扁平功能清单（`inScope`），缺少用户画像与端到端场景，且流水线启动后默认一路跑完，无法在 PRD 阶段由人工（Product Owner）审阅确认或提出修订意见。
 
 ### 1.2 详细实现要求
-1. **升级 `meeting` 主持人收敛数据结构**（[lib/agentic/prompts/meeting.mjs](file:///e:/学习资料（绝密）/不要点开/SE/teamwork/lib/agentic/prompts/meeting.mjs)、[lib/agentic/meeting.mjs](file:///e:/学习资料（绝密）/不要点开/SE/teamwork/lib/agentic/meeting.mjs)）：
+1. **升级 `meeting` 主持人收敛数据结构**（[lib/agentic/prompts/meeting.mjs](../lib/agentic/prompts/meeting.mjs)、[lib/agentic/meeting.mjs](../lib/agentic/meeting.mjs)）：
    - 在 `prd` JSON 中新增结构化字段（向后兼容旧 mock，缺省时保守归一，不崩溃）：
      - `nabcd`: `{ need, approach, benefit, competitors, delivery }`
      - `personas`: `[{ id: "PER-001", name, role, background, painPoints: string[], goals: string[] }]`
@@ -47,8 +47,8 @@
        - `{ action: "approve", note?: string }` → 记录确认人/时间/PRD 哈希，继续执行 `spec → ... → release`；
        - `{ action: "revise", feedback: string }` → 校验 `feedback` 非空，将人工修订意见注入下一轮 `meeting` 上下文重新收敛并再次暂停等待确认（上限 3 轮防死循环）。
 3. **前端 Studio 展示**：
-   - 在启动弹窗（[frontend/studio/Modals.tsx](file:///e:/学习资料（绝密）/不要点开/SE/teamwork/frontend/studio/Modals.tsx)）增加「PRD 人工确认门禁」选项；
-   - 在执行页与白盒检查器（[frontend/studio/NodeInspector.tsx](file:///e:/学习资料（绝密）/不要点开/SE/teamwork/frontend/studio/NodeInspector.tsx)）支持状态 `awaiting_prd_approval` 时的内联「批准进入设计规格 / 提交修订意见重开讨论会」操作面板。
+   - 在启动弹窗（[frontend/studio/Modals.tsx](../frontend/studio/Modals.tsx)）增加「PRD 人工确认门禁」选项；
+   - 在执行页与白盒检查器（[frontend/studio/NodeInspector.tsx](../frontend/studio/NodeInspector.tsx)）支持状态 `awaiting_prd_approval` 时的内联「批准进入设计规格 / 提交修订意见重开讨论会」操作面板。
 
 ### 1.3 涉及文件范围
 - `lib/agentic/prompts/meeting.mjs`
@@ -73,7 +73,7 @@
 - **痛点**：当前任务规划只输出静态 DAG，完全没有任何工作量/工期估算与进度计划数学计算。
 
 ### 2.2 详细实现要求
-1. **扩展 PM 任务规划输出字段**（[lib/agentic/prompts/planning.mjs](file:///e:/学习资料（绝密）/不要点开/SE/teamwork/lib/agentic/prompts/planning.mjs)、[lib/agentic/planning.mjs](file:///e:/学习资料（绝密）/不要点开/SE/teamwork/lib/agentic/planning.mjs)）：
+1. **扩展 PM 任务规划输出字段**（[lib/agentic/prompts/planning.mjs](../lib/agentic/prompts/planning.mjs)、[lib/agentic/planning.mjs](../lib/agentic/planning.mjs)）：
    - 每个 Task 新增估算字段（缺省时按文件数与任务复杂度给确定性兜底值，保证不崩）：
      - `estimate`: `{ optimisticHours: number, mostLikelyHours: number, pessimisticHours: number, storyPoints: number }`（约束 `0 < O <= M <= P`）。
 2. **新增纯确定性 CPM & PERT 调度引擎**（新建 `lib/agentic/schedule.mjs`）：
@@ -85,7 +85,7 @@
      - 标记 `isCritical = (totalFloat === 0)`，提取完整关键路径列表 `criticalPaths: string[][]`、项目总期望工期 `totalExpectedHours`、关键路径工期标准差 `criticalPathStdDev`；
      - 若检测到环依赖（Cycle）则抛出明确错误，绝不静默返回错误工期。
    - 生成可读 Markdown 产物 **`schedule-plan.md`**（含 WBS 估算表、CPM 参数全表 ES/EF/LS/LF/TF/FF、关键路径说明与文本甘特图），注册到 `planning` 节点产物并打入交付 ZIP。
-3. **前端任务编排页升级**（[frontend/studio/TaskDagView.tsx](file:///e:/学习资料（绝密）/不要点开/SE/teamwork/frontend/studio/TaskDagView.tsx)）：
+3. **前端任务编排页升级**（[frontend/studio/TaskDagView.tsx](../frontend/studio/TaskDagView.tsx)）：
    - DAG 节点卡片展示 `SP / PERT E`、`ES–EF`、`TF` 浮动时间；
    - **关键路径（`TF = 0`）节点与连接边以醒目红橙色高亮**，顶部显示「总期望工期 / 关键路径 / 估算标准差」摘要卡；
    - 新增「网络图 DAG / 甘特图 Gantt」切换 Tab，甘特图用水平时间条清晰呈现每个任务的 `[ES, EF]` 区间、浮动阴影条与关键路径标识（支持桌面端与 390px 移动端横向滚动不溢出）。
@@ -111,7 +111,7 @@
 - **痛点**：目前编码前没有任何质量门禁、没有前置测试计划、没有结构化风险登记册。
 
 ### 3.2 详细实现要求
-1. **流水线新增独立第 5 节点 `design_review`**（[lib/agentic/context.mjs](file:///e:/学习资料（绝密）/不要点开/SE/teamwork/lib/agentic/context.mjs)）：
+1. **流水线新增独立第 5 节点 `design_review`**（[lib/agentic/context.mjs](../lib/agentic/context.mjs)）：
    - 规范 10 节点顺序：`intake → meeting → spec → planning → design_review → coding → api_test → e2e_test → review → release`；
    - `fast` 快速模式标记 `design_review: skipped`，`standard` 模式执行。
 2. **新增前置设计评审引擎**（新建 `lib/agentic/prompts/design-review.mjs`、`lib/agentic/design-review.mjs`）：
@@ -126,7 +126,7 @@
    - 产出 3 份独立白盒文档：`design-review-report.md`、`test-plan.md`、`risk-register.md`，全部注册到 `design_review` 节点产物并打入交付 ZIP。
 3. **真正发挥“缺陷左移”拦截作用**：
    - 若 `design_review.verdict === "revise"` 且存在 `blockingFindings`，自动将阻塞问题反馈回 `planning`（或 `spec` 补充约束）做最多 **1 轮有界设计修订**，再进入 `coding`；
-   - 下游 **独立验收测试生成节点**（[lib/agentic/prompts/acceptance.mjs](file:///e:/学习资料（绝密）/不要点开/SE/teamwork/lib/agentic/prompts/acceptance.mjs)）显式接收 `test-plan.md` 中的 `testMatrix` 作为用例设计输入，实现真正的“先定测试计划，再照计划写测试脚本”。
+   - 下游 **独立验收测试生成节点**（[lib/agentic/prompts/acceptance.mjs](../lib/agentic/prompts/acceptance.mjs)）显式接收 `test-plan.md` 中的 `testMatrix` 作为用例设计输入，实现真正的“先定测试计划，再照计划写测试脚本”。
 
 ### 3.3 涉及文件范围
 - 新增 `lib/agentic/prompts/design-review.mjs`、`lib/agentic/design-review.mjs`
@@ -157,7 +157,7 @@
      - **安全/SDL 规则检查**：SQL 字符串模板拼接检测（疑似 `${...}` 拼入 `.exec`/`.prepare`）、内联 `<script>`/`onclick=`/外部 CDN URL 检测（严格 CSP 违规）、禁止危险调用（`eval`、`new Function`、`child_process`）；
      - **代码质量规范检查**：裸空 `catch {}` 吞异常检测、遗留 `console.log` 过多提示、禁止第三方非内置模块 import 检测；
    - 挂接在 `coding` 自检末尾，结果注入给后续 `review` 节点的“安全与架构审查席”作为客观静态证据。
-2. **升级 3 席位并发 Review 契约**（[lib/agentic/prompts/review.mjs](file:///e:/学习资料（绝密）/不要点开/SE/teamwork/lib/agentic/prompts/review.mjs)、[lib/agentic/acceptance/review.mjs](file:///e:/学习资料（绝密）/不要点开/SE/teamwork/lib/agentic/acceptance/review.mjs)）：
+2. **升级 3 席位并发 Review 契约**（[lib/agentic/prompts/review.mjs](../lib/agentic/prompts/review.mjs)、[lib/agentic/acceptance/review.mjs](../lib/agentic/acceptance/review.mjs)）：
    - 每个席位除 `verdict / summary / issues` 外，强制输出 **`checklist: [{ item, status: "pass"|"fail"|"na", note }]`**；
    - 每个 Issue 新增课程标准字段（旧格式自动向下兼容补齐）：
      - `bugId`: `BUG-R{round}-{seq}`
@@ -171,7 +171,7 @@
      - **评审度量表**：`WPS (SLOC / KLOC)`、`Err_major (Sev1+Sev2)`、`Err_minor (Sev3)`、**缺陷密度 `DD = Err_tot / KLOC`**；
      - **3 席位 Checklist 核验汇总表**；
      - **标准 Bug 列表（含 Symptom / Fault / Root Cause / Sev）与跨轮关闭状态表**。
-4. **前端白盒检查器展示**（[frontend/studio/NodeInspector.tsx](file:///e:/学习资料（绝密）/不要点开/SE/teamwork/frontend/studio/NodeInspector.tsx)）：
+4. **前端白盒检查器展示**（[frontend/studio/NodeInspector.tsx](../frontend/studio/NodeInspector.tsx)）：
    - 在 `review` 节点的「测试样例与审查报告」Tab 中，增加 **Checklist 打勾汇总**、**评审度量卡（DD / Major / Minor）** 与 **Bug 生命周期状态表**。
 
 ### 4.3 涉及文件范围
@@ -212,7 +212,7 @@
      - 基于本次运行真实指标自动生成 **Postmortem 复盘结论与 PIP 过程改进建议**（例如：若出现 `verification_gap` 建议加强测试计划接口契约对齐；若出现多轮 `rework_code` 指出高频根因分类），输出 **`psp-postmortem.md`**。
 2. **注册到 `release` 节点并打包交付 ZIP**：
    - 将 `rtm-matrix.md`、`integration-test-report.md`、`psp-postmortem.md` 注册为 `release` 节点产物，并写入交付 ZIP（`docs/rtm-matrix.md`、`docs/integration-test-report.md`、`docs/psp-postmortem.md`）。
-3. **前端追溯与度量视图升级**（[frontend/studio/Views.tsx](file:///e:/学习资料（绝密）/不要点开/SE/teamwork/frontend/studio/Views.tsx) 的 `TraceView` + `NodeInspector.tsx`）：
+3. **前端追溯与度量视图升级**（[frontend/studio/Views.tsx](../frontend/studio/Views.tsx) 的 `TraceView` + `NodeInspector.tsx`）：
    - 在「追溯与文档（TraceView）」页面直接渲染可视化的 **RTM 全链路追踪矩阵表** 与 **PSP 过程度量摘要条（各阶段耗时占比柱状条、LOC、缺陷收敛、需求覆盖率）**，支持一键切换查看 3 份完整 Markdown 报告。
 
 ### 5.3 涉及文件范围
@@ -244,7 +244,7 @@
      - 实时更新 `taskStatuses[taskId] = { status: "running"|"passed"|"failed", layer, commitSha, writtenFiles, durationMs }`，落盘并推送到前端。
 2. **修复阶段保留全量视野**：
    - `rework_code`（验收失败修复）仍允许根据 Bug 根因定位跨层修改，并在修复后运行完整回归测试。
-3. **前端任务 DAG 实时联动**（[frontend/studio/TaskDagView.tsx](file:///e:/学习资料（绝密）/不要点开/SE/teamwork/frontend/studio/TaskDagView.tsx)）：
+3. **前端任务 DAG 实时联动**（[frontend/studio/TaskDagView.tsx](../frontend/studio/TaskDagView.tsx)）：
    - DAG 节点实时显示真实执行状态（待执行 / 编码中 / 已提交通过 / 失败）与对应的短 Git Commit SHA、实际落盘文件数；
    - 让老师看到：**任务编排图不是静态画出来的 PPT 图，而是真实驱动编码与增量集成的执行状态机**。
 

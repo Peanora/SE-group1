@@ -8,7 +8,7 @@
 
 ## 实现与证据
 
-- Windows 官方 ZIP 的 SHA-256 校验通过，实际安装到 `output/factory-runtime`。发布的二进制运行时提供原生界面与所有公开路由。Taskflow 入口、进程、权限和规格交接的改动见 [使用说明](../FACTORY_WORKBENCH.md) 和 [API](../API.md#factory-本机工作流)。
+- Windows 官方 ZIP 的 SHA-256 校验通过，实际安装到 `output/factory-runtime`。发布的二进制运行时提供原生界面与所有公开路由。Taskflow 入口、进程、权限和规格交接的改动见 [使用说明](../../FACTORY_WORKBENCH.md) 和 [API](../../API.md#factory-本机工作流)。
 - `npm run check` 检查 301 个脚本，全部通过。
 - `node --test --test-concurrency=2 tests/factory-workbench.test.mjs tests/factory-runtime-browser.test.mjs tests/factory-native-tools.test.mjs tests/factory-native-github.test.mjs tests/server.test.mjs tests/team-access-http.test.mjs tests/task-orchestration-browser.test.mjs` 通过 28/28。补充的嵌入页 390px、浏览器按钮交接、运行期间禁止删除项目分别经过对应专组复测。
 - 实际运行了 Windows Factory 服务、真实 Edge、双向 WebSocket、会话 SSE、Git worktree 和本地 Git 分支集成。CLI 响应来自确定性夹具。原版 Review 退回后出现瞬时失败状态，测试等待最终运行结果并核对两次尝试。
