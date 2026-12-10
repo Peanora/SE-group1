@@ -534,7 +534,19 @@ export function NodeInspector({
                       <code>{activeArtifact.name}</code>
                       {activeArtifact.sha256 && <span className="st-mono-muted">SHA-256: {activeArtifact.sha256.slice(0, 12)}</span>}
                     </div>
-                    {activeArtifact.name.endsWith('.md') ? (
+                    {activeArtifact.kind === 'image' || activeArtifact.name.endsWith('.png') ? (
+                      <div className="st-ni-image-wrap">
+                        <img
+                          src={
+                            activeArtifact.content?.startsWith('data:image/')
+                              ? activeArtifact.content
+                              : `data:image/png;base64,${activeArtifact.content || ''}`
+                          }
+                          alt={activeArtifact.title || activeArtifact.name}
+                          style={{ maxWidth: '100%', borderRadius: 6, border: '1px solid var(--line, #e2e8f0)' }}
+                        />
+                      </div>
+                    ) : activeArtifact.name.endsWith('.md') ? (
                       <div
                         className="st-md-body st-ni-md"
                         dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(activeArtifact.content || '') }}

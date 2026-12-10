@@ -1005,14 +1005,14 @@ export function TraceView({
   automatic: AutomaticDeliveryStatus | null;
 }) {
   const [onlyIssues, setOnlyIssues] = useState(false);
-  const [activeReportName, setActiveReportName] = useState<'rtm-matrix.md' | 'integration-test-report.md' | 'psp-postmortem.md'>('rtm-matrix.md');
+  const [activeReportName, setActiveReportName] = useState<'executive-summary.md' | 'rtm-matrix.md' | 'integration-test-report.md' | 'psp-postmortem.md'>('executive-summary.md');
   const events = run?.events ?? [];
   const ad = automatic ?? run?.automaticDelivery ?? null;
   const attempts = ad?.attempts ?? [];
   const rtm = run?.rtm ?? ad?.rtm ?? null;
   const psp = run?.psp ?? ad?.psp ?? null;
   const reportArtifacts = useMemo(() => {
-    const names = ['rtm-matrix.md', 'integration-test-report.md', 'psp-postmortem.md'] as const;
+    const names = ['executive-summary.md', 'rtm-matrix.md', 'integration-test-report.md', 'psp-postmortem.md'] as const;
     return names
       .map(name => (run?.artifacts ?? []).find(a => a.name === name))
       .filter((a): a is NonNullable<typeof a> => Boolean(a));
@@ -1151,7 +1151,13 @@ export function TraceView({
                   aria-selected={selectedReport.name === art.name}
                   onClick={() => setActiveReportName(art.name as typeof activeReportName)}
                 >
-                  {art.name === 'rtm-matrix.md' ? 'RTM 追踪矩阵' : art.name === 'integration-test-report.md' ? '集成测试报告' : 'PSP & 复盘报告'}
+                  {art.name === 'executive-summary.md'
+                    ? '一页决策摘要'
+                    : art.name === 'rtm-matrix.md'
+                      ? 'RTM 追踪矩阵'
+                      : art.name === 'integration-test-report.md'
+                        ? '集成测试报告'
+                        : 'PSP & 复盘报告'}
                 </button>
               ))}
             </div>
