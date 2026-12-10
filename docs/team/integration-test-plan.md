@@ -52,7 +52,7 @@
 | **ITP-06** | D → A | 风险登记册三时间点快照与返工概率上调 | planning → 第 3 轮 rework → review | 至少 3 份快照，`RE` 重算并触发排序变化，同轮次不重复上调 | `tests/agentic-risk-integration.test.mjs` |
 | **ITP-07** | A → B → E | 端到端 HTTP 交付、返工闭环、ZIP 封存、下载与干净目录 HTTP 复验（注：该自动化用例显式配置 `agenticColdStartCheck: false`，不执行真实冷启动） | 首轮缺空值校验返工，二轮修复通过 | 完整产出 `rtm-matrix.md`、`integration-test-report.md`、`psp-postmortem.md` 与 SHA-256 校验一致的 ZIP | `tests/agentic-delivery-http.test.mjs` |
 | **ITP-08** | E（PSP） | 缺陷放大统计（DRE）与 Error/Defect 区分 | 多阶段发现问题 + 首次交付 vs 迭代交付 | 准确输出 6 阶段发现/归因/逃逸/DRE 表及 Error/Defect 分项；无证据时显示「未提供」 | `tests/agentic-reports.test.mjs` |
-| **ITP-09**（待执行） | A → E（发版演练） | 真实干净目录 ZIP 冷启动 + 桌面/窄屏 Edge 浏览器 E2E 复验 | 在本地 macOS Seatbelt 或 Windows MXC 沙箱 + Microsoft Edge 环境启用 `coldStartCheck: true` 与 `runBrowser: true`，用真实模型完整跑通 1 次交付 | 干净目录解包启动返回 `coldStart.httpStatus === 200` 且 `STOP_CONFIRMED`，`zip_verified === true`、`e2e_not_skipped === true`，运行编号、调用次数与 ZIP SHA-256 归档至 `docs/STATUS.md` | 发版前真机演练（待全组合完后执行） |
+| **ITP-09**（待执行） | A → E（发版演练） | 真实干净目录 ZIP 冷启动 + 桌面/窄屏 Edge 浏览器 E2E 复验 | 在 Windows + MXC + Microsoft Edge 环境（Node.js ≥ 22.21.0）启用 `coldStartCheck: true` 与 `runBrowser: true`，用真实模型完整跑通 1 次交付 | 干净目录解包启动返回 `coldStart.httpStatus === 200` 且 `STOP_CONFIRMED`，`zip_verified === true`、`e2e_not_skipped === true`，运行编号、调用次数与 ZIP SHA-256 归档至 `docs/STATUS.md` | 发版前真机演练（待全组合完后执行） |
 
 ### 3.2 环境组合矩阵（Pairwise 削减）
 
