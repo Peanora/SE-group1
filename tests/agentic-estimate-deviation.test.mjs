@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { computeEstimateDeviation } from '../lib/agentic/schedule.mjs';
+import {
+  appendEstimateDeviationHistory,
+  formatCalibrationPromptSection,
+  readEstimateDeviationHistory,
+} from '../lib/agentic/estimate-history.mjs';
+import { buildPmPlanMessages } from '../lib/agentic/prompts/planning.mjs';
+import { generatePmTaskPlan } from '../lib/agentic/planning.mjs';
 
 const task = (id, modelCalls, codingRounds = null, changedLoc = null) => ({
   id,
@@ -151,4 +161,62 @@ test('actuals may be supplied as a Map and as raw metric values', () => {
   assert.equal(metrics.codingRounds.deviationRate, 0);
   assert.equal(metrics.changedLoc.deviationRate, 0.5);
   assert.equal(result.summary.perMetric.changedLoc.sampleCount, 1);
+});
+
+test('cross-run PIP history persists in isolated temp dir, skips zero-sample runs, and calibrates next PM prompt', async () => {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'taskflow-d4-history-'));
+  try {
+    assert.deepEqual(await readEstimateDeviationHistory(tempDir), []);
+    const skipped = await appendEstimateDeviationHistory(tempDir, {
+      runId: 'run-empty',
+      summary: computeEstimateDeviation({ tasks: [], actuals: {} }).summary,
+    });
+    assert.equal(skipped, false);
+
+    const run1 = computeEstimateDeviation({
+      tasks: [task('TASK-001', 4, 2, 100)],
+      actuals: { 'TASK-001': { modelCalls: 6, codingRounds: 2, changedLoc: 120 } },
+    });
+    const saved = await appendEstimateDeviationHistory(tempDir, {
+      runId: 'run-1',
+      summary: run1.summary,
+    });
+    assert.equal(saved, true);
+
+    const stored = await readEstimateDeviationHistory(tempDir);
+    assert.equal(stored.length, 1);
+    assert.equal(stored[0].runId, 'run-1');
+
+    const run2 = computeEstimateDeviation({
+      tasks: [task('TASK-001', 5, 2, 110)],
+      actuals: { 'TASK-001': { modelCalls: 5, codingRounds: 2, changedLoc: 110 } },
+      history: stored,
+    });
+    assert.equal(run2.history.runCount, 1);
+    assert.equal(run2.history.perMetric.modelCalls.suggestedMultiplier, 1.5);
+    assert.equal(run2.history.perMetric.changedLoc.suggestedMultiplier, 1.2);
+
+    const emptySection = formatCalibrationPromptSection({ runCount: 0, perMetric: {} });
+    assert.equal(emptySection, '');
+
+    const messages = buildPmPlanMessages({
+      requirements: 'Build a note app',
+      spec: { title: 'Note App', persistenceRequired: true, requirements: [{ id: 'REQ-001', title: 'Notes', description: 'CRUD notes' }] },
+      estimateCalibration: run2.history,
+    });
+    assert.match(messages[1].content, /Historical Estimate Calibration/);
+    assert.match(messages[1].content, /suggestedMultiplier=1\.5x/);
+
+    const fastPlan = await generatePmTaskPlan({
+      llm: null,
+      requirements: 'Build a note app',
+      spec: { title: 'Note App', persistenceRequired: false, requirements: [{ id: 'REQ-001', title: 'Notes', description: 'CRUD notes' }] },
+      workflowTemplate: 'fast',
+      estimateCalibration: run2.history,
+    });
+    assert.equal(fastPlan.calibration?.runCount, 1);
+    assert.equal(fastPlan.calibration?.perMetric?.modelCalls?.suggestedMultiplier, 1.5);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
 });
