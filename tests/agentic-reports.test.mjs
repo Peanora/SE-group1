@@ -1,5 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import {
   aggregateRequirementTestResults,
   buildIntegrationTestReport,
@@ -13,6 +18,9 @@ import {
   buildAcceptanceTestSystemPrompt,
   buildAcceptanceTestUserPrompt,
 } from '../lib/agentic/prompts/acceptance.mjs';
+import { TEST_RUNNER_SOURCE } from '../lib/agentic/acceptance/harness-source.mjs';
+
+const execFileAsync = promisify(execFile);
 
 test('buildRtmMatrix computes 100% coverage and flags uncovered requirements accurately', () => {
   const baseSpec = {
@@ -34,7 +42,23 @@ test('buildRtmMatrix computes 100% coverage and flags uncovered requirements acc
       { id: 'TM-002', reqId: 'REQ-002' },
     ],
   };
-  const attempts = [{ http: { passed: 4, failed: 0 }, browser: { passed: 2, failed: 0 } }];
+  const attempts = [{
+    http: {
+      passed: 4,
+      failed: 0,
+      cases: [
+        { name: '[REQ-001] POST /api/notes', passed: true },
+        { name: '[REQ-002] GET /api/notes', passed: true },
+      ],
+    },
+    browser: {
+      passed: 2,
+      failed: 0,
+      cases: [
+        { name: '[REQ-001][REQ-002] UI flow', passed: true },
+      ],
+    },
+  }];
   const review = { openBlockingIssues: 0, blockingCodeDefects: [] };
 
   const full = buildRtmMatrix({
@@ -543,4 +567,137 @@ test('E1 / E-3: acceptance test prompts require [REQ-xxx] tags in generated test
     candidateFiles: [{ path: 'src/app.mjs', content: '// app' }],
   });
   assert.match(user, /Mandatory Requirement Tags in Test Names: \[REQ-001\], \[REQ-002\]/u);
+});
+
+test('E-3 regressions: untagged/empty cases, bare REQ-002, skipped runner test, and unrelated review blocker', async () => {
+  const baseSpec = {
+    title: 'Notes App',
+    requirements: [
+      { id: 'REQ-001', title: '创建笔记', priority: 'P1' },
+      { id: 'REQ-002', title: '列出笔记', priority: 'P0' },
+      { id: 'REQ-003', title: '删除笔记', priority: 'P1' },
+    ],
+  };
+  const baseTasks = [
+    { id: 'TASK-001', requirementIds: ['REQ-001', 'REQ-002', 'REQ-003'], writePaths: ['src/app.mjs'] },
+  ];
+  const baseFiles = [{ path: 'src/app.mjs' }];
+  const okRelease = { status: 'checks_passed', coldStart: { skipped: false, httpStatus: 200 }, http: { passed: 2 }, browserSuite: { passed: 1 } };
+  const okReview = { verdict: 'pass', openBlockingIssues: 0, blockingCodeDefects: [] };
+
+  // 1a. Untagged cases only -> all linked REQs are untested, p0_verified=false, overallPassed=false
+  const untaggedAttempts = [{
+    selfCheck: { ok: true, testsPassed: 2, testsFailed: 0, smokeOk: true },
+    http: { passed: 3, failed: 0, cases: [{ name: 'notes create', passed: true }, { name: 'notes list', passed: true }] },
+    browser: { passed: 1, failed: 0, cases: [{ name: 'desktop flow', passed: true }] },
+    review: okReview,
+  }];
+  const untaggedRtm = buildRtmMatrix({ spec: baseSpec, tasks: baseTasks, candidateFiles: baseFiles, attempts: untaggedAttempts, review: okReview });
+  assert.equal(untaggedRtm.rows.find(r => r.reqId === 'REQ-002').status, 'untested');
+  assert.equal(untaggedRtm.summary.verificationPassPct, 0);
+  assert.match(untaggedRtm.rows.find(r => r.reqId === 'REQ-002').executionSummary, /HTTP 3\/3/u);
+  const untaggedReport = buildIntegrationTestReport({ spec: baseSpec, rtm: untaggedRtm, attempts: untaggedAttempts, releaseVerification: okRelease });
+  assert.equal(untaggedReport.exitCriteria.p0_verified, false);
+  assert.equal(untaggedReport.overallPassed, false);
+
+  // 1b. Empty cases array with passed count -> still untested
+  const emptyCasesAttempts = [{
+    selfCheck: { ok: true, testsPassed: 2, testsFailed: 0, smokeOk: true },
+    http: { passed: 3, failed: 0, cases: [] },
+    browser: { passed: 1, failed: 0, cases: [] },
+    review: okReview,
+  }];
+  const emptyCasesRtm = buildRtmMatrix({ spec: baseSpec, tasks: baseTasks, candidateFiles: baseFiles, attempts: emptyCasesAttempts, review: okReview });
+  assert.equal(emptyCasesRtm.rows.find(r => r.reqId === 'REQ-002').status, 'untested');
+  const emptyCasesReport = buildIntegrationTestReport({ spec: baseSpec, rtm: emptyCasesRtm, attempts: emptyCasesAttempts, releaseVerification: okRelease });
+  assert.equal(emptyCasesReport.exitCriteria.p0_verified, false);
+  assert.equal(emptyCasesReport.overallPassed, false);
+
+  // 2. Bare REQ-002 without brackets is ignored, while multi-tag [REQ-001][REQ-003] still works
+  assert.deepEqual(extractReqIdsFromTestName('Notes index mentions REQ-002'), []);
+  assert.deepEqual(extractReqIdsFromTestName('[REQ-001][REQ-003] CRUD flow'), ['REQ-001', 'REQ-003']);
+  const bareAttempts = [{
+    selfCheck: { ok: true, testsPassed: 2, testsFailed: 0, smokeOk: true },
+    http: {
+      passed: 2,
+      failed: 0,
+      cases: [
+        { name: '[REQ-001][REQ-003] CRUD flow', passed: true },
+        { name: 'Notes index mentions REQ-002', passed: true },
+      ],
+    },
+    browser: { passed: 1, failed: 0, cases: [{ name: '[REQ-001] ui', passed: true }] },
+    review: okReview,
+  }];
+  const bareRtm = buildRtmMatrix({ spec: baseSpec, tasks: baseTasks, candidateFiles: baseFiles, attempts: bareAttempts, review: okReview });
+  assert.equal(bareRtm.rows.find(r => r.reqId === 'REQ-001').status, 'verified');
+  assert.equal(bareRtm.rows.find(r => r.reqId === 'REQ-003').status, 'verified');
+  assert.equal(bareRtm.rows.find(r => r.reqId === 'REQ-002').status, 'untested');
+  const bareReport = buildIntegrationTestReport({ spec: baseSpec, rtm: bareRtm, attempts: bareAttempts, releaseVerification: okRelease });
+  assert.equal(bareReport.exitCriteria.p0_verified, false);
+  assert.equal(bareReport.overallPassed, false);
+
+  // 3. Real Node test runner (TEST_RUNNER_SOURCE) preserves skipped status -> REQ-002 untested
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'e3-runner-skip-'));
+  try {
+    const runnerPath = path.join(tmpDir, 'runner.cjs');
+    const suitePath = path.join(tmpDir, 'suite.test.mjs');
+    await writeFile(runnerPath, TEST_RUNNER_SOURCE, 'utf8');
+    await writeFile(suitePath, [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'test("[REQ-001] real passing test", () => { assert.equal(1 + 1, 2); });',
+      'test.skip("[REQ-002] skipped P0 test", () => { assert.fail("should not run"); });',
+    ].join('\n'), 'utf8');
+    const { stdout } = await execFileAsync(process.execPath, [runnerPath, suitePath]);
+    const parsed = JSON.parse(stdout);
+    assert.equal(parsed.passed, 1);
+    assert.equal(parsed.skipped, 1);
+    const req2Case = parsed.cases.find(c => c.name.includes('[REQ-002]'));
+    assert.equal(req2Case.skipped, true);
+    assert.equal(req2Case.passed, false);
+
+    const skippedAttempts = [{
+      selfCheck: { ok: true, testsPassed: 2, testsFailed: 0, smokeOk: true },
+      http: parsed,
+      browser: { passed: 1, failed: 0, cases: [{ name: '[REQ-001] ui', passed: true }] },
+      review: okReview,
+    }];
+    const skippedRtm = buildRtmMatrix({ spec: baseSpec, tasks: baseTasks, candidateFiles: baseFiles, attempts: skippedAttempts, review: okReview });
+    assert.equal(skippedRtm.rows.find(r => r.reqId === 'REQ-001').status, 'verified');
+    assert.equal(skippedRtm.rows.find(r => r.reqId === 'REQ-002').status, 'untested');
+    const skippedReport = buildIntegrationTestReport({ spec: baseSpec, rtm: skippedRtm, attempts: skippedAttempts, releaseVerification: okRelease });
+    assert.equal(skippedReport.exitCriteria.p0_verified, false);
+    assert.equal(skippedReport.overallPassed, false);
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+
+  // 4. Unrelated review blocker on REQ-003 does not mark passing REQ-001/REQ-002 as failed
+  const blockedReview = {
+    verdict: 'fail',
+    openBlockingIssues: 1,
+    blockingCodeDefects: [{ title: 'REQ-003 delete missing auth', detail: 'REQ-003 allows unauthenticated delete' }],
+  };
+  const allTaggedAttempts = [{
+    selfCheck: { ok: true, testsPassed: 2, testsFailed: 0, smokeOk: true },
+    http: {
+      passed: 3,
+      failed: 0,
+      cases: [
+        { name: '[REQ-001] create', passed: true },
+        { name: '[REQ-002] list', passed: true },
+        { name: '[REQ-003] delete', passed: true },
+      ],
+    },
+    browser: { passed: 1, failed: 0, cases: [{ name: '[REQ-001] ui', passed: true }] },
+    review: blockedReview,
+  }];
+  const blockedRtm = buildRtmMatrix({ spec: baseSpec, tasks: baseTasks, candidateFiles: baseFiles, attempts: allTaggedAttempts, review: blockedReview });
+  assert.equal(blockedRtm.rows.find(r => r.reqId === 'REQ-001').status, 'verified');
+  assert.equal(blockedRtm.rows.find(r => r.reqId === 'REQ-002').status, 'verified');
+  assert.equal(blockedRtm.rows.find(r => r.reqId === 'REQ-003').status, 'failed');
+  const blockedReport = buildIntegrationTestReport({ spec: baseSpec, rtm: blockedRtm, attempts: allTaggedAttempts, releaseVerification: okRelease });
+  assert.equal(blockedReport.exitCriteria.no_blocking_review, false);
+  assert.equal(blockedReport.overallPassed, false);
 });

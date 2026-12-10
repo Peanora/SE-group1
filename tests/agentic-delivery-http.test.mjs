@@ -77,7 +77,7 @@ const HTTP_TEST_SCRIPT = [
   'import test from "node:test";',
   'import assert from "node:assert/strict";',
   'import { requestJson, restartApp } from "./harness.mjs";',
-  'test("notes CRUD + persistence across restart", async () => {',
+  'test("[REQ-001] notes CRUD + persistence across restart", async () => {',
   '  const bad = await requestJson("/api/notes", { method: "POST", body: { text: "" } });',
   '  assert.equal(bad.status, 400);',
   '  const created = await requestJson("/api/notes", { method: "POST", body: { text: "Hello" } });',
