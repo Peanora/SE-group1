@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  aggregateRequirementTestResults,
   buildIntegrationTestReport,
   buildPspPostmortemReport,
   buildRtmMatrix,
   computeLatencyStats,
+  extractReqIdsFromTestName,
+  generatePairwiseMatrix,
 } from '../lib/agentic/reports.mjs';
 
 test('buildRtmMatrix computes 100% coverage and flags uncovered requirements accurately', () => {
@@ -223,4 +226,93 @@ test('E7: buildPspPostmortemReport outputs factual PIP items without hardcoded c
   assert.doesNotMatch(psp.markdown, /本次流程各项度量指标健康/u);
   assert.ok(psp.pipRecommendations.some(item => item.includes('实际返工轮次：0 轮')));
   assert.ok(psp.pipRecommendations.some(item => item.includes('测试代码比 0.3')));
+});
+
+test('E1 / E-3: RTM marks REQ-002 untested when no [REQ-002] test exists and drops verification coverage', () => {
+  assert.deepEqual(extractReqIdsFromTestName('[REQ-001][REQ-003] create note'), ['REQ-001', 'REQ-003']);
+
+  const agg = aggregateRequirementTestResults([
+    { name: '[REQ-001] POST /api/notes creates note', ok: true },
+    { name: '[REQ-003] DELETE /api/notes removes note', ok: false },
+    { name: 'health check without req tag', ok: true },
+  ]);
+  assert.equal(agg.taggedCaseCount, 2);
+  assert.equal(agg.untaggedCaseCount, 1);
+  assert.equal(agg.byReqId['REQ-001'].passed, 1);
+  assert.equal(agg.byReqId['REQ-003'].failed, 1);
+
+  const rtm = buildRtmMatrix({
+    spec: {
+      title: 'Notes App',
+      requirements: [
+        { id: 'REQ-001', title: '创建笔记' },
+        { id: 'REQ-002', title: '列出笔记' },
+        { id: 'REQ-003', title: '删除笔记' },
+      ],
+    },
+    tasks: [
+      { id: 'TASK-001', requirementIds: ['REQ-001', 'REQ-002', 'REQ-003'], writePaths: ['src/app.mjs'] },
+    ],
+    candidateFiles: [{ path: 'src/app.mjs' }],
+    attempts: [{
+      http: {
+        passed: 2,
+        failed: 1,
+        cases: [
+          { name: '[REQ-001] POST /api/notes returns 201', ok: true },
+          { name: '[REQ-003] DELETE /api/notes returns 204', ok: false },
+        ],
+      },
+      browser: { passed: 1, failed: 0, cases: [{ name: '[REQ-001] create note via UI', ok: true }] },
+    }],
+    review: { openBlockingIssues: 0, blockingCodeDefects: [] },
+  });
+
+  assert.equal(rtm.rows.find(r => r.reqId === 'REQ-001').status, 'verified');
+  assert.equal(rtm.rows.find(r => r.reqId === 'REQ-002').status, 'untested');
+  assert.equal(rtm.rows.find(r => r.reqId === 'REQ-003').status, 'failed');
+  assert.deepEqual(rtm.summary.untestedReqIds, ['REQ-002']);
+  assert.deepEqual(rtm.summary.failedReqIds, ['REQ-003']);
+  assert.equal(rtm.summary.verificationPassPct, 33.3);
+  assert.match(rtm.markdown, /未测需求告警.*REQ-002/u);
+});
+
+test('E3 / E-4: greedy Pairwise reduces 3x3x3=27 combinations to 9-10 with 100% pairwise coverage', () => {
+  const matrix = generatePairwiseMatrix([
+    { name: '视口', values: ['桌面', '平板', '移动'] },
+    { name: '数据状态', values: ['空数据', '常规', '边界'] },
+    { name: '登录角色', values: ['访客', '用户', '管理员'] },
+  ]);
+
+  assert.equal(matrix.fullCombinationCount, 27);
+  assert.ok(matrix.reducedCombinationCount >= 9 && matrix.reducedCombinationCount <= 10, `expected 9-10, got ${matrix.reducedCombinationCount}`);
+  assert.equal(matrix.totalPairs, 27);
+  assert.equal(matrix.coveredPairs, 27);
+  assert.equal(matrix.allPairsCovered, true);
+
+  // Independently verify all 27 value-pairs exist in the reduced rows
+  const seenPairs = new Set();
+  const names = ['视口', '数据状态', '登录角色'];
+  for (const row of matrix.rows) {
+    for (let i = 0; i < names.length; i += 1) {
+      for (let j = i + 1; j < names.length; j += 1) {
+        seenPairs.add(`${names[i]}=${row.values[names[i]]}|${names[j]}=${row.values[names[j]]}`);
+      }
+    }
+  }
+  assert.equal(seenPairs.size, 27);
+
+  const report = buildIntegrationTestReport({
+    spec: { title: 'Pairwise Check' },
+    attempts: [{
+      selfCheck: { ok: true, testsPassed: 1, testsFailed: 0, smokeOk: true },
+      http: { passed: 1, failed: 0 },
+      browser: { passed: 1, failed: 0 },
+      review: { verdict: 'pass', openBlockingIssues: 0 },
+    }],
+    releaseVerification: { status: 'checks_passed', coldStart: { skipped: false, httpStatus: 200 }, http: { passed: 1 }, browserSuite: { passed: 1 } },
+  });
+  assert.equal(report.environmentMatrix.fullCombinationCount, 27);
+  assert.match(report.markdown, /环境测试矩阵（Pairwise 削减）/u);
+  assert.match(report.markdown, /全组合 `27` 组 → Pairwise 削减后 `(9|10)` 组/u);
 });
