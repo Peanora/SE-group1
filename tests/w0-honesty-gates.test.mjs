@@ -216,7 +216,12 @@ test('release keeps download conditional and records each unmet quality conditio
   const trace = nodeTraces.release;
   assert.match(trace.summary, /有条件交付/u);
   for (const warning of releaseGate.warnings) assert.ok(trace.summary.includes(warning));
-  assert.equal(releaseGate.warnings.length, 3);
+  assert.deepEqual(releaseGate.warnings, [
+    'RTM 未测试需求 REQ-002, REQ-003',
+    '集成测试报告状态为 failed',
+    '冷启动 npm start 已跳过',
+    '端到端浏览器测试已跳过（未验证）',
+  ]);
   assert.ok(trace.logs.some(log => log.level === 'warn' && log.category === 'release_gate'));
 });
 

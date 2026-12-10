@@ -31,6 +31,7 @@
     "@xyflow/react": "13.0.3",
     "acorn": "8.19.0",
     "class-variance-authority": "0.7.1",
+    "eslint": "^9.39.5",
     "lucide-react": "1.80.0",
     "playwright-core": "1.65.0",
     "react": "19.3.1",
@@ -41,7 +42,6 @@
     "@types/node": "^22.20.7",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "eslint": "^9.39.5",
     "prettier": "^3.10.1",
     "typescript": "7.0.2",
     "vite": "8.3.8"

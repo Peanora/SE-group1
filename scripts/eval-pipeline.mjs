@@ -118,7 +118,7 @@ function countSkippedFlag(value) {
 
 function extractSuiteCounts(suite, fallbackStatus = null) {
   const src = suite || {};
-  const status = src.status ?? fallbackStatus;
+  const status = src.status ?? (src.skipped === true ? 'skipped' : fallbackStatus);
   const skipped = countSkippedFlag(src.skipped) || (status === 'skipped' ? 1 : 0);
   const failed = Number.isInteger(src.failed) ? src.failed : 0;
   const passed = status === 'skipped' ? 0 : (Number.isInteger(src.passed) ? src.passed : 0);
@@ -159,7 +159,7 @@ function extractReviewAggregates(attempts, result) {
 }
 
 function applyReceiptToNodeMetrics(metrics, receipt, nodeTraces) {
-  const bucket = receipt?.role || 'unknown';
+  const bucket = receipt?.purpose?.startsWith('design_review_') ? 'design_review' : (receipt?.role || 'unknown');
   metrics[bucket] ??= { status: 'unknown', durationMs: 0, calls: 0 };
   metrics[bucket].calls += 1;
   if (metrics[bucket].durationMs === null) metrics[bucket].durationMs = 0;
@@ -184,12 +184,21 @@ function extractNodeMetrics(result) {
   return metrics;
 }
 
+function recordObservedSkip(metrics, nodeId, skipped) {
+  if (skipped && (!metrics[nodeId] || !metrics[nodeId].calls)) {
+    metrics[nodeId] = { status: 'skipped', durationMs: metrics[nodeId]?.durationMs ?? null, calls: 0 };
+  }
+}
+
 export function extractRunMetrics({ result, benchmark, preset, mode, elapsedMs }) {
   const attempts = Array.isArray(result.attempts) ? result.attempts : [];
   const lastAttempt = attempts.at(-1) || {};
   const usage = summarizeUnknownUsage(result);
   const reviewAgg = extractReviewAggregates(attempts, result);
   const succeeded = result.status === 'completed';
+  const nodeMetrics = extractNodeMetrics(result);
+  recordObservedSkip(nodeMetrics, 'review', lastAttempt.review?.verdict === 'skipped');
+  recordObservedSkip(nodeMetrics, 'e2e_test', lastAttempt.browser?.skipped === true || lastAttempt.browser?.status === 'skipped');
   return {
     runId: result.runId || `${mode}-${benchmark.id}-${preset.name}`,
     mode,
@@ -205,11 +214,11 @@ export function extractRunMetrics({ result, benchmark, preset, mode, elapsedMs }
     failedPhase: succeeded ? null : (result.phase || 'unknown'),
     durationMs: Number.isFinite(result.durationMs) ? result.durationMs : elapsedMs,
     ...usage,
-    nodeMetrics: extractNodeMetrics(result),
+    nodeMetrics,
     attemptsCount: attempts.length,
     unitTests: extractUnitCounts(lastAttempt.selfCheck),
-    httpTests: extractSuiteCounts(lastAttempt.http),
-    e2eTests: extractSuiteCounts(lastAttempt.browser, preset.e2eTest ? null : 'skipped'),
+    httpTests: extractSuiteCounts(lastAttempt.http, nodeMetrics.api_test?.status),
+    e2eTests: extractSuiteCounts(lastAttempt.browser, nodeMetrics.e2e_test?.status),
     ...reviewAgg,
     error: result.error || null,
   };
