@@ -13,12 +13,12 @@
 | D1 | 可度量估算 + 删除“工时换算故事点” | `lib/agentic/schedule.mjs`、`lib/agentic/prompts/planning.mjs`、测试 | D | 2 | 未提供 | 3 文件，+354 / -89 | `7480e76`（PR #30，2026-12-10 11:01） | D-1、D-4 证据在此；E Approve |
 | D2 | Wideband Delphi 两轮 | `lib/agentic/planning.mjs`、`prompts/planning.mjs`、测试 | D | 3 | 未提供 | 3 文件，+732 / -3 | `07a52e7`（PR #37，2026-12-10 11:05） | 阈值 0.5；D-3 证据在此；E Approve |
 | D3 | 需求驱动 WBS + DAG 结构校验 | `lib/agentic/planning.mjs`、`prompts/planning.mjs`、测试 | D | 4 | 未提供 | 见 D3+D4 合并（5 文件，+663 / -11） | `0452b50`（PR #38，2026-12-10 11:05） | 删除硬编码 Layer 0/1/2；D-2 两组固定样本 |
-| D4 | 逐任务偏差率、MAE、标准差与跨运行 PIP 历史闭环 | `lib/agentic/schedule.mjs`、`lib/agentic/estimate-history.mjs`、`nodes/planning.mjs`、`nodes/release.mjs`、测试 | D + A | 3 | 未提供 | 同上 + 跨运行持久化收口 | `0452b50`（PR #42）+ 跨运行 PIP 闭环提交 | 纯计算与跨运行校准持久化已合入 `main`；PSP 渲染待 E 的 PR #45 |
+| D4 | 逐任务偏差率、MAE、标准差与跨运行 PIP 历史闭环 | `lib/agentic/schedule.mjs`、`lib/agentic/estimate-history.mjs`、`nodes/planning.mjs`、`nodes/release.mjs`、测试 | D + A | 3 | 未提供 | 同上 + 跨运行持久化收口 | `0452b50`（PR #42）+ 跨运行 PIP 闭环提交 | 纯计算与跨运行校准持久化已合入 `main`；PSP 渲染已由 E PR #45（`17461ce`）合入落地 |
 | D5 | 风险持续管理模块 + 节点快照接入 | `lib/agentic/risk.mjs`、`lib/agentic/nodes/*`、测试 | D + A | 4 | 未提供 | 2 文件 +378（#41）+ 6 文件 +117/-2（#44） | `d6cad01`（PR #41）、`e1ae2a2`（PR #44，2026-12-10 11:01） | 7 类；返工 >2 轮 +0.15/轮，封顶 0.95；D-6/D-7 单测与节点快照通过 |
 | D4-接入 | A 侧每任务实测值（代改，A 授权） | `lib/agentic/coder.mjs`、`nodes/coding.mjs`、`nodes/release.mjs` | A（D 代改） | 2 | 未提供 | 3 文件，+110 / -4 | `bfbae13`（PR #40，2026-12-10 11:05） | 已在 `main` 实测记录 `modelCalls`/`codingRounds`/`changedLoc` |
 | D-文档 | WBS / 甘特 / 风险登记册 / 验收核对表 | `docs/team/wbs-estimate.md`、`schedule.md`、`risk-register.md`、`d-acceptance-check.md` | D | 2 | 未提供 | 初稿 3 文件 +135（#43）+ 合入后同步更新 | `68b3082`（PR #43，2026-12-10 11:01）+ 2026-12-10 更新 | 本文件与核对表已同步至 `main` 实测状态 |
 
-合计：AI 粗估 **20 h**；实际合入业务与测试改动累计 **+2,489 / -109 行**（不含阶段 4 门禁拆分与 PIP 持久化追加），对应模块 D 专项测试 **52/52 通过**。团队中位数与实测人时均**未提供**。
+合计：AI 粗估 **20 h**；实际合入业务与测试改动累计 **+2,489 / -109 行**（不含阶段 4 门禁拆分与 PIP 持久化追加），对应模块 D 专项测试 **52/52 通过**；2026-12-10 在 `main` 最新 `17461ce` 内容上复跑同为 **52/52 通过**。团队中位数与实测人时均**未提供**。
 
 ## 二、估算口径
 
