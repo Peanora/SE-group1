@@ -135,9 +135,40 @@ const NOTES_APP_VALIDATED_SOURCE = [
   '}',
 ].join('\n');
 
-function createReworkFlowLlm() {
+const NOTES_HOME_UNIT_TEST = [
+  'import test from "node:test";',
+  'import assert from "node:assert/strict";',
+  'import { createApp } from "../src/app.mjs";',
+  'test("notes homepage is served", async () => {',
+  '  const app = await createApp({ databasePath: ":memory:" });',
+  '  try { assert.equal((await app.handle({ method: "GET", path: "/" })).status, 200); }',
+  '  finally { app.close(); }',
+  '});',
+].join('\n');
+
+function buildNotesCodingResponse({ codingTurn, initialSource, failApiFirst, receipt, usage }) {
+  const checklistSelfCheck = buildValidCodingChecklist('src/app.mjs', initialSource, 1);
+  const correction = NOTES_APP_VALIDATED_SOURCE.split('\n')[11].trim();
+  const writes = [
+    { name: 'write_file', arguments: { path: 'src/app.mjs', content: initialSource } },
+    { name: 'write_file', arguments: { path: 'tests/app.test.mjs', content: NOTES_HOME_UNIT_TEST } },
+    { name: 'edit_file', arguments: {
+      path: 'src/app.mjs',
+      target: failApiFirst ? 'const body = JSON.parse(req.body || "{}");' : '!String(body.text || "")',
+      replacement: failApiFirst ? `const body = JSON.parse(req.body || "{}");\n        ${correction}` : '!String(body.text || "").trim()',
+    } },
+  ];
+  const toolCalls = [
+    writes[codingTurn - 1],
+    { name: 'finish', arguments: { summary: 'Notes app layer or targeted fix ready.', checklistSelfCheck } },
+  ].map((call, index) => ({ id: `c${index}`, argumentsText: '{}', parseError: null, ...call }));
+  return { content: '', toolCalls, finishReason: 'tool_calls', usage, receipt };
+}
+
+function createReworkFlowLlm({ failApiFirst }) {
   let codingTurn = 0;
   let reviewCalls = 0;
+  const initialSource = failApiFirst ? NOTES_APP_INITIAL_SOURCE : NOTES_APP_VALIDATED_SOURCE.replace('String(body.text || "").trim()', 'String(body.text || "")');
   const usage100 = { inputTokens: 100, outputTokens: 60, usageKnown: true };
   return role => ({
     async chat({ purpose }) {
@@ -171,33 +202,7 @@ function createReworkFlowLlm() {
       }
       if (role === 'coding') {
         codingTurn += 1;
-        const checklistSelfCheck = buildValidCodingChecklist('src/app.mjs', NOTES_APP_INITIAL_SOURCE, 1);
-        if (codingTurn === 1) {
-          return {
-            content: '',
-            toolCalls: [
-              { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: NOTES_APP_INITIAL_SOURCE }, argumentsText: '{}', parseError: null },
-              { id: 'c2', name: 'finish', arguments: { summary: 'Initial notes app.', checklistSelfCheck }, argumentsText: '{}', parseError: null },
-            ],
-            finishReason: 'tool_calls', usage: usage100, receipt,
-          };
-        }
-        return {
-          content: '',
-          toolCalls: [
-            {
-              id: 'c3', name: 'edit_file',
-              arguments: {
-                path: 'src/app.mjs',
-                target: 'const body = JSON.parse(req.body || "{}");',
-                replacement: 'const body = JSON.parse(req.body || "{}");\n        if (!String(body.text || "").trim()) return { status: 400, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: "text required" }) };',
-              },
-              argumentsText: '{}', parseError: null,
-            },
-            { id: 'c4', name: 'finish', arguments: { summary: 'Added empty text validation.', checklistSelfCheck }, argumentsText: '{}', parseError: null },
-          ],
-          finishReason: 'tool_calls', usage: usage100, receipt,
-        };
+        return buildNotesCodingResponse({ codingTurn, initialSource, failApiFirst, receipt, usage: usage100 });
       }
       if (role === 'verification') {
         return {
@@ -228,23 +233,23 @@ function createReworkFlowLlm() {
         };
       }
       reviewCalls += 1;
-      if (reviewCalls === 1) {
+      if (!failApiFirst && reviewCalls === 1) {
         return {
           content: JSON.stringify({
-            verdict: 'fail', summary: 'Empty note validation missing.',
-            checklist: buildValidReviewChecklist('Found missing empty text validation on POST /api/notes.'),
+            verdict: 'fail', summary: 'Whitespace-only note passes validation.',
+            checklist: buildValidReviewChecklist('Found missing whitespace normalization on POST /api/notes.'),
             issues: [{
               category: 'code_defect',
               severity: 'blocking',
               key: 'empty_note_400',
-              title: 'Reject empty note',
-              detail: 'POST /api/notes must return 400 for empty text.',
+              title: 'Reject whitespace-only note',
+              detail: 'POST /api/notes must return 400 for whitespace-only text.',
               target: 'src/app.mjs',
               evidence: {
                 path: 'src/app.mjs',
-                startLine: 11,
-                endLine: 11,
-                quote: '        const body = JSON.parse(req.body || "{}");',
+                startLine: 12,
+                endLine: 12,
+                quote: initialSource.split('\n')[11],
               },
               regressionTests: [{ suite: 'http', name: '[REQ-001][REQ-002][REQ-003] notes CRUD + persistence across restart' }],
             }],
@@ -269,6 +274,8 @@ function assertReworkReviewDetails(runDetail) {
   assert.equal(reviewSeats?.mode, 'multi_agent_parallel');
   assert.equal(reviewSeats?.seats?.length, 4);
   assert.ok(runDetail.nodeTraces?.api_test?.testSuite?.rawLog);
+  const reviewReport1 = runDetail.artifacts.find(a => a.name === 'review-report-r1.md').content;
+  assert.match(reviewReport1, /R1:open/u);
   const reviewReport2 = runDetail.artifacts.find(a => a.name === 'review-report-r2.md')?.content ?? '';
   assert.match(reviewReport2, /缺陷密度/u);
   assert.match(reviewReport2, /FTR Checklist/u);
@@ -322,6 +329,7 @@ async function assertReworkZipAndVerify(baseUrl, projectId, runId) {
   const zipRes = await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/automatic-delivery/download`);
   assert.equal(zipRes.status, 200);
   const { entries } = readWebArchiveEntries(Buffer.from(await zipRes.arrayBuffer()));
+  assert.match(entries.get('src/app.mjs').content, /!String\(body.text \|\| ""\)\.trim\(\)/u);
   for (const entryPath of [
     'src/app.mjs', 'server.mjs', 'delivery/manifest.json', 'delivery/meeting-minutes.md',
     'delivery/prd.md', 'delivery/review-report.md', 'delivery/spec.md', 'delivery/architecture.md',
@@ -345,11 +353,11 @@ function assertSkippedColdStart(verification) {
   assert.equal(verification.coldStart.passed, null);
 }
 
-test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-verifies clean archive', async () => {
+async function withReworkDelivery({ failApiFirst }, assertDelivery) {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-http-test-'));
   const app = await createApp({
     dataDir,
-    agenticLlmForRole: createReworkFlowLlm(),
+    agenticLlmForRole: createReworkFlowLlm({ failApiFirst }),
     agenticUseSandbox: false,
     agenticStartRuntime: createLocalSqliteRuntime(),
     agenticRunBrowser: false,
@@ -389,15 +397,40 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
     assert.equal(status.attempts[1].routing, 'accepted');
     assertSkippedColdStart(status.releaseVerification);
     assert.equal(status.downloadReady, true);
-    // 7 meeting (3 seats + 3 cross-critiques + 1 moderator; no inScope -> 0 votes) + 1 spec + 1 PM + 2 design_review (gate + QA test plan audit) + 3 coding (L0 + L2 + rework) + 1 test gen + 8 review (4 seats x 2 rounds) = 23
-    assert.equal(status.usage.calls, 23);
-
-    await assertReworkDeliveryArtifacts(baseUrl, projectId, runId);
-    await assertReworkZipAndVerify(baseUrl, projectId, runId);
+    await assertDelivery({ status, baseUrl, projectId, runId });
   } finally {
     await app.close();
     await removeTempDir(dataDir);
   }
+}
+
+test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-verifies clean archive', async () => {
+  await withReworkDelivery({ failApiFirst: false }, async ({ status, baseUrl, projectId, runId }) => {
+    assert.equal(status.attempts[0].http.failed, 0);
+    assert.equal(status.attempts[0].routedBy, 'review');
+    assert.equal(status.attempts[0].nodeMetrics.review.calls, 4);
+    assert.equal(status.usage.calls, 23);
+    await assertReworkDeliveryArtifacts(baseUrl, projectId, runId);
+    await assertReworkZipAndVerify(baseUrl, projectId, runId);
+  });
+});
+
+test('agentic delivery HTTP flow short-circuits a failed API suite and reviews only the repaired candidate', async () => {
+  await withReworkDelivery({ failApiFirst: true }, async ({ status, baseUrl, projectId, runId }) => {
+    const [initial, fixed] = status.attempts;
+    assert.equal(initial.routedBy, 'api_test');
+    assert.equal(initial.http.failed, 1);
+    assert.equal(initial.browser.status, 'skipped');
+    assert.equal(initial.nodeMetrics.e2e_test.browserLaunches, 0);
+    assert.equal(initial.review.verdict, 'skipped');
+    assert.equal(initial.nodeMetrics.review.calls, 0);
+    assert.equal(fixed.http.passed, 1);
+    assert.equal(fixed.nodeMetrics.review.calls, 4);
+    assert.equal(status.usage.calls, 19);
+    const { run } = await (await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}`)).json();
+    assert.ok(run.artifacts.some(a => a.name === 'review-report-r2.md'));
+    assert.ok(!run.artifacts.some(a => a.name === 'review-report-r1.md'));
+  });
 });
 
 test('agentic delivery stops after 2 consecutive attempts with identical blocking defects', async () => {

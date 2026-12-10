@@ -257,7 +257,7 @@ test('verification_gap routes back to Test Agent and re-verifies the exact same 
       },
     };
 
-    const result = await runAgenticAcceptance({
+    const options = {
       llm,
       requirements: 'Item tracker API.',
       candidateFiles: SAMPLE_SQLITE_APP,
@@ -266,7 +266,8 @@ test('verification_gap routes back to Test Agent and re-verifies the exact same 
       startRuntime: createLocalSqliteRuntime(),
       runBrowser: false,
       maxTestRounds: 2,
-    });
+    };
+    const result = await runAgenticAcceptance(options);
 
     assert.equal(result.status, 'passed');
     assert.equal(result.routing, 'accepted');
@@ -274,6 +275,15 @@ test('verification_gap routes back to Test Agent and re-verifies the exact same 
     assert.equal(verCalls, 2);
     assert.equal(revCalls, 8); // 2 rounds * 4 parallel review seats
     assert.equal(result.candidateCommit, 'b'.repeat(40));
+
+    verCalls = 0;
+    revCalls = 0;
+    const exhausted = await runAgenticAcceptance({ ...options, maxTestRounds: 1 });
+    assert.equal(exhausted.status, 'failed');
+    assert.equal(exhausted.routing, 'verification_failed');
+    assert.equal(exhausted.sourceHash, result.sourceHash);
+    assert.equal(verCalls, 1);
+    assert.equal(revCalls, 4);
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }
