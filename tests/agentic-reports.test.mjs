@@ -73,6 +73,7 @@ test('buildIntegrationTestReport computes API latency stats and exit criteria ve
 
   const report = buildIntegrationTestReport({
     spec: { title: 'Notes App' },
+    rtm: { rows: [{ reqId: 'REQ-001', priority: 'P0', status: 'verified' }] },
     attempts: [{
       candidateCommit: 'abcdef123456',
       selfCheck: { ok: true, testsPassed: 3, testsFailed: 0, smokeOk: true },
@@ -81,7 +82,11 @@ test('buildIntegrationTestReport computes API latency stats and exit criteria ve
       review: { verdict: 'pass', openBlockingIssues: 0 },
     }],
     testPlan: {
-      exitCriteria: ['P0 接口通过', '审查阻塞清零', 'ZIP 冷启复验通过'],
+      exitCriteria: [
+        { id: 'p0_verified', key: 'p0_verified', criterion: 'P0 核心需求已验证' },
+        { id: 'no_blocking_review', key: 'no_blocking_review', criterion: '审查阻塞清零' },
+        { id: 'zip_verified', key: 'zip_verified', criterion: 'ZIP 冷启复验通过' },
+      ],
     },
     releaseVerification: { status: 'checks_passed', coldStart: { skipped: false, httpStatus: 200 }, http: { passed: 5 }, browserSuite: { passed: 2 } },
   });
@@ -127,13 +132,123 @@ test('buildPspPostmortemReport sums effort percentages to 100% and generates def
   assert.match(psp.markdown, /PSP 过程度量与 Postmortem/u);
 });
 
-test('E2: buildRtmMatrix never falls back to prdItems[0] or slice(0, 3) source files', () => {
+test('buildPspPostmortemReport renders Estimate vs Actual section and handles missing actuals as 未提供', () => {
+  const psp = buildPspPostmortemReport({
+    tasks: [
+      {
+        id: 'TASK-001',
+        title: '登录|接口',
+        estimate: {
+          metrics: {
+            modelCalls: { expected: 6, source: 'provided' },
+            codingRounds: { expected: 2, source: 'provided' },
+            changedLoc: { expected: 100, source: 'provided' },
+          },
+        },
+      },
+    ],
+    actuals: {
+      'TASK-001': { modelCalls: 8, changedLoc: 88 },
+    },
+  });
+
+  assert.equal(psp.estimateDeviation.summary.sampleCount, 2);
+  assert.match(psp.markdown, /## 五、Estimate vs Actual（估算与实际偏差）/u);
+  assert.match(psp.markdown, /## 六、Postmortem 复盘与 PIP 过程改进建议/u);
+  assert.match(psp.markdown, /\| TASK-001 登录\\\|接口 \| 模型调用次数 \| 6 次 \| 8 次 \| \+33\.33% \|/u);
+  assert.match(psp.markdown, /\| TASK-001 登录\\\|接口 \| 编码轮次 \| 2 轮 \| 未提供 \| 未提供 \|/u);
+  assert.match(psp.markdown, /\| TASK-001 登录\\\|接口 \| 改动行数 \| 100 行 \| 88 行 \| -12\.00% \|/u);
+  assert.match(psp.markdown, /平均绝对偏差率（MAE）.*`22\.66%`（样本 2）/u);
+  assert.match(psp.markdown, /历史对比.*未提供/u);
+});
+
+test('buildPspPostmortemReport defaults actuals cleanly when omitted', () => {
+  const psp = buildPspPostmortemReport({
+    tasks: [
+      {
+        id: 'TASK-001',
+        title: 'x',
+        estimate: { metrics: { modelCalls: { expected: 4, source: 'provided' } } },
+      },
+    ],
+  });
+
+  assert.equal(psp.estimateDeviation.summary.sampleCount, 0);
+  assert.equal(psp.estimateDeviation.summary.mae, null);
+  assert.match(psp.markdown, /平均绝对偏差率（MAE）\*\*：未提供（样本 0）/u);
+  assert.match(psp.markdown, /偏差率标准差（总体）\*\*：未提供（样本 0）/u);
+});
+
+test('buildPspPostmortemReport forwards deviationHistory and renders cross-run historical comparison', () => {
+  const psp = buildPspPostmortemReport({
+    tasks: [
+      {
+        id: 'TASK-001',
+        title: '接口实现',
+        estimate: { metrics: { modelCalls: { expected: 4, source: 'provided' } } },
+      },
+    ],
+    actuals: { 'TASK-001': { modelCalls: 5 } },
+    deviationHistory: [
+      {
+        id: 'run-prev-1',
+        summary: {
+          perMetric: {
+            modelCalls: { sampleCount: 2, mae: 0.5, stdDev: 0.1, meanDeviation: 0.5 },
+          },
+        },
+      },
+    ],
+  });
+
+  assert.equal(psp.estimateDeviation.history.runCount, 1);
+  assert.equal(psp.estimateDeviation.history.overall.mae, 0.5);
+  assert.equal(psp.estimateDeviation.history.overall.suggestedMultiplier, 1.5);
+  assert.match(psp.markdown, /历史对比.*已累积 1 次历史运行（样本 2）/u);
+  assert.match(psp.markdown, /历史 MAE `50\.00%`/u);
+  assert.match(psp.markdown, /建议校正系数 `1\.5x`/u);
+});
+
+test('buildPspPostmortemReport preserves measured actuals when estimate is missing or zero', () => {
+  const psp = buildPspPostmortemReport({
+    tasks: [
+      {
+        id: 'TASK-001',
+        title: '边界实测',
+        estimate: {
+          metrics: {
+            modelCalls: { expected: 4, source: 'provided' },
+            codingRounds: { source: 'omitted' },
+            changedLoc: { expected: 0, source: 'provided' },
+          },
+        },
+      },
+    ],
+    actuals: {
+      'TASK-001': { modelCalls: 6, codingRounds: 3, changedLoc: 12 },
+    },
+  });
+
+  assert.equal(psp.estimateDeviation.tasks[0].metrics.codingRounds.actual, 3);
+  assert.equal(psp.estimateDeviation.tasks[0].metrics.codingRounds.deviationRate, null);
+  assert.equal(psp.estimateDeviation.tasks[0].metrics.changedLoc.actual, 12);
+  assert.equal(psp.estimateDeviation.tasks[0].metrics.changedLoc.deviationRate, null);
+  assert.match(psp.markdown, /\| TASK-001 边界实测 \| 编码轮次 \| 未提供 \| 3 轮 \| 未提供 \|/u);
+  assert.match(psp.markdown, /\| TASK-001 边界实测 \| 改动行数 \| 0 行 \| 12 行 \| 未提供 \|/u);
+});
+
+test('E2: buildRtmMatrix never falls back to prdItems[0] or slice(0, 3) and prefers exact prdId over title substring', () => {
   const rtm = buildRtmMatrix({
-    prd: { inScope: [{ id: 'PRD-001', title: '用户登录', priority: 'P0' }] },
+    prd: {
+      inScope: [
+        { id: 'PRD-OTHER', title: '登录', priority: 'P1' },
+        { id: 'PRD-TARGET', title: '用户账号认证模块', priority: 'P0' },
+      ],
+    },
     spec: {
       title: 'Shop',
       requirements: [
-        { id: 'REQ-001', title: '用户登录' },
+        { id: 'REQ-001', prdId: 'PRD-TARGET', title: '用户登录' },
         { id: 'REQ-002', title: '完全不匹配的导出功能' },
       ],
     },
@@ -146,6 +261,10 @@ test('E2: buildRtmMatrix never falls back to prdItems[0] or slice(0, 3) source f
     review: { openBlockingIssues: 0, blockingCodeDefects: [] },
   });
 
+  const req1 = rtm.rows.find(r => r.reqId === 'REQ-001');
+  assert.equal(req1.prdId, 'PRD-TARGET');
+  assert.equal(req1.priority, 'P0');
+
   const req2 = rtm.rows.find(r => r.reqId === 'REQ-002');
   assert.equal(req2.prdId, '—');
   assert.deepEqual(req2.sourceFiles, []);
@@ -154,9 +273,10 @@ test('E2: buildRtmMatrix never falls back to prdItems[0] or slice(0, 3) source f
   assert.match(rtm.markdown, /\| unlinked \|/u);
 });
 
-test('E2 & E5: skipped E2E and missing selfCheck fail structured Exit Criteria', () => {
-  const report = buildIntegrationTestReport({
+test('E2 & E5: skipped E2E, missing selfCheck, and smoke-only selfCheck fail structured Exit Criteria', () => {
+  const missingReport = buildIntegrationTestReport({
     spec: { title: 'Notes App' },
+    rtm: { rows: [{ reqId: 'REQ-001', priority: 'P0', status: 'verified' }] },
     attempts: [{
       candidateCommit: 'abc123',
       http: { passed: 4, failed: 0 },
@@ -166,51 +286,92 @@ test('E2 & E5: skipped E2E and missing selfCheck fail structured Exit Criteria',
     releaseVerification: { status: 'checks_passed', coldStart: { skipped: false, httpStatus: 200 }, http: { passed: 4 }, browserSuite: { passed: 0 } },
   });
 
-  const l1 = report.layers[0];
-  const l3 = report.layers[2];
-  assert.equal(l1.status, 'no_data');
-  assert.equal(l1.ok, false);
-  assert.equal(l1.detail, '无数据');
-  assert.equal(l3.status, 'skipped');
-  assert.equal(l3.ok, false);
-  assert.equal(report.exitCriteria.e2e_not_skipped, false);
-  assert.equal(report.overallPassed, false);
-  assert.match(report.markdown, /`SKIPPED`/u);
-  assert.match(report.markdown, /`NO_DATA`/u);
-});
+  assert.equal(missingReport.layers[0].status, 'no_data');
+  assert.equal(missingReport.layers[0].ok, false);
+  assert.equal(missingReport.layers[0].detail, '无数据');
+  assert.equal(missingReport.layers[2].status, 'skipped');
+  assert.equal(missingReport.layers[2].ok, false);
+  assert.equal(missingReport.exitCriteria.e2e_not_skipped, false);
+  assert.equal(missingReport.overallPassed, false);
+  assert.match(missingReport.markdown, /`SKIPPED`/u);
+  assert.match(missingReport.markdown, /`NO_DATA`/u);
 
-test('E5: structured Exit Criteria checks P0 verified status from RTM without regex matching', () => {
-  const rtm = {
-    rows: [
-      { reqId: 'REQ-001', priority: 'P0', status: 'verified' },
-      { reqId: 'REQ-002', priority: 'P0', status: 'uncovered' },
-    ],
-  };
-  const report = buildIntegrationTestReport({
-    spec: { title: 'Notes App' },
-    rtm,
+  const smokeOnlyReport = buildIntegrationTestReport({
+    spec: { title: 'Smoke Only' },
+    rtm: { rows: [{ reqId: 'REQ-001', priority: 'P0', status: 'verified' }] },
     attempts: [{
-      selfCheck: { ok: true, testsPassed: 2, testsFailed: 0, smokeOk: true },
+      selfCheck: { ok: true, testsPassed: 0, testsFailed: 0, smokeOk: true },
       http: { passed: 4, failed: 0 },
       browser: { passed: 2, failed: 0 },
       review: { verdict: 'pass', openBlockingIssues: 0 },
     }],
-    testPlan: {
-      exitCriteria: [
-        { id: 'p0_verified', key: 'p0_verified', criterion: '全部 P0 需求已验证' },
-        { id: 'e2e_not_skipped', key: 'e2e_not_skipped', criterion: 'E2E 未跳过且通过' },
-      ],
-    },
     releaseVerification: { status: 'checks_passed', coldStart: { skipped: false, httpStatus: 200 }, http: { passed: 4 }, browserSuite: { passed: 2 } },
   });
 
-  assert.equal(report.exitCriteria.p0_verified, false);
-  assert.equal(report.overallPassed, false);
-  assert.equal(report.exitEvaluations.find(e => e.id === 'p0_verified')?.passed, false);
-  assert.equal(report.exitEvaluations.find(e => e.id === 'e2e_not_skipped')?.passed, true);
+  assert.equal(smokeOnlyReport.layers[0].status, 'skipped');
+  assert.equal(smokeOnlyReport.layers[0].ok, false);
+  assert.equal(smokeOnlyReport.layers[0].smokeStatus, 'passed');
+  assert.equal(smokeOnlyReport.exitCriteria.unit_passed, false);
+  assert.equal(smokeOnlyReport.overallPassed, false);
 });
 
-test('E7: buildPspPostmortemReport outputs factual PIP items without hardcoded causal template claims', () => {
+test('E5: missing RTM, omitted P0 custom gate, legacy string criteria, and skipped coldStart never pass', () => {
+  const baseAttempt = {
+    selfCheck: { ok: true, testsPassed: 2, testsFailed: 0, smokeOk: true },
+    http: { passed: 4, failed: 0 },
+    browser: { passed: 2, failed: 0 },
+    review: { verdict: 'pass', openBlockingIssues: 0 },
+  };
+  const okRelease = { status: 'checks_passed', coldStart: { skipped: false, httpStatus: 200 }, http: { passed: 4 }, browserSuite: { passed: 2 } };
+
+  // 1. Missing RTM cannot pass p0_verified
+  const noRtm = buildIntegrationTestReport({
+    spec: { title: 'No RTM' },
+    attempts: [baseAttempt],
+    releaseVerification: okRelease,
+  });
+  assert.equal(noRtm.exitCriteria.p0_verified, false);
+  assert.equal(noRtm.overallPassed, false);
+  assert.equal(noRtm.exitEvaluations.find(e => e.key === 'p0_verified')?.status, 'unverified');
+
+  // 2. Custom criteria omitting p0_verified cannot bypass uncovered P0
+  const omittedP0 = buildIntegrationTestReport({
+    spec: { title: 'Omitted P0 Gate' },
+    rtm: { rows: [{ reqId: 'REQ-001', priority: 'P0', status: 'uncovered' }] },
+    attempts: [baseAttempt],
+    testPlan: { exitCriteria: [{ id: 'e2e_not_skipped', key: 'e2e_not_skipped', criterion: 'E2E 未跳过且通过' }] },
+    releaseVerification: okRelease,
+  });
+  assert.equal(omittedP0.exitCriteria.p0_verified, false);
+  assert.equal(omittedP0.overallPassed, false);
+  assert.ok(omittedP0.exitEvaluations.some(e => e.key === 'p0_verified' && e.passed === false));
+
+  // 3. Legacy string exitCriteria are preserved visibly as unverified (never dropped or regex-faked)
+  const legacyStrings = buildIntegrationTestReport({
+    spec: { title: 'Legacy Plan' },
+    rtm: { rows: [{ reqId: 'REQ-001', priority: 'P0', status: 'verified' }] },
+    attempts: [baseAttempt],
+    testPlan: { exitCriteria: ['P0 接口全部通过', '桌面端无报错'] },
+    releaseVerification: okRelease,
+  });
+  assert.ok(legacyStrings.exitEvaluations.some(e => e.criterion === 'P0 接口全部通过' && e.status === 'unverified'));
+  assert.equal(legacyStrings.overallPassed, false);
+  assert.match(legacyStrings.markdown, /`UNVERIFIED`/u);
+
+  // 4. Skipped coldStart in releaseVerification fails L4 and zip_verified
+  const skippedColdStart = buildIntegrationTestReport({
+    spec: { title: 'Skipped Cold Start' },
+    rtm: { rows: [{ reqId: 'REQ-001', priority: 'P0', status: 'verified' }] },
+    attempts: [baseAttempt],
+    releaseVerification: { status: 'checks_passed', coldStart: { skipped: true }, http: { passed: 4 }, browserSuite: { passed: 2 } },
+  });
+  assert.equal(skippedColdStart.layers[3].status, 'skipped');
+  assert.equal(skippedColdStart.layers[3].coldStartStatus, 'skipped');
+  assert.equal(skippedColdStart.exitCriteria.zip_verified, false);
+  assert.equal(skippedColdStart.overallPassed, false);
+});
+
+test('E7: buildPspPostmortemReport outputs factual PIP items and avoids claiming 0 rework when no attempts exist', () => {
   const psp = buildPspPostmortemReport({
     spec: { title: 'Clean Run', requirements: [{ id: 'REQ-001' }] },
     tasks: [{ id: 'TASK-001' }],
@@ -223,4 +384,10 @@ test('E7: buildPspPostmortemReport outputs factual PIP items without hardcoded c
   assert.doesNotMatch(psp.markdown, /本次流程各项度量指标健康/u);
   assert.ok(psp.pipRecommendations.some(item => item.includes('实际返工轮次：0 轮')));
   assert.ok(psp.pipRecommendations.some(item => item.includes('测试代码比 0.3')));
+
+  const emptyPsp = buildPspPostmortemReport({});
+  assert.equal(emptyPsp.quality.hasAttemptEvidence, false);
+  assert.ok(!emptyPsp.pipRecommendations.some(item => item.includes('实际返工轮次：0 轮')));
+  assert.ok(emptyPsp.pipRecommendations.some(item => item.includes('暂无执行轮次')));
+  assert.match(emptyPsp.markdown, /一次通过率.*未提供（无执行记录）/u);
 });
