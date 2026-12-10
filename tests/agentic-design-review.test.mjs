@@ -6,11 +6,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
+  appendNfrRowsToRtm,
   normalizeDesignReviewOutput,
   renderDesignReviewMarkdown,
   renderRiskRegisterMarkdown,
   renderTestPlanMarkdown,
+  runDesignReviewGate,
 } from '../lib/agentic/design-review.mjs';
+import { buildRtmMatrix } from '../lib/agentic/reports.mjs';
+import { advanceRiskRegister } from '../lib/agentic/risk.mjs';
 import { runAgenticDelivery } from '../lib/agentic/delivery.mjs';
 import { buildValidCodingChecklist, buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
 
@@ -214,4 +218,139 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }
+});
+
+test('C2/C-4/D5-handoff: DR-02 fails when persistence lacks dataModel, DR-05 uses writePath sanitizer, DR-06 is deferred, risks use 7 categories with no default fallback', () => {
+  const dr = normalizeDesignReviewOutput(
+    {
+      verdict: 'pass',
+      checklist: [
+        { id: 'DR-02', item: '数据模型', status: 'pass', evidence: '假装通过' },
+        { id: 'DR-06', item: '安全合规', status: 'pass', evidence: '设计阶段假装通过' },
+      ],
+      risks: [],
+    },
+    {
+      spec: {
+        title: 'Persistence App',
+        persistenceRequired: true,
+        dataModel: [],
+        apiRoutes: ['POST /api/items'],
+        uiFlows: ['桌面端创建条目'],
+        requirements: [{ id: 'REQ-001', title: '保存数据', description: '持久化到 SQLite' }],
+      },
+      taskPlan: {
+        tasks: [
+          { id: 'TASK-001', requirementIds: ['REQ-001'], writePaths: ['server.mjs', 'src/app.mjs'] },
+        ],
+      },
+    },
+  );
+
+  const byId = new Map(dr.checklist.map(c => [c.id, c]));
+  assert.equal(byId.get('DR-02').status, 'fail', 'C-4: persistenceRequired without dataModel must fail DR-02');
+  assert.equal(byId.get('DR-04').status, 'warn', 'DR-04 must warn when narrow/mobile UI flow is missing');
+  assert.equal(byId.get('DR-05').status, 'fail', 'DR-05 must fail when protected server.mjs is in writePaths');
+  assert.equal(byId.get('DR-06').status, 'deferred', 'DR-06 must always be deferred to code review');
+  assert.equal(dr.risks.length, 0, 'D5 handoff: empty risks must NOT be backfilled with 3 default risks');
+  assert.match(renderRiskRegisterMarkdown(dr.risks, { title: 'Persistence App' }), /RE = Probability/u);
+  assert.match(renderRiskRegisterMarkdown(dr.risks, { title: 'Persistence App' }), /未识别出风险/u);
+
+  const categorized = normalizeDesignReviewOutput(
+    {
+      risks: [
+        { id: 'RSK-001', category: '过程定义', description: '需求理解偏差导致返工', probability: 0.3, impact: 4 },
+        { id: 'RSK-002', category: 'unknown_old_cat', description: '未知分类风险', probability: 0.5, impact: 4 },
+        { id: 'RSK-003', category: 'product_size', description: '缺失概率风险' },
+      ],
+    },
+    { spec: { title: 'Risk 7 Cat', requirements: [{ id: 'REQ-001', title: 'R1', description: 'R1' }] } },
+  );
+  const byRiskId = new Map(categorized.risks.map(r => [r.id, r]));
+  assert.equal(byRiskId.get('RSK-001').category, 'process_definition');
+  assert.equal(byRiskId.get('RSK-002').category, 'unclassified');
+  assert.equal(byRiskId.get('RSK-003').probability, null);
+  assert.equal(byRiskId.get('RSK-003').exposure, null);
+  assert.match(renderRiskRegisterMarkdown(categorized.risks), /过程定义/u);
+  assert.match(renderRiskRegisterMarkdown(categorized.risks), /未分类/u);
+
+  // D-6 end-to-end check: design-review risks feed directly into risk.mjs and escalate after 3 rework rounds
+  const reg0 = advanceRiskRegister({ phase: 'planning', risks: categorized.risks, at: '2026-12-10T12:00:00Z' });
+  const reg3 = advanceRiskRegister({ previous: reg0, phase: 'rework', reworkRounds: 3, at: '2026-12-10T12:10:00Z' });
+  const escalated = reg3.risks.find(r => r.id === 'RSK-001');
+  assert.equal(escalated.probability, 0.45);
+  assert.equal(escalated.exposure, 1.8);
+});
+
+test('C2 parse failure marks design review incomplete; C4/C-6 & C5/C-7 map NFRs into Test Matrix + RTM and render Test Plan Review', async () => {
+  const brokenLlm = {
+    async chat({ purpose }) {
+      return {
+        content: 'not valid json {{{',
+        receipt: { role: 'review', purpose, model: 'mock', finishReason: 'stop', inputTokens: 10, outputTokens: 5, usageKnown: true, durationMs: 1, error: null },
+      };
+    },
+  };
+  const incomplete = await runDesignReviewGate({
+    llm: brokenLlm,
+    requirements: 'Demo',
+    spec: { title: 'Broken DR', requirements: [{ id: 'REQ-001', title: 'R1', description: 'R1' }] },
+    taskPlan: { tasks: [] },
+  });
+  assert.equal(incomplete.incomplete, true);
+  assert.equal(incomplete.verdict, 'incomplete');
+
+  const spec = {
+    title: 'NFR Trace Demo',
+    persistenceRequired: false,
+    apiRoutes: ['GET /api/items'],
+    uiFlows: ['桌面端与 390px 窄屏浏览列表'],
+    requirements: [{ id: 'REQ-001', title: '查看列表', description: '返回全部条目' }],
+    nonFunctionalRequirements: [
+      { id: 'NFR-001', category: 'performance', requirement: '列表查询响应快', metric: 'P95 < 300ms', testableClause: 'P95 < 300ms' },
+      { id: 'NFR-002', category: 'usability', requirement: '移动端适配良好', metric: '390px 宽度下无横向溢出', testableClause: '390px 宽度下无横向溢出' },
+    ],
+  };
+  const dr = normalizeDesignReviewOutput(
+    {
+      verdict: 'pass',
+      testPlan: {
+        testStrategy: { unit: 'node --test', api: 'http.test.mjs', e2e: 'Edge' },
+        testMatrix: [
+          { id: 'TM-001', reqId: 'REQ-001', dimension: '正向', scenario: '正常返回列表', inputType: 'positive', viewport: 'api', expectedResult: '200' },
+        ],
+        exitCriteria: ['P0 通过'],
+      },
+      risks: [],
+    },
+    { spec, taskPlan: { tasks: [{ id: 'TASK-001', requirementIds: ['REQ-001'], writePaths: ['src/app.mjs'] }] } },
+  );
+
+  // C-6: every NFR is present in testMatrix and in RTM
+  assert.ok(dr.testPlan.testMatrix.some(row => row.reqId === 'NFR-001' && row.expectedResult.includes('P95 < 300ms')));
+  assert.ok(dr.testPlan.testMatrix.some(row => row.reqId === 'NFR-002' && row.expectedResult.includes('390px')));
+  const baseRtm = buildRtmMatrix({
+    spec,
+    tasks: [{ id: 'TASK-001', requirementIds: ['REQ-001'], writePaths: ['src/app.mjs'] }],
+    candidateFiles: [{ path: 'src/app.mjs' }],
+    testPlan: dr.testPlan,
+    attempts: [{ http: { passed: 2, failed: 0 }, browser: { passed: 1, failed: 0 } }],
+    review: { openBlockingIssues: 0, blockingCodeDefects: [] },
+  });
+  const fullRtm = appendNfrRowsToRtm(baseRtm, {
+    spec,
+    testPlan: dr.testPlan,
+    attempts: [{ http: { passed: 2, failed: 0 }, browser: { passed: 1, failed: 0 } }],
+  });
+  assert.ok(fullRtm.rows.some(r => r.reqId === 'NFR-001'));
+  assert.ok(fullRtm.rows.some(r => r.reqId === 'NFR-002'));
+  assert.match(fullRtm.markdown, /NFR-001/u);
+  assert.match(fullRtm.markdown, /NFR-002/u);
+
+  // C5/C-7: Test Plan Review flags missing negative & boundary cases for REQ-001 and renders section in DR report
+  assert.equal(dr.testPlanReview.verdict, 'revise');
+  assert.deepEqual(dr.testPlanReview.requirementCoverage[0].missingTypes, ['negative', 'boundary']);
+  const md = renderDesignReviewMarkdown(dr, spec);
+  assert.match(md, /测试计划评审/u);
+  assert.match(md, /negative, boundary/u);
 });

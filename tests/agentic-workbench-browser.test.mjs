@@ -114,6 +114,10 @@ async function verifyDesktopWorkbenchFlow(page, startBtn) {
   assert.equal(await page.locator('#automatic-agentic-engine').isChecked(), true);
   await page.locator('#automatic-workflow-template-field').waitFor({ state: 'visible' });
   assert.equal(await page.locator('#automatic-workflow-template').inputValue(), 'standard');
+  assert.equal(await page.locator('#automatic-require-prd-approval').isChecked(), true, 'C6: PRD approval must be enabled by default under standard template');
+  await page.locator('#automatic-require-prd-approval').uncheck();
+  await page.locator('#automatic-prd-gate-warning').waitFor({ state: 'visible' });
+  assert.match(await page.locator('#automatic-prd-gate-warning').textContent(), /警告/u);
   assert.match(await page.locator('#automatic-budget').textContent(), /Agentic.*引擎/u);
   await page.locator('#automatic-consent').check();
   await page.locator('#confirm-automatic').click();
