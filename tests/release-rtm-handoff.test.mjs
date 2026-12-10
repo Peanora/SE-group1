@@ -111,8 +111,8 @@ test('releaseNode.run builds rtmReport and integrationReport cleanly during rele
       attempts: [{
         candidateCommit: 'abc12345',
         selfCheck: { ok: true, testsPassed: 1, testsFailed: 0, smokeOk: true },
-        http: { passed: 1, failed: 0 },
-        browser: { passed: 1, failed: 0, skipped: false },
+        http: { passed: 1, failed: 0, cases: [{ name: '[REQ-001] core flow works', passed: true }] },
+        browser: { passed: 1, failed: 0, skipped: false, cases: [{ name: '[REQ-001] browser core flow', passed: true }] },
         review: { verdict: 'pass', openBlockingIssues: 0 },
         routing: 'accepted',
       }],
