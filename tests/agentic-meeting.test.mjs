@@ -118,24 +118,28 @@ test('normalizeModeratorOutput and renderPrdMarkdown preserve full NABCD, Person
   assert.match(specMessages[1].content, /"nonFunctionalRequirements"/u);
 });
 
-test('normalizeModeratorOutput gracefully normalizes minimal/legacy mock output without crashing and renders complete PRD sections', () => {
+test('C1/C-2: normalizeModeratorOutput marks omitted nabcd/personas/scenarios/NFR as missing, renders ⚠ 未提供, and logs Open Issues', () => {
   const prd = normalizeModeratorOutput({ title: '极简记事本', summary: '创建与查看文本笔记。' }, '支持创建和列出笔记，重启不丢失。');
-  assert.ok(prd.nabcd.need && prd.nabcd.approach && prd.nabcd.benefit && prd.nabcd.competitors && prd.nabcd.delivery);
-  assert.ok(prd.personas.length >= 1);
-  assert.ok(prd.personas[0].painPoints.length >= 1);
-  assert.ok(prd.scenarios.length >= 1);
-  assert.equal(prd.scenarios[0].personaId, prd.personas[0].id);
-  assert.equal(prd.inScope[0].priority, 'P0');
-  assert.ok(prd.nonFunctionalRequirements.length >= 3);
-  assert.ok(prd.acceptanceCriteria.length >= 1);
+  assert.equal(prd.fieldStatus.nabcd, 'missing');
+  assert.equal(prd.nabcd.need, null);
+  assert.equal(prd.nabcd.approach, null);
+  assert.equal(prd.nabcd.competitors, null);
+  assert.equal(prd.fieldStatus.personas, 'missing');
+  assert.deepEqual(prd.personas, []);
+  assert.equal(prd.fieldStatus.scenarios, 'missing');
+  assert.deepEqual(prd.scenarios, []);
+  assert.equal(prd.fieldStatus.nonFunctionalRequirements, 'missing');
+  assert.deepEqual(prd.nonFunctionalRequirements, []);
+  assert.ok(prd.openIssues.some(oi => oi.field === 'nabcd'), 'Open Issues must include missing nabcd');
+  assert.ok(prd.openIssues.some(oi => oi.field === 'personas'), 'Open Issues must include missing personas');
+  assert.ok(prd.openIssues.some(oi => oi.field === 'nonFunctionalRequirements'), 'Open Issues must include missing NFR');
 
   const md = renderPrdMarkdown(prd);
   assert.match(md, /一、项目定位与 NABCD 价值分析/u);
-  assert.match(md, /二、典型用户画像（Persona）/u);
-  assert.match(md, /三、典型使用场景（Scenario）/u);
-  assert.match(md, /四、功能需求与优先级矩阵/u);
-  assert.match(md, /五、非功能需求（NFR）/u);
-  assert.match(md, /六、业务验收标准（Given \/ When \/ Then）/u);
+  assert.match(md, /⚠ 未提供/u);
+  assert.match(md, /八、Open Issues/u);
+  assert.match(md, /NABCD 价值分析未提供/u);
+  assert.doesNotMatch(md, /相比零散文档|基于本地 Node\.js 原生 HTTP 服务/u);
 });
 
 test('runRequirementsMeeting injects revisionFeedback into round 2 prompts and meeting minutes', async () => {
@@ -176,13 +180,60 @@ test('runRequirementsMeeting injects revisionFeedback into round 2 prompts and m
   });
 
   assert.equal(out.round, 2);
-  assert.equal(captured.length, 7);
+  assert.equal(captured.length, 10);
   for (const call of captured) {
     assert.match(call.userPrompt, /请把空标题拦截设为 P0，并限制单条笔记最大 500 字符。/u);
   }
   assert.match(out.minutesMarkdown, /第 2 轮修订/u);
   assert.match(out.minutesMarkdown, /请把空标题拦截设为 P0/u);
   assert.ok(renderMeetingMinutesMarkdown(out.seatOutputs, out.prd, { round: 2, revisionFeedback: '测试意见' }).includes('测试意见'));
+});
+
+test('C3/C-5: three seats cast per-requirement consensus votes and opposed items enter Open Issues', async () => {
+  const llm = {
+    async chat({ purpose }) {
+      const receipt = { role: 'spec', purpose, model: 'mock-vote', finishReason: 'stop', inputTokens: 20, outputTokens: 20, usageKnown: true, durationMs: 2, error: null };
+      if (purpose === 'meeting_moderator_converge') {
+        return {
+          content: JSON.stringify({
+            projectTitle: '工单系统',
+            executiveSummary: '管理客户工单流转。',
+            inScope: [
+              { id: 'PRD-001', title: '创建工单', priority: 'P0', requirement: '用户提交工单并落库', sourceBasis: 'SRC-01', sourceIds: ['SRC-01'] },
+              { id: 'PRD-002', title: '自动派单', priority: 'P1', requirement: '按未明确规则自动分派', sourceBasis: 'SRC-01', sourceIds: ['SRC-01'] },
+            ],
+          }),
+          receipt,
+        };
+      }
+      if (purpose === 'meeting_vote_product_manager') {
+        return { content: JSON.stringify({ votes: [{ prdId: 'PRD-001', vote: 'agree', reason: '明确' }, { prdId: 'PRD-002', vote: 'agree', reason: '业务需要' }] }), receipt };
+      }
+      if (purpose === 'meeting_vote_architect') {
+        return { content: JSON.stringify({ votes: [{ prdId: 'PRD-001', vote: 'agree', reason: '可行' }, { prdId: 'PRD-002', vote: 'oppose', reason: '派单规则未定义，无法建表和接口' }] }), receipt };
+      }
+      if (purpose === 'meeting_vote_qa_engineer') {
+        return { content: JSON.stringify({ votes: [{ prdId: 'PRD-001', vote: 'reserve', reason: '需补充空标题校验' }, { prdId: 'PRD-002', vote: 'oppose', reason: '缺少可测验收口径' }] }), receipt };
+      }
+      return { content: JSON.stringify({ stanceSummary: 'ok', proposals: [], risksAndQuestions: [], nonGoals: [], critiques: [] }), receipt };
+    },
+  };
+
+  const out = await runRequirementsMeeting({
+    llm,
+    requirements: '支持用户创建工单，并考虑自动派单。',
+    enableCritiqueRound: false,
+  });
+
+  assert.equal(out.consensusVotes.length, 2);
+  assert.equal(out.consensusVotes[0].outcome, 'reserved');
+  assert.equal(out.consensusVotes[1].outcome, 'opposed');
+  assert.equal(out.consensusVotes[1].opposeCount, 2);
+  assert.ok(out.prd.openIssues.some(oi => oi.source === 'consensus_oppose' && oi.field === 'PRD-002'));
+  assert.match(out.minutesMarkdown, /逐条共识投票表/u);
+  assert.match(out.minutesMarkdown, /反对/u);
+  assert.match(out.minutesMarkdown, /PRD-002/u);
+  assert.match(out.prdMarkdown, /PRD-002「自动派单」存在反对票/u);
 });
 
 test('runRequirementsMeeting runs Round 2 cross-seat critique, enforces fail-closed SRC-xx evidence guard, and builds immutable baseline', async () => {

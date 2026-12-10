@@ -9,7 +9,7 @@
 | 1 | F（CI / ESLint / checkJs / 文档治理 / 仓库规范 / 清理） | PR #22–#26, #28, #29, #32, #34, #35, **#36**（跳过演示 PR #27/#33）+ `v0.3.0` / 分支归档 | **已全部合入**（仅剩终版 `v1.0.0` 发布、`STATUS.md` 汇总与贡献统计） | `64d0bbf`..`100ca3b` + `c62f532`（#36） | `npm ci` + `npm run check`（0 错、0 断链）+ `npm run lint` + `npm test` 通过；F-1/F-2/F-3 门禁与截图已归档 | #36 无冲突合入 `docs/archive/STATUS-before-sprint.md`；#22/#28 锁文件冲突及 `checkJs` 诊断均已收口 |
 | 2 | A1 / A5 / A3 / A6 / A2 / A7 + A 侧实测接入 | PR #31 + `d752709` + PR **#40** (`feat/a-task-actuals`) | **主体已合入**（待补 `integration-test-report.md` 与后续模块集成） | `908da0f` + `d752709` + `bfbae13`（#40） | `npm run check` + `npm run lint`（改动 0 警告）+ `npm test` 通过 | #40 无冲突合入，记录每任务实测 `modelCalls`/`codingRounds`/`changedLoc` 并透传至 PSP 报告 |
 | 3 | B（代码审查子系统：4 席证据审查、Bug 状态机、编码自检与审查知识库） | PR #20 (`c2981ac`)、PR #21 (`947a744`) | **已合入并通过全量门禁** | `2f7489b` + `c602b71` | `npm run check` + `npm run lint`（基线 94）+ `npm test` 157 项（145 通过 / 0 失败 / 12 跳过） | 零冲突合并并完成 A1–A7 架构接线与 F01–F14 夹具升级 |
-| 4 | C（需求工程与设计评审） | — | **未收到 PR（0 分支 / 0 PR）** | 未合入 | 未验证 | 等待角色 C 提交 C1–C6、团队简报与用户调查；同时阻塞 D-6 端到端（`design-review.mjs`） |
+| 4 | C（需求工程与设计评审 + D5 7 类风险交接单） | 直接收口至 `main`（C1–C6 + D5 交接 + [product-brief.md](product-brief.md) + [c-acceptance-check.md](c-acceptance-check.md)） | **代码与文档主体已合入**（仅剩 3 位同学/助教真实用户访谈待手填与 D 交叉评审） | 阶段 5 收口提交 | `npm run check`（0 错、150 脚本、0 断链）+ `npm run lint`（157 文件，基线降至 77，改动 0 警告）+ `npm test` **209 项：197 通过 / 0 失败 / 12 跳过** | 清零 `meeting.mjs` 6 处、`design-review.mjs` 2 处、`prompts/design-review.mjs` 1 处既有 lint 基线警告；按 D5 交接单完成 PPT09 7 类归一与删 3 条默认风险；通过 A 侧 `release.mjs` 挂接 `appendNfrRowsToRtm` 避免与 E 的 `reports.mjs` 冲突 |
 | 5 | D（估算、进度与风险：D1–D5、风险快照接入与 3 份团队文档） | PR **#43**、**#41**、**#30**、**#44**、**#37**、**#38**、**#42**（均获 E Approve） | **已合入并通过全量门禁**（留团队报数/计划基线与 D-6 联调尾巴） | `68b3082`..`e1ae2a2` + `07a52e7` + `0452b50` + 阶段 4 门禁收口 | `npm run check`（0 错、149 脚本、136 MD/184 路径 0 断链）+ `npm run lint`（156 文件，基线降至 86，改动 0 警告）+ `npm test` **205 项：193 通过 / 0 失败 / 12 跳过** | 无合并冲突；收口修复 #37/#38/#42 合并引入的 `prompts/planning.mjs` 1 处 `checkJs` 报错与 `planning.mjs` 7 处复杂度警告（纯函数拆分、0 行为/断言改动） |
 | 6 | E（测试、验收与度量报告） | PR #45（PSP 偏差）、#46（PR-E1，CI 绿待 F 审）、#47（PR-E2，测试红灯） | **部分提交，待 F 评审与补齐 E4/E6/E8** | 未合入 | #46 CI 绿灯；#47 失败于 `Run tests` | 按交叉评审门禁，等待 F 审批 #46/#45、E 修复 #47 并补齐 E4/E6/E8 与 `integration-test-plan.md` |
 | 7 | 前端新面板统一挂载 | — | **待 B–E 提供 `frontend/studio/panels/*.tsx`** | 未合入 | 未验证 | 当前尚无模块提交 `frontend/studio/panels/*.tsx` |
@@ -49,6 +49,15 @@
   - 因 #37/#38/#42 链式 PR 基线早于 F 的 `Taskflow quality` 门禁，合并后本地全量门禁检出 1 处 `server:typecheck` 诊断（`lib/agentic/prompts/planning.mjs:67`）与 7 处 ESLint `complexity` 警告（`lib/agentic/planning.mjs` 6 处、`lib/agentic/prompts/planning.mjs` 1 处）；
   - 通过纯函数拆分与补齐 JSDoc 参数类型清零全部诊断（0 `eslint-disable`、0 行为/接口/断言变更），并将 `scripts/lint-baseline.json` 由 94 收紧至 86（移除已清零的 `planning.mjs` 与 `schedule.mjs`）。
 - **实测全量回归**：`npm run check` 通过（`ui:typecheck` + `server:typecheck` + 149 脚本 + 136 MD / 184 路径 0 失效）；`LINT_BASE=origin/main npm run lint` 与 `npm run lint` 均通过（156 文件、86 基线警告、改动/新增文件 0 警告）；`npm test` **205 项：193 通过 / 0 失败 / 0 取消 / 12 环境跳过**（+48 项模块 D 测试全绿）。
+
+### 5. 2026-12-10 · 阶段 5：模块 D 跨运行 PIP 闭环（`614e89d`）与模块 C 全量实现（含 D5 交接单）
+- **模块 D 跨运行收口（`614e89d`）**：新增 `lib/agentic/estimate-history.mjs` 并在 `nodes/planning.mjs` / `nodes/release.mjs` 接入跨运行 PIP 偏差历史持久化与 PM 估算校准倍率提示词；更新 `wbs-estimate.md`、`schedule.md`、`risk-register.md` 并归档 `d-acceptance-check.md`（全量 206 项：194 通过 / 0 失败 / 12 跳过）。
+- **模块 C 实现范围（C1–C6 + D5 交接单）**：
+  1. **C1 / C3（[meeting.mjs](../../lib/agentic/meeting.mjs) + [prompts/meeting.mjs](../../lib/agentic/prompts/meeting.mjs)）**：删除全部硬编码套话兜底（C-1 0 命中），缺失字段标 `missing` / `⚠ 未提供` 并汇总至 PRD 新增“八、Open Issues”；新增三席逐条共识投票（同意 / 有保留 / 反对），会议纪要渲染逐条投票表，反对条目自动写入 Open Issues；
+  2. **C2 / D5 交接单 / C5（[design-review.mjs](../../lib/agentic/design-review.mjs) + [prompts/design-review.mjs](../../lib/agentic/prompts/design-review.mjs)）**：删除所有硬编码 `status: 'pass'`（C-3 0 命中）与 `buildDefaultRisks` 3 条默认风险；DR-01~DR-05 改为基于输入的真实核验（`persistenceRequired && dataModel=[]` 时 DR-02 判 `fail`，DR-04 实检窄屏流，DR-05 用 `sanitizePlannedFilePath` 核验），DR-06 强制 `deferred`；解析失败判 `incomplete`；风险分类从 `risk.mjs` 派生 PPT09 7 类并打通 D-6 返工上调闭环；新增测试席位测试计划评审并在设计评审报告渲染“三、测试计划评审”；
+  3. **C4 / C6**：`prompts/spec.mjs`、`planning.mjs`、`design-review.mjs` 与 `nodes/release.mjs` 打通 NFR 可测条款 → 测试矩阵 → RTM 行（零改动 E 的 `reports.mjs`）；`frontend/studio/Modals.tsx` 标准模板默认开启 PRD 人工确认，关闭时展示显式风险警告并在真实 Edge 浏览器测试中验证；
+  4. **团队交付物与验收归档**：新增 [product-brief.md](product-brief.md)（真实用户访谈卡留空待真人访谈手填）与 [c-acceptance-check.md](c-acceptance-check.md)；`scripts/lint-baseline.json` 由 86 收紧至 77。
+- **实测全量回归**：`npm run check` 通过（`ui:typecheck` + `server:typecheck` + 150 脚本 + 0 断链）；`LINT_BASE=origin/main npm run lint` 与 `npm run lint` 均通过（157 文件、77 基线警告、改动文件 0 警告）；`npm test` **209 项：197 通过 / 0 失败 / 0 取消 / 12 环境跳过**。
 
 ---
 

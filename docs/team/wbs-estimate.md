@@ -1,24 +1,24 @@
-# WBS 与估算（D 模块 · 2026-12-09 冲刺）
+# WBS 与估算（D 模块 · 2026-12-09 至 2026-12-10 冲刺）
 
 > 口径说明（先说清楚，避免误读）：
-> - 任务范围来自 `docs/team/team_division_plan.md` 的 D1–D5，不是事后倒推。
-> - **团队报数（群里各报一个数再取中位数）未提供**，因此“团队中位数”列留空，不能当作已完成。
-> - “AI 粗估”是 AI 按改动面给的参考值，未经团队投票，只能用作排期参考，不作为验收依据。
-> - “实际”列只记录可核查的事实（提交时间、PR 号），实际投入工时没有度量，写“未提供”。
+> - 任务范围来自 [分工与验收方案](team_division_plan.md) 的 D1–D5，不是事后倒推。
+> - **团队报数（群里各报一个数再取中位数）未提供**，因此“团队中位数”列如实记 `未提供`，绝不编造投票数。
+> - “AI 粗估”是开发前按改动面给出的参考值，未经团队投票，只能用作排期参考，不作为团队估算验收依据。
+> - 实际投入人时未用工时表记录，如实记 `未提供`；下表同时给出可由 Git 历史核查的实际改动行数、测试数与合入提交号。
 
-## 一、WBS
+## 一、WBS 与实际交付对照
 
-| 编号 | 任务 | 交付物 | 负责人 | AI 粗估（h） | 团队中位数（h） | 实际（提交 / PR） | 备注 |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| D1 | 可度量估算 + 删除“工时换算故事点” | `lib/agentic/schedule.mjs`、`lib/agentic/prompts/planning.mjs`、测试 | D | 2 | 未提供 | `53a31a1`，2026-12-09 12:16，PR #30 | D-1、D-4 证据在此 |
-| D2 | Wideband Delphi 两轮 | `lib/agentic/planning.mjs`（`computeSpread`、`runWidebandDelphi`、`applyDelphiToTasks`）、提示词 | D | 3 | 未提供 | `14a3404`，2026-12-09 17:22，PR #37 | 阈值 0.5；席位由 PM 响应内嵌 |
-| D3 | 需求驱动 WBS + DAG 结构校验 | `lib/agentic/planning.mjs`（`analyzeTaskDag`、`validateRequirementCoverage`、`validateTaskDagStructure`）、`prompts/planning.mjs`、测试 | D | 4 | 未提供 | `713f4e8`，2026-12-09 17:36，PR #38 | 删除硬编码 Layer 0/1/2；D-2 两个固定样本 |
-| D4 | 逐任务偏差率、MAE、标准差 | `lib/agentic/schedule.mjs:436` `computeEstimateDeviation`、测试 | D | 3 | 未提供 | `003a676`，2026-12-09 18:40，PR #42 | 只做纯计算；报告渲染归 E、实测值归 A |
-| D5 | 风险持续管理模块 | 新建 `lib/agentic/risk.mjs`、测试 | D | 4 | 未提供 | `0aa45aa`，2026-12-09 18:37，PR #41 | 7 类；返工 >2 轮 +0.15/轮，封顶 0.95（AI 定值） |
-| D4-接入 | A 侧每任务实测值（代改，A 授权） | `coder.mjs`、`nodes/coding.mjs`、`nodes/release.mjs` | A（D 代改） | 2 | 未提供 | `f78e511`，2026-12-09 18:26，PR #40 | 需 E 合入 `actuals` 后才生效 |
-| D-文档 | WBS / 甘特 / 风险登记册 | `docs/team/wbs-estimate.md`、`schedule.md`、`risk-register.md` | D | 2 | 未提供 | 本 PR | 即本文件 |
+| 编号 | 任务 | 交付物 | 负责人 | AI 粗估（h） | 团队中位数（h） | 实际改动（Git 实测） | 实际合入（`main` 提交 / PR） | 备注 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| D1 | 可度量估算 + 删除“工时换算故事点” | `lib/agentic/schedule.mjs`、`lib/agentic/prompts/planning.mjs`、测试 | D | 2 | 未提供 | 3 文件，+354 / -89 | `7480e76`（PR #30，2026-12-10 11:01） | D-1、D-4 证据在此；E Approve |
+| D2 | Wideband Delphi 两轮 | `lib/agentic/planning.mjs`、`prompts/planning.mjs`、测试 | D | 3 | 未提供 | 3 文件，+732 / -3 | `07a52e7`（PR #37，2026-12-10 11:05） | 阈值 0.5；D-3 证据在此；E Approve |
+| D3 | 需求驱动 WBS + DAG 结构校验 | `lib/agentic/planning.mjs`、`prompts/planning.mjs`、测试 | D | 4 | 未提供 | 见 D3+D4 合并（5 文件，+663 / -11） | `0452b50`（PR #38，2026-12-10 11:05） | 删除硬编码 Layer 0/1/2；D-2 两组固定样本 |
+| D4 | 逐任务偏差率、MAE、标准差与跨运行 PIP 历史闭环 | `lib/agentic/schedule.mjs`、`lib/agentic/estimate-history.mjs`、`nodes/planning.mjs`、`nodes/release.mjs`、测试 | D + A | 3 | 未提供 | 同上 + 跨运行持久化收口 | `0452b50`（PR #42）+ 跨运行 PIP 闭环提交 | 纯计算与跨运行校准持久化已合入 `main`；PSP 渲染待 E 的 PR #45 |
+| D5 | 风险持续管理模块 + 节点快照接入 | `lib/agentic/risk.mjs`、`lib/agentic/nodes/*`、测试 | D + A | 4 | 未提供 | 2 文件 +378（#41）+ 6 文件 +117/-2（#44） | `d6cad01`（PR #41）、`e1ae2a2`（PR #44，2026-12-10 11:01） | 7 类；返工 >2 轮 +0.15/轮，封顶 0.95；D-6/D-7 单测与节点快照通过 |
+| D4-接入 | A 侧每任务实测值（代改，A 授权） | `lib/agentic/coder.mjs`、`nodes/coding.mjs`、`nodes/release.mjs` | A（D 代改） | 2 | 未提供 | 3 文件，+110 / -4 | `bfbae13`（PR #40，2026-12-10 11:05） | 已在 `main` 实测记录 `modelCalls`/`codingRounds`/`changedLoc` |
+| D-文档 | WBS / 甘特 / 风险登记册 / 验收核对表 | `docs/team/wbs-estimate.md`、`schedule.md`、`risk-register.md`、`d-acceptance-check.md` | D | 2 | 未提供 | 初稿 3 文件 +135（#43）+ 合入后同步更新 | `68b3082`（PR #43，2026-12-10 11:01）+ 2026-12-10 更新 | 本文件与核对表已同步至 `main` 实测状态 |
 
-合计：AI 粗估 20 h，团队中位数与实测工时均**未提供**。
+合计：AI 粗估 **20 h**；实际合入业务与测试改动累计 **+2,489 / -109 行**（不含阶段 4 门禁拆分与 PIP 持久化追加），对应模块 D 专项测试 **52/52 通过**。团队中位数与实测人时均**未提供**。
 
 ## 二、估算口径
 
@@ -26,8 +26,20 @@
 - 估算对象是“从切分支到可提 PR”的完整改动，含测试，不含评审等待。
 - 与代码内 PERT 估算（`schedule.mjs` 的 `optimistic / mostLikely / pessimistic`）不是一回事：那是给 PM 拆出的业务任务用的，这里是 D 模块自身的开发任务。
 
-## 三、待补（不能假装已有）
+## 三、待补（需真实人工数据，不编造）
 
-- [ ] 团队三人的独立报数（至少 3 个数值）与中位数。
-- [ ] 实际投入工时（需要工时记录工具，当前没有）。
-- [ ] 计划基线日期（用于 `schedule.md` 的偏差计算）。
+如需在终版前补全团队报数中位数，请 3 位组员各自填报后计算中位数替换上表“未提供”列：
+
+| 任务 | 成员 1 报数（h） | 成员 2 报数（h） | 成员 3 报数（h） | 团队中位数（h） |
+| --- | --- | --- | --- | --- |
+| D1 | 待填 | 待填 | 待填 | 未提供 |
+| D2 | 待填 | 待填 | 待填 | 未提供 |
+| D3 | 待填 | 待填 | 待填 | 未提供 |
+| D4 | 待填 | 待填 | 待填 | 未提供 |
+| D5 | 待填 | 待填 | 待填 | 未提供 |
+| D4-接入 | 待填 | 待填 | 待填 | 未提供 |
+| D-文档 | 待填 | 待填 | 待填 | 未提供 |
+
+- [ ] 团队三人的独立报数与中位数（上表填入后同步至第一节）。
+- [ ] 实际投入人时（当前未采集，仍保持 `未提供`）。
+- [ ] 计划基线日期（冲刺任务卡注明“不排时间表，做完即止”，如团队另定基线日期再补入 [schedule.md](schedule.md)）。
