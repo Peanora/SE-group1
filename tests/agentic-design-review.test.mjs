@@ -93,7 +93,7 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
     'import test from "node:test";',
     'import assert from "node:assert/strict";',
     'import { requestJson } from "./harness.mjs";',
-    'test("root returns 200", async () => {',
+    'test("[REQ-001][TC-001] root returns 200", async () => {',
     '  const r = await requestJson("/");',
     '  assert.equal(r.status, 200);',
     '});',

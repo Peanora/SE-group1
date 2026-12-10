@@ -214,6 +214,13 @@ test('verification gap repairs scripts and repeats HTTP, Edge, and all review se
   assert.equal(observed.result.nodeTraces.review.nodeMetrics.calls, 8);
   assert.deepEqual(observed.browserLaunches, [1, 1]);
   assert.ok(observed.calls.some(call => call.purpose === 'revise_tests_1'));
+  const artifacts = new Map(observed.result.artifacts.map(item => [item.name, item.content]));
+  for (const [name, extension] of [['http-test-log', 'txt'], ['e2e-test-log', 'txt'], ['review-report', 'md']]) {
+    assert.ok(artifacts.has(`${name}-a1-r1.${extension}`));
+    assert.equal(artifacts.get(`${name}-r1.${extension}`), artifacts.get(`${name}-a1-r2.${extension}`));
+  }
+  assert.match(artifacts.get('junit-e2e-a1-r1.xml'), /<testcase/u);
+  assert.equal(artifacts.get('junit-e2e.xml'), artifacts.get('junit-e2e-a1-r2.xml'));
 });
 
 for (const [name, keyForRound, routing] of [

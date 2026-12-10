@@ -105,8 +105,8 @@ test('validateAcceptanceScript blocks unsafe imports, skipped tests, and single-
   assert.equal(missingMobile.ok, false);
   assert.ok(missingMobile.errors.some(e => /desktop.*mobile/iu.test(e)));
 
-  const prev = 'import test from "node:test"; import assert from "node:assert/strict"; test("a",()=>{assert.equal(1,1);assert.equal(2,2);}); test("b",()=>{assert.equal(3,3);assert.equal(4,4);}); test("c",()=>{assert.equal(5,5);});';
-  const relaxed = 'import test from "node:test"; import assert from "node:assert/strict"; test("a",()=>{assert.equal(1,1);});';
+  const prev = 'import test from "node:test"; import assert from "node:assert/strict"; test("a",()=>assert.ok(process.pid)); test("b",()=>assert.ok(process.version)); test("c",()=>assert.ok(process.arch));';
+  const relaxed = 'import test from "node:test"; import assert from "node:assert/strict"; test("a",()=>assert.ok(process.pid));';
   assert.throws(() => assertNoScriptRelaxation(prev, relaxed, 'http'), /relaxation/u);
 });
 

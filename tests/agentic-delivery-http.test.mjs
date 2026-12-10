@@ -73,11 +73,12 @@ const VALID_BROWSER_SCRIPT = [
   '});',
 ].join('\n');
 
+const NOTES_PERSISTENCE_TEST_NAME = '[REQ-001][REQ-002][REQ-003][TC-001] notes CRUD + persistence across restart';
 const HTTP_TEST_SCRIPT = [
   'import test from "node:test";',
   'import assert from "node:assert/strict";',
   'import { requestJson, restartApp } from "./harness.mjs";',
-  'test("[REQ-001][REQ-002][REQ-003] notes CRUD + persistence across restart", async () => {',
+  'test(' + JSON.stringify(NOTES_PERSISTENCE_TEST_NAME) + ', async () => {',
   '  const bad = await requestJson("/api/notes", { method: "POST", body: { text: "" } });',
   '  assert.equal(bad.status, 400);',
   '  const created = await requestJson("/api/notes", { method: "POST", body: { text: "Hello" } });',
@@ -251,7 +252,7 @@ function createReworkFlowLlm({ failApiFirst }) {
                 endLine: 12,
                 quote: initialSource.split('\n')[11],
               },
-              regressionTests: [{ suite: 'http', name: '[REQ-001][REQ-002][REQ-003] notes CRUD + persistence across restart' }],
+              regressionTests: [{ suite: 'http', name: NOTES_PERSISTENCE_TEST_NAME }],
             }],
           }),
           toolCalls: [], finishReason: 'stop', usage: usage100, receipt,
@@ -303,6 +304,8 @@ async function assertReworkDeliveryArtifacts(baseUrl, projectId, runId) {
   assert.ok(runDetail.events.length >= 6);
   assert.ok(runDetail.nodeTraces?.meeting?.handoffToNext?.nextPromptPreview);
   const artifactNames = new Set(runDetail.artifacts.map(a => a.name));
+  assert.ok(artifactNames.has('test-cases.json'));
+  assert.ok(artifactNames.has('junit-api-a1-r1.xml'));
   for (const expected of ['meeting-minutes.md', 'prd.md', 'spec.md', 'architecture.md', 'task.md', 'schedule-plan.md', 'design-review-report.md', 'test-plan.md', 'risk-register.md', 'static-check-report-r1.md', 'static-check-report-r2.md', 'tasks.json', 'review.json', 'http-tests-r1.test.mjs', 'http-test-log-r1.txt', 'review-report-r1.md', 'review-report-r2.md', 'evidence-index.md', 'rtm-matrix.md', 'integration-test-report.md', 'psp-postmortem.md']) {
     assert.ok(artifactNames.has(expected), `Missing artifact ${expected}`);
   }
@@ -318,6 +321,7 @@ async function assertReworkZipAndVerify(baseUrl, projectId, runId) {
   for (const docPath of [
     'delivery/meeting-minutes.md', 'delivery/prd.md', 'delivery/schedule-plan.md',
     'delivery/design-review-report.md', 'delivery/test-plan.md', 'delivery/risk-register.md',
+    'delivery/test-cases.json', 'delivery/acceptance/junit-api.xml',
     'delivery/review-report.md', 'docs/rtm-matrix.md', 'docs/integration-test-report.md', 'docs/psp-postmortem.md',
   ]) {
     assert.ok(zipCheckEntries.has(docPath), `Missing archived SE report ${docPath}`);
@@ -325,6 +329,9 @@ async function assertReworkZipAndVerify(baseUrl, projectId, runId) {
   const specArtifactRes = await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/artifacts/spec.md`);
   assert.equal(specArtifactRes.status, 200);
   assert.match(await specArtifactRes.text(), /设计规格：Notes/u);
+  const junit = await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/artifacts/junit-api.xml`);
+  assert.match(junit.headers.get('content-type'), /application\/xml/u);
+  assert.match(await junit.text(), /<testcase .*TC-001/u);
 
   const zipRes = await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/automatic-delivery/download`);
   assert.equal(zipRes.status, 200);
