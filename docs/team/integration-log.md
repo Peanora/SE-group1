@@ -7,11 +7,11 @@
 | 集成顺序 | 模块 / 子任务 | 分支 / PR | 当前状态 | 合并至 `main` 提交号 | 实测回归结果 | 冲突与处理说明 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | F（CI / ESLint / checkJs / 文档治理 / 仓库规范 / 清理） | PR #22–#26, #28, #29, #32, #34, #35, **#36**（跳过演示 PR #27/#33）+ `v0.3.0` / 分支归档 | **已全部合入**（仅剩终版 `v1.0.0` 发布、`STATUS.md` 汇总与贡献统计） | `64d0bbf`..`100ca3b` + `c62f532`（#36） | `npm ci` + `npm run check`（0 错、0 断链）+ `npm run lint` + `npm test` 通过；F-1/F-2/F-3 门禁与截图已归档 | #36 无冲突合入 `docs/archive/STATUS-before-sprint.md`；#22/#28 锁文件冲突及 `checkJs` 诊断均已收口 |
-| 2 | A1 / A5 / A3 / A6 / A2 / A7 + A 侧实测接入与集成报告 | PR #31 + `d752709` + PR **#40** (`feat/a-task-actuals`) + 本次 [integration-test-report.md](integration-test-report.md) / [a-acceptance-check.md](a-acceptance-check.md)（另 PR #51 待审） | **主体与交付物已完成**（PR #51 待审，暂不打 `v1.0.0`） | `908da0f` + `d752709` + `bfbae13`（#40） | `npm run check` + `npm run lint`（改动 0 警告）+ `npm test` 226 项全绿 | #40 无冲突合入，记录每任务实测 `modelCalls`/`codingRounds`/`changedLoc` 并透传至 PSP 报告；#51 为 #49 提供迭代父交付 commit 透传 |
+| 2 | A1 / A5 / A3 / A6 / A2 / A7 + A 侧实测接入与集成报告 | PR #31 + `d752709` + PR **#40** (`feat/a-task-actuals`) + `99c3f09`（随 #49 合入，#51 关闭）+ [integration-test-report.md](integration-test-report.md) / [a-acceptance-check.md](a-acceptance-check.md) | **已全部完成并合入**（暂不打 `v1.0.0`） | `908da0f` + `d752709` + `bfbae13`（#40）+ `5cc0b7c`（含 `99c3f09`） | `npm run check` + `npm run lint`（改动 0 警告）+ `npm test` **233 项全绿** | #40 无冲突合入；#51 父交付 commit 透传随 #49 零差异合入并关闭重复 PR |
 | 3 | B（代码审查子系统：4 席证据审查、Bug 状态机、编码自检与审查知识库） | PR #20 (`c2981ac`)、PR #21 (`947a744`) | **已合入并通过全量门禁** | `2f7489b` + `c602b71` | `npm run check` + `npm run lint`（基线 94）+ `npm test` 157 项（145 通过 / 0 失败 / 12 跳过） | 零冲突合并并完成 A1–A7 架构接线与 F01–F14 夹具升级 |
 | 4 | C（需求工程与设计评审 + D5 7 类风险交接单） | 直接收口至 `main`（C1–C6 + D5 交接 + [product-brief.md](product-brief.md) + [c-acceptance-check.md](c-acceptance-check.md)） | **代码与文档主体已合入**（仅剩 3 位同学/助教真实用户访谈待手填与 D 交叉评审） | 阶段 5 收口提交 | `npm run check`（0 错、150 脚本、0 断链）+ `npm run lint`（157 文件，基线降至 77，改动 0 警告）+ `npm test` **209 项：197 通过 / 0 失败 / 12 跳过** | 清零 `meeting.mjs` 6 处、`design-review.mjs` 2 处、`prompts/design-review.mjs` 1 处既有 lint 基线警告；按 D5 交接单完成 PPT09 7 类归一与删 3 条默认风险；通过 A 侧 `release.mjs` 挂接 `appendNfrRowsToRtm` 避免与 E 的 `reports.mjs` 冲突 |
-| 5 | D（估算、进度与风险：D1–D5、风险快照接入与 3 份团队文档） | PR **#43**、**#41**、**#30**、**#44**、**#37**、**#38**、**#42**（均获 E Approve） | **已合入并通过全量门禁**（留团队报数/计划基线与 D-6 联调尾巴） | `68b3082`..`e1ae2a2` + `07a52e7` + `0452b50` + 阶段 4 门禁收口 | `npm run check`（0 错、149 脚本、136 MD/184 路径 0 断链）+ `npm run lint`（156 文件，基线降至 86，改动 0 警告）+ `npm test` **205 项：193 通过 / 0 失败 / 12 跳过** | 无合并冲突；收口修复 #37/#38/#42 合并引入的 `prompts/planning.mjs` 1 处 `checkJs` 报错与 `planning.mjs` 7 处复杂度警告（纯函数拆分、0 行为/断言改动） |
-| 6 | E（测试、验收与度量报告） | 已合入 PR **#45**（PSP 偏差）、**#46**（PR-E1 去兜底/Exit Criteria/PIP）、**#47**（PR-E2 `[REQ-xxx]` 映射 + Pairwise）；待审 PR #49（PR-E3）、#50（集成测试计划） | **批次 1–2 已合入，PR #49/#50 复审收尾中** | `17461ce`（#45）+ `c900bf1`（#46）+ `b76a686`（#47） | `npm run check`（0 错、151 脚本、139 MD/222 路径 0 断链）+ `npm run lint`（158 文件，基线降至 72，改动 0 警告）+ `npm test` **226 项：214 通过 / 0 失败 / 12 跳过** | #46 配合合入 A 侧 `fix/a-release-pass-rtm` 与 C 侧 `fix/c-structured-exit-criteria`；#47 经 A 复核批准 `agentic-delivery-http.test.mjs` 两处 `[REQ-001][REQ-002][REQ-003]` 同步标签；#49 待对接 #51 `previousDeliveryCommit` 与 `originCommit` |
+| 5 | D（估算、进度与风险：D1–D5、风险快照接入与 3 份团队文档） | PR **#43**、**#41**、**#30**、**#44**、**#37**、**#38**、**#42** + 收尾 PR **#48** | **已全部合入并通过全量门禁** | `68b3082`..`e1ae2a2` + `07a52e7` + `0452b50` + `3465ca8`（#48） | `npm run check` + `npm run lint` + `npm test` **233 项：221 通过 / 0 失败 / 12 跳过** | 无合并冲突；收口修复 #37/#38/#42 诊断；#48 同步关闭 D-5/D-6 外部阻塞状态 |
+| 6 | E（测试、验收与度量报告） | PR **#45**（PSP 偏差）、**#46**（PR-E1）、**#47**（PR-E2）、**#49**（PR-E3 缺陷放大 + Error/Defect）、**#50**（[integration-test-plan.md](integration-test-plan.md)） | **已全部合入并通过全量门禁** | `17461ce`（#45）+ `c900bf1`（#46）+ `b76a686`（#47）+ `1e84f88`（#50）+ `5cc0b7c`（#49） | `npm run check`（0 错、152 脚本、142 MD/251 路径 0 断链）+ `npm run lint`（159 文件，基线 72，改动 0 警告）+ `npm test` **233 项：221 通过 / 0 失败 / 12 跳过** | #46 配合合入 A/C 接口对齐；#47 经 A 复核批准 HTTP 夹具两处 `[REQ-001][REQ-002][REQ-003]` 标签；#49 同步合入 A 的 `2bc50d7`（`99c3f09`）并关闭重复 #51；#50 修正 ITP-09 为 Windows 环境 |
 | 7 | 前端新面板统一挂载 | — | **待 B–E 提供 `frontend/studio/panels/*.tsx`** | 未合入 | 未验证 | 当前尚无模块提交 `frontend/studio/panels/*.tsx` |
 
 ---
@@ -59,17 +59,19 @@
   4. **团队交付物与验收归档**：新增 [product-brief.md](product-brief.md)（真实用户访谈卡留空待真人访谈手填）与 [c-acceptance-check.md](c-acceptance-check.md)；`scripts/lint-baseline.json` 由 86 收紧至 77。
 - **实测全量回归**：`npm run check` 通过（`ui:typecheck` + `server:typecheck` + 150 脚本 + 0 断链）；`LINT_BASE=origin/main npm run lint` 与 `npm run lint` 均通过（157 文件、77 基线警告、改动文件 0 警告）；`npm test` **209 项：197 通过 / 0 失败 / 0 取消 / 12 环境跳过**。
 
-### 6. 2026-12-10 · 阶段 6：合入模块 E PR #45 / #46 / #47（`17461ce`..`b76a686`）与全量回归收口
+### 6. 2026-12-10 · 阶段 6：合入模块 E 全量（#45–#50）与 D 收尾（#48）（`17461ce`..`5cc0b7c`）并完成本阶段全量回归
 - **合入范围**：
-  1. PR #45（`17461ce`，`feat/E-psp-estimate-deviation`）：PSP 报告接入 Estimate vs Actual 估算与实际偏差小节；
-  2. PR #46（`c900bf1`，`feat/E1-no-fallbacks-exit-pip`，同步合入 A 侧 `fix/a-release-pass-rtm` 与 C 侧 `fix/c-structured-exit-criteria`）：删除报告兜底、结构化 Exit Criteria 与去模板化 PIP；
-  3. PR #47（`b76a686`，`feat/E2-req-mapping-pairwise`）：`[REQ-xxx]` 逐条映射（严格方括号标签 + 真实执行通过才计 `verified`，跳过/缺测标 `untested`）与 3×3×3 Pairwise 环境测试矩阵（27 → 10、27/27 两两全覆盖）。
+  1. PR #45（`17461ce`）：PSP 报告接入 Estimate vs Actual 估算与实际偏差小节；
+  2. PR #46（`c900bf1`，同步合入 A 侧 `fix/a-release-pass-rtm` 与 C 侧 `fix/c-structured-exit-criteria`）：删除报告兜底、结构化 Exit Criteria 与去模板化 PIP；
+  3. PR #47（`b76a686`）：`[REQ-xxx]` 逐条映射与 3×3×3 Pairwise 环境测试矩阵（27 → 10、27/27 两两全覆盖）；
+  4. PR #48（`3465ca8`）：D 模块验收状态收尾文档；
+  5. PR #50（`1e84f88`）：新增 [integration-test-plan.md](integration-test-plan.md)（修正 ITP-09 为 Windows + MXC + Edge 环境）；
+  6. PR #49（`5cc0b7c`）：缺陷放大统计与检出效率（E4）及 Error/Defect 区分（E6），含 A 侧父交付 commit 透传（`99c3f09`，与 PR #51 `2bc50d7` 逐字节一致）；随 #49 合入后关闭重复 PR #51。
 - **跨模块协同与审核**：
-  - A 在 #47 复核 `tests/agentic-delivery-http.test.mjs` 两处改动（`HTTP_TEST_SCRIPT` L80 与 `createReworkFlowLlm` `regressionTests` L249），确认断言完整覆盖 `[REQ-001]`/`[REQ-002]`/`[REQ-003]` 且回归用例名逐字符一致后 Approve 合入；
-  - 针对 PR #49（E3 缺陷放大与 Error/Defect 区分）在真实迭代入口的父交付基线透传需求，A 已单独提 PR #51（`fix/a-parent-delivery-commit`，`2bc50d7`，双 CI 全绿）待评审合入；
+  - A 逐项复核 #47（`agentic-delivery-http.test.mjs` 两处同步标签）、#48、#50（`6a52b70`）与 #49（`36a204c`）后完成 Approve 与合入；
   - 同步产出 A 团队交付物 [integration-test-report.md](integration-test-report.md) 与 [a-acceptance-check.md](a-acceptance-check.md)。
-- **实测全量回归（基于 `origin/main` `b76a686`）**：`npm run check` 通过（`ui:typecheck` + `server:typecheck` + 151 脚本 + 139 MD / 222 路径 0 断链）；`npm run lint` 通过（158 文件、72 基线警告、改动文件 0 警告）；`npm run ui:build` 通过（2192 模块、385ms）；`npm test` **226 项：214 通过 / 0 失败 / 0 取消 / 12 环境跳过**（1 项 macOS Seatbelt + 11 项 Windows MXC，均未伪造为通过）。
-- **当前待合入队列（暂不打 `v1.0.0`）**：PR #51（A）、PR #49（E）、PR #50（E）、PR #48（D）。
+- **实测全量回归（基于 `origin/main` `5cc0b7c`）**：`npm run check` 通过（`ui:typecheck` + `server:typecheck` + 152 脚本 + 142 MD / 251 路径 0 断链）；`npm run lint` 通过（159 文件、72 基线警告、改动文件 0 警告）；`npm run ui:build` 通过（2192 模块、479ms）；`npm test` **233 项：221 通过 / 0 失败 / 0 取消 / 12 环境跳过**（1 项 macOS Seatbelt + 11 项 Windows MXC，均未伪造为通过）。
+- **发版说明**：6 模块本阶段冲刺代码与集成文档已全部收口，按团队计划继续推进后续架构演进，暂不打 `v1.0.0`。
 
 ---
 
