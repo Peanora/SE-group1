@@ -246,7 +246,7 @@ function createReworkFlowLlm() {
                 endLine: 11,
                 quote: '        const body = JSON.parse(req.body || "{}");',
               },
-              regressionTests: [{ suite: 'http', name: 'notes CRUD + persistence across restart' }],
+              regressionTests: [{ suite: 'http', name: '[REQ-001] notes CRUD + persistence across restart' }],
             }],
           }),
           toolCalls: [], finishReason: 'stop', usage: usage100, receipt,
