@@ -305,6 +305,37 @@ test('missing coverage is inserted in the owning earlier chunk without moving ex
   assert.equal((await executeRepaired(t, generated.httpTestCode)).http.passed, 3);
 });
 
+test('missing-coverage repair accepts multiple top-level test statements in both single-script and chunked modes', async t => {
+  const cases = acceptanceCases(4);
+  const singleGenerated = await generateAcceptanceScripts({
+    requirements: REQUIREMENTS, candidateFiles: FILES, testCases: cases, testSwitches: SWITCHES,
+    llm: { async chat({ purpose, messages }) {
+      if (purpose === 'generate_tests_1') return response({ httpTestCode: script(testBlock(1)) });
+      assert.equal(purpose, 'generate_http_fragment_repair');
+      const prompt = messages.at(-1).content;
+      assert.match(prompt, /TC-002[\s\S]*TC-003[\s\S]*TC-004/u);
+      return response({ fragmentCode: [testBlock(2), testBlock(3), testBlock(4)].join('\n\n') });
+    } },
+  });
+  const singleCheck = inspectAcceptanceFragments(singleGenerated.httpTestCode, 'http');
+  assert.deepEqual(singleCheck.fragments.map(item => item.tcIds[0]), ['TC-001', 'TC-002', 'TC-003', 'TC-004']);
+  assert.equal(singleCheck.fragments[0].code, testBlock(1));
+  assert.equal((await executeRepaired(t, singleGenerated.httpTestCode)).http.passed, 4);
+
+  const chunkedOriginal = mergeHttpTestChunks([script(testBlock(1)), script(testBlock(4))],
+    [{ testCases: cases.slice(0, 3) }, { testCases: cases.slice(3) }]);
+  const chunkedPrevious = hashAcceptanceScripts(chunkedOriginal, '');
+  const chunkedGenerated = await repairFixture(chunkedPrevious, cases, [], prompt => {
+    assert.match(prompt, /"chunkId": "http-chunk-1"[\s\S]*"TC-002"[\s\S]*"TC-003"/u);
+    return [testBlock(2), testBlock(3)].join('\n\n');
+  });
+  const chunkedCheck = inspectAcceptanceFragments(chunkedGenerated.httpTestCode, 'http');
+  assert.deepEqual(chunkedCheck.fragments.map(item => [item.chunkId, item.tcIds[0]]), [
+    ['http-chunk-1', 'TC-001'], ['http-chunk-1', 'TC-002'], ['http-chunk-1', 'TC-003'], ['http-chunk-2', 'TC-004'],
+  ]);
+  assert.equal((await executeRepaired(t, chunkedGenerated.httpTestCode)).http.passed, 4);
+});
+
 async function localRuntime({ workspace }) {
   const { createApp } = await import(`${pathToFileURL(path.join(workspace, 'src/app.mjs')).href}?run=${Math.random()}`);
   const candidate = await createApp();
