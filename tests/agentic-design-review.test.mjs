@@ -87,6 +87,7 @@ test('normalizeDesignReviewOutput clamps out-of-range P/I, computes RE = P * I, 
 test('design_review verdict=revise triggers bounded 1-round planning revision and injects testMatrix into acceptance prompt', async () => {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-dr-revise-'));
   let pmCalls = 0;
+  let drCalls = 0;
   let verificationUserPrompt = '';
 
   const httpScript = [
@@ -144,16 +145,18 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
         };
       }
       if (role === 'review' && purpose === 'design_review_gate') {
+        const revised = ++drCalls === 2;
         return {
           content: JSON.stringify({
-            verdict: 'revise',
-            summary: '需细化首页异常兜底任务边界。',
-            checklist: [{ id: 'DR-01', item: '任务拆分完整性', status: 'fail', evidence: '缺少测试任务说明' }],
-            blockingFindings: [{ id: 'DRF-01', title: '补充测试任务边界', detail: '请为 TASK-002 明确测试覆盖范围', target: 'TASK-002' }],
+            verdict: revised ? 'pass' : 'revise',
+            summary: revised ? '已明确首页异常兜底任务边界。' : '需细化首页异常兜底任务边界。',
+            checklist: [{ id: 'DR-01', item: '任务拆分完整性', status: revised ? 'pass' : 'fail', evidence: revised ? '已补充测试任务说明' : '缺少测试任务说明' }],
+            blockingFindings: revised ? [] : [{ id: 'DRF-01', title: '补充测试任务边界', detail: '请为 TASK-002 明确测试覆盖范围', target: 'TASK-002' }],
             testPlan: {
               testStrategy: { unit: 'node --test', api: 'GET / 200', e2e: 'Edge 1280/390' },
               testMatrix: [
                 { id: 'TM-SHIFT-001', reqId: 'REQ-001', dimension: '首页可用性', scenario: 'GET / 返回 200 HTML', inputType: 'positive', viewport: 'api', expectedResult: 'HTTP 200' },
+                ...(revised ? [{ id: 'TM-SHIFT-002', dimension: '独立运行时冒烟', scenario: '未知路由返回 404', inputType: 'negative', viewport: 'api', expectedResult: 'HTTP 404' }] : []),
               ],
               exitCriteria: ['TM-SHIFT-001 必须通过'],
             },
@@ -210,7 +213,14 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
     });
     assert.equal(result.status, 'completed', `Unexpected error: ${result.error}`);
     assert.equal(pmCalls, 2, 'PM planning should run once initially + at most 1 bounded revision');
+    assert.equal(drCalls, 2);
     assert.equal(result.designReview.revisedBeforeCoding, true);
+    assert.equal(result.designReview.revisionRound, 2);
+    const [superseded] = result.designReview.invalidatedBaselines;
+    assert.equal(superseded.status, 'invalidated');
+    assert.equal(superseded.reason, 'plan_revised');
+    assert.equal(result.designReview.baseline.parentBaselineId, superseded.baselineId);
+    assert.deepEqual(result.designReview.testPlan.testMatrix.map(row => row.id), ['TM-SHIFT-001', 'TM-SHIFT-002']);
     assert.match(verificationUserPrompt, /TM-SHIFT-001/u, 'Acceptance test prompt must include shift-left testMatrix');
     assert.ok(result.artifacts.some(a => a.name === 'design-review-report.md'));
     assert.ok(result.artifacts.some(a => a.name === 'test-plan.md'));

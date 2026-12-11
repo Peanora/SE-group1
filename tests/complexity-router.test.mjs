@@ -146,7 +146,7 @@ function fixtureLlm(calls) {
       calls.push({ role, purpose });
       if (role === 'coding') return codingReply(purpose, messages);
       if (role === 'verification') throw new Error('Independent verification is outside this routing fixture.');
-      const spec = { title: 'Calculator', features: ['Calculator homepage'] };
+      const spec = { title: 'Calculator', features: ['Calculator homepage'], uiFlows: ['Calculate a result on desktop and mobile'] };
       return { content: JSON.stringify(MOCK_STAGE_OUTPUT[purpose] ?? spec), toolCalls: [], finishReason: 'stop' };
     },
   });

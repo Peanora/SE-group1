@@ -446,7 +446,16 @@ test('agentic delivery stops after 2 consecutive attempts with identical blockin
     async chat({ purpose }) {
       const receipt = { role, purpose, model: 'mock-stall', finishReason: 'stop', inputTokens: 50, outputTokens: 30, usageKnown: true, durationMs: 5, error: null };
       if (role === 'spec') {
-        return { content: JSON.stringify({ title: 'Stall', summary: 'x', persistenceRequired: false, features: [], dataModel: [], apiRoutes: [], uiFlows: [], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
+        return {
+          content: JSON.stringify({
+            title: 'Stall', summary: 'Notes app', persistenceRequired: false, features: ['List notes'],
+            dataModel: [], apiRoutes: ['GET /api/notes'], uiFlows: ['List notes on desktop and mobile'], edgeCases: [],
+          }),
+          toolCalls: [], finishReason: 'stop', receipt,
+        };
+      }
+      if (purpose === 'design_review_gate' || purpose === 'design_review_test_plan_audit') {
+        return { content: JSON.stringify({ verdict: 'pass', blockingFindings: [] }), toolCalls: [], finishReason: 'stop', receipt };
       }
       if (role === 'coding') {
         const stubSource = 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>stub</main>" }; }, close(){} }; }';

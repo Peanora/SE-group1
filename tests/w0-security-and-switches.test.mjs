@@ -102,7 +102,12 @@ function modelOutput(role, purpose, httpScript) {
     return { verdict: 'pass', testPlan: { testMatrix: [{ id: 'TC-001', requirementId: 'REQ-001', scenario: 'Open home', type: 'http', expected: '200' }] } };
   }
   if (purpose === 'design_review_test_plan_audit') return { verdict: 'pass' };
-  if (role === 'spec') return { requirements: [{ id: 'REQ-001', title: 'Home page', detail: 'Render ok at GET /' }] };
+  if (role === 'spec') {
+    return {
+      requirements: [{ id: 'REQ-001', title: 'Home page', detail: 'Render ok at GET /' }],
+      uiFlows: ['Open the home page on desktop and mobile'],
+    };
+  }
   if (role === 'verification') return { httpTestCode: httpScript, browserTestCode: BROWSER_SCRIPT };
   if (role === 'review') return { verdict: 'pass', summary: 'Checked', issues: [], checklist: buildValidReviewChecklist() };
   assert.fail(`Unexpected role ${role}`);

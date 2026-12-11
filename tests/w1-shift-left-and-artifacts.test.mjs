@@ -70,7 +70,9 @@ test('design_review freezes structured test cases before reporting readiness for
   };
   const ctx = {
     tracer,
-    specResult: { spec: { title: 'Status', requirements: [{ id: 'REQ-001' }, { id: 'REQ-002' }] } },
+    runDesignReview: true,
+    specResult: { spec: { title: 'Status', requirements: [{ id: 'REQ-001' }, { id: 'REQ-002' }], uiFlows: ['View status on mobile'] } },
+    taskPlan: { tasks: [{ id: 'TASK-001', requirementIds: ['REQ-001', 'REQ-002'], writePaths: ['src/app.mjs'] }] },
     effectiveRequirements: 'Check status by HTTP and on mobile.',
     guardedLlm: () => ({ chat: async ({ purpose }) => modelResponse(
       purpose === 'design_review_gate' ? { verdict: 'pass', testPlan: plan } : { verdict: 'pass', findings: [] },
