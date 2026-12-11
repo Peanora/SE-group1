@@ -310,3 +310,46 @@ test('api candidate context retains src/db.mjs seed credentials even when candid
   assert.match(candidate.text, /--- EXCERPT: src\/db\.mjs:1 ---/u);
   assert.match(candidate.text, /seed-password-123/u);
 });
+
+test('triage defers to model and accepts test_defect when actual status is a valid conditional branch of the frozen endpoint', async () => {
+  const login = endpoint('login', 'POST', '/api/auth/login', [
+    json('ok', 200, ['user']),
+    json('unauthorized', 401, ['error']),
+  ]);
+  const { spec } = normalizeSpec(rawContractSpec(login));
+  const candidate = [app(`
+export function createApp() { return { handle({ method, pathname, body }) {
+  if (method === 'POST' && pathname === '/api/auth/login') {
+    if (body.includes('good')) return new Response(JSON.stringify({ user: 'admin' }), { status: 200 });
+    return new Response(JSON.stringify({ error: 'invalid credentials' }), { status: 401 });
+  }
+} }; }
+`)];
+  const httpTestCode = [
+    "test('[REQ-001] POST /api/auth/login', async () => {",
+    "  const response = await requestJson('/api/auth/login', { method: 'POST', body: { password: 'wrong' } });",
+    '  assert.equal(response.status, 200);',
+    '});',
+  ].join('\n');
+  let modelCalled = false;
+  const result = await triageSuiteFailure({ lastCoding: { files: candidate }, attemptVerification: { files: candidate, receipts: [] } }, {
+    requirements, spec, candidateCommit: 'revision', sourceHash: 'hash',
+    llm: { async chat() {
+      modelCalled = true;
+      return { content: JSON.stringify({
+        classification: 'test_defect',
+        summary: 'Test sent wrong demo password so login legitimately returned 401.',
+        rationale: 'src/app.mjs returns 401 on invalid password.',
+        faultTarget: 'http.test.mjs',
+        repairGuidance: 'Use the seeded credentials from src/db.mjs.',
+        evidence: null,
+      }) };
+    } },
+  }, {
+    id: 'api_test', scripts: { httpTestCode, browserTestCode: '' },
+    suite: { failures: [{ name: 'POST /api/auth/login', message: '401 !== 200', stack: 'at http.test.mjs:3:3' }] },
+  });
+  assert.equal(modelCalled, true);
+  assert.equal(result.classification, 'test_defect');
+  assert.equal(result.method, 'model');
+});

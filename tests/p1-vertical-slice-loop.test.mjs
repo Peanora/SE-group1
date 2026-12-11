@@ -281,3 +281,23 @@ test('recovery discards commit-ahead work, reuses shared-file history, and retri
     assert.deepEqual(resumed.coding.taskLedger[task.id], oldCheckpoint.taskLedger[task.id]);
   }
 });
+
+test('public-only UI slice can repair a missing static route in src/app.mjs seam, stays guarded by cumulative tests, and recovers cleanly', async t => {
+  const checkpoints = [];
+  const { coding } = await runFixture(t, (task, request) => {
+    if (task === 'TASK-003') {
+      assert.match(request.messages[1].content, /Controlled seam scope: src\/app\.mjs/u);
+      const seamApp = application({ '/open': 'open', '/review': 'review', '/styles.css': 'main { color: navy; }' });
+      return writeAndFinish(request.purpose, [...publicFiles, seamApp]);
+    }
+    if (task === 'TASK-004') return reply(request.purpose, [['run_self_check', {}]]);
+    return null;
+  }, { onSliceCheckpoint: state => checkpoints.push(state) });
+  assert.equal(coding.status, 'failed');
+  assert.equal(coding.taskLedger['TASK-003'].status, 'passed');
+  assert.deepEqual(coding.taskLedger['TASK-003'].seamWritePaths, [entry]);
+  assert.equal(coding.taskLedger['TASK-004'].status, 'failed');
+  const resumed = await runFixture(t, null, { taskRecoveryState: checkpoints.at(-1) });
+  assert.equal(resumed.coding.status, 'completed', resumed.coding.error);
+  assert.deepEqual(resumed.calls, ['TASK-004']);
+});
