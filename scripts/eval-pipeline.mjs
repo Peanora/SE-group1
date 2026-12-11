@@ -407,6 +407,9 @@ async function saveLiveRunArtifacts(targetOutDir, benchmark, preset, deliveryRes
   if (summary?.content) {
     await writeFile(path.join(artifactsDir, 'executive-summary.md'), summary.content, 'utf8');
   }
+  if (deliveryResult.nodeTraces) {
+    await writeFile(path.join(artifactsDir, 'node-traces.json'), `${JSON.stringify(deliveryResult.nodeTraces, null, 2)}\n`, 'utf8');
+  }
 }
 
 async function executeSingleEvaluation({ benchmark, preset, mode, localRuntime, targetOutDir, executor, llmForRole }) {
