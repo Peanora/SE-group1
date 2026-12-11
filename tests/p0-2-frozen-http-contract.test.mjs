@@ -295,3 +295,18 @@ test('model triage receives complete frozen rows outside the bounded spec previe
   assert.deepEqual(seen.expectedFrozenApiContract.endpoints.find(row => row.id === fixture.auth.id), fixture.auth);
   assert.ok(seen.observedCandidateRoutes.some(row => row.path === users.path && row.topLevelKeys.includes('id')));
 });
+
+test('api candidate context retains src/db.mjs seed credentials even when candidate exceeds inline size budget', () => {
+  const files = [
+    { path: 'src/app.mjs', content: 'export async function createApp(){ return { async handle(req){ if (req.method === "GET" && req.path === "/api/health") return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ ok: true }) }; return { status: 404, headers: {}, body: "" }; } }; }\n' + '// pad\n'.repeat(1800) },
+    { path: 'src/db.mjs', content: 'export function initDb(){ const seed = [{ username: "admin1", password: "seed-password-123", role: "admin" }]; return seed; }\n' },
+    { path: 'public/index.html', content: '<!doctype html><html><body>' + '<p>pad</p>'.repeat(900) + '</body></html>' },
+    { path: 'public/app.js', content: 'console.log("ready");\n' },
+    { path: 'public/styles.css', content: 'body { margin: 0; }\n' },
+    { path: 'src/helper1.mjs', content: 'export const a = 1;\n' },
+    { path: 'src/helper2.mjs', content: 'export const b = 2;\n' },
+  ];
+  const candidate = context.buildCandidateContext(files, { layer: 'api' });
+  assert.match(candidate.text, /--- EXCERPT: src\/db\.mjs:1 ---/u);
+  assert.match(candidate.text, /seed-password-123/u);
+});
