@@ -342,6 +342,7 @@ export function StudioApp() {
   const handleStartDelivery = async (opts: {
     engine: 'agentic' | 'legacy';
     workflowTemplate: 'standard' | 'fast';
+    complexityTrack?: 'auto' | 'simple' | 'complex';
     requirePrdApproval: boolean;
     workflowVersionId?: string;
     executionMode?: ExecutionMode;
@@ -357,6 +358,7 @@ export function StudioApp() {
         expectedSourceGeneration: project.sourceVersion?.generation ?? project.sourceGeneration,
         engine: opts.engine,
         workflowTemplate: opts.workflowTemplate,
+        complexityTrack: opts.complexityTrack,
         requirePrdApproval: opts.requirePrdApproval,
         workflowVersionId: opts.workflowVersionId,
         executionMode: opts.executionMode,
@@ -368,12 +370,15 @@ export function StudioApp() {
       setSelectedRunId(run.id);
       setAutomatic(run.automaticDelivery ?? { status: run.status || 'running', stage: 'spec', engine: opts.engine });
       setView('execution');
+      const trackLabel = run.complexityAssessment?.label || run.automaticDelivery?.complexityAssessment?.label;
       showToast(
         opts.executionMode === 'brownfield'
           ? '已启动存量 Git 仓库增量改造（隔离 Worktree）'
-          : opts.requirePrdApproval
-            ? '已启动自动交付（需求会议后将暂停等待确认 PRD）'
-            : '已启动自动交付',
+          : trackLabel
+            ? `已按「${trackLabel}」启动自动交付`
+            : opts.requirePrdApproval
+              ? '已启动自动交付（需求会议后将暂停等待确认 PRD）'
+              : '已启动自动交付',
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : '启动失败');

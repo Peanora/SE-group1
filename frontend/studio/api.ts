@@ -3,6 +3,8 @@ import type {
   AuditEventRecord,
   AutomaticDeliveryStatus,
   CheckpointRecord,
+  ComplexityAssessment,
+  ComplexityTrackOption,
   ExecutionMode,
   GitRepoInspection,
   HealthInfo,
@@ -53,6 +55,21 @@ export const studioApi = {
       body: JSON.stringify({ baseRevision, generation }),
     });
   },
+  assessComplexity: (
+    projectId: string,
+    payload: {
+      requirements?: string;
+      iterationFeedback?: string;
+      complexityTrack?: ComplexityTrackOption;
+      projectProfile?: string;
+      workflowTemplate?: 'standard' | 'fast';
+      executionMode?: ExecutionMode;
+    } = {},
+  ) =>
+    requestJson<{ assessment: ComplexityAssessment }>(
+      `/api/projects/${encodeURIComponent(projectId)}/assess-complexity`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
   startRun: (
     projectId: string,
     payload: {
@@ -60,6 +77,7 @@ export const studioApi = {
       expectedSourceGeneration?: number;
       engine?: 'agentic' | 'legacy';
       workflowTemplate?: 'standard' | 'fast';
+      complexityTrack?: ComplexityTrackOption;
       requirePrdApproval?: boolean;
       workflowVersionId?: string;
       executionMode?: ExecutionMode;
@@ -82,6 +100,7 @@ export const studioApi = {
           modelUsageConfirmed: true,
           ...(payload.engine ? { engine: payload.engine } : {}),
           ...(payload.workflowTemplate ? { workflowTemplate: payload.workflowTemplate } : {}),
+          ...(payload.complexityTrack ? { complexityTrack: payload.complexityTrack } : {}),
           ...(typeof payload.requirePrdApproval === 'boolean' ? { requirePrdApproval: payload.requirePrdApproval } : {}),
         },
       }),

@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { CloudUpload, FolderGit2, FolderPlus, Play, X } from 'lucide-react';
 import { studioApi } from './api';
-import type { ExecutionMode, GitRepoInspection, HealthInfo, WorkflowVersionRecord } from './types';
+import type {
+  ComplexityAssessment,
+  ComplexityTrackOption,
+  ExecutionMode,
+  GitRepoInspection,
+  HealthInfo,
+  WorkflowVersionRecord,
+} from './types';
 
 const SAMPLE_REQUIREMENT = `# 个人任务管理系统
 
@@ -164,6 +171,7 @@ export function StartDeliveryModal({
   onStart: (opts: {
     engine: 'agentic' | 'legacy';
     workflowTemplate: 'standard' | 'fast';
+    complexityTrack?: ComplexityTrackOption;
     requirePrdApproval: boolean;
     workflowVersionId?: string;
     executionMode?: ExecutionMode;
@@ -182,6 +190,9 @@ export function StartDeliveryModal({
   const [repoInfo, setRepoInfo] = useState<GitRepoInspection | null>(null);
   const [repoError, setRepoError] = useState('');
   const [template, setTemplate] = useState<'standard' | 'fast'>('standard');
+  const [complexityTrack, setComplexityTrack] = useState<ComplexityTrackOption>('auto');
+  const [assessment, setAssessment] = useState<ComplexityAssessment | null>(null);
+  const [assessmentLoading, setAssessmentLoading] = useState(false);
   const [requirePrdApproval, setRequirePrdApproval] = useState(true);
   const [lockedVersions, setLockedVersions] = useState<WorkflowVersionRecord[]>([]);
   const [selectedVersionId, setSelectedVersionId] = useState('');
@@ -195,6 +206,8 @@ export function StartDeliveryModal({
       setRepoInfo(null);
       setRepoError('');
       setTemplate('standard');
+      setComplexityTrack('auto');
+      setAssessment(null);
       setRequirePrdApproval(true);
       setSelectedVersionId('');
       setConsented(false);
@@ -209,9 +222,31 @@ export function StartDeliveryModal({
     }
   }, [open, projectId, agenticReady, agenticDefault, legacyReady]);
 
+  useEffect(() => {
+    if (!open || !projectId || !useAgentic) return;
+    let cancelled = false;
+    setAssessmentLoading(true);
+    studioApi
+      .assessComplexity(projectId, {
+        executionMode,
+        workflowTemplate: template,
+        complexityTrack,
+      })
+      .then(res => {
+        if (!cancelled) setAssessment(res.assessment);
+      })
+      .catch(() => {
+        if (!cancelled) setAssessment(null);
+      })
+      .finally(() => {
+        if (!cancelled) setAssessmentLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [open, projectId, useAgentic, executionMode, template, complexityTrack]);
+
   if (!open) return null;
 
-  const budget = health?.agenticDelivery?.budget;
+  const budget = assessment?.budget ?? health?.agenticDelivery?.budget;
 
   const handleInspect = async () => {
     if (!targetRepoPath.trim()) {
@@ -239,6 +274,7 @@ export function StartDeliveryModal({
     await onStart({
       engine: useAgentic ? 'agentic' : 'legacy',
       workflowTemplate: template,
+      ...(useAgentic ? { complexityTrack } : {}),
       requirePrdApproval: useAgentic ? requirePrdApproval : false,
       ...(useAgentic && selectedVersionId ? { workflowVersionId: selectedVersionId } : {}),
       executionMode: useAgentic ? executionMode : 'greenfield',
@@ -336,9 +372,117 @@ export function StartDeliveryModal({
                       setRequirePrdApproval(next === 'standard');
                     }}
                   >
-                    <option value="standard">完整 SE 工作流（多角色需求会议 → 设计规格 → PM 任务图 → 编码单测 → 接口/Edge E2E → 三席并行审查 → ZIP 复验）</option>
-                    <option value="fast">轻量快速工作流（跳过需求会议与 PM 模型调用，保留独立测试、三席审查与白盒追踪）</option>
+                    <option value="standard">完整 SE 工作流（三席需求会议 → 设计规格 → PM 任务图 → 编码单测 → 接口/Edge E2E → 四席并行审查 → ZIP 复验）</option>
+                    <option value="fast">轻量快速工作流（跳过需求会议与 PM 模型调用，保留独立测试、四席审查与白盒追踪）</option>
                   </select>
+                </div>
+
+                <div className="st-field">
+                  <span>复杂度评估与执行轨道</span>
+                  <select
+                    id="automatic-complexity-track"
+                    data-testid="start-modal-complexity-track"
+                    value={complexityTrack}
+                    onChange={e => {
+                      const next = e.target.value;
+                      setComplexityTrack(next === 'simple' || next === 'complex' ? next : 'auto');
+                    }}
+                  >
+                    <option value="auto">
+                      {assessment
+                        ? `自动判别（当前推荐：${assessment.assessedTier === 'complex' ? '复杂任务 · 多 Dev 并行流' : '简单任务 · 单 Dev 精简流'} · ${assessment.score}/100）`
+                        : '自动判别（启动前零调用确定性评估，简单走单 Dev、复杂走多 Dev 并行）'}
+                    </option>
+                    <option value="simple">手动指定：简单轨道（三席会议 + 单 Dev 直连编码 · 80 调用预算）</option>
+                    <option value="complex">手动指定：复杂轨道（三席会议 + 多 Worktree 并行编码 · 260–600 调用高预算）</option>
+                  </select>
+                </div>
+
+                <div
+                  className={`st-complexity-card ${assessment?.selectedTier === 'complex' ? 'is-complex' : 'is-simple'}`}
+                  data-testid="complexity-assessment-panel"
+                >
+                  <div className="st-complexity-head">
+                    <div className="st-complexity-badges">
+                      <span
+                        className={`st-track-badge ${assessment?.selectedTier === 'complex' ? 'is-complex' : 'is-simple'}`}
+                        data-testid="complexity-selected-tier"
+                      >
+                        {assessmentLoading && !assessment
+                          ? '正在评估复杂度…'
+                          : (assessment?.label || '等待复杂度评估')}
+                      </span>
+                      {assessment && (
+                        <span className="st-complexity-score" data-testid="complexity-score-pill">
+                          复杂度 {assessment.score} / 100（阈值 {assessment.threshold}）
+                        </span>
+                      )}
+                      {assessment?.mode === 'manual_override' && (
+                        <span className="st-track-override" data-testid="complexity-override-badge">
+                          人工覆盖（评估为{assessment.assessedTier === 'complex' ? '复杂' : '简单'}）
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {assessment && (
+                    <>
+                      <div className="st-complexity-contract">
+                        <div>
+                          <span>编码策略</span>
+                          <strong>
+                            {assessment.codingMode === 'multi_dev_parallel'
+                              ? '多 Dev 并行（Worktree）'
+                              : '单 Dev 直连编码'}
+                          </strong>
+                        </div>
+                        <div>
+                          <span>总调用上限</span>
+                          <strong>
+                            {assessment.selectedTier === 'complex'
+                              ? `${assessment.budget.maxTotalCalls} 起（扩容至 600）`
+                              : `${assessment.budget.maxTotalCalls} 次`}
+                          </strong>
+                        </div>
+                        <div>
+                          <span>单轮步数 / 返工</span>
+                          <strong>
+                            {assessment.budget.maxCoderTurnsPerAttempt} Turn · 最多 {assessment.budget.maxCodeAttempts} 轮
+                          </strong>
+                        </div>
+                        <div>
+                          <span>三席需求会议</span>
+                          <strong>保留执行</strong>
+                        </div>
+                      </div>
+
+                      <div className="st-signal-grid">
+                        {assessment.signals.map(sig => (
+                          <div key={sig.key} className={`st-signal-item${sig.matched ? ' is-hit' : ''}`}>
+                            <span>{sig.label}</span>
+                            <strong>{sig.score}/{sig.maxScore}</strong>
+                          </div>
+                        ))}
+                      </div>
+
+                      {assessment.forceComplexReasons.length > 0 && (
+                        <div className="st-complexity-note">
+                          强制复杂触发：{assessment.forceComplexReasons.join(' ')}
+                        </div>
+                      )}
+
+                      {assessment.downgradedWarning && (
+                        <div
+                          className="st-callout"
+                          role="alert"
+                          data-testid="complexity-downgrade-warning"
+                          style={{ marginTop: 8, borderColor: '#f59e0b', background: 'rgba(245, 158, 11, 0.12)', color: '#b45309' }}
+                        >
+                          ⚠ 当前需求评估为复杂任务（{assessment.score}/100），但已手动降级为简单轨道（单 Dev · 80 调用上限），存在预算不足或未并发拆分的风险，运行记录将如实标记为 manual_override。
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
 
                 <label id="automatic-prd-gate-option" className="st-check">
@@ -368,7 +512,9 @@ export function StartDeliveryModal({
             )}
 
             <div id="automatic-budget" className="st-callout">
-              {`Agentic 白盒 SE 引擎最多 ${budget?.maxTotalCalls ?? 80} 次模型调用（每轮编码最多 ${budget?.maxCoderTurnsPerAttempt ?? 26} 步，最多 ${budget?.maxCodeAttempts ?? 3} 轮，含三席并行审查），按真实回执计费，未知用量不补零。`}
+              {assessment?.selectedTier === 'complex'
+                ? `Agentic 白盒 SE 引擎 · 复杂轨道（${assessment.profileId}）：基础上限 ${budget?.maxTotalCalls ?? 260} 次模型调用（按任务数动态扩容最高 600 次，单轮编码 ${budget?.maxCoderTurnsPerAttempt ?? 56}–120 步，最多 ${budget?.maxCodeAttempts ?? 5}–8 轮，含三席会议与四席并行审查），按真实回执计费，未知用量不补零。`
+                : `Agentic 白盒 SE 引擎 · 简单轨道（${assessment?.profileId ?? 'small-zero-dep'}）：单 Dev 直连编码，最多 ${budget?.maxTotalCalls ?? 80} 次模型调用（每轮编码最多 ${budget?.maxCoderTurnsPerAttempt ?? 26} 步，最多 ${budget?.maxCodeAttempts ?? 3} 轮，保留三席会议与四席并行审查），按真实回执计费，未知用量不补零。`}
             </div>
 
             {agenticReady && (

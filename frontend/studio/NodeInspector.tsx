@@ -46,7 +46,7 @@ const NODE_META: Record<string, { label: string; short: string; icon: typeof Fil
   coding: { label: '编码与单元自测', short: '编码', icon: Code2 },
   api_test: { label: '自动化接口测试', short: '接口测', icon: Terminal },
   e2e_test: { label: '端到端集成验收', short: 'E2E', icon: Globe },
-  review: { label: '三席并行审查', short: '并审', icon: ShieldCheck },
+  review: { label: '四席并行审查', short: '并审', icon: ShieldCheck },
   release: { label: 'ZIP 封存复验', short: '交付', icon: PackageCheck },
 };
 
@@ -189,6 +189,11 @@ export function NodeInspector({
   };
 
   const reworkRounds = Math.max(0, (automatic?.attempts?.length ?? run.automaticDelivery?.attempts?.length ?? 1) - 1);
+  const routing = automatic?.complexityAssessment ?? run.automaticDelivery?.complexityAssessment ?? run.complexityAssessment ?? null;
+  const executionTrack = automatic?.executionTrack ?? run.automaticDelivery?.executionTrack ?? run.executionTrack ?? routing?.selectedTier ?? null;
+  const codingMode = automatic?.codingMode ?? run.automaticDelivery?.codingMode ?? run.codingMode ?? routing?.codingMode ?? null;
+  const budgetLimits = automatic?.budgetLimits ?? run.automaticDelivery?.budgetLimits ?? run.budgetLimits ?? routing?.budget ?? null;
+  const usedCalls = automatic?.usage?.calls ?? run.automaticDelivery?.usage?.calls ?? 0;
 
   return (
     <section className="st-card st-flow-card" data-testid="whitebox-node-inspector" aria-label="全流程节点白盒检视器">
@@ -196,10 +201,33 @@ export function NodeInspector({
         <div>
           <h3>10 节点白盒研发流水线（点击任意节点检视日志 / 产出 / 上下文提示词 / 测试与审查报告）</h3>
           <p className="st-flow-sub">
-            需求会议 → 设计规格 → PM DAG/CPM → 前置设计评审(测试计划+RMMM) → 编码单测 → 接口测 → E2E → 三席并审 → ZIP 复验
+            {executionTrack === 'complex'
+              ? '复杂轨道 · 三席会议 → 规格 → PM DAG/CPM → 前置设评 → 多 Dev 并行(Worktree) → 接口测 → E2E → 四席并审 → ZIP 复验'
+              : executionTrack === 'simple'
+                ? '简单轨道 · 三席会议 → 规格 → 轻量规划 → 单 Dev 直连编码 → 接口测 → E2E → 四席并审 → ZIP 复验'
+                : '需求会议 → 设计规格 → PM DAG/CPM → 前置设计评审(测试计划+RMMM) → 编码单测 → 接口测 → E2E → 四席并审 → ZIP 复验'}
           </p>
         </div>
         <div className="st-flow-badges">
+          {executionTrack && (
+            <span
+              className={`st-flow-pill ${executionTrack === 'complex' ? 'st-pill-complex' : 'st-pill-simple'}`}
+              data-testid="run-track-badge"
+            >
+              {executionTrack === 'complex' ? '多 Dev 并行复杂流' : '单 Dev 精简流'}
+              {routing ? ` · ${routing.score}/100` : ''}
+            </span>
+          )}
+          {routing?.mode === 'manual_override' && (
+            <span className="st-flow-pill st-pill-warn" data-testid="run-track-override-badge">
+              人工覆盖（评估为{routing.assessedTier === 'complex' ? '复杂' : '简单'}）
+            </span>
+          )}
+          {budgetLimits?.maxTotalCalls && (
+            <span className="st-flow-pill" data-testid="run-budget-pill">
+              调用 {usedCalls} / {budgetLimits.maxTotalCalls}
+            </span>
+          )}
           {reworkRounds > 0 && <span className="st-flow-pill st-pill-warn">返工 {reworkRounds} 轮</span>}
           {activeNode.mode && <span className="st-flow-pill">{MODE_LABELS[activeNode.mode] || activeNode.mode}</span>}
         </div>
@@ -230,11 +258,13 @@ export function NodeInspector({
                 <div className="st-fnode-metric">
                   {st === 'awaiting_approval'
                     ? '待人工确认'
-                    : trace?.mode === 'multi_agent_parallel'
-                      ? '三席并发'
-                      : trace?.durationMs != null
-                        ? formatDuration(trace.durationMs)
-                        : (st === 'skipped' ? '已跳过' : '待执行')}
+                    : id === 'coding' && codingMode
+                      ? (codingMode === 'multi_dev_parallel' ? '多 Dev 并行' : '单 Dev 直连')
+                      : trace?.mode === 'multi_agent_parallel'
+                        ? (id === 'review' ? '四席并发' : '三席并发')
+                        : trace?.durationMs != null
+                          ? formatDuration(trace.durationMs)
+                          : (st === 'skipped' ? '已跳过' : '待执行')}
                 </div>
               </button>
               {index < ORDERED_NODE_IDS.length - 1 && (
@@ -360,6 +390,65 @@ export function NodeInspector({
             {prdApproval.note ? ` · 备注：${prdApproval.note}` : ''}）
           </span>
         </div>
+      )}
+
+      {/* Complexity Assessment & Dual-Track Routing Breakdown Card on Intake */}
+      {selectedNodeId === 'intake' && routing && (
+        <section
+          className={`st-complexity-card ${routing.selectedTier === 'complex' ? 'is-complex' : 'is-simple'}`}
+          data-testid="intake-complexity-card"
+          aria-label="前置复杂度评估与双轨路由决策"
+          style={{ margin: '10px 0 12px' }}
+        >
+          <div className="st-complexity-head">
+            <div className="st-complexity-badges">
+              <span className={`st-track-badge ${routing.selectedTier === 'complex' ? 'is-complex' : 'is-simple'}`}>
+                {routing.label}
+              </span>
+              <span className="st-complexity-score">
+                评分 {routing.score} / 100（阈值 {routing.threshold}）
+              </span>
+              <span className="st-ni-badge">
+                {routing.mode === 'manual_override'
+                  ? `人工覆盖（原评估：${routing.assessedTier === 'complex' ? '复杂' : '简单'}）`
+                  : routing.mode === 'auto_confirmed'
+                    ? '自动评估 · 已确认'
+                    : '自动判别'}
+              </span>
+              {budgetLimits && (
+                <span className="st-ni-badge">
+                  实际生效预算：{budgetLimits.maxTotalCalls} 次调用 / {budgetLimits.maxCoderTurnsPerAttempt} Turn / {budgetLimits.maxCodeAttempts} 轮
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="st-signal-grid">
+            {routing.signals.map(sig => (
+              <div key={sig.key} className={`st-signal-item${sig.matched ? ' is-hit' : ''}`}>
+                <span>{sig.label}</span>
+                <strong>{sig.score}/{sig.maxScore}</strong>
+                {sig.evidence.length > 0 && <small>{sig.evidence.join('；')}</small>}
+              </div>
+            ))}
+          </div>
+
+          {routing.reasons.length > 0 && (
+            <div className="st-complexity-note">
+              判定依据：{routing.reasons.join(' ')}
+            </div>
+          )}
+
+          {routing.downgradedWarning && (
+            <div
+              className="st-callout"
+              role="alert"
+              style={{ marginTop: 6, borderColor: '#f59e0b', background: 'rgba(245, 158, 11, 0.12)', color: '#b45309' }}
+            >
+              ⚠ 风险提示：评估为复杂任务，但本次运行被人工指定为简单轨道（单 Dev · 80 次调用上限）。
+            </div>
+          )}
+        </section>
       )}
 
       {/* Structured Cross-Critique & Fail-Closed Evidence Guard Highlight Card */}

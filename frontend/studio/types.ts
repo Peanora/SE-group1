@@ -549,10 +549,58 @@ export interface LayerCommitRecord {
   durationMs?: number;
 }
 
+export type ComplexityTier = 'simple' | 'complex';
+export type ComplexityTrackOption = 'auto' | ComplexityTier;
+
+export interface ComplexitySignal {
+  key: string;
+  label: string;
+  score: number;
+  maxScore: number;
+  matched: boolean;
+  evidence: string[];
+}
+
+export interface BudgetLimits {
+  maxTotalCalls: number;
+  maxCoderTurnsPerAttempt: number;
+  maxCodeAttempts: number;
+  timeoutMs: number;
+  maxSpecCalls?: number;
+  maxTestRoundsPerCandidate?: number;
+}
+
+export interface ComplexityAssessment {
+  score: number;
+  threshold: number;
+  signals: ComplexitySignal[];
+  forceComplexReasons: string[];
+  assessedTier: ComplexityTier;
+  selectedTier: ComplexityTier;
+  requestedTrack?: ComplexityTrackOption | null;
+  requestedProfile?: string | null;
+  executionMode?: ExecutionMode | string;
+  mode: 'auto' | 'auto_confirmed' | 'manual_override' | string;
+  reasons: string[];
+  downgradedWarning: boolean;
+  recommendedProfile: string;
+  profileId: string;
+  codingMode: 'single_dev_direct' | 'multi_dev_parallel' | string;
+  enableParallelSubWorkflows: boolean;
+  useLayeredCoding: boolean;
+  label: string;
+  budget: BudgetLimits;
+  nodes?: Record<string, boolean | string>;
+}
+
 export interface AutomaticDeliveryStatus {
   enabled?: boolean;
   engine?: string;
   workflowTemplate?: 'standard' | 'fast';
+  complexityAssessment?: ComplexityAssessment | null;
+  executionTrack?: ComplexityTier | null;
+  codingMode?: 'single_dev_direct' | 'multi_dev_parallel' | string | null;
+  budgetLimits?: BudgetLimits | null;
   requirePrdApproval?: boolean;
   prdApproval?: PrdApprovalState | null;
   meeting?: {
@@ -642,6 +690,10 @@ export interface RunRecord {
   workflowVersionTag?: string | null;
   workflowGraph?: WorkflowGraphDraft | null;
   workflowTemplate?: 'standard' | 'fast';
+  complexityAssessment?: ComplexityAssessment | null;
+  executionTrack?: ComplexityTier | null;
+  codingMode?: 'single_dev_direct' | 'multi_dev_parallel' | string | null;
+  budgetLimits?: BudgetLimits | null;
   requirePrdApproval?: boolean;
   prdApproval?: PrdApprovalState | null;
   pendingHumanNodeId?: string | null;
