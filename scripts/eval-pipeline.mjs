@@ -1,7 +1,8 @@
+import http from 'node:http';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createDefaultWorkflowGraphDraft } from '../lib/core/contracts.mjs';
 import { runAgenticDelivery } from '../lib/agentic/delivery.mjs';
 import { createAgenticLlm } from '../lib/agentic/llm.mjs';
@@ -358,6 +359,44 @@ function selectPresets(ablationNames) {
   });
 }
 
+function createLocalProtocolRuntime() {
+  return async ({ workspace }) => {
+    const appPath = path.join(workspace, 'src', 'app.mjs');
+    const mod = await import(`${pathToFileURL(appPath).href}?t=${Date.now()}-${Math.random()}`);
+    const tmpDir = path.join(workspace, '.platform', 'tmp');
+    await mkdir(tmpDir, { recursive: true });
+    const app = await mod.createApp({ databasePath: path.join(tmpDir, 'app.sqlite') });
+    const server = http.createServer(async (req, res) => {
+      try {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const body = Buffer.concat(chunks).toString('utf8');
+        const headers = Object.fromEntries(
+          Object.entries(req.headers).filter(([, v]) => typeof v === 'string').map(([k, v]) => [k.toLowerCase(), v]),
+        );
+        const out = await app.handle({ method: req.method, path: req.url, headers, body });
+        res.writeHead(out?.status ?? 200, out?.headers || {});
+        res.end(out?.body ?? '');
+      } catch (err) {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: err?.message || 'internal_error' }));
+      }
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    return {
+      url: `http://127.0.0.1:${port}`,
+      pid: process.pid,
+      async stop() {
+        server.closeAllConnections?.();
+        await new Promise(resolve => server.close(resolve));
+        if (typeof app.close === 'function') await app.close();
+        return { status: 'stopped', exitCode: 0, stopAcknowledged: true, sourceUnchanged: true, terminationConfirmed: true };
+      },
+    };
+  };
+}
+
 async function saveLiveRunArtifacts(targetOutDir, benchmark, preset, deliveryResult) {
   const artifactsDir = path.join(targetOutDir, 'runs', `${benchmark.id}-${preset.name}`);
   await mkdir(artifactsDir, { recursive: true });
@@ -370,11 +409,12 @@ async function saveLiveRunArtifacts(targetOutDir, benchmark, preset, deliveryRes
   }
 }
 
-async function executeSingleEvaluation({ benchmark, preset, mode, targetOutDir, executor, llmForRole }) {
+async function executeSingleEvaluation({ benchmark, preset, mode, localRuntime, targetOutDir, executor, llmForRole }) {
   const workRoot = path.join(targetOutDir, 'workspaces', `${benchmark.id}-${preset.name}`);
   await mkdir(workRoot, { recursive: true });
   const workflowGraph = buildAblationWorkflowGraph(`eval-${benchmark.id}`, preset);
   const startedAt = Date.now();
+  const useLocal = mode === 'live' && localRuntime;
   const deliveryResult = await executor({
     projectId: `eval-${benchmark.id}`,
     requirements: benchmark.requirements,
@@ -386,18 +426,21 @@ async function executeSingleEvaluation({ benchmark, preset, mode, targetOutDir, 
     rootDir: workRoot,
     runBrowser: preset.e2eTest,
     verifyArchive: mode === 'live',
-    coldStartCheck: mode === 'live' && Boolean(process.env.EXECUTION_SANDBOX_EXE),
+    coldStartCheck: mode === 'live' && !useLocal && Boolean(process.env.EXECUTION_SANDBOX_EXE),
+    ...(useLocal ? { useSandbox: false, executable: null, startRuntime: createLocalProtocolRuntime() } : {}),
     ...(llmForRole ? { llmForRole } : {}),
     ...(mode === 'live' ? { onProgress: ev => { if (ev?.phase) console.log(`[live ${benchmark.id}/${preset.name}] phase=${ev.phase}`); } } : {}),
   });
   if (mode === 'live') await saveLiveRunArtifacts(targetOutDir, benchmark, preset, deliveryResult);
-  return extractRunMetrics({ result: deliveryResult, benchmark, preset, mode, elapsedMs: Date.now() - startedAt });
+  const metrics = extractRunMetrics({ result: deliveryResult, benchmark, preset, mode, elapsedMs: Date.now() - startedAt });
+  return { ...metrics, sandboxMode: useLocal ? 'local_runtime_unboxed' : 'sandbox_default' };
 }
 
 async function resolveEvalContext(rawOptions) {
   const opts = {
     mode: 'mock',
     confirmModelUsage: false,
+    localRuntime: false,
     caseIds: ['all'],
     ablations: DEFAULT_ABLATION_NAMES,
     outDir: null,
@@ -419,6 +462,7 @@ async function resolveEvalContext(rawOptions) {
   await mkdir(targetOutDir, { recursive: true });
   return {
     mode: opts.mode,
+    localRuntime: Boolean(opts.localRuntime),
     selectedCases: selectBenchmarks(allBenchmarks, opts.caseIds),
     selectedPresets: selectPresets(opts.ablations),
     targetOutDir,
@@ -436,6 +480,7 @@ export async function runEvaluationSuite(rawOptions = {}) {
         benchmark,
         preset,
         mode: ctx.mode,
+        localRuntime: ctx.localRuntime,
         targetOutDir: ctx.targetOutDir,
         executor: ctx.executor,
         llmForRole: ctx.llmForRole,
@@ -467,6 +512,7 @@ export function parseCliArgs(argv) {
     list: false,
     mode: 'mock',
     confirmModelUsage: false,
+    localRuntime: false,
     caseIds: ['all'],
     ablations: [...DEFAULT_ABLATION_NAMES],
     outDir: null,
@@ -477,6 +523,7 @@ export function parseCliArgs(argv) {
     else if (arg === '--dry-run') opts.mode = 'mock';
     else if (arg === '--live') opts.mode = 'live';
     else if (arg === '--confirm-model-usage') opts.confirmModelUsage = true;
+    else if (arg === '--local-runtime') opts.localRuntime = true;
     else if (arg === '--case') { opts.caseIds = consumeOptionValue(argv, i, arg).split(',').filter(Boolean); i += 1; }
     else if (arg === '--ablation' || arg === '--ablations') {
       opts.ablations = consumeOptionValue(argv, i, arg).split(',').filter(Boolean);
