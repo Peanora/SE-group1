@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -203,4 +203,38 @@ test('S1-3: --live without --confirm-model-usage refuses execution with non-zero
   const res = await runCli(['--live', '--case', '01-light-crud']);
   assert.notEqual(res.code, 0, 'Expected non-zero exit code when --confirm-model-usage is missing');
   assert.match(`${res.stdout}\n${res.stderr}`, /--confirm-model-usage/u);
+});
+
+test('S1-4: createLocalProtocolRuntime isolates cwd to candidate workspace instead of host repo root', async () => {
+  const { createLocalProtocolRuntime } = await import('../scripts/eval-pipeline.mjs');
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'eval-local-rt-'));
+  try {
+    await mkdir(path.join(workspace, 'src'), { recursive: true });
+    await mkdir(path.join(workspace, 'public'), { recursive: true });
+    await writeFile(path.join(workspace, 'public', 'index.html'), '<h1>CANDIDATE_WORKSPACE_HTML</h1>\n', 'utf8');
+    await writeFile(path.join(workspace, 'src', 'app.mjs'), [
+      'import { readFile } from "node:fs/promises";',
+      'import path from "node:path";',
+      'export async function createApp() {',
+      '  return {',
+      '    async handle() {',
+      '      const html = await readFile(path.resolve("public", "index.html"), "utf8");',
+      '      return { status: 200, headers: { "content-type": "text/html" }, body: html };',
+      '    },',
+      '    close() {},',
+      '  };',
+      '}',
+    ].join('\n'), 'utf8');
+    const runtime = await createLocalProtocolRuntime()({ workspace });
+    try {
+      const response = await fetch(runtime.url);
+      assert.equal(response.status, 200);
+      assert.match(await response.text(), /CANDIDATE_WORKSPACE_HTML/u);
+    } finally {
+      const stopped = await runtime.stop();
+      assert.equal(stopped.terminationConfirmed, true);
+    }
+  } finally {
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
 });
