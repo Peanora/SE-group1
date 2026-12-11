@@ -195,7 +195,7 @@ test('display name mismatch repairs only the failed browser fragment on the same
   assert.equal(triageCalls(observed).length, 1);
   assert.equal(call.role, 'review');
   assert.equal(call.jsonMode, true);
-  assert.equal(call.maxOutputTokens, 2048);
+  assert.equal(call.maxOutputTokens, 8192);
   const payload = JSON.parse(call.messages[1].content);
   assert.equal(payload.requirements, REQUIREMENTS);
   assert.equal(payload.spec.requirements[0].id, 'REQ-001');
