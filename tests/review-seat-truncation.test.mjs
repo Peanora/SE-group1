@@ -34,3 +34,68 @@ for (const truncateRetry of [false, true]) {
     assert.equal(first.verdict, truncateRetry ? 'incomplete' : 'pass');
   });
 }
+
+test('a seat with unverified blocking evidence retries alone with file snippets and recovers without killing peer seats', async () => {
+  const [affected, unaffected] = REVIEW_SEATS;
+  const candidateFiles = [{
+    path: 'public/index.html',
+    content: '<!doctype html>\n<html>\n<body>\n  <script>alert(1)</script>\n</body>\n</html>\n',
+  }];
+  const calls = [];
+  const receipts = [];
+  const llm = { async chat({ purpose, messages }) {
+    calls.push({ purpose, prompt: messages.at(-1)?.content ?? '' });
+    if (purpose === `review_seat_${affected.id}`) {
+      return {
+        content: JSON.stringify({
+          verdict: 'fail',
+          summary: 'CSP inline script violation',
+          checklist: [{ item: 'CSP 合规', status: 'fail', note: '存在内联脚本' }],
+          issues: [{
+            category: 'code_defect', severity: 'blocking', key: 'csp_inline', title: '内联脚本违反 CSP',
+            target: 'public/index.html', detail: '禁止内联脚本',
+            evidence: { path: 'public/index.html', startLine: 4, endLine: 4, quote: '<script>fabricated_summary()</script>' },
+          }],
+        }),
+        finishReason: 'stop', receipt: { purpose, outputTokens: 80 },
+      };
+    }
+    if (purpose === `review_seat_${affected.id}_evidence_retry`) {
+      assert.match(messages.at(-1).content, /4:   <script>alert\(1\)<\/script>/u);
+      return {
+        content: JSON.stringify({
+          verdict: 'fail',
+          summary: 'CSP inline script violation',
+          checklist: [{ item: 'CSP 合规', status: 'fail', note: '存在内联脚本' }],
+          issues: [{
+            category: 'code_defect', severity: 'blocking', key: 'csp_inline', title: '内联脚本违反 CSP',
+            target: 'public/index.html', detail: '禁止内联脚本',
+            evidence: { path: 'public/index.html', startLine: 4, endLine: 4, quote: '  <script>alert(1)</script>' },
+          }],
+        }),
+        finishReason: 'stop', receipt: { purpose, outputTokens: 80 },
+      };
+    }
+    return {
+      content: JSON.stringify({ verdict: 'pass', checklist: buildValidReviewChecklist(), issues: [] }),
+      finishReason: 'stop', receipt: { purpose, outputTokens: 50 },
+    };
+  } };
+  const opts = {
+    llm, requirements: 'Enforce strict CSP.', candidateFiles, httpTestCode: '', browserTestCode: '',
+    executionResult: { allPassed: false, http: { ok: true }, browserSuite: { ok: false } },
+    resolvedStaticAudit: { lint: { status: 'completed' } }, previousIssues: [], bugTracker: [], receipts,
+  };
+  const [first, second] = await Promise.all([affected, unaffected].map(seat => runReviewSeat({ ...opts, seat })));
+  assert.deepEqual(calls.map(call => call.purpose).sort(), [
+    `review_seat_${affected.id}`,
+    `review_seat_${affected.id}_evidence_retry`,
+    `review_seat_${unaffected.id}`,
+  ].sort());
+  assert.equal(first.complete, true);
+  assert.equal(first.verdict, 'fail');
+  assert.equal(first.blockingCount, 1);
+  assert.equal(first.issues[0].evidenceStatus, 'verified');
+  assert.equal(second.complete, true);
+  assert.equal(second.verdict, 'pass');
+});

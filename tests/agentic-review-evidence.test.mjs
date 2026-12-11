@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { verifyIssueEvidence } from '../lib/agentic/review/evidence.mjs';
+import { attachIssueEvidence, verifyIssueEvidence } from '../lib/agentic/review/evidence.mjs';
 import { normalizeReviewChecklist } from '../lib/agentic/review/checklist.mjs';
 import { updateBugTracker } from '../lib/agentic/acceptance/review.mjs';
 
@@ -57,4 +57,43 @@ test('B-8 failure, skip, stale source, old commit, unknown or unrelated tests ca
   }
   assert.equal(updateBugTracker([{ ...original, regressionTests: [] }], { issues: [], closureEvidence: proof })[0].status, 'resolved_unverified');
   assert.equal(updateBugTracker([original], { issues: [{ key: original.key, evidenceStatus: 'unverified' }], closureEvidence: proof })[0].status, 'open');
+});
+
+test('attachIssueEvidence deterministically relocates unique shifted or trimmed quotes while rejecting fabricated ones', () => {
+  const richFiles = [{
+    path: 'src/app.mjs',
+    content: [
+      'export function createApp() {',
+      '  const headers = { "content-type": "text/html" };',
+      '  if (req.path === "/styles.css") {',
+      '    return { status: 404, headers, body: "missing static asset" };',
+      '  }',
+      '  return { status: 200, headers, body: "<script>inline()</script>" };',
+      '}',
+    ].join('\n'),
+  }];
+  const shifted = attachIssueEvidence({
+    key: 'csp', severity: 'blocking',
+    evidence: { path: 'src/app.mjs', startLine: 4, endLine: 4, quote: '  return { status: 200, headers, body: "<script>inline()</script>" };' },
+  }, richFiles, { candidateCommit: commit, sourceHash });
+  assert.equal(shifted.evidenceStatus, 'verified');
+  assert.equal(shifted.severity, 'blocking');
+  assert.equal(shifted.evidence.startLine, 6);
+  assert.equal(shifted.evidence.endLine, 6);
+
+  const trimmed = attachIssueEvidence({
+    key: 'static', severity: 'blocking',
+    evidence: { path: 'src/app.mjs', startLine: 3, endLine: 3, quote: 'return { status: 404, headers, body: "missing static asset" };' },
+  }, richFiles, { candidateCommit: commit, sourceHash });
+  assert.equal(trimmed.evidenceStatus, 'verified');
+  assert.equal(trimmed.evidence.startLine, 4);
+  assert.equal(trimmed.evidence.quote, '    return { status: 404, headers, body: "missing static asset" };');
+
+  const fabricated = attachIssueEvidence({
+    key: 'fake', severity: 'blocking',
+    evidence: { path: 'src/app.mjs', startLine: 4, endLine: 4, quote: '    return { status: 500, body: "invented line" };' },
+  }, richFiles, { candidateCommit: commit, sourceHash });
+  assert.equal(fabricated.evidenceStatus, 'unverified');
+  assert.equal(fabricated.originalSeverity, 'blocking');
+  assert.equal(fabricated.severity, 'advisory');
 });
