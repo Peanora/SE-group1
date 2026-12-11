@@ -82,7 +82,7 @@ test('S3-3: dynamic budget scales with task count and enforces profile hard caps
   const small12 = computeProfileBudget('small-zero-dep', { taskCount: 12 });
   assert.equal(small4.maxCoderTurnsPerAttempt, 26);
   assert.equal(small4.maxTotalCalls, 80);
-  assert.equal(small4.timeoutMs, 900_000);
+  assert.equal(small4.timeoutMs, 1_800_000);
   assert.equal(small12.maxTotalCalls, 80, 'small-zero-dep must remain capped at 80 calls');
 
   const medProfile = resolveProjectProfile('medium-modular');

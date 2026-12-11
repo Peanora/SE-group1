@@ -82,7 +82,7 @@ test('profile budgets keep the lean caps and scale complex runs', () => {
   assert.equal(medium.hardCap.maxTotalCalls, 600);
   assert.deepEqual(computeProfileBudget('medium-modular', { taskCount: 5 }), {
     maxSpecCalls: 12, maxCodeAttempts: 5, maxCoderTurnsPerAttempt: 62,
-    maxTestRoundsPerCandidate: 3, maxTotalCalls: 285, timeoutMs: 2_520_000,
+    maxTestRoundsPerCandidate: 3, maxTotalCalls: 285, timeoutMs: 3_780_000,
   });
   const small = PROJECT_PROFILES['small-zero-dep'].budget;
   assert.equal(small.base.maxTotalCalls, 80);
