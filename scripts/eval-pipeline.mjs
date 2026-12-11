@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createDefaultWorkflowGraphDraft } from '../lib/core/contracts.mjs';
 import { runAgenticDelivery } from '../lib/agentic/delivery.mjs';
 import { createAgenticLlm } from '../lib/agentic/llm.mjs';
+import { loadEnv } from '../server.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_BENCHMARK_DIR = path.resolve(THIS_DIR, '..', 'examples', 'eval-benchmarks');
@@ -190,6 +191,18 @@ function recordObservedSkip(metrics, nodeId, skipped) {
   }
 }
 
+function extractReleaseSummary(result) {
+  const coldStart = result.releaseVerification?.coldStart;
+  const coldStartStatus = coldStart?.status ?? (coldStart?.skipped ? 'skipped' : null);
+  return {
+    zipSha256: result.delivery?.sha256 || null,
+    archiveVerificationStatus: result.releaseVerification?.status || null,
+    coldStartStatus,
+    releaseGateStatus: result.releaseGate?.status || null,
+    releaseGateWarnings: result.releaseGate?.warnings || [],
+  };
+}
+
 export function extractRunMetrics({ result, benchmark, preset, mode, elapsedMs }) {
   const attempts = Array.isArray(result.attempts) ? result.attempts : [];
   const lastAttempt = attempts.at(-1) || {};
@@ -219,6 +232,7 @@ export function extractRunMetrics({ result, benchmark, preset, mode, elapsedMs }
     unitTests: extractUnitCounts(lastAttempt.selfCheck),
     httpTests: extractSuiteCounts(lastAttempt.http, nodeMetrics.api_test?.status),
     e2eTests: extractSuiteCounts(lastAttempt.browser, nodeMetrics.e2e_test?.status),
+    ...extractReleaseSummary(result),
     ...reviewAgg,
     error: result.error || null,
   };
@@ -344,6 +358,18 @@ function selectPresets(ablationNames) {
   });
 }
 
+async function saveLiveRunArtifacts(targetOutDir, benchmark, preset, deliveryResult) {
+  const artifactsDir = path.join(targetOutDir, 'runs', `${benchmark.id}-${preset.name}`);
+  await mkdir(artifactsDir, { recursive: true });
+  if (deliveryResult.zipBytes) {
+    await writeFile(path.join(artifactsDir, `${benchmark.id}-${preset.name}-delivery.zip`), deliveryResult.zipBytes);
+  }
+  const summary = deliveryResult.artifacts?.find(a => a.name === 'executive-summary.md');
+  if (summary?.content) {
+    await writeFile(path.join(artifactsDir, 'executive-summary.md'), summary.content, 'utf8');
+  }
+}
+
 async function executeSingleEvaluation({ benchmark, preset, mode, targetOutDir, executor, llmForRole }) {
   const workRoot = path.join(targetOutDir, 'workspaces', `${benchmark.id}-${preset.name}`);
   await mkdir(workRoot, { recursive: true });
@@ -353,15 +379,18 @@ async function executeSingleEvaluation({ benchmark, preset, mode, targetOutDir, 
     projectId: `eval-${benchmark.id}`,
     requirements: benchmark.requirements,
     workflowTemplate: 'standard',
+    projectProfile: benchmark.scaleTier,
     workflowGraph,
     ablationName: preset.name,
     ablationConfig: preset,
     rootDir: workRoot,
     runBrowser: preset.e2eTest,
     verifyArchive: mode === 'live',
-    coldStartCheck: mode === 'live',
+    coldStartCheck: mode === 'live' && Boolean(process.env.EXECUTION_SANDBOX_EXE),
     ...(llmForRole ? { llmForRole } : {}),
+    ...(mode === 'live' ? { onProgress: ev => { if (ev?.phase) console.log(`[live ${benchmark.id}/${preset.name}] phase=${ev.phase}`); } } : {}),
   });
+  if (mode === 'live') await saveLiveRunArtifacts(targetOutDir, benchmark, preset, deliveryResult);
   return extractRunMetrics({ result: deliveryResult, benchmark, preset, mode, elapsedMs: Date.now() - startedAt });
 }
 
@@ -379,6 +408,9 @@ async function resolveEvalContext(rawOptions) {
   if (opts.mode === 'live' && opts.confirmModelUsage !== true) {
     const err = new Error('Refused: --live mode invokes real external LLM APIs and requires explicit --confirm-model-usage authorization.');
     throw Object.assign(err, { code: 'model_usage_not_confirmed' });
+  }
+  if (opts.mode === 'live' && !opts.runDelivery) {
+    await loadEnv();
   }
   const allBenchmarks = await loadBenchmarks(opts.benchmarkDir);
   const targetOutDir = opts.outDir
