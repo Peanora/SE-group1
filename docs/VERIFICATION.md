@@ -1,5 +1,31 @@
 # 首版验证记录
 
+## 2026-12-11 全量整改 Wave 0–4B 离线门禁与真实模型三项目梯度/消融实测
+
+- **验证分支与环境**：`feat/remediation-all`（在 `b7d935c` 基础上合入 Wave 0–4B）；Node.js `v22.21.0`（Windows）；离线全量门禁零模型调用，真实模型实测经用户明确授权使用 `.env` `deepseek-flash`（所有实测运行 `unknownUsageCalls = 0`）。
+- **沙盒边界诚实声明**：当前非交互式 Agent 终端嵌套 Windows MXC 返回 `0xC0000142`（`STATUS_DLL_INIT_FAILED`，与 2026-12-07 记录一致）。本次通过 `scripts/eval-pipeline.mjs --live --confirm-model-usage --local-runtime` 使用协议校验本地运行时执行实测，结果如实记录 `sandboxMode = local_runtime_unboxed`、`coldStartStatus = skipped`；平台生产代码中 Windows MXC 与受保护外壳安全门禁保持原状未放宽。完整 MXC 冷启复验需在常规 Windows 桌面会话（`WinSta0\Default`）去掉 `--local-runtime` 执行。
+- **真实模型梯度与消融实测汇总（全部如实记录，无伪造通过）**：
+
+| 实测批次与用例 | 档位 | 消融配置 | 实际模型调用 (`unknownUsage`) | 耗时 | 实测核验事实 | 终态与原因 |
+| --- | --- | --- | ---: | ---: | --- | --- |
+| `final-01-full`（`ab969734`） | `small-zero-dep` | `full` | **62** (`0`) | 275s | 完整通过 `meeting→spec→planning→design_review→coding`（并行 Worktree + 单测 10/10）→ `api_test` **28/30 通过**；2 次 L1 短路跳过 `e2e_test`/`review`；第 2 轮返工仅 10 Turn；生成 34 行 `executive-summary.md` | `failed`（`Stalled`：2 项 API 断言跨 2 轮一致失败，诚实止损） |
+| `ablation-01 / 01-light-crud` | `small-zero-dep` | `full` | **80** (`0`) | 297s | Layer 2 启动双 Worktree 并行子工作流（`TASK-003`+`TASK-004`），预写校验拦截越权写 `tests/layer2.verify.mjs`，42.7s 合并 2 个 Worktree；第 2 轮 `api_test` **49/49 全过**；真实 Edge 桌面+移动 `e2e_test` 拦截编辑框 `data-testid` 缺陷并触发 L2 短路跳过 `review` | `failed`（第 3 轮返工触达 `small-zero-dep` 80 调用预算上限） |
+| `ablation-01 / 01-light-crud` | `small-zero-dep` | `no_design_review` | **59** (`0`) | 389s | `design_review` 真实跳过（0 调用，总调用较 `full` 节省 21 次）；单测 **43/43**、API **37/37 全过**；真实 Edge E2E 拦截统计刷新超时并触发 L2 短路 | `failed`（`Stalled`：E2E 相同失败跨 2 轮止损） |
+| `ablation-01 / 01-light-crud` | `small-zero-dep` | `no_review` | **34** (`0`) | 170s | 编码 14 Turn 通过（996 SLOC，单测 5/5）；`api_test` 脚本生成 JSON 解析失败后触发 **L1 `verification_failed`** 诚实停机（跳过 `e2e_test`/`review`，0 误转 `rework_code`） | `failed`（`verification_failed`） |
+| `ablation-01 / 01-light-crud` | `small-zero-dep` | `no_e2e_test` | **48** (`0`) | 206s | 通过 `meeting→spec→planning→design_review`（29 测试用例），并行子工作流 `TASK-006` 触达 12 轮预算 | `failed`（`coding` 子工作流轮次上限） |
+| `gradient-full-v5 / 02-stateful-workflow` | `small-zero-dep` | `full` | **51** (`0`) | 316s | 通过 `meeting`（9 需求/15 AC）→ `spec`（15 需求/13 接口）→ `planning`（6 任务）→ `design_review`（40 测试用例/5 RMMM 风险）→ `coding`（**17/17 单测**，1363 SLOC，10 文件） | `failed`（`api_test` 脚本 8192 token 截断；已在 `b843e77` 提至 12288） |
+| `gradient-full-v5 / 03-medium-multi-entity` | `medium-modular` | `full` | **92** (`0`) | 623s | 通过 `meeting`（15 需求/3 Persona/15 AC）→ `spec`（18 需求/38 接口）→ `planning`（9 任务）→ `design_review`（45 测试用例/5 RMMM 风险）→ `coding` 第 1 轮 → `api_test`（生成并执行 **51 条真实 HTTP/SQLite 测试**）→ L1 短路 → 第 2 轮返工 | `failed`（`coding` 第 2 轮连续 10 轮只读停滞；已在 `b843e77` 加入第 6 轮提醒） |
+
+- **本轮实测捕获并随提交修复的 7 项真实运行问题（`cfca917`..`a55801b`）**：
+  1. `meeting_moderator_converge` / `design_spec` / `planning` / `design_review_gate` / `generate_http_script` 在长需求下 `4096`/`8192` token 截断（提至 `8192`/`12288`）；
+  2. 非末层 `run_self_check` 误执行完整 HTTP+Edge 冒烟报 `404`（改为非末层跑增量检查、末层跑完整自检）；
+  3. 并行子工作流轮次分配不足与写域外试探（提高保底轮次、内联自有文件、后端-only 子工作流跳过 `probe_browser`、非末层为后续层预留轮次）；
+  4. 提交前清单校验仅返回首项引文错误导致多轮失败（改为一次性返回全部错位项的精确源码行号，并增设 1 轮有界清单修复机会）；
+  5. 末层文件已齐全时未先运行完整自检即进入额外循环（改为先跑完整自检、通过则直接提交）；
+  6. `prompts/acceptance.mjs` 明确逐套件必标 `[TC-xxx]` 标签并将静态校验重试次数从 2 提至 3；
+  7. 返工上下文 `appendReworkFilesSection` 对超 `12KB` 受影响文件整文件跳过导致逐行盲改（改为保留截断前文并要求单轮批量 `edit_file`，返工由 26 轮降至 10 轮）。
+- **本轮离线全量门禁（收口后复验）**：`npm run check`、`npm run lint`（改动与新增文件 0 警告，基线维持 55 警告）、`npm test`（300 项，288 通过 / 0 失败 / 12 环境跳过）。
+
 ## 2026-12-08 常规 Windows 桌面实机 MXC 验收与全量回归核查
 
 - **实机环境**：用户本机常规 Windows 桌面会话（`WinSta0\Default`）启动 `npm start` 监听 `http://127.0.0.1:4317`，默认启用完整 Windows MXC 沙盒、受保护启动器与冷启动复验，实际模型 `.env` `deepseek-flash`，经真实浏览器操作 Studio 工作台。
