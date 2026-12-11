@@ -211,6 +211,17 @@ test('sourceRef citations use current source, reject stale or out-of-scope refer
   const pass = await finish(read.sourceRef);
   assert.equal(pass.ok, true);
   assert.equal(pass.checklist.checks[0].evidence.quote, 'export const gate = "open";');
+  const withRedundantFields = await dispatch('finish', { checklistSelfCheck: {
+    ...version,
+    checks: [{ ...version.checks[0], evidence: { sourceRef: read.sourceRef, path: entry, startLine: 1, endLine: 1, quote: 'partial' } }, ...version.checks.slice(1)],
+  } });
+  assert.equal(withRedundantFields.ok, true);
+  assert.equal(withRedundantFields.checklist.checks[0].evidence.quote, 'export const gate = "open";');
+  const wrongPath = await dispatch('finish', { checklistSelfCheck: {
+    ...version,
+    checks: [{ ...version.checks[0], evidence: { sourceRef: read.sourceRef, path: 'src/other.mjs' } }, ...version.checks.slice(1)],
+  } });
+  assert.equal(wrongPath.checklist.reason, 'ambiguous_source_ref');
   const edit = await dispatch('patch_file', { path: entry, target: '"open";', replacement: '"next";' });
   assert.ok(edit.sourceRef);
   const stale = await finish(read.sourceRef);
