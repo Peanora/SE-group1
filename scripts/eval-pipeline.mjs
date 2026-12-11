@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createDefaultWorkflowGraphDraft } from '../lib/core/contracts.mjs';
 import { runAgenticDelivery } from '../lib/agentic/delivery.mjs';
 import { createAgenticLlm } from '../lib/agentic/llm.mjs';
+import { assessTaskComplexity, normalizeComplexityTrack } from '../lib/agentic/complexity-router.mjs';
 import { loadEnv } from '../server.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -204,6 +205,26 @@ function extractReleaseSummary(result) {
   };
 }
 
+function extractRoutingMetrics(result) {
+  const assessment = result.complexityAssessment;
+  return {
+    complexityTier: result.executionTrack ?? assessment?.selectedTier ?? null,
+    complexityScore: assessment?.score ?? null,
+    codingMode: result.codingMode ?? assessment?.codingMode ?? null,
+    maxTotalCalls: result.budgetLimits?.maxTotalCalls ?? assessment?.budget?.maxTotalCalls ?? null,
+  };
+}
+
+function extractObservedSuites(lastAttempt, nodeMetrics) {
+  recordObservedSkip(nodeMetrics, 'review', lastAttempt.review?.verdict === 'skipped');
+  recordObservedSkip(nodeMetrics, 'e2e_test', lastAttempt.browser?.skipped === true || lastAttempt.browser?.status === 'skipped');
+  return {
+    unitTests: extractUnitCounts(lastAttempt.selfCheck),
+    httpTests: extractSuiteCounts(lastAttempt.http, nodeMetrics.api_test?.status),
+    e2eTests: extractSuiteCounts(lastAttempt.browser, nodeMetrics.e2e_test?.status),
+  };
+}
+
 export function extractRunMetrics({ result, benchmark, preset, mode, elapsedMs }) {
   const attempts = Array.isArray(result.attempts) ? result.attempts : [];
   const lastAttempt = attempts.at(-1) || {};
@@ -211,13 +232,12 @@ export function extractRunMetrics({ result, benchmark, preset, mode, elapsedMs }
   const reviewAgg = extractReviewAggregates(attempts, result);
   const succeeded = result.status === 'completed';
   const nodeMetrics = extractNodeMetrics(result);
-  recordObservedSkip(nodeMetrics, 'review', lastAttempt.review?.verdict === 'skipped');
-  recordObservedSkip(nodeMetrics, 'e2e_test', lastAttempt.browser?.skipped === true || lastAttempt.browser?.status === 'skipped');
   return {
     runId: result.runId || `${mode}-${benchmark.id}-${preset.name}`,
     mode,
     caseId: benchmark.id,
     scaleTier: benchmark.scaleTier,
+    ...extractRoutingMetrics(result),
     ablation: preset.name,
     ablationSwitches: {
       designReview: preset.designReview,
@@ -230,9 +250,7 @@ export function extractRunMetrics({ result, benchmark, preset, mode, elapsedMs }
     ...usage,
     nodeMetrics,
     attemptsCount: attempts.length,
-    unitTests: extractUnitCounts(lastAttempt.selfCheck),
-    httpTests: extractSuiteCounts(lastAttempt.http, nodeMetrics.api_test?.status),
-    e2eTests: extractSuiteCounts(lastAttempt.browser, nodeMetrics.e2e_test?.status),
+    ...extractObservedSuites(lastAttempt, nodeMetrics),
     ...extractReleaseSummary(result),
     ...reviewAgg,
     error: result.error || null,
@@ -412,17 +430,19 @@ async function saveLiveRunArtifacts(targetOutDir, benchmark, preset, deliveryRes
   }
 }
 
-async function executeSingleEvaluation({ benchmark, preset, mode, localRuntime, targetOutDir, executor, llmForRole }) {
+async function executeSingleEvaluation({ benchmark, preset, mode, localRuntime, targetOutDir, executor, llmForRole, track }) {
   const workRoot = path.join(targetOutDir, 'workspaces', `${benchmark.id}-${preset.name}`);
   await mkdir(workRoot, { recursive: true });
   const workflowGraph = buildAblationWorkflowGraph(`eval-${benchmark.id}`, preset);
   const startedAt = Date.now();
   const useLocal = mode === 'live' && localRuntime;
+  const projectProfile = track == null ? benchmark.scaleTier : undefined;
   const deliveryResult = await executor({
     projectId: `eval-${benchmark.id}`,
     requirements: benchmark.requirements,
     workflowTemplate: 'standard',
-    projectProfile: benchmark.scaleTier,
+    projectProfile,
+    complexityTrack: track,
     workflowGraph,
     ablationName: preset.name,
     ablationConfig: preset,
@@ -435,7 +455,13 @@ async function executeSingleEvaluation({ benchmark, preset, mode, localRuntime, 
     ...(mode === 'live' ? { onProgress: ev => { if (ev?.phase) console.log(`[live ${benchmark.id}/${preset.name}] phase=${ev.phase}`); } } : {}),
   });
   if (mode === 'live') await saveLiveRunArtifacts(targetOutDir, benchmark, preset, deliveryResult);
-  const metrics = extractRunMetrics({ result: deliveryResult, benchmark, preset, mode, elapsedMs: Date.now() - startedAt });
+  const result = {
+    ...deliveryResult,
+    complexityAssessment: deliveryResult.complexityAssessment ?? assessTaskComplexity(benchmark.requirements, {
+      requestedProfile: projectProfile, requestedTrack: track,
+    }),
+  };
+  const metrics = extractRunMetrics({ result, benchmark, preset, mode, elapsedMs: Date.now() - startedAt });
   return { ...metrics, sandboxMode: useLocal ? 'local_runtime_unboxed' : 'sandbox_default' };
 }
 
@@ -451,6 +477,7 @@ async function resolveEvalContext(rawOptions) {
     runDelivery: null,
     ...rawOptions,
   };
+  validateTrack(opts.track);
   if (opts.mode === 'live' && opts.confirmModelUsage !== true) {
     const err = new Error('Refused: --live mode invokes real external LLM APIs and requires explicit --confirm-model-usage authorization.');
     throw Object.assign(err, { code: 'model_usage_not_confirmed' });
@@ -465,6 +492,7 @@ async function resolveEvalContext(rawOptions) {
   await mkdir(targetOutDir, { recursive: true });
   return {
     mode: opts.mode,
+    track: opts.track,
     localRuntime: Boolean(opts.localRuntime),
     selectedCases: selectBenchmarks(allBenchmarks, opts.caseIds),
     selectedPresets: selectPresets(opts.ablations),
@@ -483,6 +511,7 @@ export async function runEvaluationSuite(rawOptions = {}) {
         benchmark,
         preset,
         mode: ctx.mode,
+        track: ctx.track,
         localRuntime: ctx.localRuntime,
         targetOutDir: ctx.targetOutDir,
         executor: ctx.executor,
@@ -510,6 +539,13 @@ function consumeOptionValue(argv, index, flag) {
   return val;
 }
 
+function validateTrack(track) {
+  if (track !== undefined && !normalizeComplexityTrack(track)) {
+    throw new Error('--track must be auto, simple, or complex.');
+  }
+  return track;
+}
+
 export function parseCliArgs(argv) {
   const opts = {
     list: false,
@@ -532,6 +568,7 @@ export function parseCliArgs(argv) {
       opts.ablations = consumeOptionValue(argv, i, arg).split(',').filter(Boolean);
       i += 1;
     } else if (arg === '--out') { opts.outDir = consumeOptionValue(argv, i, arg); i += 1; }
+    else if (arg === '--track') { opts.track = validateTrack(consumeOptionValue(argv, i, arg)); i += 1; }
   }
   return opts;
 }

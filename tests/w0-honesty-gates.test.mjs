@@ -250,7 +250,7 @@ test('coding node uses the medium profile timeout and leaves shared per-task act
   await codingNode.run(ctx);
 
   assert.equal(ctx.lastCoding.status, 'completed', ctx.lastCoding.error);
-  assert.equal(ctx.limits.timeoutMs, 1_200_000);
+  assert.equal(ctx.limits.timeoutMs, 2_400_000);
   assert.ok(timers.mock.calls.some(call => call.arguments[1] === ctx.limits.timeoutMs));
   assert.equal(ctx.lastCoding.layerCommits[0].stageModelCalls, 1);
   for (const id of ['TASK-001', 'TASK-002']) {

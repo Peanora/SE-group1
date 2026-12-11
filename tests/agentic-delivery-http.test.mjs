@@ -390,7 +390,7 @@ async function withReworkDelivery({ failApiFirst }, assertDelivery) {
     const started = await (await fetch(`${baseUrl}/api/projects/${projectId}/runs`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ mode: 'model', automaticDelivery: { modelUsageConfirmed: true, engine: 'agentic' } }),
+      body: JSON.stringify({ mode: 'model', automaticDelivery: { modelUsageConfirmed: true, engine: 'agentic', complexityTrack: 'complex' } }),
     })).json();
     const runId = started.run.id;
     assert.equal(started.run.automaticDelivery.engine, 'agentic');
@@ -1182,7 +1182,7 @@ test('DAG topological layered coding executes Layer 0 -> Layer 1 -> Layer 2 incr
     const run = (await (await fetch(`${baseUrl}/api/projects/${proj.id}/runs`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ mode: 'model', automaticDelivery: { modelUsageConfirmed: true, workflowTemplate: 'standard' } }),
+      body: JSON.stringify({ mode: 'model', automaticDelivery: { modelUsageConfirmed: true, workflowTemplate: 'standard', complexityTrack: 'complex' } }),
     })).json()).run;
 
     const done = await pollUntilDone(baseUrl, proj.id, run.id);
