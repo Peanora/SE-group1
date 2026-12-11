@@ -5,9 +5,16 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { generateAcceptanceScripts, hashAcceptanceScripts, validateAcceptanceScript } from '../lib/agentic/acceptance.mjs';
+import {
+  generateAcceptanceScripts,
+  hashAcceptanceScripts,
+  parseFragmentRepairResponse,
+  parseSingleScriptResponse,
+  validateAcceptanceScript,
+} from '../lib/agentic/acceptance.mjs';
 import { inspectAcceptanceFragments, localizeRuntimeFailure } from '../lib/agentic/acceptance/fragments.mjs';
-import { httpGenerationBatches, mergeHttpTestChunks } from '../lib/agentic/acceptance/generation-context.mjs';
+import { buildCandidateContext, httpGenerationBatches, mergeHttpTestChunks } from '../lib/agentic/acceptance/generation-context.mjs';
+import { verificationOptions } from '../lib/agentic/nodes/verification-suites.mjs';
 import { runAcceptanceSuiteOnWorkspace } from '../lib/agentic/acceptance/runner.mjs';
 import { runAgenticDelivery } from '../lib/agentic/delivery.mjs';
 import { createIterationAndCheckpointHandlers } from '../lib/agentic/delivery/iteration.mjs';
@@ -460,4 +467,149 @@ test('a later batch blocks, checkpoints both batches, and resumes only the missi
     'generate_http_script', 'generate_http_script', 'generate_http_fragment_repair',
     'generate_http_fragment_repair', 'generate_http_fragment_repair',
   ]);
+});
+
+test('single-script and fragment-repair parsers accept fenced JS blocks, raw JS, and legacy JSON', () => {
+  const sampleJs = [
+    'import test from "node:test";',
+    'import assert from "node:assert/strict";',
+    'import { openPage, resetApp } from "./harness.mjs";',
+    'test(\'[TC-001][REQ-001] quotes "and" `backticks`\\nwork\', async () => {',
+    '  await resetApp();',
+    '  const session = await openPage({ viewport: "desktop", path: "/" });',
+    '  assert.ok((await session.page.title()).length > 0);',
+    '  await session.close();',
+    '});',
+  ].join('\n');
+  const fenced = parseSingleScriptResponse({
+    finishReason: 'stop',
+    content: `Coverage: Covers TC-001 desktop flow\n\n\`\`\`js\n${sampleJs}\n\`\`\``,
+  }, 'browser');
+  assert.equal(fenced.code, sampleJs);
+  assert.equal(fenced.coverageSummary, 'Covers TC-001 desktop flow');
+
+  const raw = parseSingleScriptResponse({ finishReason: 'stop', content: sampleJs }, 'browser');
+  assert.equal(raw.code, sampleJs);
+
+  const legacyJson = parseSingleScriptResponse({
+    finishReason: 'stop',
+    content: JSON.stringify({ coverageSummary: 'legacy', browserTestCode: sampleJs }),
+  }, 'browser');
+  assert.equal(legacyJson.code, sampleJs);
+  assert.equal(legacyJson.coverageSummary, 'legacy');
+
+  const repairFenced = parseFragmentRepairResponse({
+    finishReason: 'stop',
+    content: `Here is the repaired test:\n\`\`\`javascript\n${testBlock(2)}\n\`\`\``,
+  }, 'http');
+  assert.equal(repairFenced, testBlock(2));
+
+  assert.throws(
+    () => parseSingleScriptResponse({ finishReason: 'length', content: `\`\`\`js\n${sampleJs}\n\`\`\`` }, 'browser'),
+    /Truncated acceptance script response/u,
+  );
+  assert.throws(
+    () => parseSingleScriptResponse({ finishReason: 'stop', content: 'No code returned here.' }, 'browser'),
+    /did not contain valid JavaScript code/u,
+  );
+});
+
+test('chunked acceptance generation disables jsonMode for single-script & repair calls and injects browserObservation into e2e only', async () => {
+  const e2eCases = [
+    { id: 'TC-011', layer: 'e2e', reqIds: ['REQ-001'], expectedResult: 'Desktop and mobile render ready status' },
+  ];
+  const allCases = [...acceptanceCases(11), ...e2eCases];
+  const browserCode = [
+    'import test from "node:test";',
+    'import assert from "node:assert/strict";',
+    'import { openPage, resetApp } from "./harness.mjs";',
+    'test("[TC-011][REQ-001] desktop & mobile check", async () => {',
+    '  await resetApp();',
+    '  for (const viewport of ["desktop", "mobile"]) {',
+    '    const session = await openPage({ viewport, path: "/" });',
+    '    assert.match(await session.page.locator("body").textContent(), /ready/iu);',
+    '    await session.assertNoOverflow();',
+    '    session.assertClean();',
+    '    await session.close();',
+    '  }',
+    '});',
+  ].join('\n');
+  const observedCalls = [];
+  const browserObservation = {
+    title: 'Status Workbench',
+    visibleTestIds: ['login-form', 'login-submit'],
+    hiddenTestIds: ['workbench-panel'],
+    interactiveControls: 4,
+    ariaSnapshot: '- heading "Sign In"\n- textbox "Username"\n- button "Log In"',
+  };
+  const generated = await generateAcceptanceScripts({
+    requirements: REQUIREMENTS,
+    candidateFiles: FILES,
+    testCases: allCases,
+    maxCasesPerBatch: 11,
+    browserObservation,
+    testSwitches: { runApiTest: true, runE2eTest: true },
+    llm: {
+      async chat(req) {
+        observedCalls.push(req);
+        if (req.purpose === 'generate_http_script') {
+          const batchNums = [...req.messages[1].content.matchAll(/\[TC-(\d{3})\]/gu)].map(m => Number(m[1]));
+          const uniqueNums = [...new Set(batchNums)];
+          const batchHttp = script(...uniqueNums.map(num => testBlock(num)));
+          return { content: `Coverage: HTTP batch\n\`\`\`js\n${batchHttp}\n\`\`\``, finishReason: 'stop' };
+        }
+        return { content: `Coverage: E2E desktop+mobile\n\`\`\`js\n${browserCode}\n\`\`\``, finishReason: 'stop' };
+      },
+    },
+  });
+  const httpCalls = observedCalls.filter(call => call.purpose === 'generate_http_script');
+  const browserCalls = observedCalls.filter(call => call.purpose === 'generate_browser_script');
+  assert.equal(httpCalls.length, 2);
+  assert.equal(browserCalls.length, 1);
+  for (const call of [...httpCalls, ...browserCalls]) assert.equal(call.jsonMode, false);
+  for (const call of httpCalls) assert.doesNotMatch(call.messages[1].content, /Playwright ARIA accessibility snapshot/u);
+  assert.match(browserCalls[0].messages[1].content, /Initially visible data-testid values: login-form, login-submit/u);
+  assert.match(browserCalls[0].messages[1].content, /Initially hidden data-testid values.*workbench-panel/u);
+  assert.match(browserCalls[0].messages[1].content, /- button "Log In"/u);
+  assert.match(generated.browserTestCode, /TC-011/u);
+});
+
+test('verificationOptions extracts browserObservation and e2e candidate context preserves expanded public file excerpts', () => {
+  const opts = verificationOptions({
+    effectiveRequirements: REQUIREMENTS,
+    specResult: { spec: null },
+    designReview: null,
+    lastCoding: { candidateCommit: 'abc1234', sourceHash: 'hash1234', selfChecks: [] },
+    lastSelf: {
+      smoke: {
+        browserSmoke: {
+          ok: true,
+          skipped: false,
+          title: 'Ticket App',
+          visibleTestIds: ['auth-panel'],
+          hiddenTestIds: ['ticket-board'],
+          interactiveControls: 3,
+          ariaSnapshot: '- heading "Ticket App"',
+        },
+      },
+    },
+    runApiTest: true,
+    runE2eTest: true,
+    onProgress: () => {},
+  }, null);
+  assert.deepEqual(opts.browserObservation, {
+    title: 'Ticket App',
+    visibleTestIds: ['auth-panel'],
+    hiddenTestIds: ['ticket-board'],
+    interactiveControls: 3,
+    ariaSnapshot: '- heading "Ticket App"',
+  });
+
+  const longPublicHtml = `<main data-testid="root">${'<div class="pad">content</div>'.repeat(60)}<button data-testid="final-submit">Save</button></main>`;
+  const largeFiles = [
+    { path: 'public/index.html', content: longPublicHtml },
+    ...Array.from({ length: 7 }, (_, i) => ({ path: `src/mod-${i}.mjs`, content: `export const x${i} = ${i};\n`.repeat(120) })),
+  ];
+  const e2eContext = buildCandidateContext(largeFiles, { layer: 'e2e' });
+  assert.match(e2eContext.text, /final-submit/u);
 });
