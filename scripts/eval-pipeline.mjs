@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -430,30 +430,49 @@ async function saveLiveRunArtifacts(targetOutDir, benchmark, preset, deliveryRes
   }
 }
 
-async function executeSingleEvaluation({ benchmark, preset, mode, localRuntime, targetOutDir, executor, llmForRole, track }) {
-  const workRoot = path.join(targetOutDir, 'workspaces', `${benchmark.id}-${preset.name}`);
-  await mkdir(workRoot, { recursive: true });
+async function removeEvalWorkRoot(workRoot, runError) {
+  if (!workRoot) return;
+  try {
+    await rm(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  } catch (cleanupError) {
+    if (!runError) throw cleanupError;
+  }
+}
+
+async function executeSingleEvaluation({ benchmark, preset, mode, localRuntime, targetOutDir, executor, llmForRole, track, signal }) {
   const workflowGraph = buildAblationWorkflowGraph(`eval-${benchmark.id}`, preset);
   const startedAt = Date.now();
   const useLocal = mode === 'live' && localRuntime;
   const projectProfile = track == null ? benchmark.scaleTier : undefined;
-  const deliveryResult = await executor({
-    projectId: `eval-${benchmark.id}`,
-    requirements: benchmark.requirements,
-    workflowTemplate: 'standard',
-    projectProfile,
-    complexityTrack: track,
-    workflowGraph,
-    ablationName: preset.name,
-    ablationConfig: preset,
-    rootDir: workRoot,
-    runBrowser: preset.e2eTest,
-    verifyArchive: mode === 'live',
-    coldStartCheck: mode === 'live' && !useLocal && Boolean(process.env.EXECUTION_SANDBOX_EXE),
-    ...(useLocal ? { useSandbox: false, executable: null, startRuntime: createLocalProtocolRuntime() } : {}),
-    ...(llmForRole ? { llmForRole } : {}),
-    ...(mode === 'live' ? { onProgress: ev => { if (ev?.phase) console.log(`[live ${benchmark.id}/${preset.name}] phase=${ev.phase}`); } } : {}),
-  });
+  let workRoot = null;
+  let deliveryResult;
+  let runError = null;
+  try {
+    workRoot = await mkdtemp(path.join(os.tmpdir(), 'tf-eval-'));
+    deliveryResult = await executor({
+      projectId: `eval-${benchmark.id}`,
+      requirements: benchmark.requirements,
+      workflowTemplate: 'standard',
+      projectProfile,
+      complexityTrack: track,
+      workflowGraph,
+      ablationName: preset.name,
+      ablationConfig: preset,
+      rootDir: workRoot,
+      runBrowser: preset.e2eTest,
+      verifyArchive: mode === 'live',
+      coldStartCheck: mode === 'live' && !useLocal && Boolean(process.env.EXECUTION_SANDBOX_EXE),
+      ...(signal ? { signal } : {}),
+      ...(useLocal ? { useSandbox: false, executable: null, startRuntime: createLocalProtocolRuntime() } : {}),
+      ...(llmForRole ? { llmForRole } : {}),
+      ...(mode === 'live' ? { onProgress: ev => { if (ev?.phase) console.log(`[live ${benchmark.id}/${preset.name}] phase=${ev.phase}`); } } : {}),
+    });
+  } catch (error) {
+    runError = error;
+    throw error;
+  } finally {
+    await removeEvalWorkRoot(workRoot, runError);
+  }
   if (mode === 'live') await saveLiveRunArtifacts(targetOutDir, benchmark, preset, deliveryResult);
   const result = {
     ...deliveryResult,
@@ -497,6 +516,7 @@ async function resolveEvalContext(rawOptions) {
     selectedCases: selectBenchmarks(allBenchmarks, opts.caseIds),
     selectedPresets: selectPresets(opts.ablations),
     targetOutDir,
+    signal: opts.signal ?? null,
     executor: opts.runDelivery ?? (opts.mode === 'live' ? runAgenticDelivery : createOfflineMockRunner()),
     llmForRole: opts.mode === 'live' && !opts.runDelivery ? () => createAgenticLlm() : null,
   };
@@ -507,7 +527,8 @@ export async function runEvaluationSuite(rawOptions = {}) {
   const results = [];
   for (const benchmark of ctx.selectedCases) {
     for (const preset of ctx.selectedPresets) {
-      results.push(await executeSingleEvaluation({
+      ctx.signal?.throwIfAborted();
+      const metrics = await executeSingleEvaluation({
         benchmark,
         preset,
         mode: ctx.mode,
@@ -516,7 +537,10 @@ export async function runEvaluationSuite(rawOptions = {}) {
         targetOutDir: ctx.targetOutDir,
         executor: ctx.executor,
         llmForRole: ctx.llmForRole,
-      }));
+        signal: ctx.signal,
+      });
+      ctx.signal?.throwIfAborted();
+      results.push(metrics);
     }
   }
   const report = {
@@ -530,6 +554,7 @@ export async function runEvaluationSuite(rawOptions = {}) {
   const markdownPath = path.join(ctx.targetOutDir, 'eval-report.md');
   await writeFile(jsonPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
   await writeFile(markdownPath, renderEvaluationMarkdown(report), 'utf8');
+  ctx.signal?.throwIfAborted();
   return { ...report, jsonPath, markdownPath };
 }
 
@@ -596,11 +621,27 @@ export async function main(argv = process.argv.slice(2)) {
     console.error('拒绝执行：--live 模式将触发真实外部大模型 API 调用，必须显式传入 --confirm-model-usage 授权确认。未发起任何外部请求。');
     return 2;
   }
-  const report = await runEvaluationSuite(opts);
-  console.log(`Evaluation complete (${report.mode}): ${report.results.length} runs.`);
-  console.log(`JSON report: ${report.jsonPath}`);
-  console.log(`Markdown report: ${report.markdownPath}`);
-  return 0;
+  const controller = new AbortController();
+  const onSignal = () => controller.abort(Object.assign(new Error('Evaluation interrupted by signal.'), { code: 'evaluation_aborted' }));
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
+  try {
+    const report = await runEvaluationSuite({ ...opts, signal: controller.signal });
+    controller.signal.throwIfAborted();
+    console.log(`Evaluation complete (${report.mode}): ${report.results.length} runs.`);
+    console.log(`JSON report: ${report.jsonPath}`);
+    console.log(`Markdown report: ${report.markdownPath}`);
+    return 0;
+  } catch (error) {
+    if (controller.signal.aborted || error?.code === 'evaluation_aborted') {
+      console.error(error?.message || 'Evaluation interrupted by signal.');
+      return 130;
+    }
+    throw error;
+  } finally {
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+  }
 }
 
 const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink } from 'node:fs/promises';
 import test from 'node:test';
 import { runAgenticCoder, commitCandidateWorkspace } from '../lib/agentic/coder.mjs';
 import { buildCoderUserPrompt } from '../lib/agentic/prompts/coder.mjs';
@@ -13,6 +13,7 @@ import { buildReviewScope } from '../lib/agentic/review/scope.mjs';
 import { verifyIssueEvidence } from '../lib/agentic/review/evidence.mjs';
 import { runWorkflowSchedule } from '../lib/agentic/workflow/scheduler.mjs';
 import { applyProjectFiles, readProjectFiles } from '../lib/runtime/project-files.mjs';
+import { removeWorktree } from '../lib/runtime/git-worktree.mjs';
 import { buildValidCodingChecklist, buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
 
 const DB = { path: 'src/db.mjs', content: 'export const schema = "items";\n' };
@@ -338,4 +339,70 @@ test('large rework and review prompts send bounded context with exact original s
   assert.equal(outcome.complete, true);
   assert.equal(seatPrompts.length, REVIEW_SEATS.length);
   assert.ok(seatPrompts.every(seat => seat.candidateFiles.some(file => file.content.includes(`47: ${quote}`))));
+});
+
+test('parallel greenfield worktrees succeed under a deeply nested Unicode rootDir without GIT_DIR overflow', async t => {
+  const outer = await testRoot(t);
+  let deepRoot = path.join(
+    outer, '学习资料绝密目录', '不要点开测试路径', '软件工程期末大作业', 'teamwork', 'output',
+    'eval-gemini-dualtrack', 'complex-02-post-fix', 'workspaces', '02-stateful-workflow-full',
+  );
+  while (Buffer.byteLength(path.join(deepRoot, 'agentic-worktrees-000000', 'wt-gf-0123456789abcdef-0', '.git'), 'utf8') <= 235) {
+    deepRoot = path.join(deepRoot, '深度嵌套子目录');
+  }
+  await mkdir(deepRoot, { recursive: true });
+  assert.ok(Buffer.byteLength(path.join(deepRoot, 'agentic-worktrees-000000', 'wt-gf-0123456789abcdef-0', '.git'), 'utf8') > 235);
+  let workspaceToClean = null;
+  const workerWorkspaces = [];
+  t.after(() => workspaceToClean && rm(workspaceToClean, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  const result = await runCoder(deepRoot, async ({ messages, purpose }) => {
+    if (purpose.startsWith('coding_layer_0')) return reply(purpose, [write(DB), write(APP), write(UNIT_TEST), finish(DB)]);
+    if (messages[1].content.includes('TASK-002')) return reply(purpose, [write(ITEMS), finish(ITEMS)]);
+    if (messages[1].content.includes('TASK-003')) return reply(purpose, [write(UI), finish(UI)]);
+    return reply(purpose, [finish(UI)]);
+  }, {
+    ...plan(),
+    async runTests({ workspace, files }) {
+      if (files.some(f => f.path === ITEMS.path) !== files.some(f => f.path === UI.path)) {
+        workerWorkspaces.push(workspace);
+      }
+      return { ok: true, passed: 1, failed: 0 };
+    },
+  });
+  workspaceToClean = result.workspace;
+  assert.equal(result.status, 'completed', result.error);
+  assert.equal(workerWorkspaces.length, 2);
+  if (process.platform === 'win32') {
+    for (const workerWorkspace of workerWorkspaces) {
+      assert.ok(Buffer.byteLength(path.join(workerWorkspace, '.git'), 'utf8') <= 215);
+    }
+  }
+  assert.equal(result.taskStatuses['TASK-002'].subWorkflow, true);
+  assert.equal(result.taskStatuses['TASK-003'].subWorkflow, true);
+  const refs = execFileSync('git', ['branch', '--list', 'taskflow/*'], { cwd: result.workspace, encoding: 'utf8' });
+  assert.equal(refs.trim(), '');
+});
+
+test('removeWorktree refuses to recursively delete a replacement junction or symlink target or replaced ownedRoot', async t => {
+  const root = await testRoot(t);
+  const repoDir = path.join(root, 'repo');
+  const victimDir = path.join(root, 'victim');
+  const victimChild = path.join(victimDir, 'wt-child');
+  const wtRoot = path.join(root, 'wtroot');
+  await mkdir(repoDir, { recursive: true });
+  await mkdir(victimChild, { recursive: true });
+  await mkdir(wtRoot, { recursive: true });
+  const linkPath = path.join(wtRoot, 'wt-fake');
+  await symlink(victimDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(
+    removeWorktree({ repoPath: repoDir, worktreePath: linkPath, ownedRoot: wtRoot }),
+    /拒绝递归删除符号链接|联接/u,
+  );
+  const rootJunction = path.join(root, 'wtroot-link');
+  await symlink(victimDir, rootJunction, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(
+    removeWorktree({ repoPath: repoDir, worktreePath: path.join(rootJunction, 'wt-child'), ownedRoot: rootJunction }),
+    /根目录已被替换/u,
+  );
+  assert.deepEqual(await readdir(victimChild), []);
 });
