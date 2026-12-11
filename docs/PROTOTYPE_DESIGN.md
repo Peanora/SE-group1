@@ -32,7 +32,11 @@ flowchart TD
 
 ## 2. 核心编排与模块边界
 
-### 2.1 共享拓扑调度与双轨收口
+### 2.1 共享拓扑调度、前置复杂度评估与双轨自适应路由
+- **前置零 LLM 复杂度评估与双轨自适应路由（[complexity-router.mjs](../lib/agentic/complexity-router.mjs)）**：在启动前（`POST /api/projects/:projectId/assess-complexity`）与 `intake` 节点零 LLM 确定性计算 0–100 复杂度评分（覆盖需求条数/篇幅、核心实体、角色/鉴权、状态机/并发事务与安全边界 5 项可审计信号，阈值 `45` 及强复杂触发条件），自动路由双轨并支持人工覆写与降级告警：
+  - **`simple` 轨（单 Dev 精简流）**：保留 3 席需求讨论会 `meeting`、`spec`、`planning`、`design_review` 与完整独立验收，编码阶段走轻量单 Dev 直连（`single_dev_direct`，不做分层与多 Worktree 拆包），采用 `small-zero-dep` 预算（`maxTotalCalls: 80`、`maxCoderTurnsPerAttempt: 26`、`maxCodeAttempts: 3`、`timeoutMs: 30min`）；
+  - **`complex` 轨（多 Dev 并行复杂流）**：切换 `medium-modular` 档位并启用 Layer 0 契约冻结 + Layer 1+ 多 Worktree 并行单 Dev 子工作流（`multi_dev_parallel`），大幅拉升模型预算上限（`maxTotalCalls: 260..600`、`maxCoderTurnsPerAttempt: 56..120`、`maxCodeAttempts: 5..8`、`timeoutMs: 60..120min`）。
+  - Studio 前端（`frontend/studio/Modals.tsx`、`NodeInspector.tsx`）在启动弹窗、运行态顶栏与 `intake`/`coding` 节点检视器中如实呈现轨道徽章、评分依据、人工覆写/降级告警、编码模式及实时 `已用/上限` 调用计数。
 - **调度引擎（[scheduler.mjs](../lib/agentic/workflow/scheduler.mjs)）**：绿地与存量模式共用同一拓扑分层调度循环；支持对显式声明 `parallelSafe: true` 且写槽位无冲突的同层节点执行 `Promise.all` 真并发，否则保持确定性串行。
 - **共享前置阶段（[shared-stages.mjs](../lib/agentic/workflow/shared-stages.mjs)）**：抽取 `meeting` / `spec` / `planning` / `design_review` 公共执行与产物登记逻辑，同时服务绿地节点（`lib/agentic/nodes/*.mjs`）与存量节点（[brownfield-nodes.mjs](../lib/agentic/workflow/brownfield-nodes.mjs)）。
 - **节点开关诚实生效（[delivery.mjs](../lib/agentic/delivery.mjs)、[nodes/context.mjs](../lib/agentic/nodes/context.mjs)）**：工作流草稿中显式关闭的可选节点（`meeting`、`planning`、`design_review`、`api_test`、`e2e_test`、`review`）真跳过（0 模型调用、状态记 `skipped`），并在 `releaseGate` 中标为 `conditional_passed`，不再伪装全绿。
@@ -48,8 +52,8 @@ flowchart TD
 
 ### 2.3 一等验收节点、三级精准回退与 AST 校验
 - **拆解验收黑盒**：`api_test`（[api-test.mjs](../lib/agentic/nodes/api-test.mjs)）、`e2e_test`（[e2e-test.mjs](../lib/agentic/nodes/e2e-test.mjs)）、`review`（[review.mjs](../lib/agentic/nodes/review.mjs)）为三个独立一等 `DeliveryNodeHandler`：
-  - **L1（API 短路）**：HTTP/SQLite 行为失败时直接携带失败用例与目标任务映射（[rework-targets.mjs](../lib/agentic/nodes/rework-targets.mjs)）打回 `coding`，本轮跳过 `e2e_test` 与 4 席 `review`；
-  - **L2（E2E 短路 / 验证缺口隔离）**：E2E 行为失败时跳过 `review` 直接定向打回前端任务；若为测试脚本语法或 `verification_gap`，仅在同候选快照（`sourceHash` 不变）上执行有界测试脚本重修，耗尽时停止为 `verification_failed` / `stalled`，绝不误转 `rework_code`；
+  - **L1（API 短路与重复失败评审甄别）**：HTTP/SQLite 行为失败时直接携带失败用例与目标任务映射（[rework-targets.mjs](../lib/agentic/nodes/rework-targets.mjs)）打回 `coding`，本轮跳过 `e2e_test` 与 4 席 `review`；若连续两轮出现完全一致的失败签名且剩余测试重修轮次，在判定 `stalled` 前允许 1 次有界升级至 `review`（仍跳过 `e2e_test`），由评审甄别是否为测试脚本偏差（`verification_gap`）并在同候选按反放宽门禁修复，若确认为 `code_defect` 仍如实 `stalled`；
+  - **L2（E2E 短路 / 验证缺口隔离）**：E2E 行为失败时跳过 `review` 直接定向打回前端任务（连续两轮一致失败同样允许 1 次有界升级至 `review` 甄别）；若为测试脚本语法或 `verification_gap`，仅在同候选快照（`sourceHash` 不变）上执行有界测试脚本重修，耗尽时停止为 `verification_failed` / `stalled`，绝不误转 `rework_code`；
   - **L3（四席并行审查定向返工）**：结合 Acorn AST 静态安全审计（[static-audit.mjs](../lib/agentic/static-audit.mjs)）与 ESLint 规则执行 4 席并发审查，阻塞缺陷按文件路径映射受影响任务定向返工，并跨轮追踪 Bug 生命周期。
 - **反放宽与完整证据**：[validation.mjs](../lib/agentic/acceptance/validation.mjs) 使用 `acorn` AST 拦截空测试与永真断言（如 `assert.ok(true)`）、强制 `[REQ-xxx]` / `[TC-xxx]` 标签与覆盖基线保护；日志/报告按 `a{attempt}-r{round}` 防覆盖留存；E2E 失败自动抓图保存 PNG；零 LLM 生成标准 JUnit XML（[junit.mjs](../lib/agentic/acceptance/junit.mjs)）。
 

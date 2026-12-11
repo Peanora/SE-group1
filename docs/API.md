@@ -4,24 +4,25 @@
 
 路由定义位于 [routes-agentic.mjs](../lib/server/routes-agentic.mjs)，编排与一等节点位于 [delivery.mjs](../lib/agentic/delivery.mjs) 与 `lib/agentic/nodes/*.mjs`，可编辑工作流与存量引擎位于 [workflow-engine.mjs](../lib/agentic/workflow-engine.mjs)。`GET /api/health` 返回 `agenticDelivery:{engine:"agentic",ready,default:true,modelConfigured,sandboxConfigured,budget,workflowTemplates}`。
 
-`POST /api/projects/:projectId/runs` 提交 `{mode:"model",automaticDelivery:{modelUsageConfirmed:true,workflowTemplate?:"standard"|"fast",requirePrdApproval?:boolean,projectProfile?:"small-zero-dep"|"medium-modular"}}` 启动运行：
+`POST /api/projects/:projectId/runs` 提交 `{mode:"model",automaticDelivery:{modelUsageConfirmed:true,workflowTemplate?:"standard"|"fast",requirePrdApproval?:boolean,projectProfile?:"small-zero-dep"|"medium-modular",complexityTrack?:"auto"|"simple"|"complex"}}` 启动运行（默认 `complexityTrack: "auto"`，在 `intake` 阶段零 LLM 确定性评估复杂度并分流双轨；`simple` 轨保留三席 `meeting` + 单 Dev 直连编码 `single_dev_direct` 与 `small-zero-dep` 预算上限 80 次 / 30 分钟，`complex` 轨启用 `medium-modular` 与多 Worktree 并行编码 `multi_dev_parallel`，预算上限动态扩容至 260–600 次 / 60–120 分钟）：
 
 - **`standard`（默认 · 10 节点完整 SE 工作流）**：
-  1. `intake`（需求解析与项目冻结快照）
+  1. `intake`（需求解析、项目冻结快照与零 LLM 确定性复杂度评估 [complexity-router.mjs](../lib/agentic/complexity-router.mjs)，输出 `complexityAssessment` 分数、信号与 `simple`/`complex` 轨道路由）
   2. `meeting`（[meeting.mjs](../lib/agentic/meeting.mjs)：产品 / 架构 / 测试三席并发讨论 + 主持人收敛 PRD 基线；可选人工确认门禁 `awaiting_prd_approval`）
   3. `spec`（[planning.mjs](../lib/agentic/planning.mjs)：基于 PRD 生成结构化设计规格 `spec.md` / `spec.json`）
   4. `planning`（[planning.mjs](../lib/agentic/planning.mjs) + [schedule.mjs](../lib/agentic/schedule.mjs)：PM 任务 DAG 拆解、零 LLM PERT/CPM、真实环与覆盖门禁（违规触发 1 轮修订，仍失败则阻断），生成工程级 `task.md`、`tasks.json`、`schedule-plan.md`）
   5. `design_review`（[design-review.mjs](../lib/agentic/design-review.mjs)：前置设计评审 Checklist、测试左移冻结结构化 `test-cases.json` / `test-plan.md` 与 RMMM `risk-register.md`，并回填 `TC-xxx` / `RSK-xxx` 至 `task.md`）
   6. `change_impact`（迭代模式激活：变更影响分析与上一版回归基线锁定）
-  7. `coding`（[coder.mjs](../lib/agentic/coder.mjs) + [parallel-subworkflow.mjs](../lib/agentic/coder/parallel-subworkflow.mjs)：Layer 0 契约冻结，Layer 1+ 互不重叠任务按独立 Git Worktree 并行运行单 Dev 子工作流 + 写白名单强校验 + 确定性合并与自检）
-  8. `api_test`（[api-test.mjs](../lib/agentic/nodes/api-test.mjs)：基于 Repo Map 分片生成与 `acorn` AST 校验的 `node:test` HTTP/SQLite 验收与 JUnit XML；行为失败 L1 短路直接打回 `coding`）
-  9. `e2e_test`（[e2e-test.mjs](../lib/agentic/nodes/e2e-test.mjs)：真实 Microsoft Edge 桌面 `1280×800` / 窄屏 `390×844` 验收 + 失败自动截图 PNG + JUnit XML；失败 L2 短路打回 `coding`）
+  7. `coding`（[coder.mjs](../lib/agentic/coder.mjs) + [parallel-subworkflow.mjs](../lib/agentic/coder/parallel-subworkflow.mjs)：`simple` 轨执行轻量单 Dev 直连编码 `single_dev_direct`；`complex` 轨执行 Layer 0 契约冻结 + Layer 1+ 互不重叠任务独立 Git Worktree 并行单 Dev 子工作流 `multi_dev_parallel` + 写白名单强校验 + 确定性合并与自检）
+  8. `api_test`（[api-test.mjs](../lib/agentic/nodes/api-test.mjs)：基于 Repo Map 分片生成与 `acorn` AST 校验的 `node:test` HTTP/SQLite 验收与 JUnit XML；行为失败 L1 短路直接打回 `coding`，连续两轮相同失败时允许 1 次有界升级至 `review` 甄别 `verification_gap` 与 `code_defect`）
+  9. `e2e_test`（[e2e-test.mjs](../lib/agentic/nodes/e2e-test.mjs)：真实 Microsoft Edge 桌面 `1280×800` / 窄屏 `390×844` 验收 + 失败自动截图 PNG + JUnit XML；失败 L2 短路打回 `coding`，连续两轮相同失败允许 1 次有界升级至 `review` 甄别脚本偏差）
   10. `review`（[review.mjs](../lib/agentic/nodes/review.mjs) + [static-audit.mjs](../lib/agentic/static-audit.mjs)：Acorn AST 静态安全审计 + ESLint + **四席**并行证据代码审查、缺陷密度/KLOC、Bug 生命周期 + L3 定向返工；验证缺口仅在同候选快照重修测试，耗尽时停止为 `verification_failed` / `stalled`）
   11. `release`（[release.mjs](../lib/agentic/nodes/release.mjs) + [reports.mjs](../lib/agentic/reports.mjs) + [archive.mjs](../lib/agentic/delivery/archive.mjs)：零 LLM 生成一页决策摘要 `executive-summary.md`、`rtm-matrix.md`、`integration-test-report.md`、`psp-postmortem.md` → 封存 SHA-256 ZIP → 干净目录冷启与冻结脚本复验 → 输出诚实 `releaseGate`）
 - **`fast`（轻量快速工作流）**：跳过重型前置会议与设计评审，保留编码、独立验收、正式报告与 ZIP 复验，并显式标注 `degradedFallback`。
 
 | 接口 | 说明 |
 | --- | --- |
+| `POST /api/projects/:projectId/assess-complexity` | 零 LLM 确定性复杂度预评估（支持可选 `{requirements?,projectProfile?,complexityTrack?}` 覆盖），返回 `score`（0–100）、`tier`（`simple`/`complex`）、`signals`、`codingMode`、`budget`、`manualOverride` 与 `downgradedWarning`。 |
 | `POST /api/projects/:projectId/runs` | 创建并启动一次交付运行，返回 `201 {run}`。 |
 | `GET /api/projects/:projectId/runs/:runId` | 获取持久化运行记录（含 `spec`、`tasks`、`schedule`、`rtm`、`integrationReport`、`psp`、`taskStatuses`、`layerCommits`、`prdApproval`、`nodeTraces`、`artifacts`、`events`、`decisions`）。 |
 | `GET /api/projects/:projectId/runs/:runId/artifacts/:name` | 读取单份运行产物（如 `executive-summary.md`、`test-cases.json`、`junit-api.xml`、`e2e-failure-a1-r1-1.png`、`http-test-log-a1-r1.txt`、`review-report-a1-r1.md`、`rtm-matrix.md`、`integration-test-report.md`、`psp-postmortem.md`），带 `?download=1` 下载。 |

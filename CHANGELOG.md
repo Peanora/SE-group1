@@ -25,6 +25,12 @@
 - **Wave 4B（真实模型三项目梯度与四组消融实测，`cfca917`..`a55801b`）**：
   - 经用户授权使用 `.env` `deepseek-flash` 完成 `01-light-crud`（`full`/`no_design_review`/`no_review`/`no_e2e_test`）、`02-stateful-workflow` 与 `03-medium-multi-entity` 真实运行，实测验证了绿地双 Worktree 真并行与预写拦截、左移 `test-cases.json` 与分片测试生成（最高 49/49 与 51 条真实 API 测试）、L1/L2 短路、真实节点跳过开关及 `Stalled` 诚实止损（所有运行 `unknownUsageCalls = 0`，详见 `docs/VERIFICATION.md`）；
   - 随实测捕获并修复 7 项真实运行问题（多阶段 token 截断、非末层误跑完整冒烟、并行轮次与返工上下文截断、全量清单行号诊断、末层先验自检与单轮批量 `edit_file`）。
+- **双轨自适应路由、L1/L2 重复失败评审甄别与 Gemini 3.5 Flash 实测（`0a51e76`..`e8616e9`）**：
+  - 新增零 LLM 确定性复杂度路由器（`lib/agentic/complexity-router.mjs`）与 `POST /api/projects/:id/assess-complexity`：简单任务自动走 `simple` 单 Dev 精简轨（保留三席 `meeting` + 单 Dev 直连编码 `single_dev_direct`、`small-zero-dep` 80 调用 / 30 分钟）；复杂任务自动走 `complex` 多 Dev 并行复杂轨（`medium-modular` + 多 Worktree 并行单 Dev 子工作流 `multi_dev_parallel`，预算上限拉升至 260–600 调用、56–120 coding turns、5–8 尝试与 60–120 分钟超时）；
+  - Studio 前端启动弹窗、运行态顶栏与 `intake`/`coding` 检视器全面如实区分双轨徽章、评分依据、人工覆写/降级告警、编码模式与实时预算进度；
+  - L1/L2 连续两轮一致失败在判定 `stalled` 前允许 1 次有界升级至 `review` 甄别 `verification_gap` 与 `code_defect`；
+  - 兼容 Gemini 3.x OpenAI 协议 `extra_content`（`thought_signature`）与 `LLM_REASONING_EFFORT`，并修复浏览器冒烟与 E2E 因 `networkidle` 导致的 SSE/轮询超时；
+  - 经用户授权实测 `gemini-3.5-flash`：`01-light-crud`（`simple` 轨）首轮一次收敛封包（39/80 调用、327s、ZIP SHA-256 `2261fec6...`），`02-stateful-workflow`（`complex` 轨）一次跑通多 Worktree 并行编码与冒烟并在 `api_test` 由 AST 门禁诚实拦截空洞断言。
 - **`v1.0.0` 发版待决**：合入 `main` 后在常规 Windows 桌面会话（`WinSta0\Default`）执行一次不带 `--local-runtime` 的完整 MXC 冷启封包复验并补齐团队人工访谈记录，随后打 `v1.0.0` 标签。
 
 ## [v0.3.0] - 2026-12-09

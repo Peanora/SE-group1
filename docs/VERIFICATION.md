@@ -1,5 +1,21 @@
 # 首版验证记录
 
+## 2026-12-11 双轨自适应路由、L1/L2 重复失败甄别与 Gemini 3.5 Flash 实测
+
+- **验证分支与提交**：`feat/remediation-all`（新增 `0a51e76` 复杂度路由与后端双轨、`d4f6551` 前端双轨差异化、`f8914cd` 宽裕超时 30m/60–120m、`dc6376b` L1/L2 重复失败 1 次有界升级 `review` 甄别 `verification_gap`、`a26dab0` OpenAI 兼容 `extra_content` / `LLM_REASONING_EFFORT`、`e8616e9` 浏览器冒烟与 E2E 去 `networkidle` 假超时）。
+- **真实模型双轨实测（经用户授权使用 `.env` `gemini-3.5-flash`，`--local-runtime`，`unknownUsageCalls = 0`）**：
+
+| 用例与运行编号 | 自动评分与路由 | 编码模式与预算上限 | 实际调用 (`unknownUsage`) | 耗时 | 实测结果与核验事实 |
+| --- | --- | --- | ---: | ---: | --- |
+| `01-light-crud` (`02c847fe`) | `8/100 → simple` (`small-zero-dep`) | `single_dev_direct` / `80` | **39** (`0`) | 327s | **`succeeded`（首轮一次收敛）**：3 席 `meeting` + `spec` + `planning` + `design_review` + 单 Dev 编码（20 calls）+ 单测 `1/0` + HTTP `8/0` + Edge 双视口 `2/0` + 4 席审查 0 阻塞；封存 ZIP SHA-256 `2261fec6ae4289ae0bd76c51a1107a0697c050890e340600da62fb5b38861a23`（`checks_passed_cold_start_skipped`） |
+| `02-stateful-workflow` (`b302f7f0`, `effort=low`) | `69/100 → complex` | `multi_dev_parallel` / `335` | **71** (`0`) | 375s | 通过多 Worktree 并行编码、静态审计与单测，在浏览器冒烟暴露 `page.goto(..., { waitUntil: 'networkidle' })` 12s 超时缺陷并随提交 `e8616e9` 修复 |
+| `02-stateful-workflow` (`b9787dda`, `effort=medium`) | `69/100 → complex` | `multi_dev_parallel` / `260` | **60** (`0`) | 627s | 一次通过 `meeting → spec → planning → design_review → coding`（多 Worktree 并行编码 + 单测 + Edge 冒烟，37 calls / 212s）；在 `api_test` 被 Acorn AST 反放宽门禁拦截 `Vacuous assertion: assert.ok(...)`，诚实停机为 `verification_failed`（跳过 `e2e_test`/`review`，0 假绿） |
+
+- **本轮实测捕获并随提交修复的 3 项真实运行问题**：
+  1. `dc6376b`：L1/L2 连续两轮相同失败在判定 `stalled` 前允许 1 次有界升级至 `review`，解决测试脚本断言偏差（`verification_gap`）无法触达评审修复的问题（[split-acceptance-routing.test.mjs](../tests/split-acceptance-routing.test.mjs) 14/14 通过）；
+  2. `a26dab0`：透传 OpenAI 兼容协议 `extra_content`（支持 Gemini 3.x 多轮 `tool_calls` 强制要求的 `thought_signature`）与可选 `LLM_REASONING_EFFORT`；
+  3. `e8616e9`：`browser-probe.mjs` 与 `harness-source.mjs` 改为 `waitUntil: 'load'` + 2.5s 有界 `networkidle` 宽限，消除 SSE/轮询应用的 12s 冒烟假超时。
+
 ## 2026-12-11 全量整改 Wave 0–4B 离线门禁与真实模型三项目梯度/消融实测
 
 - **验证分支与环境**：`feat/remediation-all`（在 `b7d935c` 基础上合入 Wave 0–4B）；Node.js `v22.21.0`（Windows）；离线全量门禁零模型调用，真实模型实测经用户明确授权使用 `.env` `deepseek-flash`（所有实测运行 `unknownUsageCalls = 0`）。
