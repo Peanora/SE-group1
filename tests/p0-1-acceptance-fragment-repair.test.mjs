@@ -5,8 +5,10 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { generateAcceptanceScripts, validateAcceptanceScript } from '../lib/agentic/acceptance.mjs';
-import { httpGenerationBatches } from '../lib/agentic/acceptance/generation-context.mjs';
+import { generateAcceptanceScripts, hashAcceptanceScripts, validateAcceptanceScript } from '../lib/agentic/acceptance.mjs';
+import { inspectAcceptanceFragments, localizeRuntimeFailure } from '../lib/agentic/acceptance/fragments.mjs';
+import { httpGenerationBatches, mergeHttpTestChunks } from '../lib/agentic/acceptance/generation-context.mjs';
+import { runAcceptanceSuiteOnWorkspace } from '../lib/agentic/acceptance/runner.mjs';
 import { runAgenticDelivery } from '../lib/agentic/delivery.mjs';
 import { createIterationAndCheckpointHandlers } from '../lib/agentic/delivery/iteration.mjs';
 import { createLifecycleHandlers } from '../lib/agentic/delivery/lifecycle.mjs';
@@ -15,6 +17,8 @@ import { createServiceState } from '../lib/agentic/delivery/service-state.mjs';
 import { normalizeSpec } from '../lib/agentic/planning.mjs';
 import { createWorkflowControlHandlers } from '../lib/agentic/workflow/controls.mjs';
 import { createDefaultWorkflowGraphDraft } from '../lib/core/contracts.mjs';
+import { applyProjectFiles } from '../lib/runtime/project-files.mjs';
+import { installWebShell } from '../lib/runtime/web-delivery.mjs';
 import { buildValidCodingChecklist } from './helpers/b-review-fixtures.mjs';
 
 const PREAMBLE = [
@@ -186,13 +190,129 @@ test('optional TC batching keeps all cases in order and respects the requested b
   assert.deepEqual(batches.flatMap(batch => batch.testCases), testCases);
 });
 
+function repairFixture(previous, testCases, failures, repair, scriptHash = previous.httpHash) {
+  return generateAcceptanceScripts({
+    requirements: REQUIREMENTS, candidateFiles: FILES, testCases, testSwitches: SWITCHES, previousScripts: previous,
+    feedback: {
+      localizedOnly: true, httpFailures: failures,
+      triage: { classification: 'test_defect', scriptHash, failure: failures[0] },
+    },
+    llm: { async chat({ purpose, messages }) {
+      assert.equal(purpose, 'generate_http_fragment_repair');
+      return response({ fragmentCode: repair(messages.at(-1).content) });
+    } },
+  });
+}
+
+async function executeRepaired(t, code) {
+  const workspace = await temporaryRoot(t);
+  await installWebShell({ workspace });
+  await applyProjectFiles({ workspace, files: FILES });
+  return runAcceptanceSuiteOnWorkspace({
+    workspace, httpTestCode: code, browserTestCode: '', executable: null, startRuntime: localRuntime, runBrowser: false,
+  });
+}
+
+test('single HTTP chunk retains exact source and does not treat a user async IIFE as a repair scope', async t => {
+  const iife = 'void (async () => { const value = await readStatus(); assert.strictEqual(value.status, 200); })();';
+  const original = script(iife, testBlock(1, 'assert.strictEqual((await readStatus()).status, 500);'), testBlock(2));
+  assert.equal(mergeHttpTestChunks([original]), original);
+  const previous = hashAcceptanceScripts(original, '');
+  const before = await executeRepaired(t, original);
+  assert.equal(before.http.failed, 1);
+  const repaired = testBlock(1, 'const result = await readStatus(); assert.strictEqual(result.status, 200);');
+  const result = await repairFixture(previous, acceptanceCases(2), before.http.failures, () => repaired);
+  assert.equal(result.httpTestCode, original.replace(testBlock(1, 'assert.strictEqual((await readStatus()).status, 500);'), repaired));
+  assert.equal((await executeRepaired(t, result.httpTestCode)).http.passed, 2);
+  assert.deepEqual(inspectAcceptanceFragments(result.httpTestCode, 'http').chunks, []);
+});
+
+test('merged CRLF script repairs multiple failures in source order using only their owning preambles', async t => {
+  const first = script(testBlock(1, 'assert.strictEqual((await readStatus()).status, 500);'), testBlock(2),
+    testBlock(3, 'assert.strictEqual((await readStatus()).status, 500);')).replace('"/api/status"', '"/api/status?one"');
+  const second = script(testBlock(4, 'assert.strictEqual((await readStatus()).status, 500);'), testBlock(5))
+    .replace('"/api/status"', '"/api/status?two"');
+  // The same helper name is deliberately declared in both batch preambles.
+  const original = mergeHttpTestChunks([first, second]).replace(/\r?\n/gu, '\r\n');
+  const previous = hashAcceptanceScripts(original, '');
+  const before = await executeRepaired(t, original);
+  assert.equal(before.http.failed, 3);
+  const replacements = [1, 3, 4].map(number => testBlock(number, [
+    'const status = await readStatus();', 'assert.strictEqual(status.status, 200);',
+  ].join(' ')));
+  const result = await repairFixture(previous, acceptanceCases(5), before.http.failures.toReversed(), prompt => {
+    const firstPreamble = prompt.slice(prompt.indexOf('http-chunk-1'), prompt.indexOf('http-chunk-2'));
+    assert.match(firstPreamble, /const readStatus = \(\) => requestJson\("\/api\/status\?one"\)/u);
+    assert.doesNotMatch(firstPreamble, /status\?two/u);
+    assert.match(prompt, /http-chunk-2[\s\S]*const readStatus = \(\) => requestJson\("\/api\/status\?two"\)/u);
+    const entries = prompt.slice(prompt.indexOf('## Failing fragments'));
+    assert.match(entries, /scenario 1[\s\S]*scenario 3[\s\S]*scenario 4/u);
+    return replacements;
+  });
+  const originalFragments = inspectAcceptanceFragments(original, 'http').fragments;
+  const fragments = inspectAcceptanceFragments(result.httpTestCode, 'http').fragments;
+  assert.deepEqual(fragments.map(fragment => fragment.chunkId), ['http-chunk-1', 'http-chunk-1', 'http-chunk-1', 'http-chunk-2', 'http-chunk-2']);
+  assert.equal(fragments[1].code, originalFragments[1].code);
+  assert.equal(fragments[4].code, originalFragments[4].code);
+  assert.deepEqual([fragments[0].code, fragments[2].code, fragments[3].code], replacements);
+  assert.equal((await executeRepaired(t, result.httpTestCode)).http.passed, 5);
+});
+
+test('duplicate titles require exact stack position or a unique TC, including legacy merged snapshots', async () => {
+  const block = 'it("duplicate", async () => { assert.strictEqual((await readStatus()).status, 200); });';
+  const marked = mergeHttpTestChunks([script(block), script(block, testBlock(3))]);
+  const legacy = marked.replace(/^\/\* taskflow-http-chunk:[^\n]*\*\/\n/gmu, '');
+  const inspection = inspectAcceptanceFragments(legacy, 'http');
+  assert.equal(inspection.chunks.length, 2);
+  const [first, second] = inspection.fragments;
+  assert.equal(localizeRuntimeFailure(inspection, {}, [{ name: 'duplicate' }]), null);
+  const position = { name: 'duplicate', stack: `at TestContext.run (http.test.mjs:${second.startLine}:35)` };
+  assert.deepEqual(localizeRuntimeFailure(inspection, {}, [position]).runtimeFailures, [second]);
+  assert.deepEqual(localizeRuntimeFailure(inspection, {}, [{ name: 'abbreviated [TC-003]' }]).runtimeFailures, [inspection.fragments[2]]);
+  assert.notEqual(first.chunkId, second.chunkId);
+  const previous = hashAcceptanceScripts(marked, '');
+  await assert.rejects(repairFixture(previous, [], [{ name: 'duplicate' }], () => assert.fail('must not call the model')),
+    error => error.code === 'acceptance_generation_blocked' && error.blockedState.reason === 'unlocalized_runtime_failure'
+      && error.blockedState.baselineScripts.httpTestCode === marked);
+  await assert.rejects(repairFixture(previous, [], [position], () => assert.fail('must not call the model'), 'stale'),
+    error => error.blockedState.reason === 'stale_script_hash');
+});
+
+test('a failing test in a user IIFE is never selected as a merged chunk fragment', async t => {
+  const nested = '(async () => {\n' + testBlock(2, 'assert.strictEqual((await readStatus()).status, 500);') + '\n})();';
+  const original = mergeHttpTestChunks([script(testBlock(1), nested), script(testBlock(3))]);
+  const before = await executeRepaired(t, original);
+  assert.equal(before.http.failed, 1);
+  assert.deepEqual(inspectAcceptanceFragments(original, 'http').fragments.map(item => item.tcIds[0]), ['TC-001', 'TC-003']);
+  await assert.rejects(repairFixture(hashAcceptanceScripts(original, ''), acceptanceCases(3), before.http.failures,
+    () => assert.fail('unowned test must not reach the model')),
+  error => error.blockedState.reason === 'unlocalized_runtime_failure' && error.blockedState.baselineScripts.httpTestCode === original);
+});
+
+test('missing coverage is inserted in the owning earlier chunk without moving existing tests', async t => {
+  const cases = acceptanceCases(3);
+  const original = mergeHttpTestChunks([script(testBlock(1)), script(testBlock(3))],
+    [{ testCases: cases.slice(0, 2) }, { testCases: cases.slice(2) }]);
+  const previous = hashAcceptanceScripts(original, '');
+  const generated = await repairFixture(previous, cases, [], prompt => {
+    assert.match(prompt, /"chunkId": "http-chunk-1"[\s\S]*"id": "TC-002"/u);
+    assert.doesNotMatch(prompt, /"chunkId": "http-chunk-2"/u);
+    return testBlock(2);
+  });
+  const inspection = inspectAcceptanceFragments(generated.httpTestCode, 'http');
+  assert.deepEqual(inspection.fragments.map(item => [item.chunkId, item.tcIds[0]]),
+    [['http-chunk-1', 'TC-001'], ['http-chunk-1', 'TC-002'], ['http-chunk-2', 'TC-003']]);
+  assert.equal((await executeRepaired(t, generated.httpTestCode)).http.passed, 3);
+});
+
 async function localRuntime({ workspace }) {
   const { createApp } = await import(`${pathToFileURL(path.join(workspace, 'src/app.mjs')).href}?run=${Math.random()}`);
   const candidate = await createApp();
   const html = await readFile(path.join(workspace, 'public/index.html'), 'utf8');
   const server = createServer(async (req, res) => {
-    const result = req.url === '/api/status'
-      ? await candidate.handle(req.url)
+    const route = req.url.split('?')[0];
+    const result = route === '/api/status'
+      ? await candidate.handle(route)
       : { status: 200, body: html };
     res.writeHead(result.status, { 'content-type': req.url === '/api/status' ? 'application/json' : 'text/html' });
     res.end(result.body);
