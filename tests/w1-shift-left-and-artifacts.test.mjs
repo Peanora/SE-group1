@@ -136,6 +136,35 @@ function namedCase(id) {
   return 'test("[REQ-' + padded(id) + '][TC-' + padded(id) + '] status", () => assert.ok(process.pid));';
 }
 
+test('AST diagnostics identify source locations and distinguish failure guards from coverage', () => {
+  const entries = [
+    ['const = ;', 'syntax error', 7],
+    ['import x from "node:fs";', 'Disallowed import', 1],
+    ['await import("node:test");', 'Dynamic import()', 7],
+    ['export const x = 1;', 'export', 1],
+    ['test.skip("case", () => {});', 'Skipping', 1],
+    ['  assert.ok(1);', 'Vacuous assertion', 3],
+    ['test("empty", () => {});', 'must include real assert.* checks', 1],
+  ];
+  for (const [line, message, column] of entries) {
+    const result = validateAcceptanceScript(IMPORTS + '\n' + line, 'http', { forbidExports: true });
+    const diagnostic = result.diagnostics.find(item => item.message.includes(message));
+    assert.deepEqual({ line: diagnostic.line, column: diagnostic.column, snippet: diagnostic.snippet },
+      { line: 2, column, snippet: line.trim() });
+    assert.ok(diagnostic.rule);
+    assert.ok(result.errors.some(error => error.includes(`line 2:${column}`) && error.includes(line.trim())));
+  }
+  const draft = IMPORTS + '\ntest("guard", () => {\n  assert.ok(false, "missing field");\n});';
+  const failure = validateAcceptanceScript(draft);
+  assert.match(failure.errors.join(' '), /Unconditional failure assertion: assert\.ok\(false, \.\.\.\).*line 3:3.*Use assert\.fail\(message\)/u);
+  const guardOnly = draft.replace('assert.ok(false, "missing field");', 'if (!response.json) assert.fail("missing field");');
+  assert.equal(validateAcceptanceScript(guardOnly).assertCount, 0);
+  assert.match(validateAcceptanceScript(guardOnly).errors.join(' '), /must include real assert/u);
+  const checked = validateAcceptanceScript(guardOnly.replace('});', 'assert.equal(response.status, 200); });'));
+  assert.equal(checked.ok, true, checked.errors.join(' '));
+  assert.equal(checked.assertCount, 1);
+});
+
 test('anti-relaxation keeps the 90% test floor and existing REQ and TC tags across regeneration', async () => {
   const { extendCoverageBaseline } = await import('../lib/agentic/acceptance/validation.mjs');
   const prev = [IMPORTS, ...Array.from({ length: 9 }, (_, i) => namedCase(i + 1))].join('\n');
@@ -220,6 +249,70 @@ test('large candidate prompts are bounded and API chunks merge and run with unif
   const result = await runAcceptanceSuiteOnWorkspace({ workspace, startRuntime: localRuntime, runBrowser: false, ...scripts });
   assert.equal(result.http.ok, true, result.http.stderr);
   assert.equal(result.http.passed, 15);
+});
+
+test('chunked generation repairs only the rejected batch and retains accepted coverage', async () => {
+  const fixture = largeFixture();
+  const prompts = [];
+  const result = await generateAcceptanceScripts({
+    ...fixture, requirements: 'Exercise status.', testSwitches: { runApiTest: true, runE2eTest: false },
+    coverageBaseline: { httpReqIds: ['REQ-015'], minHttpTests: 15 },
+    llm: { async chat({ messages }) {
+      const prompt = messages.at(-1).content;
+      const section = prompt.split('## Structured Test Cases')[1].split('## Read-Only')[0];
+      const assigned = JSON.parse(section.slice(section.indexOf('[\n')));
+      prompts.push(assigned[0].id);
+      const code = httpBatchScript(assigned.map(item => `[${item.reqIds[0]}][${item.id}] status`), prompts.length);
+      if (prompts.length === 2) return modelResponse({ httpTestCode: code + '\nexport const rejected = true;' });
+      if (prompts.length === 3) {
+        assert.match(prompt, /Rejected draft/u);
+        assert.match(prompt, /line 12:1.*export const rejected = true;/u);
+      }
+      return modelResponse({ httpTestCode: code });
+    } },
+  });
+  assert.deepEqual(prompts, ['TC-001', 'TC-007', 'TC-007', 'TC-013']);
+  assert.equal(validateAcceptanceScript(result.httpTestCode).testCount, 15);
+  assert.doesNotMatch(result.httpTestCode, /rejected/u);
+});
+
+test('combined generation retains HTTP and repairs browser without inheriting rejected coverage', async () => {
+  const httpTestCode = IMPORTS + '\n' + namedCase(1);
+  const browserTestCode = IMPORTS + '\ntest("[REQ-001] browser", () => { assert.ok(view("desktop")); assert.ok(view("mobile")); });';
+  const rejected = browserTestCode.replace('view("desktop")', 'true').replace('[REQ-001]', '[REQ-999][TC-999]');
+  const purposes = [];
+  const result = await generateAcceptanceScripts({
+    requirements: 'Exercise status and both viewports.', candidateFiles: CANDIDATE,
+    coverageBaseline: { minHttpTests: 1, httpReqIds: ['REQ-001'], browserReqIds: ['REQ-001'] },
+    llm: { async chat({ purpose, messages }) {
+      purposes.push(purpose);
+      if (purposes.length === 1) return modelResponse({ httpTestCode, browserTestCode: rejected });
+      const prompt = messages.at(-1).content;
+      assert.match(prompt, /Rejected draft[\s\S]*\[REQ-999\]\[TC-999\]/u);
+      assert.match(prompt, /Vacuous assertion.*line 2:/u);
+      assert.doesNotMatch(prompt, /Previous Test Scripts/u);
+      assert.match(prompt, /Generate ONLY browserTestCode/u);
+      return modelResponse({ browserTestCode });
+    } },
+  });
+  assert.deepEqual(purposes, ['generate_tests_1', 'generate_browser_script']);
+  assert.equal(result.httpTestCode, httpTestCode);
+  assert.equal(result.browserTestCode, browserTestCode);
+});
+
+test('merged HTTP coverage failure reports the accepted baseline tag without replaying batches', async () => {
+  const purposes = [];
+  const previous = IMPORTS + '\n' + namedCase(998);
+  await assert.rejects(generateAcceptanceScripts({
+    requirements: 'Retain the accepted endpoint coverage.',
+    candidateFiles: largeFixture().candidateFiles,
+    previousScripts: { httpTestCode: previous },
+    llm: { async chat({ purpose }) {
+      purposes.push(purpose);
+      return modelResponse({ httpTestCode: IMPORTS + '\n' + namedCase(1) });
+    } },
+  }), /Revised http\.test\.mjs dropped covered tags: REQ-998/u);
+  assert.deepEqual(purposes, ['generate_http_script']);
 });
 
 test('same-candidate verification rounds retain their own logs, JUnit and review reports', async t => {

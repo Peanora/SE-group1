@@ -270,6 +270,55 @@ test('agentic coder stops cleanly after 2 consecutive no-progress turns', async 
   }
 });
 
+const STALL_APP = 'export async function createApp(){ return { async handle(){ return { status: 200, body: "old" }; }, close(){} }; }\n';
+const editTurn = (target, replacement) => ({
+  toolCalls: [{ name: 'edit_file', arguments: { path: 'src/app.mjs', target, replacement } }],
+});
+
+async function runWriteStreakFixture(t, turns) {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-coder-write-streak-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true, maxRetries: 10 }));
+  return runAgenticCoder({
+    llm: scriptedLlm(turns), requirements: 'Return fixed.', rootDir,
+    initialFiles: [{ path: 'src/app.mjs', content: STALL_APP }],
+    allowedWritePaths: ['src/app.mjs'], useSandbox: false, startRuntime: createLocalMockRuntime(), maxTurns: 8,
+  });
+}
+
+test('two rejected edits trigger a corrective message and the coder recovers on turn three', async t => {
+  const result = await runWriteStreakFixture(t, [
+    editTurn('missing text', 'fixed'),
+    editTurn('missing text', 'fixed'),
+    messages => {
+      const nudge = messages.at(-1);
+      assert.equal(nudge.role, 'user');
+      assert.match(nudge.content, /edit_file.*src\/app\.mjs.*Target string not found/u);
+      assert.match(nudge.content, /read_file.*startLine.*endLine.*allowedWritePaths/u);
+      const correction = editTurn('old', 'fixed');
+      correction.toolCalls.push({ name: 'finish', arguments: {
+        summary: 'Fixed output.',
+        checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', STALL_APP.replace('old', 'fixed')),
+      } });
+      return correction;
+    },
+  ]);
+  assert.equal(result.status, 'completed', result.error);
+  assert.equal(result.turns, 3);
+});
+
+for (const [name, turn] of [
+  ['mismatched', editTurn('missing text', 'fixed')],
+  ['no-op', editTurn('old', 'old')],
+]) {
+  test(`five ${name} edits halt the rejected write streak`, async t => {
+    const result = await runWriteStreakFixture(t, Array(5).fill(turn));
+    assert.equal(result.status, 'failed');
+    assert.equal(result.turns, 5);
+    assert.match(result.error, /5 consecutive rejected write turns/u);
+    if (name === 'no-op') assert.match(result.error, /no changes/u);
+  });
+}
+
 test('agentic coder allows inspecting multiple files before editing during rework', async () => {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-coder-rework-read-'));
   try {

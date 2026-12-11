@@ -8,6 +8,10 @@ import { pathToFileURL } from 'node:url';
 import { runAgenticDelivery } from '../lib/agentic/delivery.mjs';
 import { launchEdgeBrowser } from '../lib/agentic/acceptance/runner.mjs';
 import { computeSourceHash } from '../lib/agentic/coder.mjs';
+import { createAttemptVerification } from '../lib/agentic/nodes/acceptance.mjs';
+import { apiTestNode } from '../lib/agentic/nodes/api-test.mjs';
+import { cleanupDeliveryContext, createDeliveryContext } from '../lib/agentic/nodes/context.mjs';
+import { e2eTestNode } from '../lib/agentic/nodes/e2e-test.mjs';
 import { createDefaultWorkflowGraphDraft } from '../lib/core/contracts.mjs';
 import { readProjectFiles } from '../lib/runtime/project-files.mjs';
 import { buildValidCodingChecklist, buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
@@ -203,6 +207,100 @@ function assertFrozenVerification(observed, { calls, runs }) {
   assert.equal(verificationRuns.length, runs);
   assert.equal(new Set(verificationRuns.map(run => run.workspace)).size, 1);
   assert.deepEqual([...new Set(verificationRuns.map(run => run.sourceHash))], [result.attempts[0].sourceHash]);
+}
+
+async function verificationNodeFixture(t, { app = APP_SOURCE, events, chunked = false, malformedField }) {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'split-chunked-'));
+  const files = [
+    { path: 'src/app.mjs', content: app },
+    { path: 'public/index.html', content: '<main>Ready</main>' },
+  ];
+  const browserTestCode = [
+    'import test from "node:test";',
+    'import assert from "node:assert/strict";',
+    'import { getBaseUrl } from "./harness.mjs";',
+    'test("[REQ-001] browser routing fixture", async () => {',
+    '  for (const viewport of ["desktop", "mobile"]) {',
+    '    const url = new URL("/?viewport=" + viewport, await getBaseUrl());',
+    '    assert.equal((await fetch(url)).status, 200);',
+    '  }',
+    '});',
+  ].join('\n');
+  const runtime = localRuntime([]);
+  const ctx = await createDeliveryContext({
+    rootDir, requirements: 'Verify status and the Ready page.', executable: null, useSandbox: false,
+    llmForRole: () => ({ async chat({ purpose, messages }) {
+      events.push(purpose);
+      const draft = { httpTestCode: HTTP_SCRIPT, browserTestCode };
+      if (malformedField) {
+        draft[malformedField] += '\nconst = ;';
+        if (purpose === 'revise_tests_1') {
+          assert.match(messages.at(-1).content, /Static Validation Errors[\s\S]*line \d+:7[\s\S]*Rejected draft[\s\S]*const = ;/u);
+        }
+      }
+      return { content: JSON.stringify(draft), finishReason: 'stop' };
+    } }),
+    async startRuntime(options) {
+      events.push('runtime');
+      return runtime(options);
+    },
+    async launchBrowser() {
+      events.push('browser launch');
+      return { version: 'routing fixture', close: async () => ({ kind: 'browser', terminationConfirmed: true }) };
+    },
+  });
+  t.after(async () => {
+    await cleanupDeliveryContext(ctx);
+    await rm(rootDir, { recursive: true, force: true, maxRetries: 10 });
+  });
+  ctx.lastCoding = { status: 'completed', files, sourceHash: computeSourceHash(files), candidateCommit: 'a'.repeat(40) };
+  const requirements = Array.from({ length: chunked ? 10 : 1 }, (_, i) => ({ id: 'REQ-' + String(i + 1).padStart(3, '0') }));
+  ctx.specResult = { spec: { requirements } };
+  ctx.attemptNumber = 1;
+  ctx.attemptVerification = createAttemptVerification(null);
+  return ctx;
+}
+
+for (const [passes, app] of [[true, APP_SOURCE], [false, BROKEN_API]]) {
+  test(`chunked L1 ${passes ? 'passes before browser generation' : 'fails without browser generation'}`, async t => {
+    const events = [];
+    const ctx = await verificationNodeFixture(t, { app, events, chunked: true });
+    await apiTestNode.run(ctx);
+    assert.equal(ctx.attemptVerification.httpExecution.http.ok, passes);
+    assert.deepEqual(events, ['generate_http_script', 'generate_http_script', 'runtime']);
+    assert.equal(ctx.attemptVerification.scripts.browserTestCode, '');
+    assert.equal(e2eTestNode.shouldRun(ctx), passes);
+    if (!passes) {
+      assertSkippedAttempt({ nodeTraces: ctx.tracer.snapshot() }, 'e2e_test', 'L1');
+      return;
+    }
+    const { httpTestCode, httpHash } = ctx.attemptVerification.scripts;
+    await e2eTestNode.run(ctx);
+    assert.deepEqual(events.slice(3), ['generate_browser_script', 'runtime', 'browser launch']);
+    assert.equal(ctx.attemptVerification.browserExecution.browserSuite.ok, true);
+    assert.equal(ctx.attemptVerification.scripts.httpTestCode, httpTestCode);
+    assert.equal(ctx.attemptVerification.scripts.httpHash, httpHash);
+    assert.equal(ctx.tracer.snapshot().e2e_test.nodeMetrics.calls, 1);
+  });
+}
+
+for (const [node, malformedField] of [[apiTestNode, 'httpTestCode'], [e2eTestNode, 'browserTestCode']]) {
+  test(`${node.id} node owns two syntax attempts and excludes malformed drafts from ready evidence`, async t => {
+    const events = [];
+    const ctx = await verificationNodeFixture(t, { events, malformedField });
+    await apiTestNode.run(ctx);
+    if (node === e2eTestNode) await node.run(ctx);
+    assert.equal(ctx.terminalResult.routing, 'verification_failed');
+    assert.equal(ctx.attempts.length, 1);
+    assert.equal(ctx.attempts[0].sourceHash, ctx.lastCoding.sourceHash);
+    assert.deepEqual(events.filter(event => event !== 'runtime'), ['generate_tests_1', 'revise_tests_1']);
+    const traces = ctx.tracer.snapshot();
+    assert.equal(traces[node.id].nodeMetrics.calls, node === apiTestNode ? 2 : 1);
+    assert.equal(traces[node.id].testSuite.scriptArtifact, null);
+    assert.equal(traces.review.nodeMetrics.calls, 0);
+    assert.equal(ctx.attemptVerification.scripts[malformedField], '');
+    assert.ok(!ctx.tracer.listArtifacts().some(artifact => artifact.kind === 'code' && artifact.content.includes('const = ;')));
+  });
 }
 
 test('verification gap repairs scripts and repeats HTTP, Edge, and all review seats on the same snapshot', async t => {
