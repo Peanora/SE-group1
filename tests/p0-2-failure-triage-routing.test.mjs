@@ -431,3 +431,137 @@ for (const [name, message, line] of [
     assert.equal(triage.evidence.quote, line);
   });
 }
+
+test('model triage deterministically relocates shifted endLine and blank-line differences without extra model calls', async () => {
+  const { triageSuiteFailure } = await import('../lib/agentic/acceptance/triage.mjs');
+  const appSource = [
+    'export function createApp(db) {',
+    '  return {',
+    '    async handle(request) {',
+    '      if (request.pathname === "/api/requests" && request.method === "GET") {',
+    '        const user = getSessionUser(request);',
+    '        if (!user) return { status: 401, body: "{}" };',
+    '',
+    '        const stmt = db.prepare("SELECT * FROM requests ORDER BY id DESC");',
+    '        const requests = stmt.all();',
+    '        return { status: 200, body: JSON.stringify({ requests }) };',
+    '      }',
+    '      return { status: 404, body: "{}" };',
+    '    },',
+    '  };',
+    '}',
+  ].join('\n');
+  const files = [{ path: 'src/app.mjs', content: appSource }];
+  const ctx = { lastCoding: { files }, attemptVerification: { files, receipts: [] } };
+  let calls = 0;
+  const quoteWithoutBlank = [
+    '      if (request.pathname === "/api/requests" && request.method === "GET") {',
+    '        const user = getSessionUser(request);',
+    '        if (!user) return { status: 401, body: "{}" };',
+    '        const stmt = db.prepare("SELECT * FROM requests ORDER BY id DESC");',
+    '        const requests = stmt.all();',
+    '        return { status: 200, body: JSON.stringify({ requests }) };',
+    '      }',
+  ].join('\n');
+  const triage = await triageSuiteFailure(ctx, {
+    requirements: 'GET /api/requests must filter by status query parameter.',
+    candidateCommit: 'cand-1',
+    sourceHash: 'hash-1',
+    llm: {
+      async chat() {
+        calls += 1;
+        return {
+          finishReason: 'stop',
+          content: JSON.stringify({
+            classification: 'code_defect',
+            summary: 'GET /api/requests ignores status filter.',
+            rationale: 'Missing WHERE status = ? clause.',
+            faultTarget: 'src/app.mjs',
+            repairGuidance: 'Filter requests by status query param.',
+            evidence: { path: 'src/app.mjs', startLine: 4, endLine: 12, quote: quoteWithoutBlank },
+          }),
+        };
+      },
+    },
+  }, {
+    id: 'e2e_test',
+    scripts: { httpTestCode: HTTP, browserTestCode: browserCode(), browserHash: 'bhash' },
+    suite: { failures: [{ name: 'filter', message: 'Expected pending item to be filtered out', stack: 'at browser.test.mjs:8:12' }] },
+  });
+  assert.equal(calls, 1);
+  assert.equal(triage.classification, 'code_defect');
+  assert.equal(triage.evidence.status, 'verified');
+  assert.equal(triage.evidence.startLine, 4);
+  assert.equal(triage.evidence.endLine, 11);
+  assert.match(triage.evidence.quote, /SELECT \* FROM requests/u);
+});
+
+test('model triage runs one bounded evidence alignment retry when quote has real overlapping lines with ellipsis', async () => {
+  const { triageSuiteFailure } = await import('../lib/agentic/acceptance/triage.mjs');
+  const appSource = [
+    'export function handleRequests(db, request) {',
+    '  if (request.pathname === "/api/requests" && request.method === "GET") {',
+    '    const rows = db.prepare("SELECT * FROM requests ORDER BY id DESC").all();',
+    '    return { status: 200, body: JSON.stringify({ requests: rows }) };',
+    '  }',
+    '  return { status: 404, body: "{}" };',
+    '}',
+  ].join('\n');
+  const files = [{ path: 'src/app.mjs', content: appSource }];
+  const ctx = { lastCoding: { files }, attemptVerification: { files, receipts: [] } };
+  const purposes = [];
+  const triage = await triageSuiteFailure(ctx, {
+    requirements: 'GET /api/requests must filter by status query parameter.',
+    candidateCommit: 'cand-2',
+    sourceHash: 'hash-2',
+    llm: {
+      async chat({ purpose, messages }) {
+        purposes.push(purpose);
+        if (purposes.length === 1) {
+          return {
+            finishReason: 'stop',
+            content: JSON.stringify({
+              classification: 'code_defect',
+              summary: 'GET /api/requests ignores status filter.',
+              rationale: 'Missing WHERE clause.',
+              faultTarget: 'src/app.mjs',
+              repairGuidance: 'Filter by status.',
+              evidence: {
+                path: 'src/app.mjs',
+                startLine: 2,
+                endLine: 4,
+                quote: '  if (request.pathname === "/api/requests" && request.method === "GET") {\n  ...\n  }',
+              },
+            }),
+          };
+        }
+        assert.match(messages.at(-1).content, /3:     const rows = db\.prepare/u);
+        return {
+          finishReason: 'stop',
+          content: JSON.stringify({
+            classification: 'code_defect',
+            summary: 'GET /api/requests ignores status filter.',
+            rationale: 'Missing WHERE clause.',
+            faultTarget: 'src/app.mjs',
+            repairGuidance: 'Filter by status.',
+            evidence: {
+              path: 'src/app.mjs',
+              startLine: 3,
+              endLine: 3,
+              quote: '    const rows = db.prepare("SELECT * FROM requests ORDER BY id DESC").all();',
+            },
+          }),
+        };
+      },
+    },
+  }, {
+    id: 'e2e_test',
+    scripts: { httpTestCode: HTTP, browserTestCode: browserCode(), browserHash: 'bhash' },
+    suite: { failures: [{ name: 'filter', message: 'Expected pending item to be filtered out', stack: 'at browser.test.mjs:8:12' }] },
+  });
+  assert.deepEqual(purposes, ['triage_suite_failure', 'triage_suite_failure_evidence_retry']);
+  assert.equal(triage.classification, 'code_defect');
+  assert.equal(triage.evidence.status, 'verified');
+  assert.equal(triage.evidence.startLine, 3);
+  assert.equal(triage.evidence.endLine, 3);
+});
