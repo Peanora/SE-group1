@@ -34,6 +34,7 @@ const HTTP_SCRIPT = [
   '});',
 ].join('\n');
 const REVISED_HTTP = HTTP_SCRIPT.replace('assert.equal(response.json.ready, true);', 'assert.deepEqual(response.json, { ready: true });');
+const BUGGY_HTTP = HTTP_SCRIPT.replace('assert.equal(response.json.ready, true);', 'assert.equal(response.json.ready, false);');
 const BROWSER_SCRIPT = [
   'import test from "node:test";',
   'import assert from "node:assert/strict";',
@@ -309,3 +310,53 @@ for (const id of ['e2e_test', 'review']) {
     if (id === 'review') assert.ok(!calls.some(call => call.role === 'review'));
   });
 }
+
+test('repeated L1 api_test failure escalates once to review to repair verification_gap and recover', async t => {
+  const observed = await deliver(t, {
+    verification: gen => ({ httpTestCode: gen === 1 ? BUGGY_HTTP : HTTP_SCRIPT }),
+    review: ({ attempt, gen, purpose }) => {
+      if (attempt !== 2 || gen !== 1 || purpose !== 'review_seat_test_ux_adequacy') return {};
+      return {
+        verdict: 'fail',
+        issues: [{
+          category: 'verification_gap', severity: 'blocking', key: 'wrong_ready_expectation',
+          title: 'HTTP test asserts wrong ready boolean',
+          detail: 'Candidate returns ready:true per spec, but http.test.mjs asserts false.',
+          target: 'http.test.mjs',
+          evidence: { path: 'http.test.mjs', startLine: 6, endLine: 6, quote: BUGGY_HTTP.split('\n')[5] },
+        }],
+      };
+    },
+  });
+  const { result, calls, browserLaunches } = observed;
+  assert.equal(result.status, 'completed', result.error);
+  assert.deepEqual(result.attempts.map(({ routing }) => routing), ['rework_code', 'accepted']);
+  assert.equal(calls.filter(call => call.role === 'verification').length, 2);
+  assert.deepEqual(browserLaunches, [2]);
+  assert.equal(calls.filter(call => call.role === 'review' && call.attempt === 2).length, 8);
+});
+
+test('repeated L1 api_test failure confirmed as code_defect by review still halts as stalled', async t => {
+  const observed = await deliver(t, {
+    disabled: ['e2e_test'],
+    initial: { app: BROKEN_API },
+    reworked: { app: BROKEN_API },
+    review: ({ attempt, purpose }) => {
+      if (attempt !== 2 || purpose !== 'review_seat_business_consistency') return {};
+      return {
+        verdict: 'fail',
+        issues: [{
+          category: 'code_defect', severity: 'blocking', key: 'status_returns_503',
+          title: 'Status endpoint returns 503',
+          detail: 'src/app.mjs returns HTTP 503 instead of HTTP 200.',
+          target: 'src/app.mjs',
+          evidence: { path: 'src/app.mjs', startLine: 4, endLine: 4, quote: BROKEN_API.split('\n')[3] },
+        }],
+      };
+    },
+  });
+  assert.equal(observed.result.status, 'failed');
+  assert.equal(observed.result.routing, 'stalled');
+  assert.equal(observed.result.attempts.length, 2);
+  assert.equal(observed.calls.filter(call => call.role === 'review' && call.attempt === 2).length, 4);
+});
