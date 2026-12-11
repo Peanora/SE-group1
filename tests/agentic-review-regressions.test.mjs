@@ -371,3 +371,42 @@ test('acceptance test system prompt warns against page.reload after restartApp',
   assert.match(prompt, /NEVER call `page\.reload\(\)`.*restartApp/u);
   assert.match(prompt, /sign in again/u);
 });
+
+test('a blocking code_defect without model-supplied regressionTests binds to executed suite cases and closes cleanly on rework', async () => {
+  const commit1 = 'a'.repeat(40), commit2 = 'b'.repeat(40);
+  const hash1 = '1'.repeat(64), hash2 = '2'.repeat(64);
+  const files1 = [{ path: 'src/app.mjs', content: 'export const secret = "weak";\n' }];
+  const files2 = [{ path: 'src/app.mjs', content: 'export const secret = "strong";\n' }];
+  const exec1 = {
+    allPassed: true, sourceUnchanged: true, terminationConfirmed: true, sourceHash: hash1,
+    http: { ok: true, passed: 1, failed: 0, cases: [{ name: '[REQ-001] health', passed: true }], failures: [] },
+    browserSuite: { ok: true, skipped: true, passed: 0, failed: 0, cases: [], failures: [] },
+  };
+  const round1 = await reviewCandidateAndTests({
+    llm: llm({
+      verdict: 'fail',
+      checklist: [{ item: '安全审查', status: 'fail', note: '发现弱密钥' }],
+      issues: [{
+        category: 'code_defect', severity: 'blocking', key: 'weak_secret', title: '弱密钥',
+        target: 'src/app.mjs', detail: '需要强化',
+        evidence: { path: 'src/app.mjs', startLine: 1, endLine: 1, quote: 'export const secret = "weak";' },
+        regressionTests: [],
+      }],
+    }),
+    requirements: '返回安全值', candidateFiles: files1, httpTestCode: '', browserTestCode: '',
+    executionResult: exec1, parallelSeats: false, candidateCommit: commit1, sourceHash: hash1, attempt: 1,
+  });
+  assert.equal(round1.routing, 'rework_code');
+  assert.deepEqual(round1.bugTracker[0].regressionTests, [{ suite: 'http', name: '[REQ-001] health' }]);
+
+  const exec2 = { ...exec1, sourceHash: hash2 };
+  const round2 = await reviewCandidateAndTests({
+    llm: llm({ verdict: 'pass', checklist: [{ item: '安全审查', status: 'pass', note: '已修复' }], issues: [] }),
+    requirements: '返回安全值', candidateFiles: files2, httpTestCode: '', browserTestCode: '',
+    executionResult: exec2, parallelSeats: false, bugTracker: round1.bugTracker,
+    candidateCommit: commit2, sourceHash: hash2, attempt: 2,
+  });
+  assert.equal(round2.complete, true);
+  assert.equal(round2.routing, 'accepted');
+  assert.equal(round2.bugTracker[0].status, 'closed');
+});

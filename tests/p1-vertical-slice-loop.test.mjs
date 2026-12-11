@@ -301,3 +301,26 @@ test('public-only UI slice can repair a missing static route in src/app.mjs seam
   assert.equal(resumed.coding.status, 'completed', resumed.coding.error);
   assert.deepEqual(resumed.calls, ['TASK-004']);
 });
+
+test('attempt 2 rework on a vertical_slices plan runs a single targeted rework pass instead of re-running all 4 slices', async t => {
+  const initialFiles = [
+    application({ '/open': 'open', '/review': 'review', '/close': 'closed' }),
+    ...publicFiles,
+    openTest, reviewTest, closeTest,
+  ];
+  const purposes = [];
+  const coding = await runAgenticCoder({
+    requirements: 'Implement the workflow.', spec, taskPlan: plan, rootDir: await tempDir(t),
+    attempt: 2, maxTurns: 2, useSandbox: false, startRuntime: localRuntime,
+    initialFiles,
+    feedback: { routedBy: 'review', affectedFiles: ['public/app.js'], blockingIssues: [{ key: 'ui_bug', title: 'Fix title' }] },
+    llm: { async chat(request) {
+      purposes.push(request.purpose);
+      const updated = { path: 'public/app.js', content: 'document.title = "Workflow Fixed";' };
+      return writeAndFinish(request.purpose, [updated]);
+    } },
+  });
+  assert.equal(coding.status, 'completed', coding.error);
+  assert.equal(purposes.length, 1);
+  assert.doesNotMatch(purposes[0], /coding_slice_/u);
+});

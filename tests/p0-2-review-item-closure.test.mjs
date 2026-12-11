@@ -7,6 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runAgenticDelivery } from '../lib/agentic/delivery.mjs';
 import { clearSnapshotFromNode } from '../lib/agentic/delivery/iteration.mjs';
+import { resolveReviewItemScope } from '../lib/agentic/nodes/rework-targets.mjs';
 import { normalizeSpec } from '../lib/agentic/planning.mjs';
 import { createDefaultWorkflowGraphDraft } from '../lib/core/contracts.mjs';
 import { buildValidCodingChecklist, buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
@@ -133,7 +134,7 @@ async function fixture(t, { mode = 'normal' } = {}) {
       rootDir, acceptancePersistenceDir: rootDir, projectId: 'closure-project', runId: 'closure-run',
       requirements: REQUIREMENTS, workflowTemplate: 'fast', workflowGraph: graph,
       executable: null, useSandbox: false, runBrowser: false, verifyArchive: false, coldStartCheck: false,
-      parallelReviewSeats: false, startRuntime: localRuntime,
+      targetedReviewClosure: true, parallelReviewSeats: false, startRuntime: localRuntime,
       resumeFrom: {
         mode: 'resume_greenfield_gate', greenfieldSnapshot: resume?.greenfieldSnapshot ?? initialSnapshot,
         priorReceipts: resume?.priorReceipts, priorNodeTraces: resume?.priorNodeTraces, priorArtifacts: resume?.priorArtifacts,
@@ -292,4 +293,32 @@ test('resume blocks stale script hashes and an upstream restart clears the workl
   assert.equal(resumed.blockedState.reason, 'checkpoint_mismatch');
   assert.equal(flow.codingCalls(), 3);
   assert.equal(clearSnapshotFromNode(snapshot, 'planning').reworkPlan, null);
+});
+
+test('resolveReviewItemScope allows same-task multi-file target and evidence while rejecting cross-task target', () => {
+  const html = '<div data-testid="user-name" hidden></div>\n';
+  const js = 'document.querySelector("#profile").hidden = true;\n';
+  const ctx = {
+    lastCoding: { files: [
+      { path: 'src/app.mjs', content: 'export const x = 1;\n' },
+      { path: 'public/index.html', content: html },
+      { path: 'public/app.js', content: js },
+    ] },
+    taskPlan: { tasks: [
+      { id: 'TASK-001', writePaths: ['src/app.mjs'] },
+      { id: 'TASK-004', writePaths: ['public/index.html', 'public/app.js', 'public/styles.css'] },
+    ] },
+  };
+  const sameTask = resolveReviewItemScope(ctx, {
+    target: 'public/index.html',
+    evidence: { path: 'public/app.js', startLine: 1, endLine: 1, quote: js.trim() },
+  });
+  assert.equal(sameTask.taskId, 'TASK-004');
+  assert.deepEqual(sameTask.allowedWritePaths, ['public/app.js', 'public/index.html']);
+
+  const crossTask = resolveReviewItemScope(ctx, {
+    target: 'src/app.mjs',
+    evidence: { path: 'public/app.js', startLine: 1, endLine: 1, quote: js.trim() },
+  });
+  assert.equal(crossTask.reason, 'scope_conflict');
 });
