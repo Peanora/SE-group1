@@ -116,14 +116,23 @@ async function startFixtureRuntime() {
 
 function codingReply(purpose, messages) {
   const prompt = messages[1].content;
-  const scoped = prompt.includes('Enforced Write Scope');
-  const fileIndex = scoped ? TASKS.findIndex(task => prompt.includes(task.writePaths[0])) : -1;
+  const scope = /## Enforced Write Scope\r?\n([^\r\n]+)/u.exec(prompt);
+  const scoped = Boolean(scope);
+  const fileIndex = scoped ? CANDIDATE.findIndex(file => JSON.parse(scope[1]).includes(file.path)) : -1;
   const files = purpose.startsWith('coding_layer_0') ? [CANDIDATE[0]]
     : scoped ? [CANDIDATE[fileIndex]] : CANDIDATE;
-  const [first] = files;
+  const checklistSelfCheck = buildValidCodingChecklist(files[0].path, files[0].content);
+  const evidence = files.filter(file => !file.path.startsWith('tests/'));
+  for (const [index, check] of checklistSelfCheck.checks.entries()) {
+    const file = evidence[index % evidence.length];
+    if (file) {
+      check.status = 'pass';
+      check.evidence = { path: file.path, startLine: 1, endLine: 1, quote: file.content.trimEnd() };
+    }
+  }
   const tools = [
     ...files.map(file => ['write_file', file]),
-    ['finish', { summary: 'Ready', checklistSelfCheck: buildValidCodingChecklist(first.path, first.content) }],
+    ['finish', { summary: 'Ready', checklistSelfCheck }],
   ];
   return {
     content: '', finishReason: 'tool_calls',
