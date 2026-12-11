@@ -272,3 +272,37 @@ test('brownfield retries merge a preserved commit, run only failed work, and pas
   assert.equal(git(repoPath, ['rev-parse', 'HEAD']), sourceCommit);
   git(retry.worktreePath, ['merge-base', '--is-ancestor', ledger.A.candidateCommit, retry.headCommitSha]);
 });
+
+test('non-final layer hitting stageMaxTurns gets a finish grace turn and rejects checklists missing task-owned evidence', async t => {
+  const db = source('db');
+  const first = job('TASK-001', db, [], ['Initialize schema in src/db.mjs.']);
+  const second = job('TASK-002', app, [first.id], ['Serve HTTP app in src/app.mjs.']);
+  let layer0Turns = 0;
+  let sawGraceNotice = false;
+  let sawUncoveredError = false;
+  const result = await runFixture(t, [first, second], layers([first], [second]), async ({ purpose, messages }) => {
+    if (purpose.startsWith('coding_layer_0')) {
+      layer0Turns += 1;
+      const lastUser = messages.findLast(m => m.role === 'user')?.content || '';
+      const lastTool = messages.findLast(m => m.role === 'tool')?.content || '';
+      if (lastUser.includes('Stage turn budget reached')) sawGraceNotice = true;
+      if (lastTool.includes('must cite verbatim pass evidence inside each active task')) sawUncoveredError = true;
+      if (layer0Turns <= 6) {
+        return {
+          content: '', finishReason: 'tool_calls', receipt: { purpose, model: 'p1-fixture' },
+          toolCalls: [{ id: `w-${layer0Turns}`, name: 'write_file', arguments: { path: db.path, content: db.content }, parseError: null }],
+        };
+      }
+      if (layer0Turns === 7) {
+        return mockReply(purpose, [app], app);
+      }
+      return mockReply(purpose, [], db);
+    }
+    return mockReply(purpose, [app], app);
+  }, { maxTurns: 12 });
+  assert.equal(result.status, 'completed', result.error);
+  assert.equal(sawGraceNotice, true);
+  assert.equal(sawUncoveredError, true);
+  assertPassed(result.taskLedger[first.id], db);
+  assertPassed(result.taskLedger[second.id], app);
+});
