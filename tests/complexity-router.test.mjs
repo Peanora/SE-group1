@@ -151,6 +151,7 @@ const MOCK_STAGE_OUTPUT = {
 
 function fixtureLlm(calls) {
   return role => ({
+    planningPolicy: 'legacy_layers',
     async chat({ purpose, messages }) {
       calls.push({ role, purpose });
       if (role === 'coding') return codingReply(purpose, messages);

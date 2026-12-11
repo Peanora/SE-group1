@@ -172,6 +172,7 @@ function createReworkFlowLlm({ failApiFirst }) {
   const initialSource = failApiFirst ? NOTES_APP_INITIAL_SOURCE : NOTES_APP_VALIDATED_SOURCE.replace('String(body.text || "").trim()', 'String(body.text || "")');
   const usage100 = { inputTokens: 100, outputTokens: 60, usageKnown: true };
   return role => ({
+    planningPolicy: 'legacy_layers',
     async chat({ purpose }) {
       const receipt = { role, purpose, model: 'mock-agentic', finishReason: 'stop', inputTokens: 100, outputTokens: 60, usageKnown: true, durationMs: 5, error: null };
       if (role === 'spec') {
@@ -1129,6 +1130,7 @@ const LAYERED_TEST_SOURCE = [
 
 function createLayeredDagLlm(observedLayerPurposes) {
   return role => ({
+    planningPolicy: 'legacy_layers',
     async chat({ purpose }) {
       const receipt = { role, purpose, model: 'mock-layer', finishReason: 'stop', inputTokens: 60, outputTokens: 40, usageKnown: true, durationMs: 4, error: null };
       if (role === 'spec') {
