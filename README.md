@@ -22,9 +22,9 @@ design_review (standard 模式：前置设计评审 Checklist + 测试计划左�
   ▼
 coding (按 DAG 逐项增量编码，开发 Agent 提交摘要，程序检查实际改动、语法和可运行的单测并逐项提交。最终集成与返工检查最新源码及运行结果)
   │
-  ├─► api_test (独立生成的 node:test HTTP 接口 + SQLite 重启持久化与响应延迟统计)
+  ├─► api_test (HTTP 测试按需求分批生成，合并后执行接口与 SQLite 重启测试并统计响应延迟)
   │
-  ├─► e2e_test (独立生成的真实 Microsoft Edge 桌面 1280×800 / 窄屏 390×844 端到端验收)
+  ├─► e2e_test (单独生成核心流程脚本，在 Microsoft Edge 桌面 1280×800 和窄屏 390×844 执行)
   │
   ▼
 review (一名独立审查员对照需求、源码、测试脚本与执行结果，区分代码缺陷、测试缺口和文档建议)

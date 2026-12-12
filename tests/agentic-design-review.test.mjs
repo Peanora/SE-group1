@@ -88,7 +88,7 @@ test('normalizeDesignReviewOutput clamps out-of-range P/I, computes RE = P * I, 
 test('design_review verdict=revise triggers bounded 1-round planning revision and injects testMatrix into acceptance prompt', async () => {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-dr-revise-'));
   let pmCalls = 0;
-  let verificationUserPrompt = '';
+  const verificationPrompts = [];
 
   const httpScript = [
     'import test from "node:test";',
@@ -173,7 +173,7 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
         return writeCodingFile(receipt, 'src/app.mjs', appSource);
       }
       if (role === 'verification') {
-        verificationUserPrompt = messages[1]?.content || '';
+        verificationPrompts.push(messages[1]?.content || '');
         return {
           content: JSON.stringify({ coverageSummary: 'root', httpTestCode: httpScript, browserTestCode: browserScript }),
           toolCalls: [],
@@ -205,7 +205,8 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
     assert.equal(result.status, 'completed', `Unexpected error: ${result.error}`);
     assert.equal(pmCalls, 2, 'PM planning should run once initially + at most 1 bounded revision');
     assert.equal(result.designReview.revisedBeforeCoding, true);
-    assert.match(verificationUserPrompt, /TM-SHIFT-001/u, 'Acceptance test prompt must include shift-left testMatrix');
+    assert.match(verificationPrompts[0], /TM-SHIFT-001/u, 'HTTP prompt must include the API test case');
+    assert.doesNotMatch(verificationPrompts[1], /TM-SHIFT-001/u, 'Browser prompt must omit the API-only case');
     assert.ok(result.artifacts.some(a => a.name === 'design-review-report.md'));
     assert.ok(result.artifacts.some(a => a.name === 'test-plan.md'));
     assert.ok(result.artifacts.some(a => a.name === 'risk-register.md'));

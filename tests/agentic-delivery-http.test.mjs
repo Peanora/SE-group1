@@ -382,8 +382,8 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
     assert.equal(status.attempts[1].routing, 'accepted');
     assert.equal(status.releaseVerification.status, 'checks_passed');
     assert.equal(status.downloadReady, true);
-    // 7 meeting + 1 spec + 1 PM + 2 design review + 4 coding + 1 test generation + 2 independent reviews.
-    assert.equal(status.usage.calls, 18);
+    // 7 meeting + 1 spec + 1 PM + 2 design review + 4 coding + 2 test modules + 2 independent reviews.
+    assert.equal(status.usage.calls, 19);
 
     await assertReworkDeliveryArtifacts(baseUrl, projectId, runId);
     await assertReworkZipAndVerify(baseUrl, projectId, runId);

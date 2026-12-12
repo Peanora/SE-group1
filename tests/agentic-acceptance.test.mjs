@@ -129,7 +129,7 @@ test('final review uses one independent reviewer per result and fixes a test on 
   const llm = {
     async chat({ role, purpose, messages }) {
       calls.push(purpose);
-      const first = calls.length <= 2;
+      const first = calls.length <= 3;
       const httpTestCode = script(first ? '/api/typo' : '/api/items');
       if (role === 'verification') {
         return { content: JSON.stringify({ httpTestCode, browserTestCode: VALID_BROWSER_SCRIPT }) };
@@ -156,7 +156,7 @@ test('final review uses one independent reviewer per result and fixes a test on 
     startRuntime: createLocalSqliteRuntime(), runBrowser: false, tracer,
   });
   assert.equal(result.status, 'passed', result.error);
-  assert.deepEqual(calls, ['generate_tests_1', 'failure_triage_review', 'revise_tests_1', 'independent_review']);
+  assert.deepEqual(calls, ['generate_http_script_1', 'generate_browser_script_2', 'failure_triage_review', 'revise_http_script_1', 'independent_review']);
   assert.deepEqual(result.rounds.map(r => r.review.routing), ['reverify_same_candidate', 'accepted']);
   assert.ok(result.rounds.every(r => r.execution.sourceHash === result.sourceHash && r.execution.sourceUnchanged));
   assert.equal(result.review.reviewMode, 'single_agent');
@@ -234,7 +234,7 @@ test('parallel review still verifies SQLite restart persistence and downgrades d
     assert.equal(result.review.advisories[0].severity, 'advisory');
     assert.match(result.reportMarkdown, /多 Agent 并行独立审查（4 席并发）/u);
     assert.match(result.evidenceIndex, /Add README notes/u);
-    assert.equal(calls, 5); // 1 test generation + 4 parallel review seats
+    assert.equal(calls, 6); // 2 test modules + 4 parallel review seats
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }
@@ -279,7 +279,7 @@ test('verification_gap routes back to Test Agent and re-verifies the exact same 
           };
         }
         revCalls += 1;
-        if (verCalls === 1 && purpose === 'review_seat_test_ux_adequacy') {
+        if (verCalls === 2 && purpose === 'review_seat_test_ux_adequacy') {
           return {
             content: JSON.stringify({
               verdict: 'fail',
@@ -330,7 +330,7 @@ test('verification_gap routes back to Test Agent and re-verifies the exact same 
     assert.equal(result.status, 'passed');
     assert.equal(result.routing, 'accepted');
     assert.equal(result.rounds.length, 2);
-    assert.equal(verCalls, 2);
+    assert.equal(verCalls, 3); // initial HTTP + browser, then only the affected HTTP script
     assert.equal(revCalls, 8); // 2 rounds * 4 parallel review seats
     assert.equal(result.candidateCommit, 'b'.repeat(40));
   } finally {
@@ -390,74 +390,51 @@ test('failing tests cannot be overridden by a lenient review verdict and route t
   }
 });
 
-test('independent acceptance runs real Edge Desktop + Mobile browser verification cleanly', async () => {
-  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-acc-edge-'));
-  try {
-    const httpScript = [
-      'import test from "node:test";',
-      'import assert from "node:assert/strict";',
-      'import { requestJson } from "./harness.mjs";',
-      'test("homepage responds 200", async () => {',
-      '  const res = await requestJson("/");',
-      '  assert.equal(res.status, 200);',
-      '});',
-    ].join('\n');
-    const browserScript = [
-      'import test from "node:test";',
-      'import assert from "node:assert/strict";',
-      'import { openPage, closeAllPages } from "./harness.mjs";',
-      'test("desktop and mobile viewports render cleanly with zero overflow", async () => {',
-      '  try {',
-      '    const desktop = await openPage({ viewport: "desktop" });',
-      '    assert.match(await desktop.page.getByTestId("app").textContent(), /Items/u);',
-      '    await desktop.assertNoOverflow();',
-      '    desktop.assertClean();',
-      '    const mobile = await openPage({ viewport: "mobile" });',
-      '    assert.match(await mobile.page.getByTestId("app").textContent(), /Items/u);',
-      '    await mobile.assertNoOverflow();',
-      '    mobile.assertClean();',
-      '  } finally {',
-      '    await closeAllPages();',
-      '  }',
-      '});',
-    ].join('\n');
-
-    const llm = {
-      async chat({ role }) {
-        if (role === 'verification') {
-          return {
-            content: JSON.stringify({ coverageSummary: 'edge desktop+mobile', httpTestCode: httpScript, browserTestCode: browserScript }),
-            receipt: { role, purpose: 'ver', model: 'mock', finishReason: 'stop', inputTokens: 50, outputTokens: 50, usageKnown: true, durationMs: 5, error: null },
-          };
-        }
-        return {
-          content: JSON.stringify({
-            verdict: 'pass',
-            summary: 'Edge desktop and mobile passed.',
-            checklist: buildValidReviewChecklist('Verified Edge desktop and mobile viewports.'),
-            issues: [],
-          }),
-          receipt: { role, purpose: 'rev', model: 'mock', finishReason: 'stop', inputTokens: 50, outputTokens: 20, usageKnown: true, durationMs: 5, error: null },
-        };
-      },
-    };
-
-    const result = await runAgenticAcceptance({
-      llm,
-      requirements: 'Simple items page.',
-      candidateFiles: SAMPLE_SQLITE_APP,
-      candidateCommit: 'd'.repeat(40),
-      rootDir,
-      startRuntime: createLocalSqliteRuntime(),
-      runBrowser: true,
-    });
-
-    assert.equal(result.status, 'passed');
-    assert.equal(result.execution.browserSuite.passed, 1);
-    assert.equal(result.execution.browser.closed, true);
-    assert.equal(result.execution.terminationConfirmed, true);
-    assert.equal(result.execution.sourceUnchanged, true);
-  } finally {
-    await rm(rootDir, { recursive: true, force: true });
-  }
+test('independent acceptance runs real Edge Desktop + Mobile browser verification cleanly with acceptance batches', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'acceptance-batch-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  const requirements = Array.from({ length: 9 }, (_, i) => ({ id: 'REQ-00' + (i + 1) }));
+  const calls = [];
+  const llm = { async chat({ purpose, role, messages }) {
+    calls.push(purpose);
+    if (role === 'review') return { content: JSON.stringify({
+      verdict: 'pass', summary: 'Edge desktop and mobile passed.', issues: [],
+      checklist: buildValidReviewChecklist('Verified Edge desktop and mobile viewports.'),
+    }) };
+    if (purpose.endsWith('browser_script_4')) return { finishReason: 'length', content: 'not a complete module' };
+    const header = 'import { test } from "node:test"; import assert from "node:assert/strict";';
+    if (purpose.includes('http')) {
+      const tags = messages[1].content.match(/Mandatory Requirement Tags in Test Names: (.*)/u)[1];
+      const body = [
+        header, 'import { requestJson as send } from "./harness.mjs";',
+        'const read = () => send("/api/items");',
+        'test("' + tags + '", async () => {',
+        '  assert.equal((await send("/")).status, 200);',
+        '  const r = await read(); assert.deepEqual(r.json.items, []);',
+        '});',
+      ];
+      return { content: ['```js', ...body, '```'].join('\n') };
+    }
+    const screen = purpose.endsWith('mobile') ? 'mobile' : 'desktop';
+    return { content: [
+      header, 'import * as harness from "./harness.mjs";',
+      'const open = () => harness.openPage({ viewport: "' + screen + '" });',
+      'test("' + screen + '", async () => { const s = await open(); try {',
+      '  assert.equal(await s.page.getByTestId("app").textContent(), "Items");',
+      '  await s.assertNoOverflow(); s.assertClean();',
+      '} finally { await harness.closeAllPages(); } });',
+    ].join('\n') };
+  } };
+  const result = await runAgenticAcceptance({
+    llm, spec: { requirements }, requirements: 'List items', candidateFiles: SAMPLE_SQLITE_APP,
+    candidateCommit: 'a'.repeat(40), rootDir, startRuntime: createLocalSqliteRuntime(), runBrowser: true,
+  });
+  assert.equal(result.status, 'passed', result.error);
+  assert.equal(result.execution.http.passed, 3);
+  assert.equal(result.execution.browserSuite.passed, 2);
+  assert.equal(result.execution.browser.closed, true);
+  assert.equal(result.execution.sourceUnchanged, true);
+  assert.equal(result.execution.terminationConfirmed, true);
+  assert.equal(result.rounds.length, 1);
+  assert.equal(calls.filter(name => name === 'independent_review').length, 1);
 });
