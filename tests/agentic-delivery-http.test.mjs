@@ -646,6 +646,7 @@ test('failed clean-directory ZIP re-verification blocks download and allows zero
     assert.equal(blockedRes.status, 409);
 
     const callsBeforeRetry = totalLlmCalls;
+    const retriedAt = Date.now();
     const retryRes = await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${started.id}/automatic-delivery/verify-archive`, { method: 'POST', body: '{}' });
     assert.equal(retryRes.status, 200);
     const rv = await retryRes.json();
@@ -662,6 +663,9 @@ test('failed clean-directory ZIP re-verification blocks download and allows zero
     assert.equal(record.releaseVerification.status, 'checks_passed');
     assert.equal(record.integrationReport.overallPassed, true);
     assert.equal(record.nodeTraces.release.status, 'passed');
+    assert.ok(Date.parse(record.nodeTraces.release.startedAt) >= retriedAt, 'exclude earlier idle time on re-verification');
+    assert.ok(record.nodeTraces.release.durationMs >= record.releaseVerification.durationMs);
+    assert.ok(record.nodeTraces.release.attempt > failedStatus.nodeTraces.release.attempt);
     assert.equal(record.artifacts.filter(a => a.name === 'integration-test-report.md').length, 1);
     assert.ok(record.artifacts.some(a => a.versionOf === 'integration-test-report.md'));
     assert.equal(record.error, null);
