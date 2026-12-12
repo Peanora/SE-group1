@@ -167,3 +167,32 @@ test('trace bursts persist only the latest snapshot without crossing lifecycle e
   assert.equal(STAGE_MAP.playwright_agents, 'testing');
   assert.equal(STAGE_MAP.execute_browser, 'testing');
 });
+
+test('compact old failing tool batches without losing failure location or last full probe', () => {
+  const messages = [{ role: 'system', content: 'tools' }, { role: 'user', content: 'Implement' }];
+  for (let i = 0; i < 12; i++) {
+    messages.push(...turn('p' + i, 'probe_browser', { steps: [{ action: 'fill', value: 'demo'.repeat(420) }] }, {
+      ok: false, error: 'check expired', visibleTestIds: ['old'.repeat(1400)],
+      steps: [{ ok: true, value: 'verbose' }, { ok: false, index: 4, action: 'click', target: 'save', error: 'disabled' }],
+      failedRequests: [{ status: 401, url: '/api/devices' }],
+    }));
+    messages.push(...turn('s' + i, 'finish', {}, { ok: false, selfCheck: {
+      sourceHash: 'revision-' + i, syntax: { errors: [{ file: 'src/app.mjs', error: 'bad statement' }] },
+      tests: { failed: 1, failures: [{ name: 'new user', message: 'wrong identity\n' + 'x'.repeat(3200) }] },
+      smoke: { error: 'Not HTML' },
+    } }));
+  }
+  const original = structuredClone(messages);
+  const result = compactCoderMessages(messages);
+  assert.deepEqual(messages, original);
+  assert.deepEqual(result.slice(-4), original.slice(-4));
+  assert.equal(result.length, original.length);
+  assert.ok(JSON.stringify(result).length < 34_000);
+  const first = JSON.parse(result[3].content), second = JSON.parse(result[5].content);
+  assert.equal(first.ok, false);
+  assert.equal(second.sourceHash, 'revision-0');
+  assert.match(result[3].content, /save.+disabled/u);
+  assert.match(result[3].content, /401.+devices/u);
+  for (const term of ['src/app.mjs', 'bad statement', 'new user', 'wrong identity', 'Not HTML']) assert.ok(result[5].content.includes(term));
+  for (const item of result) if (item.tool_calls) JSON.parse(item.tool_calls[0].function.arguments);
+});
