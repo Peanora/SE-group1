@@ -489,3 +489,36 @@ test('frozen browser results must cover the plan, start the app and reject skipp
   assert.equal(soft.failed, 1);
   assert.equal(soft.notRun, 0);
 });
+
+test('a planner that asks to continue stays in the same MCP session and completed case drafts resume without regeneration', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-draft-test-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true, maxRetries: 5 }));
+  const calls = [], tracer = createPipelineTracer();
+  const base = model(calls);
+  let resumed = false;
+  const llm = { async chat(input) {
+    if (input.purpose === 'playwright_planner' && !resumed) {
+      resumed = true;
+      return { content: '已经完成探索。如果你希望我继续，我可以保存。', finishReason: 'stop', toolCalls: [] };
+    }
+    return base.chat(input);
+  } };
+  let stage;
+  const input = {
+    rootDir, candidateCommit, candidateFiles: files, requirements: 'Show Press me. Clicking it should change the button label to 123.',
+    llm, tracer, startRuntime: fixtureRuntime([]), runBrowser: true, maxTestRounds: 1,
+    onAcceptanceBoundary(value) { if (value.nodeId === 'api_test') stage = value; },
+    onBrowserDraft(draft) {
+      stage.draft = structuredClone(draft);
+      if (draft.nextCase === 2) throw new Error('simulated interruption after the last scenario');
+    },
+  };
+  await assert.rejects(runAgenticAcceptance(input), /simulated interruption/u);
+  assert.equal(stage.draft.blocks.length, 2);
+  assert.equal(tracer.snapshot().e2e_test.logs.filter(l => l.message === 'planner_setup_page').length, 1);
+  const count = calls.length;
+  const result = await runAgenticAcceptance({ ...input, resumeStage: stage });
+  assert.equal(result.status, 'passed', result.error);
+  assert.deepEqual(calls.slice(count), ['independent_review']);
+  assert.equal(result.execution.browserSuite.passed, 2);
+});
