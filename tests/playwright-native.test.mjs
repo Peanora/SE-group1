@@ -644,3 +644,43 @@ test('healer sees prior setup, a concise failure history and durable repairs wit
   assert.match(prompts[1], /Previous failed checks/u);
   assert.match(prompts[1], /value mismatch/u);
 });
+
+test('UI hints expose option values and displayed templates, never unrelated source or server literals', async () => {
+  const { caseEvidence } = await import('../lib/agentic/acceptance/playwright-evidence.mjs');
+  const evidence = caseEvidence({
+    candidateFiles: [
+      { path: 'public/index.html', content: '<select id="s"><option value="">All</option><option value="ok">Accepted</option></select>' },
+      { path: 'public/ui.js', content: [
+        'const hidden = "do-not-send";',
+        'description.textContent = `By: ${item.name}`;',
+        "showBanner(ref, 'Created successfully');",
+        'dialog.textContent = "SessionID=never-display-that";',
+      ].join('\n') },
+      { path: 'server.js', content: 'el.textContent = "private-source";' },
+    ],
+  }, { name: 'Create a record' });
+  assert.match(evidence, /value=""[^\n]*All/u);
+  assert.match(evidence, /value="ok"[^\n]*Accepted/u);
+  assert.match(evidence, /By: /u);
+  assert.match(evidence, /Created successfully/u);
+  assert.doesNotMatch(evidence, /do-not-send|item\.name|never-display-that|private-source/u);
+});
+
+test('teardown reports application errors alongside failed assertions', async () => {
+  const { fixtureSource } = await import('../lib/agentic/acceptance/playwright-native.mjs');
+  const assertErrors = fixtureSource.indexOf("expect(errors, 'Unexpected browser errors')");
+  const earlyReturn = fixtureSource.indexOf("if (info.status !== 'passed')");
+  assert.ok(assertErrors > 0 && earlyReturn > assertErrors);
+});
+
+test('native runner keeps a failure that disappears in the debugger as a blocking diagnostic', async () => {
+  const { runCase } = await import('../lib/agentic/acceptance/playwright-session.mjs');
+  const result = await runCase(async name => ({
+    test_list: '[id=fixture-1] [project=desktop] tests/case-1.spec.mjs:3',
+    test_run: '1) [id=fixture-1] [project=desktop] timeout waiting for stable table',
+    test_debug: '1 passed (0.5s)',
+  })[name], 'tests/case-1.spec.mjs', 'switch account');
+  assert.equal(result.project, 'desktop');
+  assert.match(result.applicationError, /intermittent|flaky/iu);
+  assert.match(result.applicationError, /waiting for stable table/u);
+});

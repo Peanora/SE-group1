@@ -84,3 +84,21 @@ test('transport reset retries once, accounts for both receipts, honors cancellat
   await assert.rejects(model.chat({ signal: AbortSignal.abort(new Error('cancelled')) }), /cancelled/u);
   assert.equal(calls, 5);
 });
+
+test('Edge smoke rejects undefined counters, while a literal in a record or a hidden counter is safe', async t => {
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html' }).end('<body><span data-testid="device-name">undefined</span>'
+      + '<strong hidden data-testid="stat-other">NaN</strong>'
+      + '<strong data-testid="stat-pending-value">' + value + '</strong></body>');
+  });
+  let value = 'undefined';
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const bad = await probeHeadlessEdgeSmoke({ url });
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /stat-pending-value.*undefined/u);
+  value = '0';
+  const good = await probeHeadlessEdgeSmoke({ url });
+  assert.equal(good.ok, true, good.error);
+});
