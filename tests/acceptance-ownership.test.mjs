@@ -34,6 +34,51 @@ const row = (scenario, inputType = 'positive', viewport = 'api') => ({
   inputType, scenario, viewport, expectedResult: scenario + ' expected outcome',
 });
 
+test('cross-feature access checks keep their original owner and wait for the protected route', async () => {
+  const outline = {
+    ...raw, requirements: raw.requirements.map(({ id }) => ({ id })),
+    apiIndex: [
+      { method: 'POST', path: '/api/login', intent: 'Sign in', owner: 'REQ-001' },
+      { method: 'GET', path: '/api/me', intent: 'Inspect session', owner: 'REQ-001' },
+      { method: 'POST', path: '/api/equipments', intent: 'Admin only', owner: 'REQ-002' },
+      { method: 'POST', path: '/api/requests', intent: 'Student only', owner: 'REQ-003' },
+    ],
+  };
+  const { spec, specHash } = normalizeOutline(outline, source);
+  const taskPlan = compileIncrementalPlan(spec);
+  const llm = { stopOnFirstFailure: true, async chat({ messages, purpose }) {
+    if (purpose === 'design_review_gate') return json({ verdict: 'pass', summary: 'checked', blockingFindings: [] });
+    const input = JSON.parse(messages[1].content);
+    if (purpose === 'design_review_matrix_TASK-001') {
+      assert.ok(input.laterRoutes.some(route => route.startsWith('POST /api/equipments')));
+      return json({ testMatrix: [
+        { ...row('Login'), operations: ['EP-001'] }, row('GET /api/me without login', 'negative'),
+        { ...row('Student may not add equipment', 'security'), operations: ['POST /api/equipments'] },
+        row('Admin cannot POST /api/requests', 'boundary'),
+      ] });
+    }
+    return json({ testMatrix: ['positive', 'negative', 'boundary'].map(type => row(input.requirements[0].title, type)) });
+  } };
+  const result = await runDesignReviewGate({ llm, spec, specHash, requirements: source, taskPlan, schedule: taskPlan.schedule });
+  const cases = result.testPlan.testCases;
+  const api = taskPlan.tasks.map(task => sliceCases(taskPlan.tasks, cases, task, 'api'));
+  assert.deepEqual(api[0].map(item => item.id), ['TC-001', 'TC-002']);
+  const deferred = api[2].filter(item => item.id === 'TC-003');
+  assert.equal(deferred.length, 1);
+  assert.deepEqual(deferred[0].reqIds, ['REQ-001']);
+  assert.deepEqual(deferred[0].operations, ['POST /api/equipments']);
+  assert.deepEqual(deferred[0].waitFor, ['REQ-002']);
+  assert.ok(api[3].some(item => item.id === 'TC-004'));
+  const ctx = { specResult: { spec, specHash }, runApiTest: true, runE2eTest: false, testCases: cases };
+  const { checkPlannedExecution, bindOperations } = await import('../lib/agentic/slices/readiness.mjs');
+  const units = api.map(rows => ({ api: rows, browserIds: [] }));
+  checkPlannedExecution(ctx, units);
+  assert.throws(() => checkPlannedExecution(ctx, units.slice(1)), /never executed/u);
+  assert.throws(() => checkPlannedExecution(ctx, [...units, units[0]]), /Duplicate/u);
+  assert.throws(() => bindOperations({ operations: ['POST /invented'] }, spec.requirements[0], spec), /outside/u);
+  assert.throws(() => bindOperations(row('ambiguous'), spec.requirements[0], spec), /Identify/u);
+});
+
 function trial({ omit = false, strict = true, rejected = false } = {}) {
   const { spec, specHash } = normalizeOutline(raw, source);
   const taskPlan = compileIncrementalPlan(spec);

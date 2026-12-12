@@ -170,6 +170,35 @@ function fixtureVerification(purpose, input, task, fault) {
   assert.fail('Unexpected model call ' + purpose);
 }
 
+const wrong = '    if (path.includes("?0")) return { status:200, body:"wrong" };';
+function repairFixture(req, mode) {
+  const { purpose } = req;
+  if (purpose.startsWith('triage_suite_failure')) return json({
+    classification: 'code_defect', summary: 'API returns the wrong state.', rationale: 'The request branches to a literal wrong value.',
+    faultTarget: 'src/app.mjs', repairGuidance: 'Use the approved state instead of the constant.',
+    evidence: { path: 'src/app.mjs', startLine: 4, endLine: 4, quote: wrong },
+  });
+  const fixing = purpose.startsWith('repair_slice_TASK-001');
+  if (!fixing && !purpose.startsWith('coding_slice_TASK-001')) return null;
+  const actions = fixtureCoding('TASK-001', purpose).toolCalls;
+  let source = actions[0].arguments.content;
+  if (!fixing || mode === 'repeat') {
+    const lines = source.split('\n');
+    lines.splice(3, 0, fixing ? wrong.replace('wrong', 'still wrong') : wrong);
+    source = lines.join('\n');
+  }
+  if (fixing) {
+    assert.equal(req.role, 'repair');
+    assert.match(req.messages[0].content, /repair agent/u);
+    assert.match(req.messages[1].content, /Verified failure/u);
+  }
+  return codingReply([
+    ['write_file', { path: 'src/app.mjs', content: source }],
+    ...(fixing ? [] : actions.slice(1, -1).map(action => [action.name, action.arguments])),
+    ['finish', { summary: 'Checked', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', source) }],
+  ], purpose);
+}
+
 async function fixture(t, options = {}) {
   const rootDir = await mkdtemp(path.join(tmpdir(), 'tf-lifecycle-'));
   t.after(() => rm(rootDir, { recursive: true, force: true, maxRetries: 10 }));
@@ -178,16 +207,51 @@ async function fixture(t, options = {}) {
     rootDir, requirements, enableRequirementsMeeting: false, complexityTrack: 'complex',
     ...(options.resume && { resumeFrom: { ...options.resume, mode: 'resume_greenfield_gate' } }),
     useSandbox: false, executable: null, verifyArchive: true, coldStartCheck: false,
-    runBrowser: options.browser ?? false, startRuntime, stopOnFirstFailure: true,
+    runBrowser: options.browser ?? false, startRuntime, stopOnFirstFailure: options.strict ?? true,
     onStageSnapshot: (stage, state) => { snapshots.push([stage, structuredClone(state)]); },
     onProgress: ev => { if (ev.phase === 'slice_acceptance') progress.push(ev); },
     llmForRole: () => ({ async chat(req) {
       calls.push(req.purpose);
+      if (req.purpose === 'repair_design_TASK-002') {
+        const input = JSON.parse(req.messages[1].content);
+        assert.equal(req.role, 'repair');
+        assert.deepEqual(input.findings, ['wrong transition']);
+        return json({ ...detail(input), rules: [...input.rejected.rules, 'Show Open after login'] });
+      }
+      if (options.repair) return repairFixture(req, options.repair) ?? fixtureReply(req, options.fault);
       return fixtureReply(req, options.fault);
     } }),
   });
   return { result, calls, snapshots, progress };
 }
+
+test('scoped repair replays the same independent tests and commits only after fresh checks and review', async t => {
+  const { result, calls, progress } = await fixture(t, { repair: 'fix', strict: false, browser: true });
+  assert.ok(['completed', 'conditional_passed'].includes(result.status), JSON.stringify({ error: result.error, calls, failures: result.artifacts?.filter(a => a.name.startsWith('independent-')).map(a => JSON.parse(a.content).diagnosis) }));
+  assert.deepEqual(progress.map(ev => ev.ok), [false, true, true, true]);
+  assert.equal(calls.filter(p => p.startsWith('repair_slice_')).length, 1);
+  assert.equal(calls.filter(p => p.startsWith('slice_api_TASK-001')).length, 1);
+  assert.equal(calls.filter(p => p === 'slice_design_TASK-001').length, 1);
+  assert.ok(calls.indexOf('review_seat_slice_TASK-001') > calls.indexOf('repair_slice_TASK-001_turn_1'));
+  const checks = result.artifacts.filter(a => a.name.startsWith('independent-TASK-001-')).map(a => JSON.parse(a.content));
+  assert.equal(checks.length, 2);
+  assert.notEqual(checks[0].sourceHash, checks[1].sourceHash);
+  assert.equal(checks[0].httpHash, checks[1].httpHash);
+  assert.equal(checks[1].repair.path, 'src/app.mjs');
+  assert.equal(result.releaseVerification.http.passed, 6);
+});
+
+test('a failed repair or strict first failure never repeats or advances to the next slice', async t => {
+  for (const strict of [true, false]) {
+    const { result, calls, progress } = await fixture(t, { repair: 'repeat', strict });
+    assert.equal(result.status, 'failed');
+    assert.match(result.error, /independent test failed/u);
+    assert.equal(calls.filter(p => p.startsWith('repair_slice_')).length, strict ? 0 : 1, JSON.stringify(calls));
+    assert.equal(calls.filter(p => p.startsWith('slice_api_TASK-001')).length, 1);
+    assert.ok(!calls.includes('slice_design_TASK-002'));
+    assert.deepEqual(progress.map(ev => ev.ok), strict ? [false] : [false, false]);
+  }
+});
 
 test('a missing positive case blocks the next planning batch before any code or QA audit', async t => {
   const { result, calls } = await fixture(t, { fault: 'design_review_matrix_TASK-001' });
@@ -206,6 +270,16 @@ test('strict meeting starts no further seats after an invalid response', async (
   await assert.rejects(runRequirementsMeeting({ llm, requirements }), /JSON/iu);
   assert.equal(calls.length, 1);
   assert.match(calls[0], /^meeting_seat_/u);
+});
+
+test('normal mode amends a rejected detail once and cannot bypass a second independent rejection', async t => {
+  const { result, calls, progress } = await fixture(t, { fault: 'slice_design_review_TASK-002', strict: false });
+  assert.equal(result.status, 'failed');
+  assert.match(result.error, /wrong transition/u);
+  assert.deepEqual(calls.slice(-4), ['slice_design_TASK-002', 'slice_design_review_TASK-002',
+    'repair_design_TASK-002', 'slice_design_review_TASK-002']);
+  assert.equal(calls.filter(p => p === 'repair_design_TASK-002').length, 1);
+  assert.deepEqual(progress.map(row => row.taskId), ['TASK-001']);
 });
 
 test('a rejected second detail preserves the first checkpoint and never starts second Dev or API', async t => {

@@ -33,7 +33,11 @@ async function planningTrial(t, strict) {
   const result = await runAgenticDelivery({
     rootDir, requirements: source, complexityTrack: 'complex', stopOnFirstFailure: strict,
     useSandbox: false, runBrowser: false, executable: null,
-    llmForRole: () => ({ async chat({ purpose, messages }) {
+    llmForRole: provider => ({ async chat({ purpose, messages, role }) {
+      if (purpose.endsWith('_correct')) {
+        assert.equal(provider, 'repair');
+        assert.equal(role, 'repair');
+      }
       calls.push({ purpose, messages });
       assert.ok(Object.hasOwn(replies, purpose), 'Unexpected call ' + purpose);
       return { content: JSON.stringify(replies[purpose]), finishReason: 'stop', receipt: { purpose } };
@@ -114,7 +118,8 @@ test('a transport failure, cancellation or repeated malformed response cannot re
     const purposes = [];
     await assert.rejects(readDraft({
       messages: [], purpose: 'current', signal: controller.signal,
-      async request({ purpose }) {
+      async request({ purpose, role }) {
+        if (purpose.endsWith('_correct')) assert.equal(role, 'repair');
         purposes.push(purpose);
         if (fault === 'transport') throw new Error(fault);
         if (fault === 'cancelled') controller.abort(new Error(fault));
@@ -124,6 +129,55 @@ test('a transport failure, cancellation or repeated malformed response cannot re
     }), new RegExp(fault, 'u'));
     assert.deepEqual(purposes, fault === 'malformed' ? ['current', 'current_correct'] : ['current']);
   }
+});
+
+test('the repair role can use the configured coding provider without a settings migration', async () => {
+  const { createServiceState } = await import('../lib/agentic/delivery/service-state.mjs');
+  const resolved = [];
+  const state = createServiceState({ dataDir: tmpdir(), executable: null, agentSettings: {
+    resolve(role) {
+      resolved.push(role);
+      return { baseUrl: 'https://example.invalid/v1', model: 'offline', apiKey: '' };
+    },
+  } });
+  assert.equal(typeof state.resolveLlm('repair').chat, 'function');
+  assert.deepEqual(resolved, ['coding']);
+});
+
+test('repair admission rejects stale or unverified blame and replay protects all other files and scripts', async () => {
+  const { repairTicket, replayUnit, checkReplay, reviewRepair } = await import('../lib/agentic/slices/repair.mjs');
+  const task = { id: 'TASK-001', writePaths: ['src/app.mjs', 'tests/app.test.mjs'] };
+  const files = [{ path: 'src/app.mjs', content: 'bad' }, { path: 'tests/app.test.mjs', content: 'locked' }];
+  const slice = { task, files, sourceHash: 'old' };
+  const unit = { sourceHash: 'old', design: { digest: 'design' }, planKey: 'plan', api: [] };
+  const scripts = { httpHash: 'http', browserHash: 'browser' };
+  const evidence = { path: 'src/app.mjs', startLine: 1, endLine: 1, quote: 'bad',
+    status: 'verified', sourceHash: 'old', scriptHash: scripts.httpHash };
+  const ticket = (patch, classification = 'code_defect') =>
+    repairTicket(slice, unit, scripts, { classification, evidence: { ...evidence, ...patch } });
+  assert.equal(ticket({ sourceHash: 'stale' }), null);
+  assert.equal(ticket({ scriptHash: 'stale' }), null);
+  const review = { complete: true, verdict: 'fail', sourceHash: 'old', designHash: 'design',
+    issues: [{ severity: 'blocking', evidence }] };
+  const fromReview = (changes, strict = false) =>
+    reviewRepair({ stopOnFirstFailure: strict }, slice, unit, scripts, { ...review, ...changes });
+  assert.equal(fromReview({}).proof.path, evidence.path);
+  assert.equal(fromReview({}, true), null);
+  assert.equal(fromReview({ complete: false }), null);
+  assert.equal(fromReview({ issues: [...review.issues, ...review.issues] }), null);
+  assert.equal(ticket({ status: 'unverified' }), null);
+  assert.equal(ticket({ path: 'tests/app.test.mjs', quote: 'locked' }), null);
+  assert.equal(ticket({ quote: 'confabulation' }), null);
+  for (const kind of ['contract_conflict', 'environment_fault', 'test_defect']) assert.equal(ticket({}, kind), null);
+  const repair = ticket({});
+  const next = { ...slice, repair, draft: { design: unit.design }, sourceHash: 'new',
+    files: [{ ...files[0], content: 'fixed' }, files[1]] };
+  assert.equal(replayUnit(next, 'plan').sourceHash, 'new');
+  assert.throws(() => replayUnit(next, 'stale'), /stale/u);
+  assert.throws(() => replayUnit({ ...next, files: next.files.slice(0, 1) }, 'plan'), /locked/u);
+  assert.throws(() => checkReplay(repair.proof, { ...scripts, httpHash: 'tampered' }), /scripts changed/u);
+  repair.unit.api.push({ id: 'TC-001' });
+  assert.throws(() => replayUnit(next, 'plan'), /locked/u);
 });
 
 test('a previously checked login does not prove a later successful business request', async () => {
