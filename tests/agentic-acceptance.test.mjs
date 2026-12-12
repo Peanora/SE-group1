@@ -226,6 +226,9 @@ test('parallel review still verifies SQLite restart persistence and downgrades d
     assert.equal(result.execution.sourceUnchanged, true);
     assert.equal(result.execution.terminationConfirmed, true);
     assert.equal(result.execution.http.passed, 1);
+    assert.equal(result.execution.http.latencyStats.count, 4);
+    assert.equal(result.execution.http.cases[0].requestDurationsMs.length, 4);
+    assert.ok(result.execution.http.cases[0].requestDurationsMs.every(ms => ms >= 0));
     assert.equal(result.review.reviewMode, 'multi_agent_parallel');
     assert.equal(result.review.seats.length, 4);
     assert.equal(result.review.openBlockingIssues, 0);

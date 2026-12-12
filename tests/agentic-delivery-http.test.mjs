@@ -1,3 +1,4 @@
+import { withBrowserJourney, checkLocalColdStart } from './helpers/native-delivery.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -51,7 +52,7 @@ function createLocalSqliteRuntime() {
   };
 }
 
-async function pollUntilDone(baseUrl, projectId, runId, timeoutMs = 15_000) {
+async function pollUntilDone(baseUrl, projectId, runId, timeoutMs = 90_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const res = await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/automatic-delivery`);
@@ -205,7 +206,7 @@ function createReworkFlowLlm() {
             testPlan: {
               testStrategy: { unit: 'node --test', api: 'http.test.mjs', e2e: 'Edge 1280/390' },
               testMatrix: [{ id: 'TM-001', reqId: 'REQ-001', dimension: '笔记持久化', scenario: '创建并重启读回', inputType: 'persistence', viewport: 'api', expectedResult: '201 并保留' }],
-              exitCriteria: ['P0 100% 通过'],
+              exitCriteria: [{ key: 'p0_verified', criterion: 'P0 100% 通过' }],
             },
             risks: [{ id: 'RSK-001', category: 'technical', description: '空文本校验缺失风险', probability: 0.4, impact: 4, mitigation: '接口 400 校验', monitoring: 'HTTP 验收', contingency: '定向返工' }],
           }),
@@ -331,11 +332,11 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-http-test-'));
   const app = await createApp({
     dataDir,
-    agenticLlmForRole: createReworkFlowLlm(),
+    agenticLlmForRole: withBrowserJourney(createReworkFlowLlm()),
     agenticUseSandbox: false,
     agenticStartRuntime: createLocalSqliteRuntime(),
-    agenticRunBrowser: false,
-    agenticColdStartCheck: false,
+    agenticRunBrowser: true,
+    agenticColdStartCheck: checkLocalColdStart(createLocalSqliteRuntime()),
     agenticVerifyArchive: true,
   });
 
@@ -371,8 +372,8 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
     assert.equal(status.attempts[1].routing, 'accepted');
     assert.equal(status.releaseVerification.status, 'checks_passed');
     assert.equal(status.downloadReady, true);
-    // 7 meeting + 1 spec + 1 PM + 2 design review + 4 coding + 1 HTTP module (browser disabled) + 2 independent reviews.
-    assert.equal(status.usage.calls, 18);
+    // 18 workflow responses and 3 native Playwright planner / generator calls.
+    assert.equal(status.usage.calls, 21);
 
     await assertReworkDeliveryArtifacts(baseUrl, projectId, runId);
     await assertReworkZipAndVerify(baseUrl, projectId, runId);
@@ -542,13 +543,12 @@ test('normalizeTaskDag strips cyclic/invalid edges and guarantees full requireme
 
 test('failed clean-directory ZIP re-verification blocks download and allows zero-call retry via verify-archive', async () => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-retry-zip-'));
-  let runtimeStarts = 0;
+  let interrupted = false;
   let totalLlmCalls = 0;
   const baseRuntime = createLocalSqliteRuntime();
-  // Pass during coder self-check (1) + independent acceptance HTTP (2, 3), fail once on clean-dir archive re-verify (4), then pass on retry (5, 6)!
   const flakyArchiveRuntime = async opts => {
-    runtimeStarts += 1;
-    if (runtimeStarts === 4) {
+    if (!interrupted && opts.workspace.includes('agentic-archive-verify-')) {
+      interrupted = true;
       throw new Error('Transient clean-dir startup flake');
     }
     return baseRuntime(opts);
@@ -594,6 +594,7 @@ test('failed clean-directory ZIP re-verification blocks download and allows zero
               argumentsText: '{}',
               parseError: null,
             },
+            { id: 'ct', name: 'write_file', arguments: { path: 'tests/app.test.mjs', content: LAYERED_TEST_SOURCE } },
             { id: 'c2', name: 'finish', arguments: { summary: 'Done' }, argumentsText: '{}', parseError: null },
           ],
           finishReason: 'tool_calls',
@@ -608,11 +609,11 @@ test('failed clean-directory ZIP re-verification blocks download and allows zero
   const app = await createApp({
     dataDir,
     agenticDeliveryDefault: true,
-    agenticLlmForRole: llmForRole,
+    agenticLlmForRole: withBrowserJourney(llmForRole),
     agenticUseSandbox: false,
     agenticStartRuntime: flakyArchiveRuntime,
-    agenticRunBrowser: false,
-    agenticColdStartCheck: false,
+    agenticRunBrowser: true,
+    agenticColdStartCheck: checkLocalColdStart(createLocalSqliteRuntime()),
     agenticVerifyArchive: true,
   });
   try {
@@ -728,11 +729,11 @@ test('agentic delivery supports manifest inspection, source viewing, live previe
   const app = await createApp({
     dataDir,
     agenticDeliveryDefault: true,
-    agenticLlmForRole: createIterationFlowLlm(() => { iterationRunSeen = true; }),
+    agenticLlmForRole: withBrowserJourney(createIterationFlowLlm(() => { iterationRunSeen = true; })),
     agenticUseSandbox: false,
     agenticStartRuntime: createLocalSqliteRuntime(),
-    agenticRunBrowser: false,
-    agenticColdStartCheck: false,
+    agenticRunBrowser: true,
+    agenticColdStartCheck: checkLocalColdStart(createLocalSqliteRuntime()),
     agenticVerifyArchive: true,
   });
 
@@ -875,7 +876,7 @@ function createPrdGateLlm(state) {
   });
 }
 
-async function pollUntilStatus(baseUrl, projectId, runId, targetStatuses, timeoutMs = 15_000) {
+async function pollUntilStatus(baseUrl, projectId, runId, targetStatuses, timeoutMs = 90_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const body = await (await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/automatic-delivery`)).json();
@@ -891,11 +892,11 @@ test('PRD approval gate pauses after meeting, validates empty feedback (400), su
 
   const app = await createApp({
     dataDir,
-    agenticLlmForRole: createPrdGateLlm(state),
+    agenticLlmForRole: withBrowserJourney(createPrdGateLlm(state)),
     agenticUseSandbox: false,
     agenticStartRuntime: createLocalSqliteRuntime(),
-    agenticRunBrowser: false,
-    agenticColdStartCheck: false,
+    agenticRunBrowser: true,
+    agenticColdStartCheck: checkLocalColdStart(createLocalSqliteRuntime()),
     agenticVerifyArchive: true,
   });
 
@@ -1088,11 +1089,11 @@ test('DAG topological layered coding executes Layer 0 -> Layer 1 -> Layer 2 incr
 
   const app = await createApp({
     dataDir,
-    agenticLlmForRole: createLayeredDagLlm(observedLayerPurposes),
+    agenticLlmForRole: withBrowserJourney(createLayeredDagLlm(observedLayerPurposes)),
     agenticUseSandbox: false,
     agenticStartRuntime: createLocalSqliteRuntime(),
-    agenticRunBrowser: false,
-    agenticColdStartCheck: false,
+    agenticRunBrowser: true,
+    agenticColdStartCheck: checkLocalColdStart(createLocalSqliteRuntime()),
     agenticVerifyArchive: true,
   });
 

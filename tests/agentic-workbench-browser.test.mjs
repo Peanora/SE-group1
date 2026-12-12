@@ -1,104 +1,13 @@
+import { withBrowserJourney, checkLocalColdStart } from './helpers/native-delivery.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import { createApp } from '../server.mjs';
 import { minimalEnv } from '../lib/runtime/managed-process.mjs';
-import { buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
-import { writeCodingFile, writeHomeTest } from './helpers/coding-fixtures.mjs';
-
-function createLocalSqliteRuntime() {
-  return async function startRuntime({ workspace }) {
-    const appPath = path.join(workspace, 'src', 'app.mjs');
-    const mod = await import(`${pathToFileURL(appPath).href}?t=${Date.now()}-${Math.random()}`);
-    const tmpDir = path.join(workspace, '.platform', 'tmp');
-    await mkdir(tmpDir, { recursive: true });
-    const dbPath = path.join(tmpDir, 'app.sqlite');
-    const app = await mod.createApp({ databasePath: dbPath });
-    const server = http.createServer(async (req, res) => {
-      const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
-      const body = Buffer.concat(chunks).toString('utf8');
-      const headers = {};
-      for (const [key, value] of Object.entries(req.headers)) {
-        if (typeof value === 'string') headers[key.toLowerCase()] = value;
-      }
-      const out = await app.handle({ method: req.method, path: req.url, headers, body });
-      res.writeHead(out.status, out.headers || {});
-      res.end(out.body);
-    });
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-    const { port } = server.address();
-    return {
-      url: `http://127.0.0.1:${port}`,
-      pid: process.pid,
-      async stop() {
-        await new Promise(resolve => server.close(resolve));
-        if (typeof app.close === 'function') await app.close();
-        return { status: 'stopped', exitCode: 0, stopAcknowledged: true, sourceUnchanged: true, terminationConfirmed: true };
-      },
-    };
-  };
-}
-
-function createMockLlmForRole() {
-  const httpScript = [
-    'import test from "node:test";',
-    'import assert from "node:assert/strict";',
-    'import { requestJson } from "./harness.mjs";',
-    'test("homepage returns 200", async () => {',
-    '  const r = await requestJson("/");',
-    '  assert.equal(r.status, 200);',
-    '});',
-  ].join('\n');
-  const browserScript = [
-    'import test from "node:test";',
-    'import assert from "node:assert/strict";',
-    'import { openPage } from "./harness.mjs";',
-    'test("desktop and mobile render", async () => {',
-    '  const d = await openPage({ viewport: "desktop" }); assert.ok(d);',
-    '  const m = await openPage({ viewport: "mobile" }); assert.ok(m);',
-    '});',
-  ].join('\n');
-
-  return role => ({
-    async chat({ purpose }) {
-      const receipt = { role, purpose, model: 'mock-wb', finishReason: 'stop', inputTokens: 80, outputTokens: 40, usageKnown: true, durationMs: 5, error: null };
-      if (role === 'spec') {
-        return { content: JSON.stringify({ title: 'Demo', summary: 'Demo app', persistenceRequired: false, features: ['Home page', 'Health API'], dataModel: [], apiRoutes: ['GET /'], uiFlows: ['Open'], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
-      }
-      if (role === 'engineering') {
-        return {
-          content: JSON.stringify({
-            architecture: { overview: 'Demo modular web app', layers: [{ name: '应用层', responsibility: 'HTTP & UI', files: ['src/app.mjs'] }], dataFlow: 'Browser -> App', persistence: 'Stateless', verificationStrategy: 'HTTP + Edge' },
-            tasks: [
-              { id: 'TASK-001', title: '基础页面路由', description: 'Implement homepage', phase: '接口层', owner: '后端工程师', dependsOn: [], requirementIds: ['REQ-001'], acceptance: ['首页返回 200'], writePaths: ['src/app.mjs'] },
-              { id: 'TASK-002', title: '状态展示组件', description: 'Render main content', phase: '前端层', owner: '前端工程师', dependsOn: ['TASK-001'], requirementIds: ['REQ-002'], acceptance: ['页面无报错'], writePaths: ['src/app.mjs'] },
-              { id: 'TASK-003', title: '集成验收检查', description: 'Verify homepage & UI', phase: '集成层', owner: '测试工程师', dependsOn: ['TASK-002'], requirementIds: ['REQ-001', 'REQ-002'], acceptance: ['通过独立验收'], writePaths: ['tests/app.test.mjs'] },
-            ],
-          }),
-          toolCalls: [],
-          finishReason: 'stop',
-          receipt,
-        };
-      }
-      if (role === 'coding') {
-        const appSource = 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>Demo</main>" }; }, close(){} }; }';
-        if (purpose.startsWith('coding_layer_2_')) return writeHomeTest(receipt);
-        const content = purpose.startsWith('coding_layer_0_') ? appSource.replace('<main>Demo</main>', '<main></main>') : appSource;
-        return writeCodingFile(receipt, 'src/app.mjs', content);
-      }
-      if (role === 'verification') {
-        return { content: JSON.stringify({ coverageSummary: 'home', httpTestCode: httpScript, browserTestCode: browserScript }), toolCalls: [], finishReason: 'stop', receipt };
-      }
-      return { content: JSON.stringify({ verdict: 'pass', summary: 'All passed.', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
-    },
-  });
-}
+import { createLocalSqliteRuntime, createMockLlmForRole } from './helpers/studio-fixture.mjs';
 
 async function verifyDesktopWorkbenchFlow(page, startBtn) {
   await startBtn.click();
@@ -119,7 +28,7 @@ async function verifyDesktopWorkbenchFlow(page, startBtn) {
 
   // Wait for live polling to complete and expose download link
   const downloadLink = page.locator('#automatic-download');
-  await downloadLink.waitFor({ state: 'visible', timeout: 15_000 });
+  await downloadLink.waitFor({ state: 'visible', timeout: 90_000 });
   const href = await downloadLink.getAttribute('href');
   assert.match(href || '', /\/automatic-delivery\/download$/u);
   assert.match(await page.locator('#run-select').textContent(), /Agentic · 已通过验收/u);
@@ -222,11 +131,11 @@ test('workbench UI supports starting, observing, and downloading an Agentic deli
   const app = await createApp({
     dataDir,
     agenticDeliveryDefault: true,
-    agenticLlmForRole: createMockLlmForRole(),
+    agenticLlmForRole: withBrowserJourney(createMockLlmForRole(), 'Demo'),
     agenticUseSandbox: false,
     agenticStartRuntime: createLocalSqliteRuntime(),
-    agenticRunBrowser: false,
-    agenticColdStartCheck: false,
+    agenticRunBrowser: true,
+    agenticColdStartCheck: checkLocalColdStart(createLocalSqliteRuntime()),
     agenticVerifyArchive: true,
     automaticDeliveryReady: { available: true, ready: true },
   });
@@ -296,11 +205,11 @@ test('workbench UI supports PRD human-in-the-loop approval gate (revise + approv
   const app = await createApp({
     dataDir,
     agenticDeliveryDefault: true,
-    agenticLlmForRole: createMockLlmForRole(),
+    agenticLlmForRole: withBrowserJourney(createMockLlmForRole(), 'Demo'),
     agenticUseSandbox: false,
     agenticStartRuntime: createLocalSqliteRuntime(),
-    agenticRunBrowser: false,
-    agenticColdStartCheck: false,
+    agenticRunBrowser: true,
+    agenticColdStartCheck: checkLocalColdStart(createLocalSqliteRuntime()),
     agenticVerifyArchive: true,
     automaticDeliveryReady: { available: true, ready: true },
   });
@@ -340,7 +249,7 @@ test('workbench UI supports PRD human-in-the-loop approval gate (revise + approv
 
     // Pauses cleanly at PRD approval gate and auto-opens prd.md
     const gate = page.getByTestId('prd-approval-gate');
-    await gate.waitFor({ state: 'visible', timeout: 15_000 });
+    await gate.waitFor({ state: 'visible', timeout: 90_000 });
     assert.match(await gate.textContent(), /第 1 轮/u);
     assert.match(await page.getByTestId('inspector-artifacts-pane').textContent(), /NABCD/u);
 
@@ -354,7 +263,7 @@ test('workbench UI supports PRD human-in-the-loop approval gate (revise + approv
     await page.waitForFunction(
       () => document.querySelector('[data-testid="prd-approval-gate"]')?.textContent?.includes('第 2 轮'),
       null,
-      { timeout: 15_000 },
+      { timeout: 90_000 },
     );
     assert.match(await gate.textContent(), /已修订 1 \/ 3 轮/u);
 
@@ -371,7 +280,7 @@ test('workbench UI supports PRD human-in-the-loop approval gate (revise + approv
     // Approve PRD and verify full pipeline runs to completion
     await page.getByTestId('prd-approval-feedback').fill('核对通过，准予进入设计规格');
     await page.getByTestId('prd-approve-btn').click();
-    await page.locator('#automatic-download').waitFor({ state: 'visible', timeout: 15_000 });
+    await page.locator('#automatic-download').waitFor({ state: 'visible', timeout: 90_000 });
 
     await page.getByTestId('pipeline-node-meeting').click();
     await page.getByTestId('prd-approved-badge').waitFor({ state: 'visible', timeout: 5_000 });

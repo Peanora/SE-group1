@@ -34,6 +34,9 @@ async function reachSpec(t, respond, overrides = {}) {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'outline-'));
   t.after(() => rm(rootDir, { recursive: true, force: true }));
   const workflowGraph = createDefaultWorkflowGraphDraft({ projectId: 'outline' });
+  // This suite explicitly exercises the source-only baseline, never an implicit
+  // side effect of turning off the human confirmation step.
+  workflowGraph.meetingMode = 'source';
   workflowGraph.nodes.find(n => n.id === 'spec').requireHumanApproval = true;
   const requests = [];
   const llmForRole = role => ({
