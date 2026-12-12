@@ -6,7 +6,7 @@ import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { buildReviewScope } from '../lib/agentic/review/scope.mjs';
 import { lintGeneratedCode } from '../lib/agentic/review/eslint.mjs';
 import { readReviewKnowledge, recordReviewKnowledge } from '../lib/agentic/review/knowledge.mjs';
-import { buildCodingChecklistPrompt, validateCodingChecklist } from '../lib/agentic/review/self-check.mjs';
+import { validateCodingChecklist } from '../lib/agentic/review/self-check.mjs';
 import { computeProcessReviewMetrics } from '../lib/agentic/review/metrics.mjs';
 import { reviewCandidateAndTests } from '../lib/agentic/acceptance/review.mjs';
 import { buildReviewMessages } from '../lib/agentic/prompts/review.mjs';
@@ -64,10 +64,9 @@ test('B-6 closed bug root cause learns once across retries, later reviews, resta
   assert.ok((await readReviewKnowledge(directory)).items.some(item=>item.candidate));
 });
 
-test('B-6 coding self-check requires every checklist item and exact evidence before submission', async () => {
+test('B-6 archived coding checklists still require complete evidence to be called verified', async () => {
   const knowledge=await readReviewKnowledge();const files=[{path:'src/app.mjs',content:'export const ok = true;'}];
   const checks=knowledge.items.map(item=>({id:item.id,status:'pass',note:'检查该位置',evidence:{path:'src/app.mjs',startLine:1,endLine:1,quote:files[0].content}}));
-  assert.match(buildCodingChecklistPrompt(knowledge),/提交前逐条/u);
   assert.equal(validateCodingChecklist({checklistVersion:knowledge.version,checks},knowledge,files).ok,true);
   for(const changed of [checks.slice(1),checks.map(item=>({...item,status:'fail'})),checks.map(item=>({...item,evidence:{...item.evidence,quote:'fake'}}))]) {
     assert.equal(validateCodingChecklist({checklistVersion:knowledge.version,checks:changed},knowledge,files).ok,false);

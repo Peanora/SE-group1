@@ -156,7 +156,6 @@ test('agentic coder self-debugs a failing unit test via tool loop and freezes ve
             name: 'finish',
             arguments: {
               summary: 'Fixed /api/add to return 3.',
-              checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', 'export async function createApp() {', 1),
             },
           }],
         };
@@ -194,7 +193,7 @@ const incrementalApp = [
 function writeAndFinish(file, content) {
   return { toolCalls: [
     { name: 'write_file', arguments: { path: file, content } },
-    { name: 'finish', arguments: { summary: file, checklistSelfCheck: buildValidCodingChecklist(file, content, 1) } },
+    { name: 'finish', arguments: { summary: file } },
   ] };
 }
 
@@ -428,29 +427,62 @@ test('coding increment does not freeze a failed or empty edit at the turn bounda
   assert.equal(result.layerCommits.length, 1);
 });
 
-test('coding increment binds only unique exact evidence and stops tool processing at accepted finish', async t => {
-  const source = 'export const v = 1;\n// note\n// note';
-  const step = writeAndFinish('src/model.mjs', source);
-  const finish = step.toolCalls[1];
-  const evidence = finish.arguments.checklistSelfCheck.checks[0].evidence;
-  evidence.startLine = evidence.endLine = 88;
-  const ambiguous = structuredClone(finish);
-  ambiguous.arguments.checklistSelfCheck.checks[0].evidence.quote = '// note';
-  const fake = structuredClone(finish);
-  fake.arguments.checklistSelfCheck.checks[0].evidence.quote = 'export const v = 2;';
-  const result = await runIncrement(t, [['src/model.mjs'], ['src/app.mjs']], [
-    { toolCalls: [step.toolCalls[0], ambiguous, fake] },
-    messages => {
-      for (const item of messages.slice(-2)) assert.equal(JSON.parse(item.content).checklist.reason, 'unverified_evidence');
-      return { toolCalls: [finish, { name: 'delete_file', arguments: { path: 'src/model.mjs' } }] };
-    },
+test('program-checked finish accepts a summary without source citations in every task', async t => {
+  const messages = [];
+  const inner = scriptedLlm([
+    writeAndFinish('src/db.mjs', 'export const stock = 1;'),
     writeAndFinish('src/app.mjs', incrementalApp),
   ]);
+  const llm = { async chat(request) {
+    const finish = request.tools.find(tool => tool.function.name === 'finish').function;
+    messages.push(request.messages[0].content);
+    assert.deepEqual(finish.parameters.required, ['summary']);
+    assert.deepEqual(Object.keys(finish.parameters.properties), ['summary']);
+    return inner.chat(request);
+  } };
+  const result = await runIncrement(t, [['src/db.mjs'], ['src/app.mjs']], [], { llm, maxTurns: 2 });
   assert.equal(result.status, 'completed', result.error);
-  const verified = result.codingChecklists[0].checklist.checks[0].evidence;
-  assert.deepEqual(verified, { ...evidence, startLine: 1, endLine: 1 });
-  assert.equal(result.files.find(f => f.path === 'src/model.mjs').content, source);
+  assert.equal(messages.length, 2);
+  for (const prompt of messages) assert.doesNotMatch(prompt, /checklist|REV-PERSIST|逐条对照|源码行证据/iu);
+  assert.equal(result.layerCommits.length, 2);
+  assert.equal(result.selfChecks.length, 1);
+  assert.equal(result.selfChecks[0].sourceHash, result.sourceHash);
+  assert.equal(result.selfChecks[0].smoke.status, 200);
+});
+
+test('program-checked finish ignores stale REV-PERSIST quotes and stops after the accepted tool', async t => {
+  const source = 'export const stock = 1;\n// note\n// note';
+  const step = writeAndFinish('src/db.mjs', source);
+  const old = buildValidCodingChecklist('src/db.mjs', source);
+  Object.assign(old.checks.find(c => c.id === 'REV-PERSIST'), {
+    status: 'pass', evidence: { path: 'src/db.mjs', startLine: 88, endLine: 88, quote: '// note' },
+  });
+  step.toolCalls[1].arguments.checklistSelfCheck = old;
+  step.toolCalls.push({ name: 'delete_file', arguments: { path: 'src/db.mjs' } });
+  const result = await runIncrement(t, [['src/db.mjs'], ['src/app.mjs']], [
+    step, writeAndFinish('src/app.mjs', incrementalApp),
+  ], { maxTurnsPerTask: 1 });
+  assert.equal(result.status, 'completed', result.error);
+  assert.equal(result.taskStatuses['TASK-001'].modelCalls, 1);
+  assert.equal(result.files.find(f => f.path === 'src/db.mjs').content, source);
   assert.equal(result.toolCalls.some(c => c.tool === 'delete_file'), false);
+  assert.equal(result.codingChecklists?.length ?? 0, 0);
+});
+
+test('program-checked finish rechecks changed source even after a successful self-check', async t => {
+  const result = await runIncrement(t, [['src/db.mjs'], ['src/app.mjs']], [
+    writeAndFinish('src/db.mjs', 'export const stock = 1;'),
+    { toolCalls: [
+      { name: 'write_file', arguments: { path: 'src/app.mjs', content: incrementalApp } },
+      { name: 'run_self_check', arguments: {} },
+      ...writeAndFinish('src/app.mjs', 'export const broken = ;').toolCalls,
+    ] },
+  ], { maxTurnsPerTask: 1 });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.layerCommits.length, 1);
+  assert.deepEqual(result.selfChecks.map(check => check.syntax.ok), [true, false]);
+  assert.notEqual(result.selfChecks[0].sourceHash, result.selfChecks[1].sourceHash);
+  assert.equal(result.taskStatuses['TASK-002'].status, 'failed');
 });
 
 test('coding increment keeps syntax checks local and requires a real final runtime check', async t => {
@@ -496,7 +528,7 @@ test('agentic coder blocks protected shell writes and rejects premature finish()
           { name: 'write_file', arguments: { path: 'package.json', content: '{}' } },
           { name: 'write_file', arguments: { path: '../outside.mjs', content: 'x' } },
           { name: 'write_file', arguments: { path: 'src/app.mjs', content: 'export function broken( {' } },
-          { name: 'finish', arguments: { summary: 'Pretend done', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', 'export function broken( {', 1) } },
+          { name: 'finish', arguments: { summary: 'Pretend done' } },
         ],
       },
       messages => {
@@ -513,21 +545,7 @@ test('agentic coder blocks protected shell writes and rejects premature finish()
         return {
           toolCalls: [
             { name: 'write_file', arguments: { path: 'src/app.mjs', content: fixedSource } },
-            // Missing checklistSelfCheck must also be rejected before accepting a valid build
-            { name: 'finish', arguments: { summary: 'Missing checklist.' } },
-          ],
-        };
-      },
-      messages => {
-        const toolResults = messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content));
-        const rejectedFinish = toolResults.at(-1);
-        assert.equal(rejectedFinish.ok, false);
-        assert.equal(rejectedFinish.accepted, false);
-        assert.match(rejectedFinish.error, /incomplete or unverified coding checklist/u);
-        const fixedSource = 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>ok</main>" }; }, close(){} }; }\n';
-        return {
-          toolCalls: [
-            { name: 'finish', arguments: { summary: 'Actually fixed now.', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', fixedSource, 1) } },
+            { name: 'finish', arguments: { summary: 'Fixed syntax.' } },
           ],
         };
       },
@@ -542,8 +560,10 @@ test('agentic coder blocks protected shell writes and rejects premature finish()
       maxTurns: 5,
     });
 
-    assert.equal(result.status, 'completed');
-    assert.equal(result.turns, 3);
+    assert.equal(result.status, 'completed', result.error);
+    assert.equal(result.turns, 2);
+    assert.deepEqual(result.selfChecks.map(check => check.ok), [false, true]);
+    assert.equal(result.selfChecks[1].sourceHash, result.sourceHash);
     await verifyWebShell({ workspace: result.workspace });
   } finally {
     await rm(rootDir, { recursive: true, force: true });
@@ -583,7 +603,7 @@ test('agentic coder allows inspecting multiple files before editing during rewor
     const llm = scriptedLlm([
       { toolCalls: [{ name: 'read_file', arguments: { path: 'src/app.mjs' } }] },
       { toolCalls: [{ name: 'read_file', arguments: { path: 'public/index.html' } }] },
-      { toolCalls: [{ name: 'edit_file', arguments: { path: 'src/app.mjs', target: 'old', replacement: 'fixed' } }, { name: 'finish', arguments: { summary: 'Fixed after reading both files.', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>fixed</main>" }; }, close(){} }; }\n', 1) } }] },
+      { toolCalls: [{ name: 'edit_file', arguments: { path: 'src/app.mjs', target: 'old', replacement: 'fixed' } }, { name: 'finish', arguments: { summary: 'Fixed after reading both files.' } }] },
     ]);
     const result = await runAgenticCoder({
       llm,
@@ -676,7 +696,6 @@ test('agentic coder browserSmoke catches client JS pageerror in real Edge and le
             name: 'finish',
             arguments: {
               summary: 'Fixed client JS error and unhid empty state.',
-              checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', 'import fs from "node:fs";', 1),
             },
           }],
         };
@@ -770,7 +789,6 @@ test('agentic coder probe_browser runs declarative Edge interaction steps and re
             name: 'finish',
             arguments: {
               summary: 'Verified interactive flow via probe_browser.',
-              checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', 'import fs from "node:fs";', 1),
             },
           }],
         };
@@ -847,7 +865,6 @@ test('agentic coder browserSmoke tolerates expected HTTP 401 on /api/auth/me dur
             name: 'finish',
             arguments: {
               summary: 'Auth-gated homepage passed smoke cleanly.',
-              checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', 'import fs from "node:fs";', 1),
             },
           }],
         };

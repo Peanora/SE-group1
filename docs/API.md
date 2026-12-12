@@ -13,10 +13,10 @@
   3. `spec`（`lib/agentic/planning.mjs`：基于 PRD 基线生成结构化设计规格 `spec.md`、`spec.json`）
   4. `planning`（`lib/agentic/planning.mjs` + `lib/agentic/schedule.mjs`：PM Agent 架构与无环任务 DAG 拆解 + 零 LLM 确定性 PERT 三点估算 `E=(O+4M+P)/6` & CPM 关键路径 `ES/EF/LS/LF/TF/FF` 与拓扑分层 `layers`，输出 `architecture.md`、`task.md`、`tasks.json`、`schedule-plan.md`）
   5. `design_review`（`lib/agentic/design-review.mjs`：单次有界评审调用，生成前置设计评审 Checklist `design-review-report.md`、测试计划左移 `test-plan.md`（含 `testMatrix` 注入后续验收测试生成）与按风险曝光度 `RE=P×I` 降序的 RMMM 风险表 `risk-register.md`；若 `verdict === "revise"` 且存在阻塞项，触发有界 1 轮自动规划修订）
-  6. `coding`（`lib/agentic/coder.mjs` + `lib/agentic/coder/workspace.mjs`：首次编码按 `schedule.layers` 执行 DAG 拓扑分层增量编码，每层语法与单测回归并产生独立 `feat(layer-L)` Git Commit，实时记录 `taskStatuses` 与 `layerCommits`；返工轮次按全仓上下文定点修复）
+  6. `coding`（`lib/agentic/coder.mjs` + `lib/agentic/coder/workspace.mjs`：按 `schedule.layers` 逐项增量编码。开发 Agent 调用 `finish` 只需提供 `summary`。程序核对本任务实际改动、语法和可运行的单测，通过后逐项提交并记录 `taskStatuses` 与 `layerCommits`。最终集成与返工必须通过最新源码的完整自检）
   7. `api_test`（`lib/agentic/acceptance.mjs` + `runner.mjs`：独立生成的 `node:test` HTTP 接口、SQLite 重启持久化与用例级响应延迟统计 `latencyStats`）
   8. `e2e_test`（`lib/agentic/acceptance/runner.mjs`：独立生成的真实 Microsoft Edge 桌面 `1280×800` + 窄屏 `390×844` 端到端测试）
-  9. `review` 默认每轮由一名独立审查员核对原始需求、冻结源码、API 和 E2E 脚本及执行记录，输出 `verdict`、`summary` 和 `issues`。代码缺陷退回开发，测试缺口在原提交上修正测试，文档建议不阻塞。程序保留[静态检查](../lib/agentic/static-audit.mjs)、执行结果和已核实缺陷的关闭校验，生成[独立审查报告](../lib/agentic/acceptance/review.mjs) `review-report-r{N}.md`。开发提交时的逐项源码举证仍然必需。
+  9. `review` 默认每轮由一名独立审查员核对原始需求、冻结源码、API 和 E2E 脚本及执行记录，输出 `verdict`、`summary` 和 `issues`。代码缺陷退回开发，测试缺口在原提交上修正测试，文档建议不阻塞。程序保留[静态检查](../lib/agentic/static-audit.mjs)、执行结果和已核实缺陷的关闭校验，生成[独立审查报告](../lib/agentic/acceptance/review.mjs) `review-report-r{N}.md`。
   10. `release`（`lib/agentic/reports.mjs` + `lib/agentic/delivery/archive.mjs`：零 LLM 聚合生成端到端 `rtm-matrix.md`、`integration-test-report.md` 与 `psp-postmortem.md` → 封存 SHA-256 ZIP → 干净目录 `npm start` 冷启与冻结脚本复验）
 - **`fast`（轻量快速工作流）**：跳过 PM 规划与前置设计评审等重型步骤，保留核心编码、静态审计、独立验收、三份零 LLM 正式报告与干净目录 ZIP 复验。
 

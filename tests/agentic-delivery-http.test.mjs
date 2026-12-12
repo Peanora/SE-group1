@@ -9,7 +9,7 @@ import { createApp } from '../server.mjs';
 import { createAgenticDeliveryService } from '../lib/agentic/delivery.mjs';
 import { readWebArchiveEntries } from '../lib/runtime/web-archive.mjs';
 import { normalizeSpec, normalizeTaskDag } from '../lib/agentic/planning.mjs';
-import { buildValidCodingChecklist, buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
+import { buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
 import { writeCodingFile, writeFallbackPage } from './helpers/coding-fixtures.mjs';
 
 async function removeTempDir(dir) {
@@ -172,7 +172,6 @@ function createReworkFlowLlm() {
       }
       if (role === 'coding') {
         codingTurn += 1;
-        const checklistSelfCheck = buildValidCodingChecklist('src/app.mjs', NOTES_APP_INITIAL_SOURCE, 1);
         if (codingTurn === 1) {
           const storage = NOTES_APP_INITIAL_SOURCE.split('  return {')[0] + '  return { close() { db.close(); } };\n}';
           return writeCodingFile(receipt, 'src/app.mjs', storage);
@@ -191,7 +190,7 @@ function createReworkFlowLlm() {
               },
               argumentsText: '{}', parseError: null,
             },
-            { id: 'c4', name: 'finish', arguments: { summary: 'Added empty text validation.', checklistSelfCheck }, argumentsText: '{}', parseError: null },
+            { id: 'c4', name: 'finish', arguments: { summary: 'Added empty text validation.' }, argumentsText: '{}', parseError: null },
           ],
           finishReason: 'tool_calls', usage: usage100, receipt,
         };
@@ -606,7 +605,7 @@ test('failed clean-directory ZIP re-verification blocks download and allows zero
               argumentsText: '{}',
               parseError: null,
             },
-            { id: 'c2', name: 'finish', arguments: { summary: 'Done', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', NOTES_APP_VALIDATED_SOURCE, 1) }, argumentsText: '{}', parseError: null },
+            { id: 'c2', name: 'finish', arguments: { summary: 'Done' }, argumentsText: '{}', parseError: null },
           ],
           finishReason: 'tool_calls',
           receipt,
@@ -706,7 +705,6 @@ function createIterationFlowLlm(onIteration) {
         };
       }
       if (role === 'coding') {
-        const checklistSelfCheck = buildValidCodingChecklist('src/app.mjs', NOTES_APP_VALIDATED_SOURCE, 1);
         if (purpose.startsWith('coding_layer_1_')) return writeCodingFile(receipt, 'tests/app.test.mjs', LAYERED_TEST_SOURCE);
         if (isIteration) {
           assert.match(allUserText, /Existing Workspace Files/u);
@@ -714,7 +712,7 @@ function createIterationFlowLlm(onIteration) {
             content: '',
             toolCalls: [
               { id: 'i1', name: 'edit_file', arguments: { path: 'src/app.mjs', target: '<main>Notes</main>', replacement: "<main data-theme='dark'>Notes Dark Mode</main>" }, argumentsText: '{}', parseError: null },
-              { id: 'i2', name: 'finish', arguments: { summary: 'Added Dark Mode per user feedback.', checklistSelfCheck }, argumentsText: '{}', parseError: null },
+              { id: 'i2', name: 'finish', arguments: { summary: 'Added Dark Mode per user feedback.' }, argumentsText: '{}', parseError: null },
             ],
             finishReason: 'tool_calls', receipt,
           };
@@ -723,7 +721,7 @@ function createIterationFlowLlm(onIteration) {
           content: '',
           toolCalls: [
             { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: NOTES_APP_VALIDATED_SOURCE }, argumentsText: '{}', parseError: null },
-            { id: 'c2', name: 'finish', arguments: { summary: 'Done v1', checklistSelfCheck }, argumentsText: '{}', parseError: null },
+            { id: 'c2', name: 'finish', arguments: { summary: 'Done v1' }, argumentsText: '{}', parseError: null },
           ],
           finishReason: 'tool_calls', receipt,
         };
@@ -875,7 +873,7 @@ function createPrdGateLlm(state) {
           content: '',
           toolCalls: [
             { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: NOTES_APP_VALIDATED_SOURCE }, argumentsText: '{}', parseError: null },
-            { id: 'c2', name: 'finish', arguments: { summary: 'Done.', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', NOTES_APP_VALIDATED_SOURCE, 1) }, argumentsText: '{}', parseError: null },
+            { id: 'c2', name: 'finish', arguments: { summary: 'Done.' }, argumentsText: '{}', parseError: null },
           ],
           finishReason: 'tool_calls', receipt,
         };
@@ -1080,12 +1078,12 @@ function createLayeredDagLlm(observedLayerPurposes) {
       if (role === 'coding') {
         observedLayerPurposes.push(purpose);
         if (purpose.startsWith('coding_layer_0_')) {
-          return { content: '', toolCalls: [{ id: 'l0-1', name: 'write_file', arguments: { path: 'src/db.mjs', content: LAYERED_DB_SOURCE }, argumentsText: '{}', parseError: null }, { id: 'l0-2', name: 'finish', arguments: { summary: 'Layer 0 DB ready.', checklistSelfCheck: buildValidCodingChecklist('src/db.mjs', LAYERED_DB_SOURCE, 1) }, argumentsText: '{}', parseError: null }], finishReason: 'tool_calls', receipt };
+          return { content: '', toolCalls: [{ id: 'l0-1', name: 'write_file', arguments: { path: 'src/db.mjs', content: LAYERED_DB_SOURCE }, argumentsText: '{}', parseError: null }, { id: 'l0-2', name: 'finish', arguments: { summary: 'Layer 0 DB ready.' }, argumentsText: '{}', parseError: null }], finishReason: 'tool_calls', receipt };
         }
         if (purpose.startsWith('coding_layer_1_')) {
-          return { content: '', toolCalls: [{ id: 'l1-1', name: 'write_file', arguments: { path: 'src/app.mjs', content: LAYERED_APP_SOURCE }, argumentsText: '{}', parseError: null }, { id: 'l1-2', name: 'finish', arguments: { summary: 'Layer 1 HTTP API ready.', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', LAYERED_APP_SOURCE, 1) }, argumentsText: '{}', parseError: null }], finishReason: 'tool_calls', receipt };
+          return { content: '', toolCalls: [{ id: 'l1-1', name: 'write_file', arguments: { path: 'src/app.mjs', content: LAYERED_APP_SOURCE }, argumentsText: '{}', parseError: null }, { id: 'l1-2', name: 'finish', arguments: { summary: 'Layer 1 HTTP API ready.' }, argumentsText: '{}', parseError: null }], finishReason: 'tool_calls', receipt };
         }
-        return { content: '', toolCalls: [{ id: 'l2-1', name: 'write_file', arguments: { path: 'tests/app.test.mjs', content: LAYERED_TEST_SOURCE }, argumentsText: '{}', parseError: null }, { id: 'l2-2', name: 'finish', arguments: { summary: 'Layer 2 integration tests ready.', checklistSelfCheck: buildValidCodingChecklist('tests/app.test.mjs', LAYERED_TEST_SOURCE, 1) }, argumentsText: '{}', parseError: null }], finishReason: 'tool_calls', receipt };
+        return { content: '', toolCalls: [{ id: 'l2-1', name: 'write_file', arguments: { path: 'tests/app.test.mjs', content: LAYERED_TEST_SOURCE }, argumentsText: '{}', parseError: null }, { id: 'l2-2', name: 'finish', arguments: { summary: 'Layer 2 integration tests ready.' }, argumentsText: '{}', parseError: null }], finishReason: 'tool_calls', receipt };
       }
       if (role === 'verification') {
         return { content: JSON.stringify({ coverageSummary: 'layered notes', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };

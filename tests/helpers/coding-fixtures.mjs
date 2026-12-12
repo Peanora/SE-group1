@@ -1,12 +1,9 @@
-import { buildValidCodingChecklist } from './b-review-fixtures.mjs';
-
 export function writeCodingFile(receipt, file, content) {
-  const checklistSelfCheck = buildValidCodingChecklist(file, content, 1);
   return {
     content: '',
     toolCalls: [
       { id: 'w1', name: 'write_file', arguments: { path: file, content }, argumentsText: '{}', parseError: null },
-      { id: 'w2', name: 'finish', arguments: { summary: file, checklistSelfCheck }, argumentsText: '{}', parseError: null },
+      { id: 'w2', name: 'finish', arguments: { summary: file }, argumentsText: '{}', parseError: null },
     ],
     finishReason: 'tool_calls', receipt,
   };

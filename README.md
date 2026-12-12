@@ -20,7 +20,7 @@ planning (PM 任务拆解 DAG + 零 LLM 确定性 PERT 三点估算 & CPM 关键
 design_review (standard 模式：前置设计评审 Checklist + 测试计划左移 test-plan.md + RMMM 风险表 risk-register.md；阻塞时有界 1 轮自动修订)
   │
   ▼
-coding (DAG 拓扑分层增量编码 Layer 0 → Layer N，每层语法+单测回归与独立 feat(layer-L) Git 提交 + 自检；返工支持全仓上下文修复)
+coding (按 DAG 逐项增量编码，开发 Agent 提交摘要，程序检查实际改动、语法和可运行的单测并逐项提交。最终集成与返工检查最新源码及运行结果)
   │
   ├─► api_test (独立生成的 node:test HTTP 接口 + SQLite 重启持久化与响应延迟统计)
   │

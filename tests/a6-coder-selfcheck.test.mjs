@@ -8,7 +8,6 @@ import { pathToFileURL } from 'node:url';
 import { runAgenticCoder } from '../lib/agentic/coder.mjs';
 import { runCandidateNodeTests } from '../lib/agentic/coder/self-check.mjs';
 import { createPipelineTracer } from '../lib/agentic/context.mjs';
-import { buildValidCodingChecklist } from './helpers/b-review-fixtures.mjs';
 
 function createLocalMockRuntime() {
   return async function startRuntime({ workspace }) {
@@ -76,7 +75,7 @@ test('runAgenticCoder records skipped unit tests honestly without marking tests.
             {
               id: 'f1',
               name: 'finish',
-              arguments: { summary: 'done without unit tests', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', appSource, 1) },
+              arguments: { summary: 'done without unit tests' },
               argumentsText: '{}',
               parseError: null,
             },
