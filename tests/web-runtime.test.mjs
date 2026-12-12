@@ -5,6 +5,9 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { runAcceptanceSuiteOnWorkspace } from '../lib/agentic/acceptance/runner.mjs';
+import { installWebShell } from '../lib/runtime/web-delivery.mjs';
 import { startWebRuntime } from '../lib/runtime/web-runtime.mjs';
 import { decodeWebResponse, filterWebRequestHeaders, filterWebResponseHeaders, MAX_WEB_BODY, normalizeWebRequest, WEB_CSP, WebLineDecoder } from '../lib/runtime/web-protocol.mjs';
 
@@ -271,14 +274,14 @@ export async function createApp({databasePath}){const file=path.join(path.dirnam
       const killer = spawn(path.join(process.env.SystemRoot, 'System32', 'taskkill.exe'), ['/PID', String(descendant), '/T', '/F'], { windowsHide: true, shell: false, stdio: 'ignore' });
       await new Promise(resolve => { killer.on('close', resolve); killer.on('error', resolve); });
     } else {
-      try { process.kill(-descendant, 'SIGKILL'); } catch {}
-      try { process.kill(descendant, 'SIGKILL'); } catch {}
+      try { process.kill(-descendant, 'SIGKILL'); } catch { /* The process may already have exited. */ }
+      try { process.kill(descendant, 'SIGKILL'); } catch { /* The process may already have exited. */ }
     }
   });
   const heartbeat = path.join(workspace, '.platform', 'tmp', 'heartbeat');
   let before = '';
   for (let attempt = 0; attempt < 30 && !before; attempt++) {
-    try { before = await readFile(heartbeat, 'utf8'); } catch {}
+    try { before = await readFile(heartbeat, 'utf8'); } catch { /* The process may already have exited. */ }
     if (!before) await new Promise(resolve => setTimeout(resolve, 50));
   }
   assert.ok(before.length, 'descendant actually started');
@@ -286,6 +289,50 @@ export async function createApp({databasePath}){const file=path.join(path.dirnam
   const stopped = await readFile(heartbeat, 'utf8');
   await new Promise(resolve => setTimeout(resolve, 250));
   assert.equal(await readFile(heartbeat, 'utf8'), stopped, 'no descendant writes after confirmed stop');
+});
+
+test('the delivered web runtime loads all its dependencies in an isolated directory', async t => {
+  const { workspace } = await fixture(t);
+  await installWebShell({ workspace });
+  const runtime = await import(pathToFileURL(path.join(workspace, 'runtime', 'web-runtime.mjs')).href);
+  assert.equal(typeof runtime.startWebRuntime, 'function');
+});
+
+test('real acceptance preserves the original cookie across a restart but rejects it after a reset', real, async t => {
+  // A fixed value lets the test distinguish cookie isolation from deletion of database rows.
+  const { workspace } = await fixture(t, `export async function createApp() {
+    return { handle(req) {
+      if (req.path === '/login') return { status: 200, headers: { 'set-cookie': 'app_session=demo; HttpOnly; Path=/' }, body: 'ok' };
+      return { status: req.headers.cookie === 'app_session=demo' ? 200 : 401, body: 'whoami' };
+    } };
+  }`);
+  await installWebShell({ workspace });
+  const httpTestCode = `
+    import test from 'node:test';
+    import assert from 'node:assert/strict';
+    import { requestJson, restartApp, resetApp } from './harness.mjs';
+    test('original cookie survives restart only', async () => {
+      const { cookieHeader } = await requestJson('/login', { method: 'POST' });
+      const who = () => requestJson('/me', { headers: { cookie: cookieHeader } });
+      assert.equal((await who()).status, 200);
+      await restartApp();
+      assert.equal((await who()).status, 200);
+      await resetApp();
+      assert.equal((await who()).status, 401);
+    });
+  `;
+  let initialScope;
+  const result = await runAcceptanceSuiteOnWorkspace({
+    workspace, httpTestCode, runBrowser: false,
+    startRuntime(opts) {
+      initialScope ??= opts.cookieScope;
+      return startWebRuntime(opts);
+    },
+  });
+  assert.equal(result.allPassed, true, JSON.stringify(result.http.failures));
+  assert.equal(result.http.passed, 1);
+  const other = await fixture(t);
+  await assert.rejects(startWebRuntime({ ...options(other.workspace), cookieScope: initialScope }), { code: 'invalid_cookie_scope' });
 });
 
 test('real simultaneous previews isolate browser cookies across localhost ports and restarts', real, async t => {

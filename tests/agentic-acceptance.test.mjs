@@ -173,7 +173,7 @@ test('parallel review still verifies SQLite restart persistence and downgrades d
     const httpScript = [
       'import test from "node:test";',
       'import assert from "node:assert/strict";',
-      'import { requestJson, restartApp } from "./harness.mjs";',
+      'import { requestJson, restartApp, resetApp } from "./harness.mjs";',
       'test("creates item, validates empty title, and persists across restart", async () => {',
       '  const bad = await requestJson("/api/items", { method: "POST", body: { title: "   " } });',
       '  assert.equal(bad.status, 400);',
@@ -184,6 +184,8 @@ test('parallel review still verifies SQLite restart persistence and downgrades d
       '  assert.equal(listed.status, 200);',
       '  assert.equal(listed.json.items.length, 1);',
       '  assert.equal(listed.json.items[0].title, "Buy milk");',
+      '  await resetApp();',
+      '  assert.deepEqual((await requestJson("/api/items")).json.items, []);',
       '});',
     ].join('\n');
 
@@ -211,6 +213,8 @@ test('parallel review still verifies SQLite restart persistence and downgrades d
       },
     };
 
+    const scopes = [];
+    const startLocal = createLocalSqliteRuntime();
     const result = await runAgenticAcceptance({
       llm,
       requirements: 'Item tracker with SQLite persistence.',
@@ -218,11 +222,18 @@ test('parallel review still verifies SQLite restart persistence and downgrades d
       candidateCommit: 'a'.repeat(40),
       parallelReviewSeats: true,
       rootDir,
-      startRuntime: createLocalSqliteRuntime(),
+      startRuntime(options) {
+        scopes.push(options.cookieScope);
+        return startLocal(options);
+      },
       runBrowser: false,
     });
 
     assert.equal(result.status, 'passed');
+    assert.equal(scopes.length, 3);
+    assert.ok(scopes[0] && scopes[2], 'both databases have their own cookie scope');
+    assert.equal(scopes[1], scopes[0], 'restart retains the original cookie scope');
+    assert.notEqual(scopes[2], scopes[0], 'reset starts a fresh cookie scope');
     assert.equal(result.routing, 'accepted');
     assert.equal(result.execution.sourceUnchanged, true);
     assert.equal(result.execution.terminationConfirmed, true);
