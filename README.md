@@ -24,7 +24,7 @@ coding (按 DAG 逐项增量编码，开发 Agent 提交摘要，程序检查实
   │
   ├─► api_test (HTTP 测试按需求分批生成，合并后执行接口与 SQLite 重启测试并统计响应延迟)
   │
-  ├─► e2e_test (Playwright Test Agents 探索页面并编写用例，程序在独立 Edge 桌面 1280×800 和窄屏 390×844 验收)
+  ├─► e2e_test (Playwright Test Agents 逐场景生成和调试，Playwright Test 在 Edge 桌面 1280×800 和窄屏 390×844 独立验收)
   │
   ▼
 review (一名独立审查员对照需求、源码、测试脚本与执行结果，区分代码缺陷、测试缺口和文档建议)
@@ -39,9 +39,14 @@ release (零 LLM 生成 RTM 矩阵 / 集成测试总报告 / PSP 度量复盘 �
 
 ### E2E 脚本如何生成与复验
 
-工作台通过同版本的 `@playwright/test` 和 `playwright-core` 加载 [Playwright Test Agents](https://playwright.dev/docs/test-agents) 的角色定义，启动本地 `run-test-mcp-server`。Planner 读取真实页面和既有测试计划，Generator 在临时应用上操作并读取定位记录。测试脚本仍使用平台的 `node:test` 入口和 Playwright 页面，支持从 `./harness.mjs` 导入 `expect` 等待界面状态。
+工作台使用同版本的 `@playwright/test` 和 `playwright-core`。配置的模型加载 [Playwright Test Agents](https://playwright.dev/docs/test-agents) 角色定义，通过本地 `run-test-mcp-server` 操作真实 Edge。模型用量沿用本次运行的授权。
 
-同一候选版本有已通过的 API 记录和失败的 E2E 记录时，宿主可以把两份节点记录作为 `resumeE2E`、原脚本作为 `previousScripts` 交给 `runAgenticAcceptance`。程序核对提交、源码、脚本哈希和逐项结果。Healer 只修订浏览器脚本，程序重新执行完整的浏览器用例并核对原有名称。宿主控制执行次数，禁止跳过失败用例。交付时仍然对解压后的应用重跑两套冻结脚本，不调用模型。
+1. Planner 读取当前页面、业务需求和分配给界面的测试矩阵，用 `planner_save_plan` 保存场景。
+2. Generator 针对每个场景打开干净页面，操作界面、读取操作日志并写入原生 Playwright 用例。桌面和窄屏使用 Playwright 的两个项目配置。
+3. 调试时使用 `test_list` 和 `test_run`。失败时用 `test_debug` 暂停在出错页面，Healer 可检查当前页面并修改这一条用例。改动必须保留用例名和原有业务断言，不能跳过失败用例。每次修订都要再次执行该用例。
+4. 正式验收使用 `playwright test` 和 JSON 报告，单进程串行执行，关闭自动重试，首错停止。未执行项分开记录。交付包带有原生测试、夹具和项目配置。解压复验使用平台受信任的夹具，重新执行 HTTP 和 E2E，不调用模型。
+
+宿主可将同一候选版本的已通过 API 与失败 E2E 节点记录作为 `resumeE2E`、原测试脚本作为 `previousScripts` 传给 `runAgenticAcceptance`。程序核对提交、源码、两份脚本哈希与逐项结果。原生用例续跑只调试失败项，最后执行完整浏览器验收。历史 `node:test` 浏览器脚本只提供迁移证据，需重新生成原生用例。缺少对应 Playwright 夹具的旧 ZIP 无法直接进行新版浏览器复验。
 
 ## 快速开始
 

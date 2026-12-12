@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { parse } from 'acorn';
+import { planScriptBatches, splitScriptBatch } from '../lib/agentic/acceptance/batches.mjs';
 import { generateAcceptanceScripts, validateAcceptanceScript } from '../lib/agentic/acceptance.mjs';
 
 const ids = Array.from({ length: 9 }, (_, i) => 'REQ-00' + (i + 1));
@@ -32,10 +33,9 @@ const http = tag => [
   'const login = () => send("/");',
   'test("' + tag + ' home", async () => { assert.equal((await login()).status, 200); });',
 ].join('\n');
-const browser = (screens = ['desktop', 'mobile']) => [
-  'import { test } from "node:test"; import * as assert from "node:assert/strict";',
-  'import { openPage } from "./harness.mjs";',
-  ...screens.map(screen => 'test("[REQ-008] ' + screen + '", async () => { assert.ok(await openPage({ viewport: "' + screen + '" })); });'),
+const browser = () => [
+  'import {test, expect} from "./fixtures.mjs";',
+  'test("[REQ-008] ready", async ({ page }) => { await expect(page.locator("main")).toBeVisible(); });',
 ].join('\n');
 const tags = prompt => prompt.match(/Mandatory Requirement Tags in Test Names: (.*)/u)?.[1].replaceAll(', ', '') ?? '';
 function mock(reply) {
@@ -47,13 +47,13 @@ function mock(reply) {
     return { finishReason: 'stop', receipt: { role, purpose, usageKnown: true, inputTokens: 30, outputTokens: 20 }, ...reply(entry, calls.length) };
   } };
 }
-const ok = ({ purpose, input }) => ({ content: purpose.includes('browser') ? browser() : http(tags(input)) });
+const ok = ({ input }) => ({ content: http(tags(input)) });
 
 test('acceptance batches select relevant inputs and merge independent modules without duplicate bindings', async () => {
   const llm = mock(ok);
   const result = await generateAcceptanceScripts({ ...options, llm });
   const { calls } = llm;
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 3);
   assert.deepEqual(calls.slice(0, 3).map(c => tags(c.input)), [
     '[REQ-001][REQ-002]', '[REQ-003][REQ-004][REQ-005][REQ-006]', '[REQ-007][REQ-008][REQ-009]',
   ]);
@@ -69,15 +69,14 @@ test('acceptance batches select relevant inputs and merge independent modules wi
   }
   assert.doesNotMatch(calls[0].input, /TM-A|REQ-008 raw|Goal REQ-008/u);
   assert.match(calls[1].input, /TM-A/u);
-  assert.match(calls[3].input, /TM-B/u);
-  assert.match(calls[3].input, /FLOW-1/u);
-  assert.match(calls[3].input, /UI_HANDLERS/u);
-  assert.match(calls[3].input, /UI_LABELS/u);
-  assert.doesNotMatch(calls[3].input + calls[3].system, /SERVER_FIELDS|SERVER_SEEDS|TM-A|httpTestCode/u);
+  const ui = planScriptBatches(options).find(b => b.kind === 'browser');
+  assert.deepEqual(ui.rows.map(r => r.id), ['TM-B']);
+  assert.deepEqual(ui.journeys.map(r => r.id), ['FLOW-1']);
+  assert.equal(result.browserTestCode, '');
   parse(result.httpTestCode, { ecmaVersion: 'latest', sourceType: 'module' });
   assert.equal(validateAcceptanceScript(result.httpTestCode).testCount, 3);
   assert.equal(result.httpHash, createHash('sha256').update(result.httpTestCode).digest('hex'));
-  assert.equal(result.usage.calls, 4);
+  assert.equal(result.usage.calls, 3);
 });
 
 test('acceptance batches bisect only a truncated group and never accept a valid-looking partial script', async () => {
@@ -85,26 +84,19 @@ test('acceptance batches bisect only a truncated group and never accept a valid-
     ? { finishReason: 'length', content: http('DISCARD_PARTIAL') } : ok(entry));
   const result = await generateAcceptanceScripts({ ...options, llm });
   assert.deepEqual(llm.calls.slice(2, 4).map(c => tags(c.input)), ['[REQ-003][REQ-004]', '[REQ-005][REQ-006]']);
-  assert.equal(llm.calls.filter(c => c.purpose.includes('browser')).length, 1);
+  assert.equal(llm.calls.filter(c => c.purpose.includes('browser')).length, 0);
   assert.equal(llm.calls.filter(c => tags(c.input) === '[REQ-001][REQ-002]').length, 1);
   assert.doesNotMatch(result.httpTestCode, /DISCARD_PARTIAL/u);
   for (const id of ids) assert.ok(result.httpTestCode.includes('[' + id + ']'));
-  assert.equal(result.receipts.length, 6);
+  assert.equal(result.receipts.length, 5);
 });
 
-test('acceptance batches isolate browser truncation by viewport and retain both viewport checks', async () => {
-  const llm = mock((entry, index) => {
-    if (index < 4) return ok(entry);
-    if (index === 4) return { finishReason: 'length', content: 'partial browser' };
-    return { content: browser([entry.purpose.includes('mobile') ? 'mobile' : 'desktop']) };
-  });
-  const result = await generateAcceptanceScripts({ ...options, llm });
-  assert.equal(llm.calls.length, 6);
-  assert.match(llm.calls[4].purpose, /desktop/u);
-  assert.match(llm.calls[5].purpose, /mobile/u);
-  assert.equal(validateAcceptanceScript(result.browserTestCode, 'browser').ok, true);
-  assert.doesNotMatch(result.browserTestCode, /partial browser/u);
-  parse(result.browserTestCode, { ecmaVersion: 'latest', sourceType: 'module' });
+test('browser work cannot fall back to the HTTP generator or its legacy viewport splitting', () => {
+  const ui = planScriptBatches(options).find(b => b.kind === 'browser');
+  assert.deepEqual(ui.viewports, ['desktop', 'mobile']);
+  assert.throws(() => splitScriptBatch(ui, spec), /HTTP/u);
+  assert.equal(validateAcceptanceScript(browser(), 'browser').ok, true);
+  assert.equal(validateAcceptanceScript(browser(), 'http').ok, false);
 });
 
 test('acceptance batches fail explicitly when an indivisible requirement is cut off', async () => {
@@ -120,10 +112,10 @@ test('acceptance batches correct a misplaced browser response only in the curren
   const result = await generateAcceptanceScripts({ ...options, llm });
   assert.deepEqual(llm.calls.map(entry => entry.purpose), [
     'generate_http_script_1', 'generate_http_script_2', 'generate_http_script_2',
-    'generate_http_script_3', 'generate_browser_script_4',
+    'generate_http_script_3',
   ]);
-  assert.doesNotMatch(result.httpTestCode, /openPage/u);
-  assert.match(result.browserTestCode, /openPage/u);
+  assert.doesNotMatch(result.httpTestCode, /fixtures\.mjs/u);
+  assert.equal(result.browserTestCode, '');
 });
 
 test('acceptance batches reject unsafe fragments and never repeat an already valid batch', async () => {

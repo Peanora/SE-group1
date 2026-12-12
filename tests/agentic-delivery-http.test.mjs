@@ -62,17 +62,6 @@ async function pollUntilDone(baseUrl, projectId, runId, timeoutMs = 15_000) {
   throw new Error('Timed out waiting for agentic delivery completion');
 }
 
-const VALID_BROWSER_SCRIPT = [
-  'import test from "node:test";',
-  'import assert from "node:assert/strict";',
-  'import { openPage } from "./harness.mjs";',
-  'test("desktop and mobile render", async () => {',
-  '  const d = await openPage({ viewport: "desktop" });',
-  '  assert.ok(d);',
-  '  const m = await openPage({ viewport: "mobile" });',
-  '  assert.ok(m);',
-  '});',
-].join('\n');
 
 const HTTP_TEST_SCRIPT = [
   'import test from "node:test";',
@@ -197,7 +186,7 @@ function createReworkFlowLlm() {
       }
       if (role === 'verification') {
         return {
-          content: JSON.stringify({ coverageSummary: 'Notes CRUD + validation + restart persistence', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }),
+          content: JSON.stringify({ coverageSummary: 'Notes CRUD + validation + restart persistence', httpTestCode: HTTP_TEST_SCRIPT }),
           toolCalls: [], finishReason: 'stop', usage: usage100, receipt,
         };
       }
@@ -382,8 +371,8 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
     assert.equal(status.attempts[1].routing, 'accepted');
     assert.equal(status.releaseVerification.status, 'checks_passed');
     assert.equal(status.downloadReady, true);
-    // 7 meeting + 1 spec + 1 PM + 2 design review + 4 coding + 2 test modules + 2 independent reviews.
-    assert.equal(status.usage.calls, 19);
+    // 7 meeting + 1 spec + 1 PM + 2 design review + 4 coding + 1 HTTP module (browser disabled) + 2 independent reviews.
+    assert.equal(status.usage.calls, 18);
 
     await assertReworkDeliveryArtifacts(baseUrl, projectId, runId);
     await assertReworkZipAndVerify(baseUrl, projectId, runId);
@@ -407,7 +396,7 @@ test('agentic delivery stops after 2 consecutive attempts with identical blockin
       }
       if (role === 'verification') {
         return {
-          content: JSON.stringify({ coverageSummary: 'check', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }),
+          content: JSON.stringify({ coverageSummary: 'check', httpTestCode: HTTP_TEST_SCRIPT }),
           toolCalls: [],
           finishReason: 'stop',
           receipt,
@@ -480,7 +469,7 @@ test('agenticDeliveryDefault routes default automatic runs to agentic and honors
       const receipt = { role, purpose, model: 'mock-default', finishReason: 'stop', inputTokens: 20, outputTokens: 10, usageKnown: true, durationMs: 2, error: null };
       if (role === 'spec') return { content: JSON.stringify({ title: 'Default', summary: 'x', persistenceRequired: false, features: [], dataModel: [], apiRoutes: [], uiFlows: [], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
       if (role === 'coding') return { content: '', toolCalls: [{ id: 'c1', name: 'finish', arguments: { summary: 'done' }, argumentsText: '{}', parseError: null }], finishReason: 'tool_calls', receipt };
-      if (role === 'verification') return { content: JSON.stringify({ coverageSummary: 'ok', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
+      if (role === 'verification') return { content: JSON.stringify({ coverageSummary: 'ok', httpTestCode: HTTP_TEST_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
       return { content: JSON.stringify({ verdict: 'pass', summary: 'ok', issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
     },
   });
@@ -611,7 +600,7 @@ test('failed clean-directory ZIP re-verification blocks download and allows zero
           receipt,
         };
       }
-      if (role === 'verification') return { content: JSON.stringify({ coverageSummary: 'notes', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
+      if (role === 'verification') return { content: JSON.stringify({ coverageSummary: 'notes', httpTestCode: HTTP_TEST_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
       return { content: JSON.stringify({ verdict: 'pass', summary: 'ok', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
     },
   });
@@ -726,7 +715,7 @@ function createIterationFlowLlm(onIteration) {
           finishReason: 'tool_calls', receipt,
         };
       }
-      if (role === 'verification') return { content: JSON.stringify({ coverageSummary: 'notes', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
+      if (role === 'verification') return { content: JSON.stringify({ coverageSummary: 'notes', httpTestCode: HTTP_TEST_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
       return { content: JSON.stringify({ verdict: 'pass', summary: 'ok', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
     },
   });
@@ -879,7 +868,7 @@ function createPrdGateLlm(state) {
         };
       }
       if (role === 'verification') {
-        return { content: JSON.stringify({ coverageSummary: 'notes', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
+        return { content: JSON.stringify({ coverageSummary: 'notes', httpTestCode: HTTP_TEST_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
       }
       return { content: JSON.stringify({ verdict: 'pass', summary: 'All passed.', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
     },
@@ -1086,7 +1075,7 @@ function createLayeredDagLlm(observedLayerPurposes) {
         return { content: '', toolCalls: [{ id: 'l2-1', name: 'write_file', arguments: { path: 'tests/app.test.mjs', content: LAYERED_TEST_SOURCE }, argumentsText: '{}', parseError: null }, { id: 'l2-2', name: 'finish', arguments: { summary: 'Layer 2 integration tests ready.' }, argumentsText: '{}', parseError: null }], finishReason: 'tool_calls', receipt };
       }
       if (role === 'verification') {
-        return { content: JSON.stringify({ coverageSummary: 'layered notes', httpTestCode: HTTP_TEST_SCRIPT, browserTestCode: VALID_BROWSER_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
+        return { content: JSON.stringify({ coverageSummary: 'layered notes', httpTestCode: HTTP_TEST_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
       }
       return { content: JSON.stringify({ verdict: 'pass', summary: 'Passed', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
     },

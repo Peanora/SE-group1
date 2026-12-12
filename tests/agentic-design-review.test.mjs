@@ -99,15 +99,6 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
     '  assert.equal(r.status, 200);',
     '});',
   ].join('\n');
-  const browserScript = [
-    'import test from "node:test";',
-    'import assert from "node:assert/strict";',
-    'import { openPage } from "./harness.mjs";',
-    'test("desktop and mobile render", async () => {',
-    '  assert.ok(await openPage({ viewport: "desktop" }));',
-    '  assert.ok(await openPage({ viewport: "mobile" }));',
-    '});',
-  ].join('\n');
 
   const llmForRole = role => ({
     async chat({ purpose, messages }) {
@@ -175,7 +166,7 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
       if (role === 'verification') {
         verificationPrompts.push(messages[1]?.content || '');
         return {
-          content: JSON.stringify({ coverageSummary: 'root', httpTestCode: httpScript, browserTestCode: browserScript }),
+          content: JSON.stringify({ coverageSummary: 'root', httpTestCode: httpScript }),
           toolCalls: [],
           finishReason: 'stop',
           receipt,
@@ -206,7 +197,7 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
     assert.equal(pmCalls, 2, 'PM planning should run once initially + at most 1 bounded revision');
     assert.equal(result.designReview.revisedBeforeCoding, true);
     assert.match(verificationPrompts[0], /TM-SHIFT-001/u, 'HTTP prompt must include the API test case');
-    assert.doesNotMatch(verificationPrompts[1], /TM-SHIFT-001/u, 'Browser prompt must omit the API-only case');
+    assert.equal(verificationPrompts.length, 1, 'Disabled browser stage must not generate or review a UI script');
     assert.ok(result.artifacts.some(a => a.name === 'design-review-report.md'));
     assert.ok(result.artifacts.some(a => a.name === 'test-plan.md'));
     assert.ok(result.artifacts.some(a => a.name === 'risk-register.md'));

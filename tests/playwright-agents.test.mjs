@@ -20,9 +20,9 @@ const httpTestCode = 'import test from "node:test"; import assert from "node:ass
 const browserTestCode = [
   'import test from "node:test"; import assert from "node:assert/strict";',
   'import { openPage, resetApp } from "./harness.mjs";',
-  'test("desktop", async () => { const s = await openPage({viewport:"desktop"});',
+  'test("Button (desktop)", async () => { const s = await openPage({viewport:"desktop"});',
   '  try { assert.equal(await s.page.title(), "Example"); } finally { await s.close(); } });',
-  'test("mobile", async () => { await resetApp(); const s = await openPage({viewport:"mobile"});',
+  'test("Button (mobile)", async () => { await resetApp(); const s = await openPage({viewport:"mobile"});',
   '  try { await s.page.getByText("Wrong button").click(); assert.equal(await s.page.locator("button").textContent(), "123"); } finally { await s.close(); } });',
 ].join('\n');
 
@@ -35,8 +35,8 @@ function example() {
       cases: [{ name: 'api', passed: true, skipped: false, durationMs: 42 }] } };
   const e2e = { status: 'failed', inputContext, handoffToNext: { artifactHashes: { 'http.mjs': httpHash, 'ui.mjs': browserHash } },
     testSuite: { kind: 'e2e_browser_edge', scriptArtifact: 'ui.mjs', passed: 1, failed: 1,
-      cases: [{ name: 'desktop', passed: true, skipped: false }, { name: 'mobile', passed: false, skipped: false }],
-      failures: [{ name: 'mobile', message: 'Wrong button was missing' }] } };
+      cases: [{ name: 'Button (desktop)', passed: true, skipped: false }, { name: 'Button (mobile)', passed: false, skipped: false }],
+      failures: [{ name: 'Button (mobile)', message: 'Wrong button was missing' }] } };
   return {
     candidateFiles, candidateCommit, runBrowser: true, maxTestRounds: 1, requirements: 'Click the button and check 123.',
     previousScripts: { httpTestCode, browserTestCode, httpHash, browserHash },
@@ -87,32 +87,32 @@ async function startRuntime() {
 }
 
 function scriptedModel(calls) {
+  const tool = (name, args) => ({ toolCalls: [{ id: name, name, arguments: args, argumentsText: JSON.stringify(args) }] });
   return { async chat({ purpose, messages, tools }) {
     calls.push(purpose);
     const prompt = messages.map(m => m.content).join('\n');
     if (purpose === 'playwright_planner') {
-      assert.match(prompt, /Playwright Test Planner/iu);
+      assert.match(prompt, /Wrong button was missing/u);
       assert.match(prompt, /Press me/u);
-      return { content: 'Press the button and verify 123.' };
+      assert.doesNotMatch(prompt, /assert.fail|openPage|node:test/u);
+      return tool('planner_save_plan', { name: 'Buttons', overview: 'Click and check',
+        suites: [{ name: 'Actions', tests: [{ name: 'Button', steps: [{ perform: 'Click', expect: ['123'] }] }] }] });
     }
     if (purpose === 'playwright_generator') {
-      assert.equal(tools.some(t => /unsafe|evaluate|file_upload|navigate|test_run/u.test(t.function.name)), false);
-      if (messages.at(-1).role === 'tool') {
-        assert.match(prompt, /123.*ref=/u);
-        return { content: 'The button named Press me changes to 123.' };
-      }
-      const target = prompt.match(/"Press me" \[ref=(\w+)\]/u)[1];
-      const args = { target, intent: 'Click Press me' };
-      return { content: '', toolCalls: [{ id: 'test-call', name: 'browser_click', arguments: args, argumentsText: JSON.stringify(args) }] };
-    }
-    if (purpose === 'playwright_healer') {
-      assert.match(prompt, /Playwright Test Healer/u);
-      assert.match(prompt, /Wrong button was missing/u);
-      assert.match(prompt, /getByRole\('button'/u);
+      assert.equal(tools.some(t => /unsafe|file_upload|navigate|test_run/u.test(t.function.name)), false);
       assert.doesNotMatch(prompt, /ws:\/\/|127\.0\.0\.1:|node_modules/u);
-      return { content: browserTestCode.replace('openPage, resetApp', 'openPage, resetApp, expect')
-        .replace('"Wrong button"', '"Press me"')
-        .replace('assert.equal(await s.page.locator', 'await expect(s.page.locator("button")).toHaveText("123"); assert.equal(await s.page.locator') };
+      if (messages.at(-1).role === 'user') {
+        const target = prompt.match(/"Press me" \[ref=(\w+)\]/u)[1];
+        return tool('browser_click', { target, intent: 'Click Press me' });
+      }
+      assert.match(prompt, /123.*ref=/u);
+      if (messages.at(-1).tool_call_id !== 'generator_read_log') return tool('generator_read_log', {});
+      assert.match(prompt, /getByRole\('button'/u);
+      return tool('generator_write_test', { code: [
+        'import {test, expect} from "./fixtures.mjs";',
+        'test("Button", async ({ page }) => { await page.getByRole("button").click();',
+        '  await expect(page.getByRole("button")).toHaveText("123"); });',
+      ].join('\n') });
     }
     assert.equal(purpose, 'independent_review');
     return { content: JSON.stringify({ verdict: 'pass', summary: 'Verified both viewports.', issues: [],
@@ -120,14 +120,14 @@ function scriptedModel(calls) {
   } };
 }
 
-test('E2E resume uses official MCP on real Edge, preserves the prior API and runs the repaired cases only once', async t => {
+test('E2E resume treats legacy scripts as evidence only, preserves API and performs one native acceptance', async t => {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-acceptance-'));
   t.after(() => rm(rootDir, { recursive: true, force: true }));
   const calls = [], phases = [];
   const result = await runAgenticAcceptance({
     ...example(), rootDir, startRuntime, llm: scriptedModel(calls), onProgress: p => phases.push(p.phase),
   });
-  assert.deepEqual(calls, ['playwright_planner', 'playwright_generator', 'playwright_generator', 'playwright_healer', 'independent_review']);
+  assert.deepEqual(calls, ['playwright_planner', 'playwright_generator', 'playwright_generator', 'playwright_generator', 'independent_review']);
   assert.equal(phases.includes('execute_tests'), false);
   assert.equal(result.status, 'passed', result.error);
   assert.equal(result.rounds.length, 1);

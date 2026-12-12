@@ -82,19 +82,7 @@ const SAMPLE_SQLITE_APP = [
   },
 ];
 
-const VALID_BROWSER_SCRIPT = [
-  'import test from "node:test";',
-  'import assert from "node:assert/strict";',
-  'import { openPage } from "./harness.mjs";',
-  'test("desktop and mobile render", async () => {',
-  '  const d = await openPage({ viewport: "desktop" });',
-  '  assert.ok(d);',
-  '  const m = await openPage({ viewport: "mobile" });',
-  '  assert.ok(m);',
-  '});',
-].join('\n');
-
-test('validateAcceptanceScript blocks unsafe imports, skipped tests, and single-viewport browser scripts', () => {
+test('validateAcceptanceScript blocks unsafe imports, skipped tests and legacy browser modules', () => {
   const badFs = validateAcceptanceScript('import fs from "node:fs"; import test from "node:test"; import assert from "node:assert/strict"; test("x", () => assert.ok(true));', 'http');
   assert.equal(badFs.ok, false);
   assert.ok(badFs.errors.some(e => /filesystem|Disallowed import/u.test(e)));
@@ -129,17 +117,17 @@ test('final review uses one independent reviewer per result and fixes a test on 
   const llm = {
     async chat({ role, purpose, messages }) {
       calls.push(purpose);
-      const first = calls.length <= 3;
+      const first = calls.length <= 2;
       const httpTestCode = script(first ? '/api/typo' : '/api/items');
       if (role === 'verification') {
-        return { content: JSON.stringify({ httpTestCode, browserTestCode: VALID_BROWSER_SCRIPT }) };
+        return { content: JSON.stringify({ httpTestCode }) };
       }
       assert.equal(role, 'review');
       assert.doesNotMatch(messages[0].content, /parallel|checklist|startLine/iu);
       const input = JSON.parse(messages[1].content);
       assert.deepEqual(input.candidateFiles, SAMPLE_SQLITE_APP);
       assert.equal(input.httpTestCode, httpTestCode);
-      assert.equal(input.browserTestCode, VALID_BROWSER_SCRIPT);
+      assert.equal(input.browserTestCode, '', 'No browser script is generated in HTTP-only mode');
       assert.equal(input.executionSummary.allPassed, !first);
       assert.equal(input.previousIssues.some(i => i.key === 'wrong_route'), !first);
       const issue = first
@@ -156,7 +144,7 @@ test('final review uses one independent reviewer per result and fixes a test on 
     startRuntime: createLocalSqliteRuntime(), runBrowser: false, tracer,
   });
   assert.equal(result.status, 'passed', result.error);
-  assert.deepEqual(calls, ['generate_http_script_1', 'generate_browser_script_2', 'failure_triage_review', 'revise_http_script_1', 'independent_review']);
+  assert.deepEqual(calls, ['generate_http_script_1', 'failure_triage_review', 'revise_http_script_1', 'independent_review']);
   assert.deepEqual(result.rounds.map(r => r.review.routing), ['reverify_same_candidate', 'accepted']);
   assert.ok(result.rounds.every(r => r.execution.sourceHash === result.sourceHash && r.execution.sourceUnchanged));
   assert.equal(result.review.reviewMode, 'single_agent');
@@ -195,7 +183,7 @@ test('parallel review still verifies SQLite restart persistence and downgrades d
         calls += 1;
         if (role === 'verification') {
           return {
-            content: JSON.stringify({ coverageSummary: 'CRUD + restart', httpTestCode: httpScript, browserTestCode: VALID_BROWSER_SCRIPT }),
+            content: JSON.stringify({ coverageSummary: 'CRUD + restart', httpTestCode: httpScript }),
             receipt: { role, purpose: 'gen', model: 'mock', finishReason: 'stop', inputTokens: 100, outputTokens: 100, usageKnown: true, durationMs: 5, error: null },
           };
         }
@@ -245,7 +233,7 @@ test('parallel review still verifies SQLite restart persistence and downgrades d
     assert.equal(result.review.advisories[0].severity, 'advisory');
     assert.match(result.reportMarkdown, /多 Agent 并行独立审查（4 席并发）/u);
     assert.match(result.evidenceIndex, /Add README notes/u);
-    assert.equal(calls, 6); // 2 test modules + 4 parallel review seats
+    assert.equal(calls, 5); // 1 HTTP module + 4 parallel review seats
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }
@@ -284,13 +272,12 @@ test('verification_gap routes back to Test Agent and re-verifies the exact same 
             content: JSON.stringify({
               coverageSummary: verCalls === 1 ? 'initial' : 'fixed route',
               httpTestCode: verCalls === 1 ? brokenTest : fixedTest,
-              browserTestCode: VALID_BROWSER_SCRIPT,
             }),
             receipt: { role, purpose: `ver_${verCalls}`, model: 'mock', finishReason: 'stop', inputTokens: 100, outputTokens: 100, usageKnown: true, durationMs: 5, error: null },
           };
         }
         revCalls += 1;
-        if (verCalls === 2 && purpose === 'review_seat_test_ux_adequacy') {
+        if (verCalls === 1 && purpose === 'review_seat_test_ux_adequacy') {
           return {
             content: JSON.stringify({
               verdict: 'fail',
@@ -341,7 +328,7 @@ test('verification_gap routes back to Test Agent and re-verifies the exact same 
     assert.equal(result.status, 'passed');
     assert.equal(result.routing, 'accepted');
     assert.equal(result.rounds.length, 2);
-    assert.equal(verCalls, 3); // initial HTTP + browser, then only the affected HTTP script
+    assert.equal(verCalls, 2); // initial HTTP and correction, browser disabled
     assert.equal(revCalls, 8); // 2 rounds * 4 parallel review seats
     assert.equal(result.candidateCommit, 'b'.repeat(40));
   } finally {
@@ -366,7 +353,7 @@ test('failing tests cannot be overridden by a lenient review verdict and route t
       async chat({ role }) {
         if (role === 'verification') {
           return {
-            content: JSON.stringify({ coverageSummary: 'delete check', httpTestCode: failingTest, browserTestCode: VALID_BROWSER_SCRIPT }),
+            content: JSON.stringify({ coverageSummary: 'delete check', httpTestCode: failingTest }),
             receipt: { role, purpose: 'ver', model: 'mock', finishReason: 'stop', inputTokens: 50, outputTokens: 50, usageKnown: true, durationMs: 5, error: null },
           };
         }
@@ -412,16 +399,26 @@ test('independent acceptance runs real Edge Desktop + Mobile browser verificatio
       verdict: 'pass', summary: 'Edge desktop and mobile passed.', issues: [],
       checklist: buildValidReviewChecklist('Verified Edge desktop and mobile viewports.'),
     }) };
+    const op = (name, args) => ({ toolCalls: [{ id: name, name, arguments: args, argumentsText: JSON.stringify(args) }] });
+    const title = 'TM-UI [REQ-001] Read items';
     if (purpose === 'playwright_planner') {
       assert.match(messages[1].content, /Items/u);
-      return { content: 'Read the Items view on desktop and mobile.' };
+      assert.match(messages[1].content, /TM-UI/u);
+      assert.doesNotMatch(messages[1].content, /TM-API/u);
+      return op('planner_save_plan', { name: 'Items', overview: 'Read items', fileName: 'plan.md',
+        suites: [{ name: 'Viewer', seedFile: 'seed.spec.mjs', tests: [
+          { name: title, file: 'items.spec.mjs', steps: [{ perform: 'Read heading', expect: ['Items'] }] },
+        ] }] });
     }
-    if (purpose === 'playwright_generator' && tools) {
-      if (messages.at(-1).role === 'tool') return { content: 'Items was visible.' };
-      const args = { text: 'Items', intent: 'Verify Items' };
-      return { toolCalls: [{ id: 'verify', name: 'browser_verify_text_visible', arguments: args, argumentsText: JSON.stringify(args) }] };
+    if (purpose === 'playwright_generator') {
+      assert.ok(tools.some(t => t.function.name === 'generator_write_test'));
+      if (messages.at(-1).role === 'user') return op('browser_verify_text_visible', { text: 'Items', intent: 'Verify Items' });
+      if (messages.at(-1).tool_call_id !== 'generator_read_log') return op('generator_read_log', {});
+      return op('generator_write_test', { fileName: 'items.spec.mjs', code: [
+        'import { test, expect } from "./fixtures.mjs";',
+        'test("' + title + '", async ({ page }) => { await expect(page.getByTestId("app")).toHaveText("Items"); });',
+      ].join('\n') });
     }
-    if (purpose === 'playwright_generator') return { finishReason: 'length', content: 'not a complete module' };
     const header = 'import { test } from "node:test"; import assert from "node:assert/strict";';
     if (purpose.includes('http')) {
       const tags = messages[1].content.match(/Mandatory Requirement Tags in Test Names: (.*)/u)[1];
@@ -435,25 +432,18 @@ test('independent acceptance runs real Edge Desktop + Mobile browser verificatio
       ];
       return { content: ['```js', ...body, '```'].join('\n') };
     }
-    const screen = purpose.endsWith('mobile') ? 'mobile' : 'desktop';
-    return { content: [
-      header, 'import * as harness from "./harness.mjs";',
-      'const open = () => harness.openPage({ viewport: "' + screen + '" });',
-      'test("' + screen + '", async () => { const s = await open(); try {',
-      '  assert.equal(await s.page.getByTestId("app").textContent(), "Items");',
-      '  await s.assertNoOverflow(); s.assertClean();',
-      '} finally { await harness.closeAllPages(); } });',
-    ].join('\n') };
+    assert.fail('Unexpected model purpose ' + purpose);
   } };
   const result = await runAgenticAcceptance({
     llm, spec: { requirements }, requirements: 'List items', candidateFiles: SAMPLE_SQLITE_APP,
+    testPlan: { testMatrix: [{ id: 'TM-API', reqId: 'REQ-001', viewport: 'api' },
+      { id: 'TM-UI', reqId: 'REQ-001', viewport: 'mobile' }] },
     candidateCommit: 'a'.repeat(40), rootDir, startRuntime: createLocalSqliteRuntime(), runBrowser: true,
   });
   assert.equal(result.status, 'passed', result.error);
   assert.equal(result.execution.http.passed, 3);
   assert.deepEqual(calls.filter(c => c.startsWith('playwright_')), [
     'playwright_planner', 'playwright_generator', 'playwright_generator', 'playwright_generator',
-    'playwright_generator_desktop', 'playwright_generator_mobile',
   ]);
   assert.equal(result.execution.browserSuite.passed, 2);
   assert.equal(result.execution.browser.closed, true);
