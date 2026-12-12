@@ -2,7 +2,7 @@
 
 [增量验收](INCREMENTAL_ACCEPTANCE.md)沿用原有节点与路由。设计用例可含 `checks`。运行结果可含 `actualCodingMode`，尝试记录可含 `frozenChecks` 和 `suiteRounds`，失败项可含 `observations`。历史记录缺失这些字段时按未提供处理。
 
-标准增量流程先在 `spec.sliceOutline` 保存概要。全部切片通过后，返回的 `spec` 含 `sliceDesigns` 与已合并的接口契约，`outlineHash` 标识原始概要，`specHash` 标识完整规格。执行套件中的 `batches` 给出每批的 `taskId`、`ids`、`sourceHash`、`scriptHash` 和通过数。
+标准增量流程先在 `spec.sliceOutline` 保存概要。第 2 版含 `outcomes` 业务分组与 `sourceNotes` 原文补充约束。控制器生成的 `taskPlan.source` 为 `compiled`。自动登记原文时 `meeting.mode` 为 `source`，`sourceHash` 对应原文，`prdHash` 对应结构化基线，`seats` 为空。显式人工确认保留原会议和审批契约。`codingMode` 可表示选定的增量策略，只有实际进入编码时才记录 `actualCodingMode`。全部切片通过后，返回的 `spec` 含 `sliceDesigns` 与已合并的接口契约，`outlineHash` 标识原始概要，`specHash` 标识完整规格。执行套件中的 `batches` 给出每批的 `taskId`、`ids`、`sourceHash`、`scriptHash` 和通过数。
 
 ## 1. Agentic SE 10 节点白盒交付与工作流引擎（默认引擎）
 
@@ -12,9 +12,9 @@
 
 - **`standard`（默认 · 10 节点完整 SE 工作流）**：
   1. `intake`（需求解析、项目冻结快照与零 LLM 确定性复杂度评估 [complexity-router.mjs](../lib/agentic/complexity-router.mjs)，输出 `complexityAssessment` 分数、信号与 `simple`/`complex` 轨道路由）
-  2. `meeting`（[meeting.mjs](../lib/agentic/meeting.mjs)：产品 / 架构 / 测试三席并发讨论 + 主持人收敛 PRD 基线；可选人工确认门禁 `awaiting_prd_approval`）
+  2. `meeting` 在[需求节点](../lib/agentic/nodes/meeting.mjs)登记原文，或执行多角色讨论和可选的 `awaiting_prd_approval` 审批。
   3. `spec`（[planning.mjs](../lib/agentic/planning.mjs)：基于 PRD 生成结构化设计规格 `spec.md` / `spec.json`）
-  4. `planning`（[planning.mjs](../lib/agentic/planning.mjs) + [schedule.mjs](../lib/agentic/schedule.mjs)：PM 任务 DAG 拆解、零 LLM PERT/CPM、真实环与覆盖门禁（违规触发 1 轮修订，仍失败则阻断），生成工程级 `task.md`、`tasks.json`、`schedule-plan.md`）
+  4. `planning` 由[控制器](../lib/agentic/slices/plan.mjs)按业务结果生成任务，执行依赖、归属和覆盖检查及[排期](../lib/agentic/schedule.mjs)。旧策略保留 PM 拆分。
   5. `design_review`（[design-review.mjs](../lib/agentic/design-review.mjs)：前置设计评审 Checklist、测试左移冻结结构化 `test-cases.json` / `test-plan.md` 与 RMMM `risk-register.md`，并回填 `TC-xxx` / `RSK-xxx` 至 `task.md`）
   6. `change_impact`（迭代模式激活：变更影响分析与上一版回归基线锁定）
   7. `coding` 由[编码执行器](../lib/agentic/coder.mjs)按计划工作。增量模式下，每片依次经过详细规格、独立设计评审、实现与自检、独立验证和代码评审。

@@ -12,16 +12,16 @@ Taskflow 是一个面向受控 Node.js Web 应用与本地 Git 存量仓库的�
 intake (需求解析与项目冻结快照)
   │
   ▼
-meeting (三席并发需求评审：产品 / 架构 / 测试 + 主持人收敛 PRD：NABCD / Persona / Scenario / NFR)
+meeting (自动增量模式登记原文与来源，启用人工确认时保留三席讨论和 PRD 修订)
   │  └─ [可选人工确认门禁 requirePrdApproval=true → awaiting_prd_approval：批准或带意见重开最多 3 轮]
   ▼
 spec (增量流程先冻结全局规则、接口索引与跨功能业务流程)
   │
   ▼
-planning (PM 任务 DAG 拆解 + 零 LLM PERT/CPM + 真实无环与全覆盖结构门禁 + 工程级 task.md / schedule-plan.md)
+planning (控制器按业务生成串行任务、写入范围与依赖，核对覆盖并计算排期)
   │
   ▼
-design_review (前置设计评审 Checklist + 测试左移冻结 test-cases.json / test-plan.md + RMMM 风险登记册；阻塞时有界 1 轮修订)
+design_review (QA 按业务制定验收目标，程序逐批查漏，独立评审通过后冻结用例)
   │
   ▼
 change_impact (迭代模式自动激活：变更影响范围分析 + 锁定上一版回归基线)

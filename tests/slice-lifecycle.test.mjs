@@ -46,14 +46,30 @@ const detail = ({ ownedRoutes, cases }) => ({
 const audit = input => ({ verdict: 'pass', summary: 'All approved.', blockers: [],
   routeIds: input.ownedRoutes.map(op => op.id), caseIds: input.cases.map(tc => tc.id) });
 
+function codingReply(actions, purpose) {
+  return { content: '', finishReason: 'tool_calls', toolCalls: actions.map(([name, args], i) => ({
+    id: purpose + i, name, arguments: args, argumentsText: JSON.stringify(args),
+  })) };
+}
+
 function fixtureCoding(task, purpose) {
-  const index = tasks.findIndex(t => t.id === task);
+  if (task === 'TASK-002') {
+    const html = '<title>Board</title><main><span id="initial">Open</span></main>';
+    return codingReply([
+      ['write_file', { path: 'public/index.html', content: html }],
+      ['write_file', { path: 'public/app.js', content: 'document.title = "Board";' }],
+      ['write_file', { path: 'public/styles.css', content: 'main { display: block; }' }],
+      ['probe_browser', { viewport: 'mobile', steps: [{ action: 'text', selector: 'main' }, { action: 'assertNoOverflow' }] }],
+      ['finish', { summary: 'Complete.', checklistSelfCheck: buildValidCodingChecklist('public/index.html', html) }],
+    ], purpose);
+  }
+  const index = task === 'TASK-001' ? 0 : 1;
   const states = goals.slice(0, index + 1);
   const source = [
     'export const states = ' + JSON.stringify(states) + ';',
     'export function createApp() {',
     '  return { handle({path}) {',
-    '    if (path === "/") return { status:200, body:"<title>Board</title><main>" + states.join(" ") + "</main>" };',
+    '    if (path === "/") return { status:200, body:"<title>Board</title><span id=initial>" + states[0] + "</span>" + (states[1] ? "<details><summary id=expand>Show states</summary><main>" + states.join(" ") + "</main></details>" : "<main>Open</main>") };',
     '    if (path.includes("?1")) return { status:400, body:"bad" };',
     '    return { status:200, body:states[Number(path.split("?")[0].at(-1))] ?? "unknown" };',
     '  } };',
@@ -67,13 +83,12 @@ function fixtureCoding(task, purpose) {
   ].join('\n');
   const actions = [
     ['write_file', { path: 'src/app.mjs', content: source }],
-    ['write_file', { path: tasks[index].ownedTestPath, content: script }],
-    ...(index ? [['write_file', { path: 'public/index.html', content: '<title>Board</title><main>Open Closed</main>' }]] : []),
+    ['write_file', { path: 'tests/slice-' + task.slice(-3) + '.test.mjs', content: script }],
+    ['write_file', index ? { path: 'public/app.js', content: 'document.title = "Open Closed";' }
+      : { path: 'src/store.mjs', content: 'export const initialState = "Open";' }],
     ['finish', { summary: 'Complete.', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', source) }],
   ];
-  return { content: '', finishReason: 'tool_calls', toolCalls: actions.map(([name, args], i) => ({
-    id: purpose + i, name, arguments: args, argumentsText: JSON.stringify(args),
-  })) };
+  return codingReply(actions, purpose);
 }
 
 async function startRuntime({ workspace }) {
@@ -110,15 +125,20 @@ function fixtureReply(req, fault) {
   const task = purpose.match(/TASK-\d+/u)?.[0];
   const input = () => JSON.parse(req.messages.at(-1).content);
   if (purpose === 'design_outline') return json(outline);
-  if (purpose === 'pm_task_plan') return json({ tasks });
-  if (purpose === 'design_review_gate') return json({ ...approval, testPlan: { testStrategy: {} } });
+  if (purpose === 'design_review_gate') {
+    assert.equal(input().testMatrix.length, 7);
+    const page = input().testMatrix[6];
+    assert.equal(page.reqId, label(0));
+    assert.equal(page.viewport, 'desktop');
+    assert.match(page.expectedResult, /State Open/u);
+    return json({ verdict: 'pass', summary: 'Complete coverage.', blockingFindings: [] });
+  }
   if (purpose.startsWith('design_review_matrix_')) {
     const { requirements: assigned } = input();
     assert.equal(assigned.length, 1);
     const rows = matrix.filter(row => row.reqId === assigned[0].id);
     return json({ testMatrix: purpose === fault ? rows.slice(1) : rows });
   }
-  if (purpose === 'design_review_test_plan_audit') return json(approval);
   if (purpose.startsWith('slice_design_review_')) return json(fault === purpose
     ? { ...audit(input()), blockers: ['wrong transition'] } : audit(input()));
   if (purpose.startsWith('slice_design_')) return json(detail(input()));
@@ -128,15 +148,24 @@ function fixtureReply(req, fault) {
 
 function fixtureVerification(purpose, input, task, fault) {
   if (purpose.startsWith('slice_api_')) {
-    const index = tasks.findIndex(row => row.id === task);
+    const index = task === 'TASK-001' ? 0 : 1;
     return json({ cases: input().cases.map((tc, n) => ({
       id: tc.id, checks: [{ path: '/api/' + index + '?' + n, status: n === 1 ? 400 : 200, text: n === 1 ? 'bad' : goals[index] }],
     })) });
   }
-  if (purpose.startsWith('slice_browser_')) return json({ browserTestCode: purpose.endsWith('TC-008')
-    ? browserTestCode.replace('TC-007', 'TC-008').replace('Lifecycle', 'Reload')
-      .replace('    assert.equal', '    await s.page.reload();\n    assert.equal')
-    : browserTestCode });
+  if (purpose.startsWith('slice_browser_')) {
+    const item = input().item;
+    assert.ok(item.id);
+    const initial = task === 'TASK-002';
+    const steps = [];
+    if (item.journeyId) {
+      steps.push({ action: 'expect', selector: '#initial', exact: 'Open' });
+      if (item.journeyId === 'FLOW-2') steps.push({ action: 'reload' });
+      steps.push({ action: 'click', selector: '#expand' });
+    }
+    steps.push({ action: 'expect', selector: initial ? '#initial' : 'main', exact: initial ? 'Open' : 'Open Closed' });
+    return json({ steps });
+  }
   if (/^(review_seat_|independent_review_)/u.test(purpose)) return json(fault === purpose ? { verdict: 'pass' } : approval);
   assert.fail('Unexpected model call ' + purpose);
 }
@@ -212,25 +241,28 @@ test('a prefix checkpoint resumes directly at the next design, but a changed spe
   assert.ok(['completed', 'conditional_passed'].includes(continued.result.status), continued.result.error);
   assert.equal(continued.calls[0], 'slice_design_TASK-002');
   assert.ok(!continued.calls.some(p => p.startsWith('coding_slice_TASK-001') || p.startsWith('slice_api_TASK-001')));
-  assert.deepEqual(continued.progress.map(row => row.regressed.length), [3]);
+  assert.deepEqual(continued.progress.map(row => row.regressed.length), [3, 3]);
 });
 
-test('two slices design just in time, re-review stale code and replay independently through ZIP verification', async t => {
+test('two business outcomes across three work items design just in time, re-review stale code and replay independently through ZIP verification', async t => {
   const { result, calls, progress } = await fixture(t, { browser: true });
   assert.ok(['completed', 'conditional_passed'].includes(result.status), JSON.stringify({ error: result.error, calls }));
-  assert.deepEqual(calls.slice(0, 6), ['design_outline', 'pm_task_plan', 'design_review_gate',
-    'design_review_matrix_TASK-001', 'design_review_matrix_TASK-002', 'design_review_test_plan_audit']);
+  assert.deepEqual(calls.slice(0, 4), ['design_outline', 'design_review_matrix_TASK-001', 'design_review_matrix_TASK-003', 'design_review_gate']);
+  assert.equal(result.taskPlan.source, 'compiled');
+  assert.ok(!calls.some(call => call.startsWith('pm_task_plan') || call === 'design_review_test_plan_audit'));
   assert.ok(calls.indexOf('review_seat_slice_TASK-001') < calls.indexOf('slice_design_TASK-002'));
-  assert.equal(calls.filter(purpose => purpose.startsWith('slice_browser_')).length, 2);
-  assert.deepEqual(calls.slice(-3), ['independent_review_recheck-TASK-001', 'independent_review_FLOW-1', 'independent_review_FLOW-2']);
-  assert.deepEqual(progress.map(row => [row.added.length, row.regressed.length]), [[3, 0], [5, 3]]);
+  assert.equal(calls.filter(purpose => purpose.startsWith('slice_browser_')).length, 3);
+  assert.deepEqual(calls.slice(-4), ['independent_review_recheck-TASK-001', 'independent_review_recheck-TASK-002',
+    'independent_review_FLOW-1', 'independent_review_FLOW-2']);
+  assert.deepEqual(progress.map(row => [row.added.length, row.regressed.length]), [[3, 0], [1, 3], [5, 4]]);
   assert.equal(result.spec.apiContract.endpoints.length, 2);
-  assert.equal(result.spec.sliceDesigns.length, 2);
+  assert.equal(result.spec.sliceDesigns.length, 3);
   assert.equal(result.spec.sliceDesigns[1].parentHash, result.spec.sliceDesigns[0].digest);
+  assert.equal(result.spec.sliceDesigns[2].parentHash, result.spec.sliceDesigns[1].digest);
   assert.equal(result.spec.outlineHash, result.outlineHash);
   assert.equal(result.releaseVerification.http.passed, 6);
-  assert.equal(result.releaseVerification.browserSuite.passed, 2);
-  assert.deepEqual(result.releaseVerification.browserSuite.batches.map(row => row.ids), [['TC-007'], ['TC-008']]);
+  assert.equal(result.releaseVerification.browserSuite.passed, 3);
+  assert.deepEqual(result.releaseVerification.browserSuite.batches.map(row => row.ids), [['TC-008'], ['TC-009'], ['TC-007']]);
   assert.deepEqual(result.releaseVerification.http.batches.map(row => row.ids.length), [3, 3]);
   assert.deepEqual(result.releaseVerification.browserSuite.viewports, ['desktop', 'mobile']);
   assert.match(result.delivery.manifest.batchHash, /^[a-f0-9]{64}$/u);

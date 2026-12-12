@@ -196,6 +196,7 @@ export function StartDeliveryModal({
   const [assessment, setAssessment] = useState<ComplexityAssessment | null>(null);
   const [assessmentLoading, setAssessmentLoading] = useState(false);
   const [requirePrdApproval, setRequirePrdApproval] = useState(true);
+  const sourceBaseline = incremental && assessment?.selectedTier === 'complex' && !requirePrdApproval;
   const [lockedVersions, setLockedVersions] = useState<WorkflowVersionRecord[]>([]);
   const [selectedVersionId, setSelectedVersionId] = useState('');
   const [consented, setConsented] = useState(false);
@@ -374,7 +375,7 @@ export function StartDeliveryModal({
                       setRequirePrdApproval(next === 'standard');
                     }}
                   >
-                    <option value="standard">完整 SE 工作流（三席需求会议 → 设计规格 → PM 任务图 → 编码单测 → 接口/Edge E2E → 四席并行审查 → ZIP 复验）</option>
+                    <option value="standard">标准 SE 工作流（需求基线 → 规格和任务 → 设计评审 → 开发与测试 → 独立评审 → ZIP 复验）</option>
                     <option value="fast">轻量快速工作流（跳过需求会议与 PM 模型调用，保留独立测试、四席审查与白盒追踪）</option>
                   </select>
                 </div>
@@ -453,8 +454,8 @@ export function StartDeliveryModal({
                           </strong>
                         </div>
                         <div>
-                          <span>三席需求会议</span>
-                          <strong>保留执行</strong>
+                          <span>需求基线</span>
+                          <strong>{sourceBaseline ? '直接登记原文' : template === 'fast' && !requirePrdApproval ? '直接进入规格' : '三席需求会议'}</strong>
                         </div>
                       </div>
 
@@ -507,7 +508,9 @@ export function StartDeliveryModal({
                     role="alert"
                     style={{ borderColor: '#f59e0b', background: 'rgba(245, 158, 11, 0.12)', color: '#b45309' }}
                   >
-                    ⚠ 警告：当前已关闭标准模板下的 PRD 人工确认门禁，需求会议收敛后将跳过人工审阅直接进入设计与编码，可能放大需求理解偏差与返工风险。
+                    <strong>⚠ 警告</strong> {sourceBaseline
+                      ? '已关闭 PRD 人工确认。增量流程将登记原文并直接生成共享概要，保留设计评审和逐片验证。'
+                      : '已关闭 PRD 人工确认。会议收敛后将直接进入设计与编码，请留意需求遗漏和理解偏差。'}
                   </div>
                 )}
               </>
@@ -515,7 +518,7 @@ export function StartDeliveryModal({
 
             <div id="automatic-budget" className="st-callout">
               {assessment?.selectedTier === 'complex'
-                ? `Agentic 白盒 SE 引擎 · 复杂轨道（${assessment.profileId}）：基础上限 ${budget?.maxTotalCalls ?? 260} 次模型调用（按任务数动态扩容最高 600 次，单轮编码 ${budget?.maxCoderTurnsPerAttempt ?? 56}–120 步，最多 ${budget?.maxCodeAttempts ?? 5}–8 轮，含三席会议与四席并行审查），按真实回执计费，未知用量不补零。`
+                ? `Agentic 白盒 SE 引擎 · 复杂轨道（${assessment.profileId}）：基础上限 ${budget?.maxTotalCalls ?? 260} 次模型调用（按任务数动态扩容最高 600 次，单轮编码 ${budget?.maxCoderTurnsPerAttempt ?? 56}–120 步，最多 ${budget?.maxCodeAttempts ?? 5}–8 轮），${incremental ? '按业务逐片设计、验证和评审，' : ''}按真实回执计费，未知用量不补零。`
                 : `Agentic 白盒 SE 引擎 · 简单轨道（${assessment?.profileId ?? 'small-zero-dep'}）：单 Dev 直连编码，最多 ${budget?.maxTotalCalls ?? 80} 次模型调用（每轮编码最多 ${budget?.maxCoderTurnsPerAttempt ?? 26} 步，最多 ${budget?.maxCodeAttempts ?? 3} 轮，保留三席会议与四席并行审查），按真实回执计费，未知用量不补零。`}
             </div>
 

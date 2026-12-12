@@ -535,8 +535,19 @@ function releaseBatchEvidence(verification) {
   };
 }
 
+function planningEvidence({ taskPlan, spec, specHash, outlineHash, actualCodingMode = null, meeting }) {
+  const outline = spec?.sliceOutline;
+  return {
+    planningPolicy: taskPlan?.planningPolicy ?? null, outlineVersion: outline?.version ?? null,
+    meetingMode: meeting?.mode ?? (meeting ? 'discussion' : null), actualCodingMode,
+    outlineHash: outlineHash ?? (outline ? specHash : null),
+    assembledSpecHash: outlineHash ? specHash : null,
+    tasks: (taskPlan?.tasks ?? []).map(({ id, sliceId, requirementIds }) => ({ id, sliceId, requirementIds })),
+  };
+}
+
 function executionEvidence(result) {
-  const { runId, status, phase, usage, outlineHash, specHash, actualCodingMode, taskPlan } = result;
+  const { runId, status, phase, usage } = result;
   const calls = (result.receipts ?? []).map(receipt => {
     const { phase, taskId, role, purpose, model, finishReason, inputTokens, outputTokens, durationMs } = receipt;
     return { phase, taskId, role, purpose, model, finishReason, inputTokens, outputTokens, durationMs };
@@ -544,10 +555,7 @@ function executionEvidence(result) {
   return {
     runId, status, phase, usage, calls,
     unreceiptedCalls: Math.max(0, (usage?.calls ?? calls.length) - calls.length),
-    planningPolicy: taskPlan?.planningPolicy ?? null, actualCodingMode: actualCodingMode ?? null,
-    outlineHash: outlineHash ?? (result.spec?.sliceOutline ? specHash : null),
-    assembledSpecHash: outlineHash ? specHash : null,
-    tasks: (taskPlan?.tasks ?? []).map(({ id, sliceId, requirementIds }) => ({ id, sliceId, requirementIds })),
+    ...planningEvidence(result),
     releaseBatches: releaseBatchEvidence(result.releaseVerification),
   };
 }

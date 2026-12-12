@@ -41,7 +41,9 @@ flowchart TD
 - **共享前置阶段（[shared-stages.mjs](../lib/agentic/workflow/shared-stages.mjs)）**：抽取 `meeting` / `spec` / `planning` / `design_review` 公共执行与产物登记逻辑，同时服务绿地节点（`lib/agentic/nodes/*.mjs`）与存量节点（[brownfield-nodes.mjs](../lib/agentic/workflow/brownfield-nodes.mjs)）。
 - **节点开关诚实生效（[delivery.mjs](../lib/agentic/delivery.mjs)、[nodes/context.mjs](../lib/agentic/nodes/context.mjs)）**：工作流草稿中显式关闭的可选节点（`meeting`、`planning`、`design_review`、`api_test`、`e2e_test`、`review`）真跳过（0 模型调用、状态记 `skipped`），并在 `releaseGate` 中标为 `conditional_passed`，不再伪装全绿。
 
-### 2.2 规划门禁、测试左移与单 Dev 子工作流并发
+### 2.2 业务增量与兼容路径
+
+标准增量模式下，[原文登记](../lib/agentic/slices/intake.mjs)与[任务生成](../lib/agentic/slices/plan.mjs)由程序完成。人工 PRD 审批保留原会议。每项业务的详设和验收示例单独审核，测试文件归属和检查点绑定相应版本。部署时继续沿用同一套存储、受控执行和归档入口。下列多工作树和自动修订逻辑适用于旧分层策略。
 - **真实 DAG 门禁（[planning.mjs](../lib/agentic/planning.mjs)、[nodes/planning.mjs](../lib/agentic/nodes/planning.mjs)）**：禁止静默向任务硬塞漏测需求；`validateTaskDagStructure` 基于模型原始输出检测环、未覆盖需求与超范围任务，不通过时触发 1 轮结构化修订，仍不通过则终止流水线。`task.md` 完整输出 PERT/CPM、输入/输出、接口契约、DoD 及 `design_review` 回填的 `TC-xxx` / `RSK-xxx` 关联。
 - **测试左移（[design-review.mjs](../lib/agentic/design-review.mjs)）**：在编码之前冻结结构化 `test-cases.json`（含 `TC-xxx`、关联 `REQ-xxx`、前置条件、步骤、预期结果与层级）。
 - **单 Dev 子工作流封装与多 Worktree 并发（[coder.mjs](../lib/agentic/coder.mjs)、[parallel-subworkflow.mjs](../lib/agentic/coder/parallel-subworkflow.mjs)、[write-scope.mjs](../lib/agentic/coder/write-scope.mjs)）**：
@@ -53,8 +55,8 @@ flowchart TD
 ### 2.3 一等验收节点、三级精准回退与 AST 校验
 - **拆解验收黑盒**：`api_test`（[api-test.mjs](../lib/agentic/nodes/api-test.mjs)）、`e2e_test`（[e2e-test.mjs](../lib/agentic/nodes/e2e-test.mjs)）、`review`（[review.mjs](../lib/agentic/nodes/review.mjs)）为三个独立一等 `DeliveryNodeHandler`：
   - **L1 接口验收** 在各片提交前独立检查可执行场景。最终候选在[分批执行器](../lib/agentic/acceptance/batches.mjs)中按片重放冻结的接口测试，结果绑定源码与测试摘要。
-  - **L2 页面验收** 增量模式下，浏览器脚本按场景生成、隔离执行并采集双视口证据。跨功能流程单独核验。最终评审按[业务与受影响文件](../lib/agentic/slices/review.mjs)拆分。普通流程保留原有[归因逻辑](../lib/agentic/acceptance/triage.mjs)。
-  - **L3（四席并行审查定向返工）**：结合 Acorn AST 静态安全审计（[static-audit.mjs](../lib/agentic/static-audit.mjs)）与 ESLint 规则执行 4 席并发审查，阻塞缺陷按文件路径映射受影响任务定向返工，并跨轮追踪 Bug 生命周期。
+  - **L2 页面验收** 增量模式下，独立 QA 提供可见业务结果和动作，平台[按场景编译浏览器脚本](../lib/agentic/acceptance/browser-steps.mjs)、隔离执行并采集双视口证据。跨功能流程单独核验。最终评审按[业务与受影响文件](../lib/agentic/slices/review.mjs)拆分。普通流程保留原有[归因逻辑](../lib/agentic/acceptance/triage.mjs)。
+  - **L3 评审与返工** 增量策略按受影响的文件和跨片流程逐项评审。保留的四席并行策略结合 Acorn AST 静态安全审计（[static-audit.mjs](../lib/agentic/static-audit.mjs)）与 ESLint 规则执行 4 席并发审查，阻塞缺陷按文件路径映射受影响任务定向返工，并跨轮追踪 Bug 生命周期。
 - **反放宽与完整证据**：[validation.mjs](../lib/agentic/acceptance/validation.mjs) 使用 `acorn` AST 拦截空测试与永真断言（如 `assert.ok(true)`）、强制 `[REQ-xxx]` / `[TC-xxx]` 标签与覆盖基线保护；日志/报告按 `a{attempt}-r{round}` 防覆盖留存；E2E 失败自动抓图保存 PNG；零 LLM 生成标准 JUnit XML（[junit.mjs](../lib/agentic/acceptance/junit.mjs)）。
 
 ### 2.4 机器交接契约、报告治理与发布准出
