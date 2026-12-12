@@ -96,7 +96,7 @@ export const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode
         {item.description && <div className="dag-node-desc">{item.description}</div>}
         {item.kind === 'task' && item.cpm && (
           <div className="dag-cpm-row">
-            <span>{item.estimate?.storyPoints ?? '—'} SP · E {item.cpm.expectedHours}h</span>
+            <span>{item.estimate?.storyPoints ? item.estimate.storyPoints + ' SP · ' : ''}预计 {item.cpm.expectedHours}h</span>
             <span>ES–EF {item.cpm.es}–{item.cpm.ef}h</span>
             <span className={item.isCritical ? 'dag-tf-crit' : 'dag-tf-ok'}>
               {item.isCritical ? 'CP · TF 0' : `TF ${item.cpm.totalFloat}h`}

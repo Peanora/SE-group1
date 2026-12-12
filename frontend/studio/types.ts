@@ -502,6 +502,8 @@ export interface MeetingPrd {
 }
 
 export interface RtmRow {
+  isNfr?: boolean;
+  caseNames?: string[];
   prdId: string;
   reqId: string;
   reqTitle: string;

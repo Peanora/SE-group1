@@ -1,6 +1,7 @@
 import { safeTrace } from '../../lib/agentic/diagnostics.mjs';
 import { useState } from 'react';
 import { CheckCircle2, CircleDashed, FileCode2, FileText, Search, ChevronRight, XCircle } from 'lucide-react';
+import { executionDetail, resultLabel, summarizeCoverage, verifiedCount } from './coverage';
 import type { AutomaticDeliveryStatus, NodeReviewSeats, NodeTestSuite, RunRecord } from './types';
 
 type ShowDocument = { openDocument: (name: string) => void };
@@ -72,8 +73,8 @@ export function ReviewEvidence({ review, openDocument }: { review: NodeReviewSea
     </div>
     {metrics && <dl className="tf-review-metrics" data-testid="review-metrics-strip">
       <div><dt>源代码行数</dt><dd>{metrics.sloc}</dd></div>
-      <div><dt>主要缺陷</dt><dd>{metrics.errMajor}</dd></div>
-      <div><dt>轻微问题</dt><dd>{metrics.errMinor}</dd></div>
+      <div><dt>问题总数</dt><dd>{metrics.errTotal}</dd></div>
+      <div><dt>未解决阻塞</dt><dd>{review.openBlockingIssues ?? '—'}</dd></div>
       <div><dt>缺陷密度 DD</dt><dd>{metrics.defectDensity}<small> / KLOC</small></dd></div>
     </dl>}
     {review.seats.map(seat => <article key={seat.seatId} className="st-ni-seat-card">
@@ -118,10 +119,10 @@ export function ReleaseEvidence({ run, ad, openDocument, select }: {
   const attempt = ad?.attempts?.at(-1);
   const unit = attempt?.selfCheck;
   const review = attempt?.review;
-  const requirements = (run.rtm ?? ad?.rtm)?.rows.filter(row => row.priority !== 'NFR') ?? [];
+  const { functional: requirements, gaps } = summarizeCoverage(run.rtm ?? ad?.rtm);
   const p0 = requirements.filter(row => row.priority === 'P0');
   const core = p0.length ? p0 : requirements;
-  const coverage = core.filter(row => row.status === 'verified').length;
+  const coverage = verifiedCount(core);
   const missing = '等待记录';
   const rows: [string, boolean | undefined, string][] = [
     ['开发自测', report?.exitCriteria?.unit_passed, unit ? unit.testsPassed + ' 条通过，' + unit.testsFailed + ' 条失败' : missing],
@@ -151,6 +152,12 @@ export function ReleaseEvidence({ run, ad, openDocument, select }: {
         </button> : content}
       </li>;
     })}</ul>
+    {!!gaps.length && <details className="tf-fold tf-remaining" data-testid="release-open-requirements">
+      <summary>仍有 {gaps.length} 条需求待核对，展开查看原因</summary>
+      {gaps.map(row => <p key={row.reqId}>
+        <strong>{row.reqId} · {resultLabel(row)}</strong>　{row.reqTitle}<br />{executionDetail(row)}
+      </p>)}
+    </details>}
     {report?.exitEvaluations?.filter(e => !e.passed).map((e, i) => <p className="tf-warning" key={i}>{e.criterion}</p>)}
     {v?.error && <pre className="tf-failure">{safeTrace(v.error)}</pre>}
     {ad?.delivery && <details className="tf-fold"><summary>候选提交与归档指纹</summary>

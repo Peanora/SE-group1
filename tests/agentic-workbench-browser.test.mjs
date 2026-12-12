@@ -165,6 +165,20 @@ async function verifyDesktopWorkbenchFlow(page, startBtn) {
   assert.match(await page.getByTestId('delivery-file-viewer').textContent(), /createApp/u);
 
   await page.getByTestId('agentic-iterate-section').waitFor({ state: 'visible' });
+
+  await page.locator('[data-workspace-view="trace"]').click();
+  const trace = page.getByTestId('rtm-matrix-card');
+  await trace.waitFor({ state: 'visible' });
+  assert.match(await trace.textContent(), /功能验证\s*\d+\s*\/\s*\d+/u);
+  assert.match(await page.getByTestId('psp-metrics-card').textContent(), /各节点最近一次记录/u);
+  const fullCount = await trace.locator('tbody tr').count();
+  assert.ok(fullCount > 0);
+  const unresolved = trace.getByRole('button', { name: /待核对/u });
+  await unresolved.click();
+  assert.equal(await trace.locator('tbody tr .st-st-passed').count(), 0);
+  await trace.getByRole('button', { name: /全部/u }).click();
+  assert.equal(await trace.locator('tbody tr').count(), fullCount);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
 }
 
 test('workbench UI supports starting, observing, and downloading an Agentic delivery run on Desktop (1440px) and Narrow (390px) Edge', async () => {

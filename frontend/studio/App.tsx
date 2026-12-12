@@ -1,3 +1,4 @@
+import { canDownload } from './delivery';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -588,7 +589,7 @@ export function StudioApp() {
   };
 
   const ad = automatic ?? currentRun?.automaticDelivery ?? null;
-  const downloadReady = Boolean(ad?.status === 'completed' && (ad?.downloadReady ?? (ad?.engine !== 'agentic' && ad?.downloadAvailable)));
+  const downloadReady = canDownload(ad);
   const downloadUrl = downloadReady && project && currentRun
     ? `/api/projects/${encodeURIComponent(project.id)}/runs/${encodeURIComponent(currentRun.id)}/automatic-delivery/download`
     : null;

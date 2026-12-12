@@ -1,3 +1,4 @@
+import { canDownload } from './delivery';
 import { safeTrace } from '../../lib/agentic/diagnostics.mjs';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -28,6 +29,7 @@ import {
 } from 'lucide-react';
 import { formatDuration, formatTime, renderMarkdownHtml, studioApi } from './api';
 import { currentStage, stageName } from './ExecutionFlowChart';
+import { executionDetail, resultLabel, summarizeCoverage, verifiedCount } from './coverage';
 import { NodeInspector } from './NodeInspector';
 import type { ArchiveManifest, AutomaticDeliveryStatus, CheckpointRecord, ProjectDetail, RunRecord, SseEventFrame, StudioViewId } from './types';
 
@@ -444,7 +446,7 @@ export function ExecutionView({
   const attempts = ad?.attempts ?? [];
   const lastAttempt = attempts.at(-1);
   const usage = ad?.usage;
-  const downloadReady = Boolean(ad?.status === 'completed' && (ad?.downloadReady ?? (ad?.engine !== 'agentic' && ad?.downloadAvailable)));
+  const downloadReady = canDownload(ad);
   const canRetryZip = Boolean(ad?.canRetryArchiveVerification);
   const previewAvailable = Boolean(downloadReady && run && ad?.engine === 'agentic' && ad?.previewAvailable !== false);
   const previewActive = Boolean(ad?.preview?.active && ad?.preview?.url);
@@ -922,14 +924,21 @@ export function TraceView({
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [showAllEvents, setShowAllEvents] = useState(false);
   const [showReport, setShowReport] = useState(false);
-  const [unverified, setUnverified] = useState(false);
+  const [scope, setScope] = useState<'all' | 'functional' | 'nfr' | 'gaps'>('all');
   const [activeReportName, setActiveReportName] = useState<'rtm-matrix.md' | 'integration-test-report.md' | 'psp-postmortem.md'>('rtm-matrix.md');
   const events = run?.events ?? [];
   const ad = automatic ?? run?.automaticDelivery ?? null;
   const attempts = ad?.attempts ?? [];
   const rtm = run?.rtm ?? ad?.rtm ?? null;
   const psp = run?.psp ?? ad?.psp ?? null;
-  const gaps = rtm?.rows.filter(row => row.status !== 'verified') ?? [];
+  const coverage = summarizeCoverage(rtm);
+  const { gaps, nfr, functional } = coverage;
+  const scopes = [['all', '全部'], ['functional', '功能'], ['nfr', '非功能'], ['gaps', '待核对']] as const;
+  const filter = scope === 'nfr' && !nfr.length ? 'all' : scope;
+  const records = (run?.artifacts ?? []).filter(artifact => !artifact.versionOf);
+  const pending = gaps.length;
+  const summary = [functional.length && '功能 ' + verifiedCount(functional) + '/' + functional.length,
+    nfr.length && '非功能 ' + verifiedCount(nfr) + '/' + nfr.length].filter(Boolean).join('　·　');
   const reportArtifacts = useMemo(() => {
     const names = ['rtm-matrix.md', 'integration-test-report.md', 'psp-postmortem.md'] as const;
     return names
@@ -957,12 +966,12 @@ export function TraceView({
     <div id="studio-trace-host" className="st-scroll-pane tf-history-pane">
       <div className="tf-heading-line"><h2>运行复盘</h2>
         {rtm && <span className={'tf-state is-' + (gaps.length ? 'awaiting_approval' : 'passed')}>
-          {gaps.length ? gaps.length + ' 条需求待验证' : rtm.rows.length ? rtm.rows.length + ' 条需求已验证' : '暂无需求'}
+          {summary || '暂无需求'}{pending ? '　·　' + pending + ' 条待核对' : ''}
         </span>}
       </div>
       <div className="st-metrics-grid">
         <div className="st-metric-card">
-          <div className="st-metric-label">总耗时</div>
+          <div className="st-metric-label">累计执行（含重试）</div>
           <div className="st-metric-value">{formatDuration(ad?.durationMs)}</div>
         </div>
         <div className="st-metric-card">
@@ -970,24 +979,25 @@ export function TraceView({
           <div className="st-metric-value">{ad?.usage?.calls ?? 0} 次</div>
         </div>
         <div className="st-metric-card">
-          <div className="st-metric-label">编码迭代轮次</div>
+          <div className="st-metric-label">本次验收轮次</div>
           <div className="st-metric-value">{attempts.length} 轮</div>
         </div>
         <div className="st-metric-card">
-          <div className="st-metric-label">交付记录</div>
-          <div className="st-metric-value">{run.artifacts?.length ?? 0} 份</div>
+          <div className="st-metric-label">当前产物</div>
+          <div className="st-metric-value">{records.length} 份</div>
         </div>
       </div>
 
       {psp && (
         <section className="st-card" data-testid="psp-metrics-card" aria-label="PSP 过程度量摘要">
           <header className="st-card-head">
-            <h3>各阶段用时与质量</h3>
+            <h3>阶段用时与质量</h3>
             <span className="st-mono-muted">
               {psp.size.totalSloc} SLOC · 测试比 {psp.size.testToCodeRatio} · 缺陷 {psp.quality.closedDefects}/{psp.quality.totalDefects} 关闭 · DD {psp.quality.defectDensity}/KLOC
             </span>
           </header>
           <div className="st-psp-effort-wrap">
+            <small className="tf-timing-label">按各节点最近一次记录统计，共 {formatDuration(psp.effort.tracedTotalMs)}。此前重试用时计入累计执行。</small>
             <div className="st-psp-bar" aria-label="阶段耗时占比条">
               <div className="st-psp-seg is-design" style={{ width: `${psp.effort.analysisDesignPct}%` }}>
                 {psp.effort.analysisDesignPct >= 14 ? `分析设计 ${psp.effort.analysisDesignPct}%` : ''}
@@ -1017,17 +1027,23 @@ export function TraceView({
         <section className="st-card" data-testid="rtm-matrix-card" aria-label="RTM 全链路需求追踪矩阵">
           <header className="st-card-head">
             <h3>需求追踪</h3>
-            {!!gaps.length && <button type="button" className="tf-link" aria-pressed={unverified} onClick={() => setUnverified(!unverified)}>
-              {unverified ? '查看全部需求' : '只看未通过项'}
-            </button>}
             <div className="st-flow-badges">
-              <span className="st-flow-pill">设计覆盖 {rtm.summary.designCoveragePct}%</span>
-              <span className="st-flow-pill">实现覆盖 {rtm.summary.implCoveragePct}%</span>
-              <span className={`st-flow-pill ${rtm.summary.verificationPassPct === 100 ? 'st-pill-ok' : 'st-pill-warn'}`}>
-                验证通过 {rtm.summary.verificationPassPct}%
+              <span className="st-flow-pill">功能设计 {rtm.summary.designCoveragePct}%</span>
+              <span className="st-flow-pill">功能实现 {rtm.summary.implCoveragePct}%</span>
+              <span className={'st-flow-pill ' + (verifiedCount(functional) === functional.length ? 'st-pill-ok' : 'st-pill-warn')}>
+                功能验证 {verifiedCount(functional)} / {functional.length}
               </span>
+              {!!nfr.length && <span className={'st-flow-pill ' + (verifiedCount(nfr) === nfr.length ? 'st-pill-ok' : 'st-pill-warn')}>
+                非功能验证 {verifiedCount(nfr)} / {nfr.length}
+              </span>}
             </div>
           </header>
+          <div className="tf-rtm-filters" role="group" aria-label="按需求类型或验证结果筛选">
+            {scopes.map(([key, label]) => key === 'nfr' && !nfr.length ? null :
+              <button key={key} type="button" aria-pressed={filter === key} onClick={() => setScope(key)}>
+                {label} <span>{coverage[key].length}</span>
+              </button>)}
+          </div>
           <div className="st-manifest-table-wrap">
             <table className="st-manifest-table tf-trace-table" data-testid="rtm-matrix-table">
               <thead>
@@ -1039,7 +1055,8 @@ export function TraceView({
                 </tr>
               </thead>
               <tbody>
-                {(unverified && gaps.length ? gaps : rtm.rows).map(row => (
+                {!coverage[filter].length && <tr><td colSpan={4}>{filter === 'gaps' ? '全部需求已验证' : '暂无此类需求'}</td></tr>}
+                {coverage[filter].map(row => (
                   <tr key={row.reqId}>
                     <td><details>
                       <summary><strong>{row.reqTitle}</strong> <small>{row.reqId}</small></summary>
@@ -1048,13 +1065,14 @@ export function TraceView({
                         <dt>关联任务</dt><dd>{row.taskIds.join('、') || '尚未关联'}</dd>
                         <dt>对应源码</dt><dd>{row.sourceFiles.join('、') || '尚未关联'}</dd>
                         <dt>测试矩阵</dt><dd>{row.testMatrixIds.join('、') || '尚未关联'}</dd>
+                        {!!row.caseNames?.length && <><dt>执行用例</dt><dd>{row.caseNames.join('、')}</dd></>}
                       </dl>
                     </details></td>
                     <td>{row.priority}</td>
-                    <td>{row.executionSummary}</td>
+                    <td>{executionDetail(row)}</td>
                     <td>
-                      <span className={`st-ni-badge st-st-${row.status === 'verified' ? 'passed' : 'failed'}`}>
-                        {row.status === 'verified' ? '已验证' : row.status === 'failed' ? '失败' : '未覆盖'}
+                      <span className={`st-ni-badge st-st-${row.status === 'verified' ? 'passed' : row.status === 'failed' ? 'failed' : 'pending'}`}>
+                        {resultLabel(row)}
                       </span>
                     </td>
                   </tr>

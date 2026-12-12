@@ -199,3 +199,16 @@
   .tf-verification li, .tf-verification li button { gap: 7px; }
   .tf-verification small { font-size: 12px; }
 }
+
+.tf-timing-label { color: var(--ink-secondary); font-size: 13px; line-height: 1.55; }
+.tf-rtm-filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 14px; }
+.tf-rtm-filters button { background: transparent; color: var(--ink-secondary); font-size: 14px; padding: 7px 12px; border-radius: 7px; border: 0; cursor: pointer; }
+.tf-rtm-filters button:hover { background: #f2f5fb; }
+.tf-rtm-filters button[aria-pressed="true"] { background: #e9efff; color: #304fc7; font-weight: 600; }
+.tf-rtm-filters button span { font-variant-numeric: tabular-nums; margin-left: 2px; }
+.tf-remaining > summary { color: #89500a; }
+.tf-remaining p { font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; color: var(--ink-secondary); }
+@media (max-width: 480px) {
+  .tf-rtm-filters { gap: 1px; }
+  .tf-rtm-filters button { padding: 9px 7px; font-size: 13px; }
+}

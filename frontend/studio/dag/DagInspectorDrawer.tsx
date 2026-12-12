@@ -89,10 +89,10 @@ export function DagInspectorDrawer({
 
           {selectedItem.kind === 'qa_audit' && lastAttempt && (
             <section className="dag-drawer-sec">
-              <h4>独立三路验收证据</h4>
+              <h4>独立验收结果</h4>
               <div className="dag-evidence-row">
-                {lastAttempt.http && <span className={`dag-pill dag-pill-${lastAttempt.http.failed === 0 ? 'passed' : 'failed'}`}>HTTP {lastAttempt.http.passed}/{lastAttempt.http.passed + lastAttempt.http.failed}</span>}
-                {lastAttempt.browser && <span className={`dag-pill dag-pill-${lastAttempt.browser.failed === 0 ? 'passed' : 'failed'}`}>Edge {lastAttempt.browser.passed}/{lastAttempt.browser.passed + lastAttempt.browser.failed}</span>}
+                {lastAttempt.http && <span className={`dag-pill dag-pill-${lastAttempt.http.failed === 0 && lastAttempt.http.passed > 0 ? 'passed' : 'failed'}`}>HTTP {lastAttempt.http.passed}/{lastAttempt.http.passed + lastAttempt.http.failed}</span>}
+                {lastAttempt.browser && <span className={`dag-pill dag-pill-${lastAttempt.browser.failed === 0 && lastAttempt.browser.passed > 0 ? 'passed' : 'failed'}`}>Edge {lastAttempt.browser.passed}/{lastAttempt.browser.passed + lastAttempt.browser.failed}</span>}
                 {lastAttempt.review && <span className={`dag-pill dag-pill-${lastAttempt.review.verdict === 'pass' ? 'passed' : 'failed'}`}>Review {lastAttempt.review.verdict}</span>}
               </div>
               {lastAttempt.review?.summary && <p style={{ marginTop: 8 }}>{lastAttempt.review.summary}</p>}
@@ -105,7 +105,7 @@ export function DagInspectorDrawer({
               <p>
                 {rv
                   ? rv.status === 'checks_passed'
-                    ? `冷启动返回 HTTP ${rv.coldStart?.httpStatus ?? 200}，HTTP ${rv.http?.passed ?? 0} 项与 Edge ${rv.browserSuite?.passed ?? 0} 项全部通过。`
+                    ? `冷启动返回 HTTP ${rv.coldStart?.httpStatus ?? '未记录'}，HTTP ${rv.http?.passed ?? 0} 项与 Edge ${rv.browserSuite?.passed ?? 0} 项全部通过。`
                     : (ad?.error || '干净目录复验未通过。')
                   : '尚未进入封存复验。'}
               </p>
