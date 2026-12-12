@@ -46,7 +46,7 @@ const NODE_META: Record<string, { label: string; short: string; icon: typeof Fil
   coding: { label: '编码与单元自测', short: '编码', icon: Code2 },
   api_test: { label: '自动化接口测试', short: '接口测', icon: Terminal },
   e2e_test: { label: '端到端集成验收', short: 'E2E', icon: Globe },
-  review: { label: '三席并行审查', short: '并审', icon: ShieldCheck },
+  review: { label: '独立代码审查', short: '审查', icon: ShieldCheck },
   release: { label: 'ZIP 封存复验', short: '交付', icon: PackageCheck },
 };
 
@@ -196,7 +196,7 @@ export function NodeInspector({
         <div>
           <h3>10 节点白盒研发流水线（点击任意节点检视日志 / 产出 / 上下文提示词 / 测试与审查报告）</h3>
           <p className="st-flow-sub">
-            需求会议 → 设计规格 → PM DAG/CPM → 前置设计评审(测试计划+RMMM) → 编码单测 → 接口测 → E2E → 三席并审 → ZIP 复验
+            需求会议 → 设计规格 → PM DAG/CPM → 前置设计评审(测试计划+RMMM) → 编码单测 → 接口测 → E2E → 独立代码审查 → ZIP 复验
           </p>
         </div>
         <div className="st-flow-badges">
@@ -231,7 +231,7 @@ export function NodeInspector({
                   {st === 'awaiting_approval'
                     ? '待人工确认'
                     : trace?.mode === 'multi_agent_parallel'
-                      ? '三席并发'
+                      ? (id === 'review' ? '并行审查' : '三席并发')
                       : trace?.durationMs != null
                         ? formatDuration(trace.durationMs)
                         : (st === 'skipped' ? '已跳过' : '待执行')}
@@ -663,7 +663,7 @@ export function NodeInspector({
               <div className="st-ni-box">
                 <div className="st-ni-title-row" style={{ marginBottom: 10 }}>
                   <h4>
-                    审查机制：{activeNode.reviewSeats.mode === 'multi_agent_parallel' ? '真·三席独立多 Agent 并行审查' : '单 Agent 审查'}
+                    审查机制：{activeNode.reviewSeats.mode === 'multi_agent_parallel' ? `${activeNode.reviewSeats.seats.length} 席并行审查` : '单 Agent 独立审查'}
                   </h4>
                   <span className={`st-ni-badge st-st-${activeNode.reviewSeats.verdict === 'pass' ? 'passed' : 'failed'}`}>
                     {activeNode.reviewSeats.verdict} → {activeNode.reviewSeats.routing}
@@ -790,7 +790,7 @@ export function NodeInspector({
             )}
 
             {!activeNode.testSuite && !activeNode.reviewSeats && selectedNodeId !== 'release' && (
-              <p className="st-muted-empty">请点击「编码与单元自测」「自动化接口测试」「端到端集成验收」查看测试样例与日志，或点击「三席并行审查」查看独立 Review 报告。</p>
+              <p className="st-muted-empty">请点击「编码与单元自测」「自动化接口测试」「端到端集成验收」查看测试样例与日志，或点击「独立代码审查」查看 Review 报告。</p>
             )}
           </div>
         )}

@@ -41,7 +41,7 @@ test('B-5 actual ESLint detects a 300-line function, empty catch, naming and unu
 test('B-5 maintainability seat receives real lint and a long function yields a grounded major finding even with a lenient model', async () => {
   const code = 'export function app() {\n'+Array.from({length:300},()=> '  Math.random();').join('\n')+'\n}';
   const seen=[];const llm={chat:async input=>{seen.push(JSON.parse(input.messages[1].content));return{content:JSON.stringify({verdict:'pass',checklist:[{item:'检查',status:'pass',note:'已读取给定源码'}],issues:[]}),receipt:{durationMs:1}};}};
-  const result=await reviewCandidateAndTests({llm,requirements:'x',candidateFiles:[{path:'src/app.mjs',content:code}],httpTestCode:'',browserTestCode:'',
+  const result=await reviewCandidateAndTests({llm,parallelSeats:true,requirements:'x',candidateFiles:[{path:'src/app.mjs',content:code}],httpTestCode:'',browserTestCode:'',
     executionResult:{allPassed:true,http:{},browserSuite:{}},candidateCommit:'a'.repeat(40),sourceHash:'b'.repeat(64)});
   assert.equal(result.seats.length,4);
   assert.equal(seen.find(input=>input.reviewSeat.id==='code_maintainability').generatedCodeLint.status,'completed');

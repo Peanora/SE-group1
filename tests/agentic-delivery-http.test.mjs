@@ -263,8 +263,9 @@ function createReworkFlowLlm() {
 
 function assertReworkReviewDetails(runDetail) {
   const reviewSeats = runDetail.nodeTraces?.review?.reviewSeats;
-  assert.equal(reviewSeats?.mode, 'multi_agent_parallel');
-  assert.equal(reviewSeats?.seats?.length, 4);
+  assert.equal(reviewSeats?.mode, 'single_agent');
+  assert.equal(reviewSeats?.seats?.length, 1);
+  assert.deepEqual(runDetail.nodeTraces.review.promptsSent.map(p => p.purpose), ['failure_triage_review', 'independent_review']);
   assert.ok(runDetail.nodeTraces?.api_test?.testSuite?.rawLog);
   const reviewReport2 = runDetail.artifacts.find(a => a.name === 'review-report-r2.md')?.content ?? '';
   assert.match(reviewReport2, /缺陷密度/u);
@@ -382,8 +383,8 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
     assert.equal(status.attempts[1].routing, 'accepted');
     assert.equal(status.releaseVerification.status, 'checks_passed');
     assert.equal(status.downloadReady, true);
-    // 7 meeting (3 seats + 3 cross-critiques + 1 moderator; no inScope -> 0 votes) + 1 spec + 1 PM + 2 design_review (gate + QA test plan audit) + 4 coding (L0 + L1 on the same file + L2 + rework) + 1 test gen + 8 review (4 seats x 2 rounds) = 24
-    assert.equal(status.usage.calls, 24);
+    // 7 meeting + 1 spec + 1 PM + 2 design review + 4 coding + 1 test generation + 2 independent reviews.
+    assert.equal(status.usage.calls, 18);
 
     await assertReworkDeliveryArtifacts(baseUrl, projectId, runId);
     await assertReworkZipAndVerify(baseUrl, projectId, runId);

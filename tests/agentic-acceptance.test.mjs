@@ -11,6 +11,7 @@ import {
   validateAcceptanceScript,
 } from '../lib/agentic/acceptance.mjs';
 import { buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
+import { createPipelineTracer } from '../lib/agentic/context.mjs';
 
 function createLocalSqliteRuntime() {
   return async function startRuntime({ workspace }) {
@@ -110,7 +111,63 @@ test('validateAcceptanceScript blocks unsafe imports, skipped tests, and single-
   assert.throws(() => assertNoScriptRelaxation(prev, relaxed, 'http'), /relaxation/u);
 });
 
-test('independent acceptance verifies real SQLite restart persistence and downgrades documentation_evidence to advisory', async () => {
+test('final review uses one independent reviewer per result and fixes a test on the same commit', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'independent-review-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  const tracer = createPipelineTracer();
+  const script = route => [
+    'import test from "node:test";',
+    'import assert from "node:assert/strict";',
+    'import { requestJson } from "./harness.mjs";',
+    'test("item list", async () => {',
+    '  const res = await requestJson("' + route + '");',
+    '  assert.equal(res.status, 200);',
+    '  assert.ok(Array.isArray(res.json.items));',
+    '});',
+  ].join('\n');
+  const calls = [];
+  const llm = {
+    async chat({ role, purpose, messages }) {
+      calls.push(purpose);
+      const first = calls.length <= 2;
+      const httpTestCode = script(first ? '/api/typo' : '/api/items');
+      if (role === 'verification') {
+        return { content: JSON.stringify({ httpTestCode, browserTestCode: VALID_BROWSER_SCRIPT }) };
+      }
+      assert.equal(role, 'review');
+      assert.doesNotMatch(messages[0].content, /parallel|checklist|startLine/iu);
+      const input = JSON.parse(messages[1].content);
+      assert.deepEqual(input.candidateFiles, SAMPLE_SQLITE_APP);
+      assert.equal(input.httpTestCode, httpTestCode);
+      assert.equal(input.browserTestCode, VALID_BROWSER_SCRIPT);
+      assert.equal(input.executionSummary.allPassed, !first);
+      assert.equal(input.previousIssues.some(i => i.key === 'wrong_route'), !first);
+      const issue = first
+        ? { category: 'verification_gap', severity: 'blocking', key: 'wrong_route', title: 'Route typo',
+          detail: 'Use /api/items', target: 'http.test.mjs' }
+        : { category: 'documentation_evidence', severity: 'blocking', key: 'readme', title: 'Example',
+          detail: 'Add a README example', target: 'README.md' };
+      return { content: JSON.stringify({ verdict: first ? 'fail' : 'pass', summary: issue.title, issues: [issue] }) };
+    },
+  };
+  const candidateCommit = 'd'.repeat(40);
+  const result = await runAgenticAcceptance({
+    llm, requirements: 'List items', candidateFiles: SAMPLE_SQLITE_APP, candidateCommit, rootDir,
+    startRuntime: createLocalSqliteRuntime(), runBrowser: false, tracer,
+  });
+  assert.equal(result.status, 'passed', result.error);
+  assert.deepEqual(calls, ['generate_tests_1', 'failure_triage_review', 'revise_tests_1', 'independent_review']);
+  assert.deepEqual(result.rounds.map(r => r.review.routing), ['reverify_same_candidate', 'accepted']);
+  assert.ok(result.rounds.every(r => r.execution.sourceHash === result.sourceHash && r.execution.sourceUnchanged));
+  assert.equal(result.review.reviewMode, 'single_agent');
+  assert.equal(result.review.seats.length, 1);
+  assert.equal(result.review.advisories.find(i => i.key === 'readme').severity, 'advisory');
+  assert.equal(tracer.snapshot().review.mode, 'single_agent');
+  assert.equal(tracer.snapshot().review.inputContext.candidateCommit, candidateCommit);
+  assert.match(result.reportMarkdown, /单 Agent 独立代码审查/u);
+});
+
+test('parallel review still verifies SQLite restart persistence and downgrades documentation_evidence to advisory', async () => {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-acc-pass-'));
   try {
     const httpScript = [
@@ -159,6 +216,7 @@ test('independent acceptance verifies real SQLite restart persistence and downgr
       requirements: 'Item tracker with SQLite persistence.',
       candidateFiles: SAMPLE_SQLITE_APP,
       candidateCommit: 'a'.repeat(40),
+      parallelReviewSeats: true,
       rootDir,
       startRuntime: createLocalSqliteRuntime(),
       runBrowser: false,
@@ -262,6 +320,7 @@ test('verification_gap routes back to Test Agent and re-verifies the exact same 
       requirements: 'Item tracker API.',
       candidateFiles: SAMPLE_SQLITE_APP,
       candidateCommit: 'b'.repeat(40),
+      parallelReviewSeats: true,
       rootDir,
       startRuntime: createLocalSqliteRuntime(),
       runBrowser: false,

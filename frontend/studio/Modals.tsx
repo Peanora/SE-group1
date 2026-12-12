@@ -336,8 +336,8 @@ export function StartDeliveryModal({
                       setRequirePrdApproval(next === 'standard');
                     }}
                   >
-                    <option value="standard">完整 SE 工作流（多角色需求会议 → 设计规格 → PM 任务图 → 编码单测 → 接口/Edge E2E → 三席并行审查 → ZIP 复验）</option>
-                    <option value="fast">轻量快速工作流（跳过需求会议与 PM 模型调用，保留独立测试、三席审查与白盒追踪）</option>
+                    <option value="standard">完整 SE 工作流（多角色需求会议 → 设计规格 → PM 任务图 → 编码单测 → 接口/Edge E2E → 独立代码审查 → ZIP 复验）</option>
+                    <option value="fast">轻量快速工作流（跳过需求会议与 PM 模型调用，保留独立测试、独立代码审查与白盒追踪）</option>
                   </select>
                 </div>
 
@@ -368,7 +368,7 @@ export function StartDeliveryModal({
             )}
 
             <div id="automatic-budget" className="st-callout">
-              {`Agentic 白盒 SE 引擎最多 ${budget?.maxTotalCalls ?? 80} 次模型调用（每轮编码最多 ${budget?.maxCoderTurnsPerAttempt ?? 26} 步，最多 ${budget?.maxCodeAttempts ?? 3} 轮，含三席并行审查），按真实回执计费，未知用量不补零。`}
+              {`Agentic 白盒 SE 引擎最多 ${budget?.maxTotalCalls ?? 80} 次模型调用（每轮编码最多 ${budget?.maxCoderTurnsPerAttempt ?? 26} 步，最多 ${budget?.maxCodeAttempts ?? 3} 轮，含独立代码审查），按真实回执计费，未知用量不补零。`}
             </div>
 
             {agenticReady && (

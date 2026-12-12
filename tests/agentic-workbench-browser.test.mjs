@@ -184,7 +184,7 @@ async function verifyDesktopWorkbenchFlow(page, startBtn) {
   await page.getByTestId('rtm-matrix-table').waitFor({ state: 'visible' });
   await page.getByTestId('se-formal-reports-card').waitFor({ state: 'visible' });
 
-  // Verify Delivery Station: 9-Node White-Box Inspector (Meeting, API Test, E2E, 3-Agent Review + Report), Online Preview, Manifest & Iterate
+  // Verify the inspector, independent review, online preview, manifest and iteration.
   await page.locator('[data-delivery-step="delivery"]').click();
   await page.getByTestId('whitebox-node-inspector').waitFor({ state: 'visible', timeout: 10_000 });
   await page.getByTestId('pipeline-node-meeting').click();
@@ -197,7 +197,8 @@ async function verifyDesktopWorkbenchFlow(page, startBtn) {
   await page.getByTestId('inspector-evidence-pane').waitFor({ state: 'visible', timeout: 5_000 });
   await page.getByTestId('pipeline-node-review').click();
   await page.getByTestId('inspector-evidence-pane').waitFor({ state: 'visible', timeout: 5_000 });
-  assert.match(await page.getByTestId('inspector-evidence-pane').textContent(), /三席独立多 Agent 并行审查/u);
+  assert.match(await page.getByTestId('inspector-evidence-pane').textContent(), /单 Agent 独立审查/u);
+  assert.equal(await page.getByTestId('inspector-evidence-pane').locator('.st-ni-seat-card').count(), 1);
   await page.getByTestId('review-metrics-strip').waitFor({ state: 'visible', timeout: 5_000 });
   assert.match(await page.getByTestId('review-metrics-strip').textContent(), /缺陷密度 DD/u);
 

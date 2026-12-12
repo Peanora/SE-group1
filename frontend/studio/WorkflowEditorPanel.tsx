@@ -42,7 +42,7 @@ const ROLE_OPTIONS: { value: WorkflowRole; label: string }[] = [
   { value: 'planning', label: 'PM 编排 (planning)' },
   { value: 'coding', label: '编码 Agent (coding)' },
   { value: 'testing', label: '独立测试 (testing)' },
-  { value: 'review', label: '并行审查 (review)' },
+  { value: 'review', label: '独立代码审查 (review)' },
 ];
 
 const CORE_LOCKED_IDS = new Set(['intake', 'coding', 'release']);

@@ -8,6 +8,72 @@ const executionResult = { allPassed: true, sourceUnchanged: true, terminationCon
 const candidateFiles = [{ path: 'src/app.mjs', content: 'export const value = 1;\n' }];
 const llm = parsed => ({ chat: async () => ({ content: JSON.stringify(parsed) }) });
 
+test('final review routes a functional defect without demanding a transcript of source lines', async () => {
+  const issue = { category: 'code_defect', severity: 'blocking', key: 'value', title: 'Wrong value',
+    detail: 'Expected 2, exported 1.', target: 'src/app.mjs' };
+  const input = {
+    requirements: 'Return 2', candidateFiles, httpTestCode: '', browserTestCode: '', executionResult,
+    candidateCommit: 'b'.repeat(40), sourceHash: 'c'.repeat(64),
+  };
+  const failure = await reviewCandidateAndTests({
+    ...input, llm: llm({ verdict: 'fail', summary: 'Return value does not match.', issues: [issue] }),
+  });
+  assert.equal(failure.reviewMode, 'single_agent');
+  assert.equal(failure.routing, 'rework_code');
+  assert.equal(failure.blockingCodeDefects[0].key, issue.key);
+  assert.notEqual(failure.blockingCodeDefects[0].evidenceStatus, 'verified');
+  assert.equal(failure.metrics.errTotal, 0);
+  const pass = await reviewCandidateAndTests({
+    ...input, llm: llm({ verdict: 'pass', summary: 'Corrected return value.', issues: [] }),
+    candidateFiles: [{ path: 'src/app.mjs', content: 'export const value = 2;\n' }],
+    attempt: 2, bugTracker: failure.bugTracker, candidateCommit: 'd'.repeat(40), sourceHash: 'e'.repeat(64),
+  });
+  assert.equal(pass.routing, 'accepted');
+  assert.equal(pass.openBlockingIssues, 0);
+});
+
+test('final review rejects a malformed decision and cannot override an actual failed test or fatal lint', async () => {
+  const review = (reply, extra = {}) => reviewCandidateAndTests({
+    llm: llm(reply), requirements: 'Return a number', candidateFiles, httpTestCode: '', browserTestCode: '',
+    executionResult, ...extra,
+  });
+  const good = { verdict: 'pass', summary: 'Checked the candidate.', issues: [] };
+  for (const reply of [{ ...good, verdict: 'maybe' }, { ...good, issues: {} }, { ...good, verdict: 'fail' }]) {
+    assert.equal((await review(reply)).complete, false);
+  }
+  for (const issue of [null, {}, { category: 'code_defect', title: ' ' }, { category: 'unknown', title: 'Unknown' }]) {
+    const invalid = await review({ ...good, issues: [issue] });
+    assert.equal(invalid.complete, false);
+    assert.equal(invalid.openBlockingIssues, 0);
+    assert.notEqual(invalid.routing, 'rework_code');
+  }
+  const failed = await review(good, { executionResult: {
+    ...executionResult, allPassed: false, http: { ok: false, failed: 1, failures: [{ name: 'value' }] },
+  } });
+  assert.equal(failed.routing, 'rework_code');
+  assert.equal(failed.blockingCodeDefects[0].key, 'acceptance_test_failure');
+  const invalid = await review(good, { candidateFiles: [{ path: 'src/app.mjs', content: 'export const = ;' }] });
+  assert.equal(invalid.routing, 'rework_code');
+  assert.ok(invalid.blockingCodeDefects.some(i => i.key.startsWith('eslint:')));
+});
+
+test('final review keeps a previously verified bug open when the reviewer reports it again', async () => {
+  const issue = { key: 'missing_validation', category: 'code_defect', severity: 'blocking', title: 'Still accepts empty input' };
+  const bug = { ...issue, originCommit: 'a'.repeat(40), status: 'resolved_unverified', history: [],
+    regressionTests: [{ suite: 'http', name: 'validation' }] };
+  const sourceHash = 'c'.repeat(64);
+  const repeated = await reviewCandidateAndTests({
+    llm: llm({ verdict: 'fail', summary: issue.title, issues: [issue] }),
+    requirements: 'Validate input', candidateFiles, httpTestCode: '', browserTestCode: '',
+    candidateCommit: 'b'.repeat(40), sourceHash, attempt: 2, bugTracker: [bug],
+    executionResult: { ...executionResult, sourceHash,
+      http: { ...executionResult.http, cases: [{ name: 'validation', passed: true }] } },
+  });
+  assert.equal(repeated.routing, 'rework_code');
+  assert.equal(repeated.bugTracker[0].status, 'reopened');
+  assert.equal(repeated.pendingBugVerification.length, 1);
+});
+
 test('B-2 a missing checklist is not_provided and cannot authorize delivery', async () => {
   const result = await reviewCandidateAndTests({ llm: llm({ verdict: 'pass', issues: [] }),
     requirements: '返回数字', candidateFiles, httpTestCode: '', browserTestCode: '', executionResult, parallelSeats: false });

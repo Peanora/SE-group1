@@ -16,7 +16,7 @@
   6. `coding`（`lib/agentic/coder.mjs` + `lib/agentic/coder/workspace.mjs`：首次编码按 `schedule.layers` 执行 DAG 拓扑分层增量编码，每层语法与单测回归并产生独立 `feat(layer-L)` Git Commit，实时记录 `taskStatuses` 与 `layerCommits`；返工轮次按全仓上下文定点修复）
   7. `api_test`（`lib/agentic/acceptance.mjs` + `runner.mjs`：独立生成的 `node:test` HTTP 接口、SQLite 重启持久化与用例级响应延迟统计 `latencyStats`）
   8. `e2e_test`（`lib/agentic/acceptance/runner.mjs`：独立生成的真实 Microsoft Edge 桌面 `1280×800` + 窄屏 `390×844` 端到端测试）
-  9. `review`（`lib/agentic/static-audit.mjs` + `lib/agentic/acceptance/review.mjs`：零 LLM 静态安全/规范审计 `static-check-report-r{N}.md` + 三席按角色提示词并发审查，输出每席 Checklist、缺陷密度 `defectDensity`（缺陷/KLOC）、Bug 三要素（`symptom`/`fault`/`rootCause`）与跨轮次 Bug 生命周期 `open → resolved → closed/reopened` 及 `review-report.md`；存在阻塞时按三分类路由自动返工）
+  9. `review` 默认每轮由一名独立审查员核对原始需求、冻结源码、API 和 E2E 脚本及执行记录，输出 `verdict`、`summary` 和 `issues`。代码缺陷退回开发，测试缺口在原提交上修正测试，文档建议不阻塞。程序保留[静态检查](../lib/agentic/static-audit.mjs)、执行结果和已核实缺陷的关闭校验，生成[独立审查报告](../lib/agentic/acceptance/review.mjs) `review-report-r{N}.md`。开发提交时的逐项源码举证仍然必需。
   10. `release`（`lib/agentic/reports.mjs` + `lib/agentic/delivery/archive.mjs`：零 LLM 聚合生成端到端 `rtm-matrix.md`、`integration-test-report.md` 与 `psp-postmortem.md` → 封存 SHA-256 ZIP → 干净目录 `npm start` 冷启与冻结脚本复验）
 - **`fast`（轻量快速工作流）**：跳过 PM 规划与前置设计评审等重型步骤，保留核心编码、静态审计、独立验收、三份零 LLM 正式报告与干净目录 ZIP 复验。
 
@@ -72,6 +72,6 @@
 
 ## 已知边界与范围外说明
 
-交付范围为零依赖 Node 小型 Web 应用的自动交付。控制器运行在单机，本地 JSON 为项目主存储，SQLite WAL 提供索引和台账镜像。模型凭据使用本机同目录对称加密以避免明文存储，能读取密钥和密文的主体仍可解密。会议与审查通过多角色提示词并发调用，可按角色绑定模型，默认复用角色配置。
+交付范围为零依赖 Node 小型 Web 应用的自动交付。控制器运行在单机，本地 JSON 为项目主存储，SQLite WAL 提供索引和台账镜像。模型凭据使用本机同目录对称加密以避免明文存储，能读取密钥和密文的主体仍可解密。需求会议使用多角色并发调用。新建项目默认由一名独立审查员在 API 和 E2E 之后审查，每轮一次。
 
 沙盒用例受平台、执行器及 `TASKFLOW_TEST_REAL_SANDBOX` 开关约束。任务卡列出的 12 项跳过是环境相关记录，每次回归按 TAP 日志分别登记跳过项和原因。已实现的接口与浏览器场景用于功能验收，压力与负载测试另需工作负载和独立环境。排程采用完成到开始（FS）关系，本期不建模其他依赖类型。需求到设计的确认由 PRD 和设计评审承担，本期没有单独的 SDR 角色与签核。团队按模块并行开发，并用带记录的异步 PR 交叉评审覆盖本期协作，无单列的结对编程或走查环节。进度用 WBS、甘特图和计划与实际对比，冲刺没有每日采集剩余故事点用于 Scrum 燃尽图。
