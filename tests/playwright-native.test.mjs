@@ -622,7 +622,7 @@ test('healer sees prior setup, a concise failure history and durable repairs wit
     async runCase() {
       return drafts.length < 2 ? {
         project: 'desktop', snapshot: 'form is empty',
-        completed: { test_run: 'Error: value mismatch\nExpected: "1"\nReceived: ""\n - waiting for getByTestId("amount")', test_debug: 'Paused on error' },
+        completed: { test_run: 'Error: value mismatch\nExpected: "1"\nReceived: ""\n - waiting for getByTestId("amount").locator(":invalid")', test_debug: 'Paused on error' },
       } : null;
     },
   };
@@ -644,6 +644,9 @@ test('healer sees prior setup, a concise failure history and durable repairs wit
   assert.match(prompts[0], /add-entry/u);
   assert.match(prompts[0], /placeholder.*not.*value/iu);
   assert.match(prompts[0], /Add a resource/u);
+  assert.match(prompts[0], /field\.evaluate\(.+matches\(":invalid"\).+validationMessage/u);
+  assert.match(prompts[0], /descendants.+invalid field itself/u);
+  assert.doesNotMatch(input.repairNotes[0].diagnosis, /validationMessage/u);
   assert.match(prompts[1], /Previous failed checks/u);
   assert.match(prompts[1], /value mismatch/u);
 });
