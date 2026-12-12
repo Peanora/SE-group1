@@ -158,3 +158,25 @@ test('a formal delivery asks Dev for a runnable unit test before freezing a cand
   assert.equal(result.selfChecks[0].tests.skipped, true);
   assert.equal(result.selfChecks.at(-1).tests.passed, 1);
 });
+
+test('a UI self check rejects a 200 text/plain index instead of silently bypassing the browser', async () => {
+  const { runRuntimeSmoke } = await import('../lib/agentic/coder/self-check.mjs');
+  const signal = new AbortController().signal;
+  const startRuntime = async () => {
+    const server = http.createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('<!DOCTYPE html><main>not rendered</main>');
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    return { url: 'http://127.0.0.1:' + server.address().port, async stop() {
+      await new Promise(resolve => server.close(resolve));
+      return { exitCode: 0, sourceUnchanged: true, terminationConfirmed: true };
+    } };
+  };
+  const smoke = await runRuntimeSmoke({ browserSmoke: true, startRuntime, signal, workspace: os.tmpdir() });
+  assert.equal(smoke.ok, false);
+  assert.match(smoke.error, /text\/plain.*index\.html.*text\/html/u);
+  assert.equal(smoke.terminationConfirmed, true);
+  const httpOnly = await runRuntimeSmoke({ browserSmoke: false, startRuntime, signal, workspace: os.tmpdir() });
+  assert.equal(httpOnly.ok, true);
+});
