@@ -548,3 +548,99 @@ test('MCP malformed snapshot options stay out of Playwright and can be corrected
   assert.equal(logs.filter(l => l.message === 'browser_snapshot').length, 1);
   assert.equal(logs.filter(l => l.message === 'generator_setup_page').length, 1);
 });
+
+test('a generator must encode an expected rejection as an executable assertion, never a narrative verdict', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-negative-assertion-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true, maxRetries: 5 }));
+  const base = model([]);
+  let count = 0;
+  const llm = { async chat(input) {
+    if (input.purpose !== 'playwright_generator') return base.chat(input);
+    if (++count === 1) return { content: '业务缺陷：已拒绝无效输入，不能写入。', toolCalls: [] };
+    assert.match(input.messages.at(-1).content, /expected rejection/iu);
+    assert.match(input.messages.at(-1).content, /generator_write_test/u);
+    throw new Error('recorded correction');
+  } };
+  await assert.rejects(runAgenticAcceptance({
+    rootDir, candidateCommit, candidateFiles: files, requirements: 'Show Press me. Clicking it should change the button label to 123.',
+    llm, startRuntime: fixtureRuntime([]), runBrowser: true, maxTestRounds: 1,
+  }), /recorded correction/u);
+  assert.equal(count, 2);
+});
+
+test('an early generator submission is verified without repeatedly fetching the journal and losing the draft', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-early-write-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true, maxRetries: 5 }));
+  const base = model([]);
+  let actions = 0;
+  const tracer = createPipelineTracer();
+  const llm = { async chat(input) {
+    if (input.purpose !== 'playwright_generator') return base.chat(input);
+    if (++actions === 1) return tool('browser_verify_text_visible', { text: 'Press me', intent: 'Check button label' });
+    if (actions === 2) return tool('generator_write_test', { code: read });
+    throw new Error('draft discarded');
+  } };
+  await assert.rejects(runAgenticAcceptance({
+    rootDir, candidateCommit, candidateFiles: files, requirements: 'Show Press me. Clicking it should change the button label to 123.',
+    llm, tracer, startRuntime: fixtureRuntime([]), runBrowser: true, maxTestRounds: 1,
+    onBrowserDraft(draft) { if (draft.blocks?.length) throw new Error('verified submitted case'); },
+  }), /verified submitted case/u);
+  assert.equal(actions, 2);
+  const logs = tracer.snapshot().e2e_test.logs.map(l => l.message);
+  for (const name of ['generator_read_log', 'generator_write_test', 'test_run']) assert.equal(logs.filter(l => l === name).length, 1);
+});
+
+test('Playwright rolling context keeps newest journal, accessibility state and complete action pairs only', async () => {
+  const { compactPlaywrightMessages } = await import('../lib/agentic/acceptance/playwright-agents.mjs');
+  const messages = [{ role: 'system', content: 'instructions' }, { role: 'user', content: 'task and plan' }];
+  for (let i = 0; i < 16; i++) {
+    const id = 'tool-' + i;
+    const journal = i % 2 === 0;
+    const name = journal ? 'generator_read_log' : 'browser_snapshot';
+    messages.push({ role: 'assistant', tool_calls: [{ id, type: 'function', function: { name, arguments: '{}' } }] });
+    const prefix = journal ? '# Steps\n' : '### Snapshot\n';
+    messages.push({ role: 'tool', tool_call_id: id, content: prefix + 'version:' + i + ' ' + 'abc'.repeat(3000) });
+  }
+  const original = structuredClone(messages);
+  const compact = compactPlaywrightMessages(messages);
+  assert.deepEqual(messages, original);
+  assert.deepEqual(compact.slice(0, 2), original.slice(0, 2));
+  assert.deepEqual(compact.map(m => m.tool_call_id || m.tool_calls?.[0]?.id), original.map(m => m.tool_call_id || m.tool_calls?.[0]?.id));
+  assert.match(JSON.stringify(compact), /version:14/u);
+  assert.match(JSON.stringify(compact), /version:15/u);
+  assert.ok(JSON.stringify(compact).length < 26000);
+});
+
+test('healer sees prior setup, a concise failure history and durable repairs without leaking placeholder values as data', async () => {
+  const { verifyAndHeal } = await import('../lib/agentic/acceptance/playwright-agents.mjs');
+  const trial = { name: 'Submit', file: 'tests/case-2.spec.mjs' };
+  const drafts = [], prompts = [];
+  const setup = 'await page.getByTestId("add-entry").click()';
+  const session = {
+    tools() { return [{ function: { name: 'generator_write_test', parameters: { properties: {} } } }]; },
+    async write() {},
+    async runCase() {
+      return drafts.length < 2 ? {
+        project: 'desktop', snapshot: 'form is empty',
+        completed: { test_run: 'Error: value mismatch\nExpected: "1"\nReceived: ""\n - waiting for getByTestId("amount")', test_debug: 'Paused on error' },
+      } : null;
+    },
+  };
+  const input = {
+    setupExamples: [setup],
+    candidateFiles: [{ path: 'public/index.html', content: '<input data-testid="amount" type="number" placeholder="123" min="1">' }],
+    requirements: 'Add a resource before submission.', applicationFailures: [],
+    async chat({ messages }) {
+      prompts.push(messages.map(m => m.content).join('\n'));
+      return tool('generator_write_test', { code: read + '\n// repaired ' + prompts.length });
+    },
+  };
+  const result = await verifyAndHeal(session, input, trial, read, code => { drafts.push(code); });
+  assert.equal(drafts.length, 2);
+  assert.match(result, /repaired 2/u);
+  assert.match(prompts[0], /add-entry/u);
+  assert.match(prompts[0], /placeholder.*not.*value/iu);
+  assert.match(prompts[0], /Add a resource/u);
+  assert.match(prompts[1], /Previous failed checks/u);
+  assert.match(prompts[1], /value mismatch/u);
+});
