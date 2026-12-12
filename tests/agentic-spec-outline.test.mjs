@@ -117,6 +117,8 @@ test('outline rejects duplicate route patterns, explicit blockers and transport 
 test('outline honors explicit PRD review and keeps the original lightweight specification path', async t => {
   const simple = await reachSpec(t, () => ({}), { requirements: 'Simple welcome page.' });
   assert.equal(simple.result.status, 'awaiting_human');
+  assert.deepEqual(simple.requests.map(r => r.purpose), ['design_spec']);
+  assert.equal(simple.result.meeting.mode, 'source');
   assert.equal(simple.requests.at(-1).purpose, 'design_spec');
   const gated = await reachSpec(t, () => ({}), { requirePrdApproval: true });
   assert.ok(gated.requests.some(r => r.purpose === 'meeting_moderator_converge'));
