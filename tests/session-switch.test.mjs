@@ -56,6 +56,11 @@ const steps = [
 ];
 
 function demo(initial) {
+  if (initial === 'invalid-save') return `<!doctype html><meta charset="utf-8">
+    <form><input required data-testid="asset-name">
+      <input type="number" min="1" value="0" data-testid="quantity">
+      <button data-testid="save">保存</button>
+    </form><button data-testid="logout">退出</button>`;
   if (initial.startsWith('hint-')) return `<!doctype html><meta charset="utf-8">
     <p hidden>owner / wrong-01</p>
     <p>演示账号：reader / inactive-02</p>
@@ -255,4 +260,15 @@ test('successful browser login must agree with an explicit visible demo credenti
     if (mode === 'hint-bad') assert.match(report.error, /demo login hint/u);
     assert.doesNotMatch(JSON.stringify(report), /outdated-03|wrong-01|valid-04|inactive-02/u);
   }
+});
+
+test('saving a native invalid form identifies the controls and the constraints without recording values', async t => {
+  const workspace = await mkdtemp(path.join(tmpdir(), 'probe-constraints-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const report = await runDeclarativeBrowserProbe({
+    workspace, startRuntime: () => serve('invalid-save'),
+    steps: [{ action: 'saveAndLogout', testId: 'save', logoutTestId: 'logout' }],
+  });
+  assert.equal(report.ok, false);
+  assert.match(report.error, /asset-name.+required.+quantity.+min=1/u);
 });
