@@ -9,13 +9,13 @@
 - **`standard`（默认 · 10 节点标准 SE 工作流）**：
   1. `intake`（需求解析与项目冻结快照）
   2. `meeting`（`lib/agentic/meeting.mjs`：产品 / 架构 / 测试三席并发需求讨论 + 主持人收敛 PRD 基线，含 `nabcd`、`personas`、`scenarios`、`inScope[].priority/personaIds`、`nonFunctionalRequirements`；生成 `meeting-minutes.md`、`prd.md`、`prd.json`）
-     - 若启动参数 `requirePrdApproval: true`，运行在此后暂停并持久化检查点，状态为 `awaiting_prd_approval`（跨服务重启保留），需调用 `approve-prd` 接口批准或带意见重开会议（最多 3 轮修订）。
+     - 工作台的标准流程默认勾选人工确认。传入 `requirePrdApproval: true`、会议节点要求人工确认、主持人未收敛出范围条款或存在反对票时，运行进入 `awaiting_prd_approval`。检查点跨服务重启保留。通过 `approve-prd` 批准或带意见修订，最多 3 轮修订。直接登记输入条款时使用 `mode: "source"`，不声称发生了讨论或投票。
   3. `spec`（`lib/agentic/planning.mjs`：基于 PRD 基线生成结构化设计规格 `spec.md`、`spec.json`）
   4. `planning`（`lib/agentic/planning.mjs` + `lib/agentic/schedule.mjs`：PM Agent 架构与无环任务 DAG 拆解 + 零 LLM 确定性 PERT 三点估算 `E=(O+4M+P)/6` & CPM 关键路径 `ES/EF/LS/LF/TF/FF` 与拓扑分层 `layers`，输出 `architecture.md`、`task.md`、`tasks.json`、`schedule-plan.md`）
-  5. `design_review`（`lib/agentic/design-review.mjs`：单次有界评审调用，生成前置设计评审 Checklist `design-review-report.md`、测试计划左移 `test-plan.md`（含 `testMatrix` 注入后续验收测试生成）与按风险曝光度 `RE=P×I` 降序的 RMMM 风险表 `risk-register.md`；若 `verdict === "revise"` 且存在阻塞项，触发有界 1 轮自动规划修订）
+  5. `design_review` 产出检查清单、`design-review-report.md`、`test-plan.md` 和 `risk-register.md`。标准流程允许一次针对阻塞项的自动规划修订，修订后要重新评审。阻塞未解除时停止进入开发。
   6. `coding`（`lib/agentic/coder.mjs` + `lib/agentic/coder/workspace.mjs`：按 `schedule.layers` 逐项增量编码。开发 Agent 调用 `finish` 只需提供 `summary`。程序核对本任务实际改动、语法和可运行的单测，通过后逐项提交并记录 `taskStatuses` 与 `layerCommits`。最终集成与返工必须通过最新源码的完整自检）
   7. `api_test` 在冻结源码上按需求、接口和测试矩阵[划分 HTTP 批次](../lib/agentic/acceptance/batches.mjs)。模型直接输出 JavaScript。遇到 `length` 就丢弃截断片段，只拆分当前批次，最小批次仍截断时停止并报告。程序隔离同名函数，合并为 `http.test.mjs`。保留 HTTP 脚本的静态校验与反放宽检查，执行 HTTP、SQLite 重启测试并记录 `latencyStats`。
-  8. `e2e_test` 通过 [Playwright Test Agents](../lib/agentic/acceptance/playwright-agents.mjs) 逐场景编写和调试用例。工作台负责页面初始化与运行控制，重复请求只返回本场景已完成步骤的记录。[Playwright Test](../lib/agentic/acceptance/playwright-native.mjs) 在 Microsoft Edge 桌面 `1280×800` 执行冻结的用例，正式验收首错停止。脚本只做[隔离检查](../lib/agentic/acceptance/playwright-source.mjs)，不比较修订前后的断言。根据 JSON 报告和实际步骤核对每个场景的桌面结果。
+  8. `e2e_test` 通过 [Playwright Test Agents](../lib/agentic/acceptance/playwright-agents.mjs) 逐场景编写和调试用例。[Playwright Test](../lib/agentic/acceptance/playwright-native.mjs) 在 Edge 桌面 1280×800 串行执行，遇到首个失败即停止，后续条目记录为未执行。修订过程保留原始断言失败摘要和脚本指纹，交给审查员核对。最终按执行事件及 JSON 报告核验每个场景。
   9. `review` 默认每轮由一名独立审查员核对原始需求、冻结源码、API 和 E2E 脚本及执行记录，输出 `verdict`、`summary` 和 `issues`。代码缺陷退回开发，测试缺口在原提交上修正测试，文档建议不阻塞。程序保留[静态检查](../lib/agentic/static-audit.mjs)、执行结果和已核实缺陷的关闭校验，生成[独立审查报告](../lib/agentic/acceptance/review.mjs) `review-report-r{N}.md`。
   10. `release`（`lib/agentic/reports.mjs` + `lib/agentic/delivery/archive.mjs`：零 LLM 聚合生成端到端 `rtm-matrix.md`、`integration-test-report.md` 与 `psp-postmortem.md` → 封存 SHA-256 ZIP → 干净目录 `npm start` 冷启与冻结脚本复验）
 - **`fast`（轻量快速工作流）**：跳过 PM 规划与前置设计评审等重型步骤，保留核心编码、静态审计、独立验收、三份零 LLM 正式报告与干净目录 ZIP 复验。
@@ -25,6 +25,8 @@
 | `POST /api/projects/:projectId/runs` | 创建并启动一次 Agentic SE 交付运行；接受 `{mode:"model",automaticDelivery:{modelUsageConfirmed:true,workflowTemplate?:"standard"|"fast",requirePrdApproval?:boolean}}`，返回 `201 {run}`。 |
 | `GET /api/projects/:projectId/runs/:runId` | 获取持久化运行记录（含 `spec`、`tasks`、`schedule`、`rtm`、`integrationReport`、`psp`、`taskStatuses`、`layerCommits`、`prdApproval`、`nodeTraces`、`artifacts`、`events`、`decisions`）。 |
 | `GET /api/projects/:projectId/runs/:runId/artifacts/:name` | 按文件名读取单份运行产物（如 `prd.md`、`schedule-plan.md`、`design-review-report.md`、`test-plan.md`、`risk-register.md`、`review-report.md`、`rtm-matrix.md`、`integration-test-report.md`、`psp-postmortem.md`），带 `?download=1` 触发附件下载。 |
+| `GET /api/projects/:projectId/runs/:runId/automatic-delivery?compact=1` | 轮询阶段、操作可用性和 `updatedAt`。不含节点全文、调用历史和附件。 |
+| `GET /api/projects/:projectId/runs/:runId/prompts/:nodeId/:index` | 本机根据 `nodeTraces[nodeId].promptIndex[].callIndex` 读取单次调用，编号从 1 开始。返回 `{prompt}`，含已遮盖敏感值的 system 与 user 全文、工具和输出摘要、用量及耗时。缺失、跨节点或校验不通过的记录返回 404。旧运行可能仅有摘要。 |
 | `GET /api/projects/:projectId/runs/:runId/automatic-delivery` | 返回完整实时交付状态：`engine:"agentic"`、`workflowTemplate`、`requirePrdApproval`、`prdApproval`、`meeting`、`status`（含 `awaiting_prd_approval`/`running`/`completed`/`failed`/`stopped`/`interrupted`）、`phase`（含 `meeting`/`awaiting_prd_approval`/`spec`/`planning`/`design_review`/`coding`/`coding_turn`/`self_check`/`acceptance`/`generate_tests`/`execute_tests`/`independent_review`/`sealing`/`verifying_archive`/`completed`）、`progress`、`spec`、`schedule`、`rtm`、`integrationReport`、`psp`、`taskStatuses`、`layerCommits`、`taskCount`、`specRevision`、`planRevision`、`nodeTraces`、`attempts`、`usage`（未知用量标 `null` 且统计 `unknownUsageCalls`）、`delivery`、`releaseVerification`、`previewAvailable`、`preview`、`manifestAvailable`、`canIterate`、`parentRunId`、`iterationFeedback`。 |
 | `POST /api/projects/:projectId/runs/:runId/automatic/approve-prd`（别名 `/automatic-delivery/approve-prd`） | PRD 人工确认门禁操作，仅当运行处于 `awaiting_prd_approval` 时允许：`{action:"approve",note?,expectedPrdHash?}` 记录确认人与 PRD 哈希并从检查点恢复执行 `spec → ... → release`；`{action:"revise",feedback}` 校验 `feedback` 非空（空则返回 `400`）且未超出 3 轮修订上限（第 4 轮返回 `409`），将修订意见注入三席与主持人重新召开需求会议并再次暂停等待确认。 |
 | `POST /api/projects/:projectId/runs/:runId/automatic-delivery/stop` | 请求中止当前运行中或处于 `awaiting_prd_approval` 的 Agentic 交付；服务重启时由 `agenticDelivery.init()` 将遗留 `running`/`stopping` 状态显式标为 `interrupted`，而 `awaiting_prd_approval` 检查点保留等待人工处理。 |
@@ -45,7 +47,7 @@
 | `POST /api/projects/:projectId/runs/:runId/control/pause` | 请求在安全检查点暂停运行（支持绿地与存量模式），返回 `200 {run}`。 |
 | `POST /api/projects/:projectId/runs/:runId/control/resume` | 从 `paused` 或 `interrupted_recoverable` 断点恢复执行（绿地从 `greenfield-gate-checkpoint.json` 恢复），返回 `200 {run}`。 |
 | `POST /api/projects/:projectId/runs/:runId/control/human-decision` | 通用人工门禁决策（`{nodeId,action:"approve"\|"revise"\|"reject",feedback?}`），兼容绿地 PRD 门禁与任意节点自定义门禁。 |
-| `POST /api/projects/:projectId/runs/:runId/control/retry-node` | 重置指定节点及其受影响下游并局部重试（`{nodeId,feedback?}`，支持绿地阶段快照重试与存量状态机重试）。 |
+| `POST /api/projects/:projectId/runs/:runId/control/retry-node` | 提交 `{nodeId,feedback?,modelUsageConfirmed:true}`。对暂停或失败的新建项目，从选定步骤恢复并撤销相关下游结果及审批。除单独重做 `release` 外，需要再次授权。运行中、待审批和已交付版本不能直接重试。存量项目沿用工作流状态机。 |
 | `POST /api/projects/:projectId/runs/:runId/control/rollback` | 调用 Git Worktree 非破坏性回滚至指定检查点（`{checkpointId}`），自动把失败现场存至 `refs/taskflow-rescue/...`，返回 `{run,rescueRef,restoredCommitSha}`。 |
 | `POST /api/projects/:projectId/runs/:runId/control/merge-branch` | 将已通过验收的存量仓库候选分支（含多 Worktree 集成分支）以 `--no-ff` 安全合并回本地宿主仓库；宿主工作区脏或存在合并冲突时自动 `git merge --abort` 并返回 `409`，成功返回 `{run,merge:{merged,mergeCommitSha,targetBranch,branchName,mergedAt}}`。 |
 
