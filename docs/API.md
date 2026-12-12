@@ -2,6 +2,8 @@
 
 [增量验收](INCREMENTAL_ACCEPTANCE.md)沿用原有节点与路由。详细规格的逐行输入仅用于模型和控制器之间，冻结后的 `design-TASK-*.json` 和接口契约保持原结构。局部纠正会在 `draft_correction` 日志中注明修正范围。设计用例可含 `checks`。运行结果可含 `actualCodingMode`，尝试记录可含 `frozenChecks` 和 `suiteRounds`，失败项可含 `observations`。历史记录缺失这些字段时按未提供处理。
 
+标准增量流程的内部 QA 输入 `savedFixtures` 列出准备操作的编号、动作和可调整的参数。模型用 `use` 引用，`params` 只提供当次用例的数据。独立执行前，控制器把引用展开成完整的 `checks`。冻结后的执行脚本不需要另行查询目录。
+
 增量用例可含 `operations` 和 `waitFor`，分别记录受检操作和所需的业务编号。切片验证记录可含 `diagnosis` 和 `repair`。前者是失败归因及允许修复的路径，后者在复验时记录首次失败的版本、脚本摘要和证据。进度事件增加 `slice_design_repair`、`slice_diagnosis`、`slice_repair`，仍在当前编码节点中执行。
 
 新建标准增量流程默认写入 `spec.sliceOutline.acceptanceScope = "basic"`。原有概要缺少该字段时仍按原计划执行。评测的 `run-evidence.json` 记录 `acceptanceScope`。基础模式下，`slice_acceptance` 进度事件可能带有 `skipped: true` 和 `ok: null`，表示没有新增接口用例，不能记为通过。对应切片报告包含 `staticCheck`、累计脚本摘要 `frozen` 和留待最终执行的 `pendingBrowser`。

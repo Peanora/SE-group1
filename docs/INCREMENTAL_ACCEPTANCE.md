@@ -24,6 +24,16 @@
 
 例如设备借用项目可以把“学生提交申请 → 管理员批准 → 学生看到已批准”选为唯一页面流程。开发审批功能时只单测审批主操作，登录和创建申请可用作准备步骤。最终回归才把选定的接口逐批再跑一遍。
 
+### 公共测试步骤怎么复用
+
+每条独立 API 用例都从干净的数据开始。程序保存登录、创建记录等准备动作，按用例重新执行，不沿用上一条用例的登录状态或数据库记录。
+
+- [准备步骤目录](../lib/agentic/acceptance/fixtures.mjs)给新增的公共操作分配 `FX-001` 等编号。模型给新步骤起的名字只在本次草稿内有效。程序按动作内容复用相同定义，嵌套引用在本条用例内只执行一次。
+- 如果目录中的 `FX-002` 代表创建设备，且公开了设备编号和名称，新的测试可以请求 `{"use":"FX-002","params":{"code":"D02","name":"示波器"}}`。参数只作用于本条用例。能替换的范围限于末次非登录写请求中已列出的字符串、数字或布尔值，类型保持一致。
+- 请求所用的角色、路由、历史记录编号绑定、预期状态和断言不能用参数改写。循环引用、未知操作和同一用例中对同一操作传入冲突参数都会拒绝。展开后的请求仍需通过原有接口校验、独立断言和执行检查。
+
+[目录与隔离测试](../tests/fixture-catalog.test.mjs)使用本地 HTTP 服务核对实际收到的参数，并故意返回错误数据验证断言会失败。
+
 ### 谁来整理详细规格
 
 每个切片只请求一次初稿。模型按行填写业务规则、使用的上游接口、各接口的输入和响应，说明中可以直接写引号。以下示例假设概要已经把 `EP-002` 分配给本片。
@@ -161,7 +171,7 @@ RESPONSE|EP-002|404|json_object|code,message|查无设备
 在仓库根目录执行离线测试，无需模型密钥。
 
 ```powershell
-node --test tests/incremental-drafts.test.mjs tests/acceptance-ownership.test.mjs tests/reliable-increments.test.mjs tests/slice-lifecycle.test.mjs tests/slice-acceptance.test.mjs tests/p1-vertical-slice-loop.test.mjs
+node --test tests/fixture-catalog.test.mjs tests/incremental-drafts.test.mjs tests/acceptance-ownership.test.mjs tests/reliable-increments.test.mjs tests/slice-lifecycle.test.mjs tests/slice-acceptance.test.mjs tests/p1-vertical-slice-loop.test.mjs
 npm run check
 npm run lint
 npm test
