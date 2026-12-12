@@ -78,6 +78,13 @@ function demo(initial) {
     const get=id=>document.querySelector('[data-testid="'+id+'"]');
     const post=path=>fetch('/api/'+path,{method:'POST'}).then(r=>r.text());
     let version=0;
+    if (${['cold-stale', 'cold-safe'].includes(initial)}) {
+      const observed=version;
+      fetch('/api/auth/session').then(r=>r.json()).then(() => {
+        if (${initial === 'cold-safe'} && observed !== version) return;
+        get('identity').textContent='';
+      });
+    }
     async function login(id) {
       await post('auth/login'); version++;
       get('identity').textContent=id; get('message').textContent='';
@@ -87,7 +94,7 @@ function demo(initial) {
       const started=version;
       await post('items');
       await fetch('/api/items').then(r=>r.text());
-      if (${initial === 'fixed'} && started!==version) return;
+      if (${['fixed', 'cold-stale', 'cold-safe'].includes(initial)} && started!==version) return;
       get('message').textContent='条目已保存';
     }
     async function logout() {
@@ -105,6 +112,7 @@ async function serve(mode) {
       return res.end(demo(mode));
     }
     res.setHeader('content-type', 'application/json');
+    if (req.url === '/api/auth/session') res.statusCode = 401;
     if (req.url === '/api/items' && req.method === 'GET' && mode === 'unauthorized') res.statusCode = 401;
     res.end('{}');
   });
@@ -154,4 +162,15 @@ test('failed probes give unresolved function call sites without treating browser
     { path: 'src/app.mjs', content: 'serverOnly();' },
   ]);
   assert.deepEqual(findings, ['public/app.js:2 serializeAuth', 'public/app.js:4 setSessionIdentity']);
+});
+
+test('delayed initial anonymous response cannot clear a fresh login', async t => {
+  const workspace = await mkdtemp(path.join(tmpdir(), 'session-start-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  for (const mode of ['cold-stale', 'cold-safe']) {
+    const report = await runDeclarativeBrowserProbe({ workspace, startRuntime: () => serve(mode), steps });
+    assert.equal(report.ok, mode === 'cold-safe', JSON.stringify(report));
+    if (mode === 'cold-stale') assert.match(report.error, /initial session/iu);
+    else assert.ok(report.sessionSwitch.initialDelayMs > 0);
+  }
 });

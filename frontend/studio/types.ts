@@ -196,6 +196,8 @@ export interface SessionSwitchEvidence {
   ok: boolean;
   viewport?: string;
   sourceHash?: string;
+  initialDelayMs?: number;
+  initialOverlap?: boolean;
   delayedReads?: number;
   latencyMs?: number;
   error?: string;

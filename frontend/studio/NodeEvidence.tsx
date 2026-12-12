@@ -13,6 +13,8 @@ function SessionSwitchCheck({ check }: { check: SessionSwitchEvidence }) {
       {check.ok ? '通过' : '待修复'}
     </span></summary>
     <p className="tf-note">真实浏览器 {viewport}。先核对登录身份，提交写入并立即退出，再核对第二个用户和页面反馈。</p>
+    {!!check.initialDelayMs && <p className="tf-note">首次会话响应延迟 {check.initialDelayMs} ms，
+      {check.initialOverlap ? '登录发生在旧响应返回前。' : '首次查询完成后登录。'}</p>}
     {check.delayedReads != null && <p className="tf-note">
       {check.delayedReads > 0 ? '共延迟 ' + check.delayedReads + ' 次旧会话读取，每次 ' + check.latencyMs + ' ms。' : '没有观察到需要延迟的后续读取。'}
       {check.sourceHash && '　源码 ' + check.sourceHash.slice(0, 12)}
