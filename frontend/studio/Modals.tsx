@@ -190,6 +190,8 @@ export function StartDeliveryModal({
   const [repoInfo, setRepoInfo] = useState<GitRepoInspection | null>(null);
   const [repoError, setRepoError] = useState('');
   const [template, setTemplate] = useState<'standard' | 'fast'>('standard');
+  const incremental = executionMode === 'greenfield' && template === 'standard';
+  const complexStrategy = incremental ? '单 Dev 增量开发' : '按项目计划编排';
   const [complexityTrack, setComplexityTrack] = useState<ComplexityTrackOption>('auto');
   const [assessment, setAssessment] = useState<ComplexityAssessment | null>(null);
   const [assessmentLoading, setAssessmentLoading] = useState(false);
@@ -390,11 +392,11 @@ export function StartDeliveryModal({
                   >
                     <option value="auto">
                       {assessment
-                        ? `自动判别（当前推荐：${assessment.assessedTier === 'complex' ? '复杂任务 · 多 Dev 并行流' : '简单任务 · 单 Dev 精简流'} · ${assessment.score}/100）`
-                        : '自动判别（启动前零调用确定性评估，简单走单 Dev、复杂走多 Dev 并行）'}
+                        ? `自动判别（当前推荐：${assessment.assessedTier === 'complex' ? '复杂任务 · ' + complexStrategy : '简单任务 · 单 Dev 精简流'} · ${assessment.score}/100）`
+                        : `自动判别（启动前评估，简单任务直连，复杂任务${complexStrategy}）`}
                     </option>
                     <option value="simple">手动指定：简单轨道（三席会议 + 单 Dev 直连编码 · 80 调用预算）</option>
-                    <option value="complex">手动指定：复杂轨道（三席会议 + 多 Worktree 并行编码 · 260–600 调用高预算）</option>
+                    <option value="complex">手动指定：复杂轨道（{complexStrategy} · 260–600 调用预算）</option>
                   </select>
                 </div>
 
@@ -410,7 +412,7 @@ export function StartDeliveryModal({
                       >
                         {assessmentLoading && !assessment
                           ? '正在评估复杂度…'
-                          : (assessment?.label || '等待复杂度评估')}
+                          : (assessment?.selectedTier === 'complex' ? '复杂任务 · ' + complexStrategy : assessment?.label || '等待复杂度评估')}
                       </span>
                       {assessment && (
                         <span className="st-complexity-score" data-testid="complexity-score-pill">
@@ -431,8 +433,8 @@ export function StartDeliveryModal({
                         <div>
                           <span>编码策略</span>
                           <strong>
-                            {assessment.codingMode === 'multi_dev_parallel'
-                              ? '多 Dev 并行（Worktree）'
+                            {assessment.selectedTier === 'complex'
+                              ? complexStrategy
                               : '单 Dev 直连编码'}
                           </strong>
                         </div>

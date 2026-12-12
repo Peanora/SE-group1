@@ -1,10 +1,12 @@
 # Taskflow 软件工程白盒研发工作台
 
-Taskflow 是一个面向受控 Node.js Web 应用与本地 Git 存量仓库的多角色白盒研发工作台：输入 `.md` / `.txt` / `.docx` 需求文档，可视化追踪从需求评审、规格、任务编排、设计评审、并行/分层编码到独立验收、四席代码审查与交付复验的完整链路。所有通过/跳过/未验证状态均按真实执行记录输出，绝不以兜底默认值伪装通过。
+Taskflow 是一个面向受控 Node.js Web 应用与本地 Git 存量仓库的多角色白盒研发工作台：输入 `.md` / `.txt` / `.docx` 需求文档，可视化追踪从需求评审、规格、任务编排、设计评审、增量开发到独立验收、代码审查与交付复验的完整链路。所有通过/跳过/未验证状态均按真实执行记录输出，绝不以兜底默认值伪装通过。
 
 单 Dev 增量流程的操作说明、场景样例和失败处理见[增量验收](docs/INCREMENTAL_ACCEPTANCE.md)。
 
 ## 10 节点白盒流水线架构
+
+以下以标准增量流程为例。简单档保留单 Dev 直连，显式选择旧分层策略时仍支持多工作区并行。
 
 ```text
 intake (需求解析与项目冻结快照)
@@ -13,7 +15,7 @@ intake (需求解析与项目冻结快照)
 meeting (三席并发需求评审：产品 / 架构 / 测试 + 主持人收敛 PRD：NABCD / Persona / Scenario / NFR)
   │  └─ [可选人工确认门禁 requirePrdApproval=true → awaiting_prd_approval：批准或带意见重开最多 3 轮]
   ▼
-spec (基于 PRD 基线生成结构化设计规格 spec.md / spec.json)
+spec (增量流程先冻结全局规则、接口索引与跨功能业务流程)
   │
   ▼
 planning (PM 任务 DAG 拆解 + 零 LLM PERT/CPM + 真实无环与全覆盖结构门禁 + 工程级 task.md / schedule-plan.md)
@@ -25,13 +27,13 @@ design_review (前置设计评审 Checklist + 测试左移冻结 test-cases.json
 change_impact (迭代模式自动激活：变更影响范围分析 + 锁定上一版回归基线)
   │
   ▼
-coding (根据计划执行单 Dev 直连、单 Dev 纵向切片或分层并行。切片通过自检和就绪的独立场景后提交)
+coding (按业务切片循环执行详细设计与评审、单 Dev 实现、自检、独立测试和代码评审，通过后保存检查点)
   │
-  ├─► api_test (先复验冻结场景，再独立生成并执行 HTTP / SQLite 测试，保留用例结果与 JUnit)
+  ├─► api_test (在同一候选版本上按切片重放冻结的接口测试，核对实际执行结果)
   │
-  ├─► e2e_test (独立准备桌面与窄屏 Edge 脚本，记录操作与请求、失败截图及 JUnit。按证据决定返工范围)
+  ├─► e2e_test (按业务流程独立重放桌面与窄屏 Edge 场景，记录操作、请求、失败截图及 JUnit)
   │
-  ├─► review (一等节点：Acorn AST 静态安全审计 + ESLint + 四席并行证据审查、缺陷密度/KLOC、Bug 生命周期 + L3 定向返工/验证缺口隔离)
+  ├─► review (Acorn AST 静态审计、ESLint、逐条业务评审和已变更文件复核)
   │
   ▼
 release (零 LLM 生成一页式 executive-summary.md / RTM / 集成测试总报告 / PSP 度量复盘 → 封存 SHA-256 ZIP → 干净目录冷启与冻结脚本复验 + 诚实 releaseGate 准出)

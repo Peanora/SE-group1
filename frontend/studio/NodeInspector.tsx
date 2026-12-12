@@ -205,7 +205,7 @@ export function NodeInspector({
           <h3>10 节点白盒研发流水线（点击任意节点检视日志 / 产出 / 上下文提示词 / 测试与审查报告）</h3>
           <p className="st-flow-sub">
             {codingMode === 'vertical_slices'
-              ? '单 Dev 增量开发 → 切片检查 → 接口回归 → 桌面与窄屏验收 → 代码审查 → ZIP 复验'
+              ? '全局概要 → 每片设计、编码、测试与评审 → API 分批回归 → 跨角色场景 → 一致性评审 → ZIP 复验'
               : executionTrack === 'complex'
               ? '复杂轨道 · 三席会议 → 规格 → PM DAG/CPM → 前置设评 → 多 Dev 并行(Worktree) → 接口测 → E2E → 四席并审 → ZIP 复验'
               : executionTrack === 'simple'

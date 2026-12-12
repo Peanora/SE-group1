@@ -528,9 +528,34 @@ export function createLocalProtocolRuntime() {
   };
 }
 
+function releaseBatchEvidence(verification) {
+  return {
+    http: verification?.http?.batches ?? null,
+    browser: verification?.browserSuite?.batches ?? null,
+  };
+}
+
+function executionEvidence(result) {
+  const { runId, status, phase, usage, outlineHash, specHash, actualCodingMode, taskPlan } = result;
+  const calls = (result.receipts ?? []).map(receipt => {
+    const { phase, taskId, role, purpose, model, finishReason, inputTokens, outputTokens, durationMs } = receipt;
+    return { phase, taskId, role, purpose, model, finishReason, inputTokens, outputTokens, durationMs };
+  });
+  return {
+    runId, status, phase, usage, calls,
+    unreceiptedCalls: Math.max(0, (usage?.calls ?? calls.length) - calls.length),
+    planningPolicy: taskPlan?.planningPolicy ?? null, actualCodingMode: actualCodingMode ?? null,
+    outlineHash: outlineHash ?? (result.spec?.sliceOutline ? specHash : null),
+    assembledSpecHash: outlineHash ? specHash : null,
+    tasks: (taskPlan?.tasks ?? []).map(({ id, sliceId, requirementIds }) => ({ id, sliceId, requirementIds })),
+    releaseBatches: releaseBatchEvidence(result.releaseVerification),
+  };
+}
+
 async function saveLiveRunArtifacts(targetOutDir, benchmark, preset, deliveryResult) {
   const artifactsDir = path.join(targetOutDir, 'runs', `${benchmark.id}-${preset.name}`);
   await mkdir(artifactsDir, { recursive: true });
+  await writeFile(path.join(artifactsDir, 'run-evidence.json'), JSON.stringify(executionEvidence(deliveryResult), null, 2), 'utf8');
   if (deliveryResult.zipBytes) {
     await writeFile(path.join(artifactsDir, `${benchmark.id}-${preset.name}-delivery.zip`), deliveryResult.zipBytes);
   }

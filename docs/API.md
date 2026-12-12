@@ -2,11 +2,13 @@
 
 [增量验收](INCREMENTAL_ACCEPTANCE.md)沿用原有节点与路由。设计用例可含 `checks`。运行结果可含 `actualCodingMode`，尝试记录可含 `frozenChecks` 和 `suiteRounds`，失败项可含 `observations`。历史记录缺失这些字段时按未提供处理。
 
+标准增量流程先在 `spec.sliceOutline` 保存概要。全部切片通过后，返回的 `spec` 含 `sliceDesigns` 与已合并的接口契约，`outlineHash` 标识原始概要，`specHash` 标识完整规格。执行套件中的 `batches` 给出每批的 `taskId`、`ids`、`sourceHash`、`scriptHash` 和通过数。
+
 ## 1. Agentic SE 10 节点白盒交付与工作流引擎（默认引擎）
 
 路由定义位于 [routes-agentic.mjs](../lib/server/routes-agentic.mjs)，编排与一等节点位于 [delivery.mjs](../lib/agentic/delivery.mjs) 与 `lib/agentic/nodes/*.mjs`，可编辑工作流与存量引擎位于 [workflow-engine.mjs](../lib/agentic/workflow-engine.mjs)。`GET /api/health` 返回 `agenticDelivery:{engine:"agentic",ready,default:true,modelConfigured,sandboxConfigured,budget,workflowTemplates}`。
 
-`POST /api/projects/:projectId/runs` 提交 `{mode:"model",automaticDelivery:{modelUsageConfirmed:true,workflowTemplate?:"standard"|"fast",requirePrdApproval?:boolean,projectProfile?:"small-zero-dep"|"medium-modular",complexityTrack?:"auto"|"simple"|"complex"}}` 启动运行（默认 `complexityTrack: "auto"`，在 `intake` 阶段零 LLM 确定性评估复杂度并分流双轨；`simple` 轨保留三席 `meeting` + 单 Dev 直连编码 `single_dev_direct` 与 `small-zero-dep` 预算上限 80 次 / 30 分钟，`complex` 轨启用 `medium-modular` 与多 Worktree 并行编码 `multi_dev_parallel`，预算上限动态扩容至 260–600 次 / 60–120 分钟）：
+`POST /api/projects/:projectId/runs` 提交 `{mode:"model",automaticDelivery:{modelUsageConfirmed:true,workflowTemplate?:"standard"|"fast",requirePrdApproval?:boolean,projectProfile?:"small-zero-dep"|"medium-modular",complexityTrack?:"auto"|"simple"|"complex"}}` 启动运行。默认 `complexityTrack` 取 `auto`。简单档用 `single_dev_direct`，复杂档使用 `medium-modular`。标准复杂流程采用 `vertical_slices`。复杂度评估中的 `codingMode` 表示初始分流结果，执行方式以实际进入编码后记录的 `actualCodingMode` 为准。
 
 - **`standard`（默认 · 10 节点完整 SE 工作流）**：
   1. `intake`（需求解析、项目冻结快照与零 LLM 确定性复杂度评估 [complexity-router.mjs](../lib/agentic/complexity-router.mjs)，输出 `complexityAssessment` 分数、信号与 `simple`/`complex` 轨道路由）
@@ -15,10 +17,10 @@
   4. `planning`（[planning.mjs](../lib/agentic/planning.mjs) + [schedule.mjs](../lib/agentic/schedule.mjs)：PM 任务 DAG 拆解、零 LLM PERT/CPM、真实环与覆盖门禁（违规触发 1 轮修订，仍失败则阻断），生成工程级 `task.md`、`tasks.json`、`schedule-plan.md`）
   5. `design_review`（[design-review.mjs](../lib/agentic/design-review.mjs)：前置设计评审 Checklist、测试左移冻结结构化 `test-cases.json` / `test-plan.md` 与 RMMM `risk-register.md`，并回填 `TC-xxx` / `RSK-xxx` 至 `task.md`）
   6. `change_impact`（迭代模式激活：变更影响分析与上一版回归基线锁定）
-  7. `coding`（[编码执行器](../lib/agentic/coder.mjs)依计划选择单 Dev 直连、单 Dev 增量切片或分层并行。切片模式在提交前运行已具备前置条件的独立检查）
-  8. `api_test`（[接口测试](../lib/agentic/nodes/api-test.mjs)复验冻结场景，独立生成并校验 HTTP / SQLite 脚本）
-  9. `e2e_test`（[端到端测试](../lib/agentic/nodes/e2e-test.mjs)独立准备浏览器脚本，在桌面和窄屏采集操作证据。生成失败保留 API 成绩）
-  10. `review`（[review.mjs](../lib/agentic/nodes/review.mjs) + [static-audit.mjs](../lib/agentic/static-audit.mjs)：Acorn AST 静态安全审计 + ESLint + **四席**并行证据代码审查、缺陷密度/KLOC、Bug 生命周期 + L3 定向返工；验证缺口仅在同候选快照重修测试，耗尽时停止为 `verification_failed` / `stalled`）
+  7. `coding` 由[编码执行器](../lib/agentic/coder.mjs)按计划工作。增量模式下，每片依次经过详细规格、独立设计评审、实现与自检、独立验证和代码评审。
+  8. `api_test` 在[接口测试节点](../lib/agentic/nodes/api-test.mjs)按片重放冻结脚本。
+  9. `e2e_test` 在[端到端测试节点](../lib/agentic/nodes/e2e-test.mjs)按场景验证双视口。两个节点均核对版本和实际覆盖。
+  10. `review` 汇总静态审计和[逐项复核](../lib/agentic/slices/review.mjs)的证据。其他流程可使用原有四席评审。
   11. `release`（[release.mjs](../lib/agentic/nodes/release.mjs) + [reports.mjs](../lib/agentic/reports.mjs) + [archive.mjs](../lib/agentic/delivery/archive.mjs)：零 LLM 生成一页决策摘要 `executive-summary.md`、`rtm-matrix.md`、`integration-test-report.md`、`psp-postmortem.md` → 封存 SHA-256 ZIP → 干净目录冷启与冻结脚本复验 → 输出诚实 `releaseGate`）
 - **`fast`（轻量快速工作流）**：跳过重型前置会议与设计评审，保留编码、独立验收、正式报告与 ZIP 复验，并显式标注 `degradedFallback`。
 

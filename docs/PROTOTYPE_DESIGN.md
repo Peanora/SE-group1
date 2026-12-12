@@ -1,6 +1,6 @@
 # Taskflow 当前实现结构与架构设计
 
-本文档描述 `feat/remediation-all`（基于 `main` + 架构演进 Wave 0–4A）的真实实现结构、数据流与安全边界。早期原型设计与演进历史见 [PROTOTYPE-before-sprint.md](archive/PROTOTYPE-before-sprint.md)。
+标准流程中的[单 Dev 增量设计与验收](INCREMENTAL_ACCEPTANCE.md)基于共享概要和分片检查点。规格、测试脚本和评审结论都绑定相应版本。早期原型设计与演进历史见 [PROTOTYPE-before-sprint.md](archive/PROTOTYPE-before-sprint.md)。
 
 ## 1. 系统总体架构
 
@@ -22,8 +22,8 @@ flowchart TD
   SCHED --> PRE["前置阶段: intake -> meeting -> spec -> planning -> design_review -> change_impact"]
   SCHED --> EXEC["执行阶段: coding -> api_test -> e2e_test -> review -> release"]
 
-  EXEC --> CODER["单 Dev 子工作流 & 多 Worktree 并行编码 (lib/agentic/coder.mjs + parallel-subworkflow.mjs)"]
-  EXEC --> VER["独立测试与四席并审 (lib/agentic/nodes/api-test.mjs / e2e-test.mjs / review.mjs)"]
+  EXEC --> CODER["单 Dev 增量开发与可选分层编码 (lib/agentic/coder.mjs + parallel-subworkflow.mjs)"]
+  EXEC --> VER["独立测试与代码评审 (lib/agentic/nodes/api-test.mjs / e2e-test.mjs / review.mjs)"]
   EXEC --> ARCH["ZIP 封存与冷启动复验 (lib/agentic/delivery/archive.mjs)"]
   CODER --> RT["受控 Web 运行时与沙盒 (lib/runtime/web-runtime.mjs)"]
   VER --> RT
@@ -35,7 +35,7 @@ flowchart TD
 ### 2.1 共享拓扑调度、前置复杂度评估与双轨自适应路由
 - **前置零 LLM 复杂度评估与双轨自适应路由（[complexity-router.mjs](../lib/agentic/complexity-router.mjs)）**：在启动前（`POST /api/projects/:projectId/assess-complexity`）与 `intake` 节点零 LLM 确定性计算 0–100 复杂度评分（覆盖需求条数/篇幅、核心实体、角色/鉴权、状态机/并发事务与安全边界 5 项可审计信号，阈值 `45` 及强复杂触发条件），自动路由双轨并支持人工覆写与降级告警：
   - **`simple` 轨（单 Dev 精简流）**：保留 3 席需求讨论会 `meeting`、`spec`、`planning`、`design_review` 与完整独立验收，编码阶段走轻量单 Dev 直连（`single_dev_direct`，不做分层与多 Worktree 拆包），采用 `small-zero-dep` 预算（`maxTotalCalls: 80`、`maxCoderTurnsPerAttempt: 26`、`maxCodeAttempts: 3`、`timeoutMs: 30min`）；
-  - **`complex` 轨（多 Dev 并行复杂流）**：切换 `medium-modular` 档位并启用 Layer 0 契约冻结 + Layer 1+ 多 Worktree 并行单 Dev 子工作流（`multi_dev_parallel`），大幅拉升模型预算上限（`maxTotalCalls: 260..600`、`maxCoderTurnsPerAttempt: 56..120`、`maxCodeAttempts: 5..8`、`timeoutMs: 60..120min`）。
+  - **`complex` 轨** 使用 `medium-modular` 档位和动态预算。标准新建项目默认按 `vertical_slices` 串行执行。复杂度评估仍保留初始编码模式字段。显式选择 `legacy_layers` 时可以走多工作区并行路径。
   - Studio 前端（`frontend/studio/Modals.tsx`、`NodeInspector.tsx`）在启动弹窗、运行态顶栏与 `intake`/`coding` 节点检视器中如实呈现轨道徽章、评分依据、人工覆写/降级告警、编码模式及实时 `已用/上限` 调用计数。
 - **调度引擎（[scheduler.mjs](../lib/agentic/workflow/scheduler.mjs)）**：绿地与存量模式共用同一拓扑分层调度循环；支持对显式声明 `parallelSafe: true` 且写槽位无冲突的同层节点执行 `Promise.all` 真并发，否则保持确定性串行。
 - **共享前置阶段（[shared-stages.mjs](../lib/agentic/workflow/shared-stages.mjs)）**：抽取 `meeting` / `spec` / `planning` / `design_review` 公共执行与产物登记逻辑，同时服务绿地节点（`lib/agentic/nodes/*.mjs`）与存量节点（[brownfield-nodes.mjs](../lib/agentic/workflow/brownfield-nodes.mjs)）。
@@ -52,8 +52,8 @@ flowchart TD
 
 ### 2.3 一等验收节点、三级精准回退与 AST 校验
 - **拆解验收黑盒**：`api_test`（[api-test.mjs](../lib/agentic/nodes/api-test.mjs)）、`e2e_test`（[e2e-test.mjs](../lib/agentic/nodes/e2e-test.mjs)）、`review`（[review.mjs](../lib/agentic/nodes/review.mjs)）为三个独立一等 `DeliveryNodeHandler`：
-  - **L1 接口验收**。单 Dev 纵向切片在提交前运行已就绪的独立检查。最终候选先跑完整冻结场景，再运行独立 HTTP 测试。冻结场景失败阻断后续步骤，保留原始期望和实测结果。
-  - **L2 页面验收**。浏览器脚本的生成、语法修复和反馈按套件隔离。平台记录控件、请求和失败证据。普通验证失败按[归因逻辑](../lib/agentic/acceptance/triage.mjs)处理，证据不足时停止。确认的产品缺陷由[责任任务](../lib/agentic/nodes/rework-targets.mjs)处理，下游用于计算复验范围。具体行为见[增量验收](INCREMENTAL_ACCEPTANCE.md)。
+  - **L1 接口验收** 在各片提交前独立检查可执行场景。最终候选在[分批执行器](../lib/agentic/acceptance/batches.mjs)中按片重放冻结的接口测试，结果绑定源码与测试摘要。
+  - **L2 页面验收** 增量模式下，浏览器脚本按场景生成、隔离执行并采集双视口证据。跨功能流程单独核验。最终评审按[业务与受影响文件](../lib/agentic/slices/review.mjs)拆分。普通流程保留原有[归因逻辑](../lib/agentic/acceptance/triage.mjs)。
   - **L3（四席并行审查定向返工）**：结合 Acorn AST 静态安全审计（[static-audit.mjs](../lib/agentic/static-audit.mjs)）与 ESLint 规则执行 4 席并发审查，阻塞缺陷按文件路径映射受影响任务定向返工，并跨轮追踪 Bug 生命周期。
 - **反放宽与完整证据**：[validation.mjs](../lib/agentic/acceptance/validation.mjs) 使用 `acorn` AST 拦截空测试与永真断言（如 `assert.ok(true)`）、强制 `[REQ-xxx]` / `[TC-xxx]` 标签与覆盖基线保护；日志/报告按 `a{attempt}-r{round}` 防覆盖留存；E2E 失败自动抓图保存 PNG；零 LLM 生成标准 JUnit XML（[junit.mjs](../lib/agentic/acceptance/junit.mjs)）。
 
