@@ -41,6 +41,8 @@ release (零 LLM 生成 RTM 矩阵 / 集成测试总报告 / PSP 度量复盘 �
 
 工作台使用同版本的 `@playwright/test` 和 `playwright-core`。配置的模型加载 [Playwright Test Agents](https://playwright.dev/docs/test-agents) 角色定义，通过本地 `run-test-mcp-server` 操作真实 Edge。模型用量沿用本次运行的授权。
 
+工作台负责打开初始页面、运行用例和暂停调试。每个角色只接收当前阶段已完成的操作结果。再次请求初始化或调试时，工具返回这次操作的原始记录，保留当前页面和数据库。需要查看最新页面时使用 `browser_snapshot`。
+
 1. Planner 读取当前页面、业务需求和分配给界面的测试矩阵，用 `planner_save_plan` 保存场景。
 2. Generator 针对每个场景打开干净页面，操作界面、读取操作日志并写入原生 Playwright 用例。桌面和窄屏使用 Playwright 的两个项目配置。
 3. 调试时使用 `test_list` 和 `test_run`。失败时用 `test_debug` 暂停在出错页面，Healer 可检查当前页面并修改这一条用例。改动必须保留用例名和原有业务断言，不能跳过失败用例。每次修订都要再次执行该用例。

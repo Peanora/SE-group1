@@ -203,3 +203,85 @@ test('native first failure reports the failing project and separately marks unex
   assert.equal(recovered.scripts.browserTestCode.includes(read), true);
   assert.equal(recovered.status, 'passed');
 });
+
+test('Playwright roles can read completed steps without resetting a page or repeating execution', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-completed-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  const tracer = createPipelineTracer();
+  const stages = {
+    playwright_planner: ['planner_setup_page'],
+    playwright_generator: ['generator_setup_page'],
+    playwright_healer: ['test_list', 'test_run', 'test_debug'],
+  };
+  const llm = { async chat({ purpose, tools, messages }) {
+    if (purpose.startsWith('generate_http')) return { content: httpTestCode };
+    if (purpose === 'independent_review') return model([]).chat({ purpose, tools, messages });
+    const names = tools.map(t => t.function.name);
+    const last = messages.at(-1);
+    // The real model requested setup even when the old adapter omitted it.
+    if (last.role === 'user') return tool(stages[purpose][0], {});
+    const previous = last.tool_call_id.slice(3);
+    assert.doesNotMatch(messages[0].content, /(?:Invoke|Run) the `\w+_setup_page`|run `test_(?:run|debug)`/iu);
+    for (const name of Object.values(stages).flat()) {
+      assert.equal(names.includes(name), stages[purpose].includes(name), name);
+    }
+    for (const name of stages[purpose]) {
+      const { properties, additionalProperties } = tools.find(t => t.function.name === name).function.parameters;
+      assert.deepEqual(properties, {});
+      assert.equal(additionalProperties, false);
+    }
+    if (purpose === 'playwright_planner') {
+      assert.match(last.content, /Press me/u);
+      const one = planner();
+      one.toolCalls[0].arguments.suites[0].tests.shift();
+      return tool('planner_save_plan', one.toolCalls[0].arguments);
+    }
+    if (purpose === 'playwright_generator') {
+      if (previous === 'generator_setup_page') {
+        const target = last.content.match(/"Press me" \[ref=(\w+)\]/u)[1];
+        return tool('browser_click', { target, intent: 'Click it' });
+      }
+      if (previous === 'browser_click') return tool('generator_read_log', {});
+      assert.equal(previous, 'generator_read_log');
+      assert.match(last.content, /getByRole/u);
+      return tool('generator_write_test', { code: broken });
+    }
+    assert.doesNotMatch(messages[0].content, /test\.fixme|fixing assertions and expected values/iu);
+    if (previous === 'test_list') {
+      assert.match(last.content, /Button changes/u);
+      assert.doesNotMatch(last.content, /Taskflow seed/u);
+      return tool('test_run', {});
+    }
+    if (previous === 'test_run') {
+      assert.match(last.content, /getByTestId/u);
+      return tool('test_debug', {});
+    }
+    if (previous === 'test_debug') {
+      assert.match(last.content, /Paused on error/iu);
+      return tool('browser_snapshot', {});
+    }
+    assert.equal(previous, 'browser_snapshot');
+    assert.match(last.content, /button "123"/u);
+    return tool('generator_write_test', { code: click });
+  } };
+  const result = await runAgenticAcceptance({ rootDir, candidateCommit, candidateFiles: files, requirements: 'Click the button.',
+    llm, tracer, startRuntime: fixtureRuntime([]), runBrowser: true, maxTestRounds: 1 });
+  assert.equal(result.status, 'passed', result.error);
+  assert.equal(result.execution.browserSuite.passed, 2);
+  const calls = tracer.snapshot().e2e_test.logs.filter(l => l.category === 'playwright_mcp').map(l => l.message);
+  assert.deepEqual(calls.filter(name => Object.values(stages).flat().includes(name)), [
+    'planner_setup_page', 'generator_setup_page', 'test_list', 'test_run', 'test_debug', 'test_list', 'test_run',
+  ]);
+});
+
+test('Playwright roles cannot access a different stage or request arbitrary host actions', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-boundary-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  const llm = { async chat({ purpose }) {
+    if (purpose.startsWith('generate_http')) return { content: httpTestCode };
+    assert.equal(purpose, 'playwright_planner');
+    return tool('test_run', {});
+  } };
+  await assert.rejects(runAgenticAcceptance({ rootDir, candidateCommit, candidateFiles: files, requirements: 'Click the button.',
+    llm, startRuntime: fixtureRuntime([]), runBrowser: true, maxTestRounds: 1 }), /Invalid Playwright action: test_run/u);
+});
