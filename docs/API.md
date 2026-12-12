@@ -2,7 +2,7 @@
 
 [增量验收](INCREMENTAL_ACCEPTANCE.md)沿用原有节点与路由。设计用例可含 `checks`。运行结果可含 `actualCodingMode`，尝试记录可含 `frozenChecks` 和 `suiteRounds`，失败项可含 `observations`。历史记录缺失这些字段时按未提供处理。
 
-标准增量流程先在 `spec.sliceOutline` 保存概要。第 2 版含 `outcomes` 业务分组与 `sourceNotes` 原文补充约束。控制器生成的 `taskPlan.source` 为 `compiled`。自动登记原文时 `meeting.mode` 为 `source`，`sourceHash` 对应原文，`prdHash` 对应结构化基线，`seats` 为空。显式人工确认保留原会议和审批契约。`codingMode` 可表示选定的增量策略，只有实际进入编码时才记录 `actualCodingMode`。全部切片通过后，返回的 `spec` 含 `sliceDesigns` 与已合并的接口契约，`outlineHash` 标识原始概要，`specHash` 标识完整规格。执行套件中的 `batches` 给出每批的 `taskId`、`ids`、`sourceHash`、`scriptHash` 和通过数。
+标准增量流程先在 `spec.sliceOutline` 保存概要。`spec.nonFunctionalRequirements[*].owner` 可指向首次验证该要求的功能编号。对应 `testCases[*].reqIds` 保留功能与非功能编号，`owner` 用于路由，测试层仍由 `layer` 决定。第 2 版含 `outcomes` 业务分组与 `sourceNotes` 原文补充约束。控制器生成的 `taskPlan.source` 为 `compiled`。自动登记原文时 `meeting.mode` 为 `source`，`sourceHash` 对应原文，`prdHash` 对应结构化基线，`seats` 为空。显式人工确认保留原会议和审批契约。`codingMode` 可表示选定的增量策略，只有实际进入编码时才记录 `actualCodingMode`。全部切片通过后，返回的 `spec` 含 `sliceDesigns` 与已合并的接口契约，`outlineHash` 标识原始概要，`specHash` 标识完整规格。执行套件中的 `batches` 给出每批的 `taskId`、`ids`、`sourceHash`、`scriptHash` 和通过数。
 
 ## 1. Agentic SE 10 节点白盒交付与工作流引擎（默认引擎）
 

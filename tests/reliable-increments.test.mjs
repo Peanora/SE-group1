@@ -40,6 +40,7 @@ async function planningTrial(t, strict) {
     } }),
   });
   assert.equal(result.status, 'failed');
+  assert.equal(result.phase, 'design_review');
   assert.equal(result.meeting?.mode, 'source', result.error);
   assert.equal(result.meeting.sourceHash, digestText(source));
   assert.equal(result.meeting.prdHash, digestText(JSON.stringify(result.meeting.prd)));

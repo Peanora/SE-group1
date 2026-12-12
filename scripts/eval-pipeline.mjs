@@ -675,10 +675,10 @@ async function resolveEvalContext(rawOptions) {
     targetOutDir,
     signal: opts.signal ?? null,
     executor: opts.runDelivery ?? (opts.mode === 'live' ? runAgenticDelivery : createOfflineMockRunner()),
-    llmForRole: opts.mode === 'live' && !opts.runDelivery ? () => createAgenticLlm(opts.stopOnFirstFailure ? {
-      maxTransportRetries: 0,
+    llmForRole: opts.mode === 'live' && !opts.runDelivery ? () => createAgenticLlm({
+      ...(opts.stopOnFirstFailure && { maxTransportRetries: 0 }),
       onReceipt: receipt => console.log('[model receipt] ' + JSON.stringify(receipt)),
-    } : {}) : null,
+    }) : null,
   };
 }
 

@@ -1,0 +1,119 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { normalizeOutline } from '../lib/agentic/slices/outline.mjs';
+import { compileIncrementalPlan } from '../lib/agentic/planning.mjs';
+import { appendNfrRowsToRtm, runDesignReviewGate } from '../lib/agentic/design-review.mjs';
+import { sliceCases } from '../lib/agentic/acceptance/slice-cases.mjs';
+import { detailInput } from '../lib/agentic/slices/design.mjs';
+
+const source = [
+  'REQ-001 登录后展示用户名称。',
+  'REQ-002 管理员批准库存申请。',
+  'REQ-003 展示待审批数并可按状态筛选。',
+  'REQ-004 刷新后保留筛选状态。',
+].join('\n');
+const security = { category: 'security', requirement: '会话受保护。', testableClause: '登录返回 HttpOnly Cookie' };
+const atomicity = { category: 'integrity', requirement: '审批和扣减库存原子执行。', testableClause: '重复审批仅成功一次，第二次返回 409' };
+const raw = {
+  title: 'Board', summary: 'Approval flow', persistenceRequired: true,
+  sharedRules: ['One user per session'], dataModel: ['SQLite sessions and inventory'],
+  requirements: [
+    { id: 'REQ-001', nonFunctionalRequirements: [security] },
+    { id: 'REQ-002', nonFunctionalRequirements: [atomicity] },
+    { id: 'REQ-003', outcome: 'Filter' }, { id: 'REQ-004', outcome: 'Filter' },
+  ],
+  apiIndex: [
+    { method: 'POST', path: '/login', intent: 'Sign in', owner: 'REQ-001' },
+    { method: 'POST', path: '/approve', intent: 'Approve', owner: 'REQ-002' },
+  ],
+  uiFlows: ['Use list on desktop and 390px mobile'],
+  journeys: [{ title: 'Approve', reqIds: ['REQ-001', 'REQ-002'], steps: ['Login', 'Approve'], expectedResult: 'Approved' }],
+};
+const json = data => ({ content: JSON.stringify(data), finishReason: 'stop' });
+const row = (scenario, inputType = 'positive', viewport = 'api') => ({
+  inputType, scenario, viewport, expectedResult: scenario + ' expected outcome',
+});
+
+function trial({ omit = false, strict = true, rejected = false } = {}) {
+  const { spec, specHash } = normalizeOutline(raw, source);
+  const taskPlan = compileIncrementalPlan(spec);
+  const calls = [];
+  const llm = {
+    stopOnFirstFailure: strict,
+    async chat({ messages, purpose }) {
+      calls.push(purpose);
+      const input = JSON.parse(messages[1].content);
+      if (purpose === 'design_review_gate') {
+        assert.equal(input.testMatrix.filter(r => r.reqId.startsWith('NFR-')).length, 2);
+        return json({ verdict: rejected ? 'revise' : 'pass', summary: 'checked', blockingFindings: [] });
+      }
+      assert.equal(input.requirements.length + input.nfrs.length, 1);
+      if (input.nfrs.length) {
+        const rule = input.nfrs[0];
+        if (omit && rule.category === 'security' && !purpose.endsWith('_correct')) return json({ testMatrix: [] });
+        // Reproduce an earlier run: correct scenario, wrong echoed id.
+        return json({ testMatrix: [{ ...row(rule.testableClause, 'boundary'), reqId: 'REQ-004' }] });
+      }
+      return json({ testMatrix: ['positive', 'negative', 'boundary'].map(type => row(input.requirements[0].title, type)) });
+    },
+  };
+  const review = runDesignReviewGate({ llm, spec, specHash, requirements: source, taskPlan, schedule: taskPlan.schedule });
+  return { calls, spec, specHash, taskPlan, review };
+}
+
+test('controller binds one acceptance goal at a time and assigns security and atomicity to different increments', async () => {
+  const { review, spec, specHash, calls, taskPlan } = trial();
+  const result = await review;
+  assert.equal(result.verdict, 'pass');
+  assert.deepEqual(calls, ['design_review_matrix_TASK-001', 'design_review_matrix_TASK-001_NFR-001',
+    'design_review_matrix_TASK-003', 'design_review_matrix_TASK-003_NFR-002',
+    'design_review_matrix_TASK-004', 'design_review_matrix_TASK-004_REQ-004', 'design_review_gate']);
+  const tests = result.testPlan.testCases;
+  const api = task => sliceCases(taskPlan.tasks, tests, task, 'api');
+  const [service, page, approval, filter] = taskPlan.tasks;
+  assert.deepEqual(api(service).at(-1).reqIds, ['REQ-001', 'NFR-001']);
+  assert.deepEqual(api(approval).at(-1).reqIds, ['REQ-002', 'NFR-002']);
+  assert.equal(api(page).length, 0);
+  assert.equal(api(filter).length, 6);
+  assert.ok(api(filter).every(item => item.reqIds.every(id => id.startsWith('REQ-'))));
+  const ctx = { specResult: { spec, specHash }, runApiTest: true, runE2eTest: true, testCases: tests };
+  const detail = detailInput(ctx, { task: service, tasks: taskPlan.tasks, units: [] });
+  assert.deepEqual(detail.nonFunctionalRequirements.map(rule => rule.id), ['NFR-001']);
+  assert.ok(detail.cases.some(tc => tc.title.includes('HttpOnly')));
+  assert.ok(!detail.cases.some(tc => tc.title.includes('409')));
+});
+
+test('an empty quality test cannot pass or trigger downstream work in strict mode', async () => {
+  const { calls, review } = trial({ omit: true });
+  await assert.rejects(review, /NFR-001 未进入测试矩阵/u);
+  assert.deepEqual(calls, ['design_review_matrix_TASK-001', 'design_review_matrix_TASK-001_NFR-001']);
+});
+
+test('only the missing rule is corrected and independent rejection remains final', async () => {
+  const { calls, review } = trial({ omit: true, strict: false, rejected: true });
+  await assert.rejects(review, /设计评审阻塞/u);
+  assert.equal(calls.filter(purpose => purpose.endsWith('_correct')).length, 1);
+  assert.equal(calls[2], 'design_review_matrix_TASK-001_NFR-001_correct');
+  assert.equal(calls.at(-1), 'design_review_gate');
+});
+
+test('quality claims require an actual result for every bound case on the right layer in the last attempt', () => {
+  const spec = { nonFunctionalRequirements: [{ ...security, id: 'NFR-001' }, { ...atomicity, id: 'NFR-002' }] };
+  const testPlan = {
+    testMatrix: [{ id: 'TM-A', reqId: 'NFR-001' }, { id: 'TM-B', reqId: 'NFR-002' }],
+    testCases: [
+      { id: 'TC-001', matrixId: 'TM-A', layer: 'api' },
+      { id: 'TC-002', matrixId: 'TM-A', layer: 'e2e' },
+      { id: 'TC-003', matrixId: 'TM-B', layer: 'api' },
+    ],
+  };
+  const result = (id, passed = true) => ({ name: '[TC-00' + id + '] measured', passed });
+  const status = (http, browser) => appendNfrRowsToRtm({ rows: [], markdown: '' }, {
+    spec, testPlan, attempts: [{ http: { cases: [result(3)] } }, { http: { passed: 1, cases: http }, browser: { cases: browser } }],
+  }).nfrRows.map(r => r.status);
+  assert.deepEqual(status([result(7)], []), ['untested', 'untested']);
+  assert.deepEqual(status([result(1), result(2)], []), ['untested', 'untested']);
+  assert.deepEqual(status([result(1), result(3, false)], [result(2)]), ['verified', 'failed']);
+  assert.deepEqual(status([result(1), result(3)], [{ ...result(2), skipped: true }]), ['untested', 'verified']);
+  assert.deepEqual(status([result(1), result(3)], [result(2)]), ['verified', 'verified']);
+});
