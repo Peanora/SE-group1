@@ -8,7 +8,8 @@ import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import { createApp } from '../server.mjs';
 import { minimalEnv } from '../lib/runtime/managed-process.mjs';
-import { buildValidCodingChecklist, buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
+import { buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
+import { writeCodingFile, writeHomeTest } from './helpers/coding-fixtures.mjs';
 
 function createLocalSqliteRuntime() {
   return async function startRuntime({ workspace }) {
@@ -87,15 +88,9 @@ function createMockLlmForRole() {
       }
       if (role === 'coding') {
         const appSource = 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>Demo</main>" }; }, close(){} }; }';
-        return {
-          content: '',
-          toolCalls: [
-            { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: appSource }, argumentsText: '{}', parseError: null },
-            { id: 'c2', name: 'finish', arguments: { summary: 'Done', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', appSource, 1) }, argumentsText: '{}', parseError: null },
-          ],
-          finishReason: 'tool_calls',
-          receipt,
-        };
+        if (purpose.startsWith('coding_layer_2_')) return writeHomeTest(receipt);
+        const content = purpose.startsWith('coding_layer_0_') ? appSource.replace('<main>Demo</main>', '<main></main>') : appSource;
+        return writeCodingFile(receipt, 'src/app.mjs', content);
       }
       if (role === 'verification') {
         return { content: JSON.stringify({ coverageSummary: 'home', httpTestCode: httpScript, browserTestCode: browserScript }), toolCalls: [], finishReason: 'stop', receipt };

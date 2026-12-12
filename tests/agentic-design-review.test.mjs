@@ -17,7 +17,8 @@ import { buildDesignReviewMessages } from '../lib/agentic/prompts/design-review.
 import { buildRtmMatrix } from '../lib/agentic/reports.mjs';
 import { advanceRiskRegister } from '../lib/agentic/risk.mjs';
 import { runAgenticDelivery } from '../lib/agentic/delivery.mjs';
-import { buildValidCodingChecklist, buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
+import { buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
+import { writeCodingFile, writeHomeTest } from './helpers/coding-fixtures.mjs';
 
 function createLocalSqliteRuntime() {
   return async function startRuntime({ workspace }) {
@@ -168,15 +169,8 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
       }
       if (role === 'coding') {
         const appSource = 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>OK</main>" }; }, close(){} }; }';
-        return {
-          content: '',
-          toolCalls: [
-            { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: appSource }, argumentsText: '{}', parseError: null },
-            { id: 'c2', name: 'finish', arguments: { summary: 'Done', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', appSource, 1) }, argumentsText: '{}', parseError: null },
-          ],
-          finishReason: 'tool_calls',
-          receipt,
-        };
+        if (purpose.startsWith('coding_layer_1_')) return writeHomeTest(receipt);
+        return writeCodingFile(receipt, 'src/app.mjs', appSource);
       }
       if (role === 'verification') {
         verificationUserPrompt = messages[1]?.content || '';

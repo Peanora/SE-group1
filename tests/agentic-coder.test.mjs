@@ -182,6 +182,176 @@ test('agentic coder self-debugs a failing unit test via tool loop and freezes ve
   }
 });
 
+const incrementalApp = [
+  'export async function createApp() {',
+  '  return { async handle() { return { status: 200, headers: { "content-type": "text/html" }, body: "<h1>Ready</h1>" }; }, close() {} };',
+  '}',
+].join('\n');
+
+function writeAndFinish(file, content) {
+  return { toolCalls: [
+    { name: 'write_file', arguments: { path: file, content } },
+    { name: 'finish', arguments: { summary: file, checklistSelfCheck: buildValidCodingChecklist(file, content, 1) } },
+  ] };
+}
+
+async function runIncrement(t, pathsByLayer, turns, options = {}) {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'coding-increment-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  const tasks = [];
+  const layers = pathsByLayer.map((paths, layer) => ({
+    layer,
+    taskIds: paths.map(file => {
+      const id = 'TASK-' + String(tasks.length + 1).padStart(3, '0');
+      tasks.push({ id, title: 'Implement ' + id, writePaths: [file], acceptance: ['Check ' + id] });
+      return id;
+    }),
+  }));
+  return runAgenticCoder({
+    llm: scriptedLlm(turns), rootDir, requirements: 'Incremental delivery',
+    taskPlan: { tasks }, layeredPlan: { layers }, useSandbox: false,
+    startRuntime: createLocalMockRuntime(), maxTurns: 12, ...options,
+  });
+}
+
+test('coding increment dispatches siblings separately, resets context and reads earlier source on demand', async t => {
+  const snapshots = [];
+  const result = await runIncrement(t, [['src/db.mjs', 'src/app.mjs']], [
+    messages => {
+      snapshots.push(messages[1].content);
+      return writeAndFinish('src/db.mjs', 'export const version = 1;\n// private-detail-' + 'x'.repeat(30000));
+    },
+    messages => {
+      snapshots.push(messages[1].content);
+      assert.equal(messages.length, 2);
+      assert.doesNotMatch(messages[1].content, /private-detail/u);
+      assert.match(messages[1].content, /src\/db.mjs/u);
+      return { toolCalls: [{ name: 'read_file', arguments: { path: 'src/db.mjs', startLine: 1, endLine: 1 } }] };
+    },
+    messages => {
+      const read = JSON.parse(messages.at(-1).content);
+      assert.equal(read.content, 'export const version = 1;');
+      assert.equal(read.totalLines, 2);
+      return writeAndFinish('src/app.mjs', incrementalApp);
+    },
+  ]);
+  assert.equal(result.status, 'completed', result.error);
+  assert.match(snapshots[0], /Check TASK-001/u);
+  assert.doesNotMatch(snapshots[0], /Check TASK-002/u);
+  assert.match(snapshots[1], /Check TASK-002/u);
+  assert.deepEqual(result.layerCommits.map(c => [c.layer, c.taskIds]), [[0, ['TASK-001']], [0, ['TASK-002']]]);
+  assert.deepEqual(Object.values(result.taskStatuses).map(s => s.modelCalls), [1, 2]);
+  assert.equal(result.selfChecks.length, 1);
+  assert.equal(result.selfChecks[0].sourceHash, result.sourceHash);
+});
+
+test('coding increment visits a shared file again instead of inferring completion from its name', async t => {
+  const updated = 'export const stock = 5;';
+  const result = await runIncrement(t, [['src/db.mjs'], ['src/db.mjs'], ['src/app.mjs']], [
+    writeAndFinish('src/db.mjs', 'export const stock = 1;'),
+    writeAndFinish('src/db.mjs', updated),
+    writeAndFinish('src/app.mjs', incrementalApp),
+  ]);
+  assert.equal(result.status, 'completed', result.error);
+  assert.equal(result.files.find(f => f.path === 'src/db.mjs').content, updated);
+  assert.deepEqual(Object.values(result.taskStatuses).map(s => s.codingRounds), [1, 1, 1]);
+  assert.equal(new Set(result.layerCommits.map(c => c.commitSha)).size, 3);
+});
+
+test('coding increment cannot claim completion when the next task never got a turn', async t => {
+  const result = await runIncrement(t, [['src/app.mjs'], ['src/extra.mjs']], [
+    writeAndFinish('src/app.mjs', incrementalApp),
+  ], { maxTurns: 1 });
+  assert.equal(result.status, 'failed');
+  assert.notEqual(result.taskStatuses['TASK-002'].status, 'passed');
+  assert.ok(result.layerCommits.length <= 1);
+});
+
+test('coding increment cannot overwrite earlier work or prewrite a later task during a middle step', async t => {
+  const result = await runIncrement(t, [['src/db.mjs'], ['src/service.mjs'], ['src/app.mjs']], [
+    writeAndFinish('src/db.mjs', 'export const stock = 1;'),
+    { toolCalls: [
+      { name: 'delete_file', arguments: { path: 'src/db.mjs' } },
+      { name: 'write_file', arguments: { path: 'src/app.mjs', content: incrementalApp } },
+    ] },
+    messages => {
+      for (const item of messages.slice(-2)) assert.equal(JSON.parse(item.content).ok, false);
+      return writeAndFinish('src/service.mjs', 'export const list = () => [];');
+    },
+    writeAndFinish('src/app.mjs', incrementalApp),
+  ]);
+  assert.equal(result.status, 'completed', result.error);
+  assert.equal(result.files.find(f => f.path === 'src/db.mjs').content, 'export const stock = 1;');
+  assert.equal(result.layerCommits[1].fileCount, 2);
+});
+
+test('coding increment does not freeze a failed or empty edit at the turn boundary', async t => {
+  const result = await runIncrement(t, [['src/app.mjs'], ['src/extra.mjs']], [
+    writeAndFinish('src/app.mjs', incrementalApp),
+    { toolCalls: [{ name: 'edit_file', arguments: { path: 'src/extra.mjs', target: 'missing', replacement: 'x' } }] },
+  ], { maxTurns: 2 });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.taskStatuses['TASK-002'].status, 'failed');
+  assert.equal(result.layerCommits.length, 1);
+});
+
+test('coding increment binds only unique exact evidence and stops tool processing at accepted finish', async t => {
+  const source = 'export const v = 1;\n// note\n// note';
+  const step = writeAndFinish('src/model.mjs', source);
+  const finish = step.toolCalls[1];
+  const evidence = finish.arguments.checklistSelfCheck.checks[0].evidence;
+  evidence.startLine = evidence.endLine = 88;
+  const ambiguous = structuredClone(finish);
+  ambiguous.arguments.checklistSelfCheck.checks[0].evidence.quote = '// note';
+  const fake = structuredClone(finish);
+  fake.arguments.checklistSelfCheck.checks[0].evidence.quote = 'export const v = 2;';
+  const result = await runIncrement(t, [['src/model.mjs'], ['src/app.mjs']], [
+    { toolCalls: [step.toolCalls[0], ambiguous, fake] },
+    messages => {
+      for (const item of messages.slice(-2)) assert.equal(JSON.parse(item.content).checklist.reason, 'unverified_evidence');
+      return { toolCalls: [finish, { name: 'delete_file', arguments: { path: 'src/model.mjs' } }] };
+    },
+    writeAndFinish('src/app.mjs', incrementalApp),
+  ]);
+  assert.equal(result.status, 'completed', result.error);
+  const verified = result.codingChecklists[0].checklist.checks[0].evidence;
+  assert.deepEqual(verified, { ...evidence, startLine: 1, endLine: 1 });
+  assert.equal(result.files.find(f => f.path === 'src/model.mjs').content, source);
+  assert.equal(result.toolCalls.some(c => c.tool === 'delete_file'), false);
+});
+
+test('coding increment keeps syntax checks local and requires a real final runtime check', async t => {
+  const brokenApp = incrementalApp.replace('status: 200', 'status: 500');
+  const result = await runIncrement(t, [['src/model.mjs'], ['src/app.mjs']], [
+    writeAndFinish('src/model.mjs', 'export const invalid = ;'),
+    messages => {
+      const response = JSON.parse(messages.at(-1).content);
+      assert.equal(response.layerCheck.syntax.ok, false);
+      return writeAndFinish('src/model.mjs', 'export const valid = 1;');
+    },
+    writeAndFinish('src/app.mjs', brokenApp),
+  ], { maxTurns: 3 });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.selfChecks.length, 1);
+  assert.equal(result.selfChecks[0].smoke.status, 500);
+  assert.equal(result.layerCommits.length, 1);
+  assert.equal(result.taskStatuses['TASK-002'].status, 'failed');
+});
+
+test('coding increment preserves the original single-stage path on review rework', async t => {
+  const result = await runIncrement(t, [['src/model.mjs'], ['src/app.mjs']], [
+    messages => {
+      assert.match(messages[1].content, /fix the review finding/u);
+      assert.doesNotMatch(messages[1].content, /## Current task/u);
+      return writeAndFinish('src/app.mjs', incrementalApp);
+    },
+  ], { attempt: 2, feedback: 'fix the review finding' });
+  assert.equal(result.status, 'completed', result.error);
+  assert.equal(result.turns, 1);
+  assert.equal(result.receipts[0].purpose, 'coding_turn_1');
+  assert.equal(result.selfChecks.length, 1);
+});
+
 test('agentic coder blocks protected shell writes and rejects premature finish()', async () => {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-coder-guard-'));
   try {

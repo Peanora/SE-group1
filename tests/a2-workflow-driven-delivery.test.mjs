@@ -8,7 +8,8 @@ import { pathToFileURL } from 'node:url';
 import { createDefaultWorkflowGraphDraft } from '../lib/core/contracts.mjs';
 import { runAgenticDelivery } from '../lib/agentic/delivery.mjs';
 import { validateWorkflowGraph } from '../lib/agentic/workflow-validator.mjs';
-import { buildValidCodingChecklist, buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
+import { buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
+import { writeFallbackPage } from './helpers/coding-fixtures.mjs';
 
 function createLocalRuntime() {
   return async function startRuntime({ workspace }) {
@@ -88,15 +89,7 @@ function createOrderTrackingLlm(executionOrder) {
       }
       if (role === 'coding') {
         const appSource = 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>ok</main>" }; }, close(){} }; }\n';
-        return {
-          content: '',
-          toolCalls: [
-            { id: 'w1', name: 'write_file', arguments: { path: 'src/app.mjs', content: appSource }, argumentsText: '{}', parseError: null },
-            { id: 'f1', name: 'finish', arguments: { summary: 'done', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', appSource, 1) }, argumentsText: '{}', parseError: null },
-          ],
-          finishReason: 'tool_calls',
-          receipt,
-        };
+        return writeFallbackPage(receipt, appSource, '<main>ok</main>');
       }
       if (role === 'verification') {
         return {

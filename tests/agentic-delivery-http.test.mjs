@@ -10,6 +10,7 @@ import { createAgenticDeliveryService } from '../lib/agentic/delivery.mjs';
 import { readWebArchiveEntries } from '../lib/runtime/web-archive.mjs';
 import { normalizeSpec, normalizeTaskDag } from '../lib/agentic/planning.mjs';
 import { buildValidCodingChecklist, buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
+import { writeCodingFile, writeFallbackPage } from './helpers/coding-fixtures.mjs';
 
 async function removeTempDir(dir) {
   await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
@@ -173,15 +174,11 @@ function createReworkFlowLlm() {
         codingTurn += 1;
         const checklistSelfCheck = buildValidCodingChecklist('src/app.mjs', NOTES_APP_INITIAL_SOURCE, 1);
         if (codingTurn === 1) {
-          return {
-            content: '',
-            toolCalls: [
-              { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: NOTES_APP_INITIAL_SOURCE }, argumentsText: '{}', parseError: null },
-              { id: 'c2', name: 'finish', arguments: { summary: 'Initial notes app.', checklistSelfCheck }, argumentsText: '{}', parseError: null },
-            ],
-            finishReason: 'tool_calls', usage: usage100, receipt,
-          };
+          const storage = NOTES_APP_INITIAL_SOURCE.split('  return {')[0] + '  return { close() { db.close(); } };\n}';
+          return writeCodingFile(receipt, 'src/app.mjs', storage);
         }
+        if (codingTurn === 2) return writeCodingFile(receipt, 'src/app.mjs', NOTES_APP_INITIAL_SOURCE);
+        if (codingTurn === 3) return writeCodingFile(receipt, 'tests/app.test.mjs', LAYERED_TEST_SOURCE);
         return {
           content: '',
           toolCalls: [
@@ -281,6 +278,8 @@ function assertReworkReviewDetails(runDetail) {
 
 function assertReworkScheduleAndTasks(runDetail) {
   assert.ok(Array.isArray(runDetail.layerCommits) && runDetail.layerCommits.length >= 3, 'Expected incremental commits across all 3 topological layers');
+  assert.deepEqual(runDetail.layerCommits.slice(0, 3).map(c => c.taskIds), [['TASK-001'], ['TASK-002'], ['TASK-003']]);
+  assert.equal(new Set(runDetail.layerCommits.slice(0, 3).map(c => c.commitSha)).size, 3);
   assert.equal(runDetail.taskStatuses?.['TASK-001']?.status, 'passed');
   assert.ok(runDetail.taskStatuses?.['TASK-001']?.commitSha);
   assert.equal(runDetail.taskStatuses?.['TASK-003']?.status, 'passed');
@@ -383,8 +382,8 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
     assert.equal(status.attempts[1].routing, 'accepted');
     assert.equal(status.releaseVerification.status, 'checks_passed');
     assert.equal(status.downloadReady, true);
-    // 7 meeting (3 seats + 3 cross-critiques + 1 moderator; no inScope -> 0 votes) + 1 spec + 1 PM + 2 design_review (gate + QA test plan audit) + 3 coding (L0 + L2 + rework) + 1 test gen + 8 review (4 seats x 2 rounds) = 23
-    assert.equal(status.usage.calls, 23);
+    // 7 meeting (3 seats + 3 cross-critiques + 1 moderator; no inScope -> 0 votes) + 1 spec + 1 PM + 2 design_review (gate + QA test plan audit) + 4 coding (L0 + L1 on the same file + L2 + rework) + 1 test gen + 8 review (4 seats x 2 rounds) = 24
+    assert.equal(status.usage.calls, 24);
 
     await assertReworkDeliveryArtifacts(baseUrl, projectId, runId);
     await assertReworkZipAndVerify(baseUrl, projectId, runId);
@@ -404,15 +403,7 @@ test('agentic delivery stops after 2 consecutive attempts with identical blockin
       }
       if (role === 'coding') {
         const stubSource = 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>stub</main>" }; }, close(){} }; }';
-        return {
-          content: '',
-          toolCalls: [
-            { id: 'c1', name: 'write_file', arguments: { path: 'src/app.mjs', content: stubSource }, argumentsText: '{}', parseError: null },
-            { id: 'c2', name: 'finish', arguments: { summary: 'stub', checklistSelfCheck: buildValidCodingChecklist('src/app.mjs', stubSource, 1) }, argumentsText: '{}', parseError: null },
-          ],
-          finishReason: 'tool_calls',
-          receipt,
-        };
+        return writeFallbackPage(receipt, stubSource, '<main>stub</main>');
       }
       if (role === 'verification') {
         return {
@@ -715,6 +706,7 @@ function createIterationFlowLlm(onIteration) {
       }
       if (role === 'coding') {
         const checklistSelfCheck = buildValidCodingChecklist('src/app.mjs', NOTES_APP_VALIDATED_SOURCE, 1);
+        if (purpose.startsWith('coding_layer_1_')) return writeCodingFile(receipt, 'tests/app.test.mjs', LAYERED_TEST_SOURCE);
         if (isIteration) {
           assert.match(allUserText, /Existing Workspace Files/u);
           return {
@@ -877,6 +869,7 @@ function createPrdGateLlm(state) {
         };
       }
       if (role === 'coding') {
+        if (purpose.startsWith('coding_layer_1_')) return writeCodingFile(receipt, 'tests/app.test.mjs', LAYERED_TEST_SOURCE);
         return {
           content: '',
           toolCalls: [
