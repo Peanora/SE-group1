@@ -885,3 +885,24 @@ test('agentic coder browserSmoke tolerates expected HTTP 401 on /api/auth/me dur
     await rm(rootDir, { recursive: true, force: true });
   }
 });
+
+test('a resumed integration repair gets one full work slot without shrinking the delivery budget', async t => {
+  const { allocateCodingBudget } = await import('../lib/agentic/nodes/context.mjs');
+  const ctx = {
+    limits: { ...AGENTIC_BUDGET }, totalCalls: 104, budgetOverrides: {}, controller: new AbortController(),
+    startedAt: Date.now(), codingDraft: { taskId: null }, taskPlan: { tasks: Array(6).fill({}) },
+  };
+  t.after(() => clearTimeout(ctx.timer));
+  const full = allocateCodingBudget(ctx, 6);
+  const previous = { ...ctx.limits };
+  const retry = allocateCodingBudget(ctx, 0);
+  assert.equal(retry.maxTurns, full.maxTurnsPerTask);
+  assert.equal(retry.timeoutMs, full.timeoutMs / 6);
+  assert.equal(ctx.limits.timeoutMs, previous.timeoutMs);
+  assert.equal(ctx.limits.maxTotalCalls, previous.maxTotalCalls);
+  ctx.budgetOverrides = { maxTotalCalls: 120, timeoutMs: 58_000, maxCoderTurnsPerAttempt: 8 };
+  Object.assign(ctx.limits, ctx.budgetOverrides);
+  assert.equal(allocateCodingBudget(ctx, 0).maxTurns, 8);
+  assert.equal(ctx.limits.maxTotalCalls, 120);
+  assert.equal(ctx.limits.timeoutMs, 58_000);
+});

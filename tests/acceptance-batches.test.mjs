@@ -136,3 +136,40 @@ test('acceptance batches reject unsafe fragments and never repeat an already val
   assert.equal(llm.calls.filter(c => tags(c.input) === '[REQ-001][REQ-002]').length, 1);
   assert.equal(llm.calls.filter(c => c.purpose.includes('browser')).length, 0);
 });
+
+test('HTTP batches see setup preconditions from other requirements but keep their own scope', async () => {
+  const llm = mock(ok);
+  const scoped = structuredClone(options);
+  scoped.spec.requirements[2].description = 'Only create a reservation with positive stock.';
+  await generateAcceptanceScripts({ ...scoped, llm });
+  assert.match(llm.calls[0].input, /Only create a reservation with positive stock/u);
+  assert.equal(tags(llm.calls[0].input), '[REQ-001][REQ-002]');
+  assert.doesNotMatch(llm.calls[0].input, /REQ-003 raw/u);
+});
+
+test('HTTP revision only regenerates a uniquely located failing batch and falls back for ambiguous feedback', async () => {
+  const previousScripts = await generateAcceptanceScripts({ ...options, llm: mock(ok) });
+  const name = '[REQ-003][REQ-004][REQ-005][REQ-006] home';
+  const feedback = { httpFailures: [{ name }], issues: [{ target: 'http.test.mjs', evidence: name }] };
+  const llm = mock(ok);
+  const result = await generateAcceptanceScripts({ ...options, llm, previousScripts, feedback });
+  assert.deepEqual(llm.calls.map(c => c.purpose), ['revise_http_script_2']);
+  assert.equal(result.parts[0].code, previousScripts.parts[0].code);
+  assert.equal(result.parts[2].code, previousScripts.parts[2].code);
+  assert.equal(result.httpHash, previousScripts.httpHash);
+  const all = mock(ok);
+  await generateAcceptanceScripts({ ...options, llm: all, previousScripts,
+    feedback: { ...feedback, issues: [{ target: 'http.test.mjs', evidence: 'missing test in another feature' }] } });
+  assert.equal(all.calls.length, 3);
+});
+
+test('HTTP correction rejects missing cases, tags, assertion loss and test names in comments', async () => {
+  const { assertNoHttpRelaxation } = await import('../lib/agentic/acceptance/validation.mjs');
+  const one = http('[REQ-001][TM-001]');
+  const two = one + '\ntest("[REQ-002] case", () => { assert.ok(true); assert.equal(1,1); });';
+  assert.throws(() => assertNoHttpRelaxation(two, one), /relaxation/u);
+  assert.throws(() => assertNoHttpRelaxation(two, two.replace('[TM-001]', '')), /relaxation/u);
+  assert.throws(() => assertNoHttpRelaxation(two, two.replace('assert.ok(true);', '/* assert.ok(true); */')), /relaxation/u);
+  assert.equal(validateAcceptanceScript('// test("fake", () => { assert.equal(1,1); });').ok, false);
+  assert.doesNotThrow(() => assertNoHttpRelaxation(two, two.replace(' home', ' repaired fixture')));
+});

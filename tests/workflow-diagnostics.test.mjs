@@ -56,3 +56,31 @@ test('smoke exposes an authentication request loop without leaking query data or
   assert.match(result.error, /401.*\/api\/me/u);
   assert.doesNotMatch(result.error, /private-query/u);
 });
+
+test('transport reset retries once, accounts for both receipts, honors cancellation and never retries a model response', async t => {
+  const { createDeliveryContext, cleanupDeliveryContext } = await import('../lib/agentic/nodes/context.mjs');
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const rootDir = await mkdtemp(join(tmpdir(), 'reconnect-'));
+  const errors = ['UND_ERR_SOCKET', null, 'ECONNRESET', 'ECONNRESET', 'invalid_model_response'];
+  let calls = 0;
+  const ctx = await createDeliveryContext({ rootDir, requirements: 'transport fixture',
+    llmForRole: () => ({ async chat() {
+      const code = errors[calls++];
+      if (!code) return { content: 'ok', receipt: { usageKnown: true } };
+      throw Object.assign(new Error('transport', { cause: { code } }), { receipt: { usageKnown: false } });
+    } }),
+  });
+  t.after(async () => { await cleanupDeliveryContext(ctx); await rm(rootDir, { recursive: true, force: true }); });
+  const model = ctx.guardedLlm('verification');
+  assert.equal((await model.chat({ purpose: 'playwright_planner' })).content, 'ok');
+  assert.deepEqual(ctx.allReceipts.map(r => r.usageKnown), [false, true]);
+  await assert.rejects(model.chat({}), /transport/u);
+  assert.equal(calls, 4);
+  await assert.rejects(model.chat({}), /transport/u);
+  assert.equal(ctx.totalCalls, 5);
+  assert.equal(ctx.allReceipts.length, 5);
+  await assert.rejects(model.chat({ signal: AbortSignal.abort(new Error('cancelled')) }), /cancelled/u);
+  assert.equal(calls, 5);
+});
