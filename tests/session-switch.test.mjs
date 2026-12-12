@@ -203,3 +203,25 @@ test('account round trip exercises pending filters and detects a permanently bus
     }
   }
 });
+
+test('a late Edge response after probe success cannot crash the controller or mutate the published trace', async () => {
+  const { observeProbeResponses } = await import('../lib/agentic/coder/probe-diagnostics.mjs');
+  const events = new Map();
+  const report = {};
+  const page = {
+    on(name, handler) { events.set(name, handler); },
+    off(name, handler) { if (handler === events.get(name)) events.delete(name); },
+  };
+  const stop = observeProbeResponses(page, 'http://localhost', report);
+  const queued = events.get('response');
+  const response = { url: () => 'http://localhost/api/stats?value=secret',
+    request: () => ({ resourceType: () => 'fetch', method: () => 'GET' }), status: () => 200 };
+  queued(response);
+  assert.deepEqual(report.responses, ['GET /api/stats 200']);
+  delete report.responses;
+  assert.doesNotThrow(() => queued(response));
+  stop();
+  assert.equal(events.size, 0);
+  assert.doesNotThrow(() => queued(response));
+  assert.deepEqual(report, {});
+});
