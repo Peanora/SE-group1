@@ -1,0 +1,115 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createApp } from '../server.mjs';
+import { createDefaultWorkflowGraphDraft } from '../lib/core/contracts.mjs';
+import { withBrowserJourney, checkLocalColdStart } from './helpers/native-delivery.mjs';
+import { createLocalSqliteRuntime, createMockLlmForRole } from './helpers/studio-fixture.mjs';
+
+async function setup(t, intercept) {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'tf-stage-'));
+  const factory = withBrowserJourney(createMockLlmForRole(), 'Demo');
+  const calls = [];
+  const app = await createApp({
+    dataDir, agenticDeliveryDefault: true, agenticUseSandbox: false, agenticStartRuntime: createLocalSqliteRuntime(),
+    agenticColdStartCheck: checkLocalColdStart(createLocalSqliteRuntime()), agenticRunBrowser: true, agenticVerifyArchive: true,
+    agenticLlmForRole: role => ({ chat: async input => {
+      calls.push(input.purpose);
+      intercept?.(input);
+      return factory(role).chat(input);
+    } }),
+  });
+  t.after(async () => { await app.close(); await rm(dataDir, { force: true, recursive: true, maxRetries: 5 }); });
+  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  const base = 'http://127.0.0.1:' + app.server.address().port + '/api/projects';
+  const post = async (url, body, status) => {
+    const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await res.json();
+    assert.equal(res.status, status, JSON.stringify(data).slice(0, 360));
+    return data;
+  };
+  const { project } = await post(base, { name: 'Demo', filename: 'req.md', content: 'Show a Demo home page.' }, 201);
+  const root = base + '/' + project.id + '/runs';
+  const graph = createDefaultWorkflowGraphDraft({ projectId: project.id });
+  let url;
+  const launch = async () => {
+    const { run } = await post(root, { mode: 'model', workflowGraph: graph,
+      automaticDelivery: { engine: 'agentic', modelUsageConfirmed: true, workflowTemplate: 'standard' } }, 201);
+    url = root + '/' + run.id;
+  };
+  const read = async () => (await (await fetch(url)).json()).run;
+  const settle = async () => {
+    const end = Date.now() + 100_000;
+    while (Date.now() < end) {
+      const run = await read();
+      if (run.status !== 'running') return run;
+      await delay(110);
+    }
+    assert.fail('Timed out at ' + (await read()).automaticDelivery.phase);
+  };
+  const control = (op, data, status = 200) => post(url + '/control/' + op, data, status);
+  return { graph, calls, launch, read, settle, control };
+}
+
+test('the published graph keeps ten human gates and only repeats Review after a targeted revision', async t => {
+  const { graph, calls, launch, settle, control } = await setup(t);
+  for (const node of graph.nodes) node.requireHumanApproval = true;
+  await launch();
+  for (const node of graph.nodes) {
+    const run = await settle();
+    const id = node.id;
+    const waiting = id === 'meeting' ? 'awaiting_prd_approval' : 'awaiting_human';
+    assert.equal(run.status, waiting, id + ' / ' + run.automaticDelivery.error);
+    if (id !== 'meeting') assert.equal(run.pendingHumanNodeId, id);
+    assert.equal(run.nodeTraces[id].status, 'awaiting_approval');
+    assert.equal(run.automaticDelivery.status, waiting);
+    if (id === 'intake') assert.equal(calls.length, 0);
+    if (id === 'spec') assert.ok(!run.approvals.spec);
+    if (id === 'api_test') {
+      assert.equal(calls.filter(x => x === 'playwright_planner').length, 0);
+      await control('human-decision', { nodeId: 'release', action: 'approve' }, 409);
+    }
+    if (id === 'review') {
+      const before = calls.length;
+      await control('human-decision', { nodeId: id, action: 'revise', feedback: '核对首页的验收结果' });
+      const repeated = await settle();
+      assert.equal(repeated.pendingHumanNodeId, 'review', repeated.automaticDelivery.error);
+      assert.deepEqual(calls.slice(before), ['independent_review']);
+    }
+    await control('human-decision', { nodeId: id, action: 'approve', feedback: '已核对' });
+  }
+  const done = await settle();
+  assert.equal(done.status, 'completed', done.automaticDelivery.error);
+  assert.equal(done.integrationReport.overallPassed, true);
+  assert.equal(calls.filter(p => p === 'playwright_planner').length, 1);
+  assert.equal(calls.filter(p => p.startsWith('coding_layer_')).length, 3);
+  assert.equal(done.automaticDelivery.usage.calls, calls.length);
+  assert.equal(done.automaticDelivery.attempts.length, 1);
+  assert.equal(done.nodeTraces.review.status, 'passed');
+  assert.ok(done.decisions.some(item => item.action === 'revise' && item.nodeId === 'review'));
+});
+
+test('a review service interruption resumes from the frozen browser result without replaying Dev or the tests', async t => {
+  let interrupt = true;
+  const { calls, launch, settle, control, read } = await setup(t, ({ purpose }) => {
+    if (purpose === 'independent_review' && interrupt) throw new Error('review service unavailable');
+  });
+  await launch();
+  const failed = await settle();
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.nodeTraces.e2e_test.status, 'passed');
+  assert.equal(failed.nodeTraces.review.status, 'failed');
+  const prior = calls.length;
+  interrupt = false;
+  await control('retry-node', { nodeId: 'release' }, 409);
+  assert.equal((await read()).status, 'failed');
+  await control('retry-node', { nodeId: 'review', modelUsageConfirmed: true });
+  const done = await settle();
+  assert.equal(done.status, 'completed', done.automaticDelivery.error);
+  assert.deepEqual(calls.slice(prior), ['independent_review']);
+  assert.equal(done.nodeTraces.review.inputContext.candidateCommit, failed.nodeTraces.e2e_test.inputContext.candidateCommit);
+  assert.equal(done.automaticDelivery.releaseVerification.status, 'checks_passed');
+});
