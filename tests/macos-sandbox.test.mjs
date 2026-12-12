@@ -11,7 +11,19 @@ import {
 } from '../lib/runtime/sandbox-platform.mjs';
 import { createWindowsSandbox } from '../lib/runtime/windows-sandbox.mjs';
 
-test('defaultSandboxExecutable resolves /usr/bin/sandbox-exec on macOS and preserves explicit empty string', () => {
+test('defaultSandboxExecutable resolves /usr/bin/sandbox-exec on macOS and preserves explicit empty string', t => {
+  // Emulate an unconfigured machine even when Windows integration tests have
+  // provided a real executable for the rest of the suite.
+  const configured = process.env.EXECUTION_SANDBOX_EXE;
+  t.after(() => {
+    if (configured === undefined) delete process.env.EXECUTION_SANDBOX_EXE;
+    else process.env.EXECUTION_SANDBOX_EXE = configured;
+  });
+  process.env.EXECUTION_SANDBOX_EXE = '/custom/from-environment';
+  assert.equal(defaultSandboxExecutable(undefined, 'darwin'), '/custom/from-environment');
+  assert.equal(defaultSandboxExecutable(undefined, 'win32'), '/custom/from-environment');
+  assert.equal(defaultSandboxExecutable('', 'win32'), '');
+  delete process.env.EXECUTION_SANDBOX_EXE;
   assert.equal(defaultSandboxExecutable(undefined, 'darwin'), MACOS_SANDBOX_EXECUTABLE);
   assert.equal(defaultSandboxExecutable(undefined, 'win32'), undefined);
   assert.equal(defaultSandboxExecutable('', 'darwin'), '');

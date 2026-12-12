@@ -303,6 +303,7 @@ test('real acceptance preserves the original cookie across a restart but rejects
   const { workspace } = await fixture(t, `export async function createApp() {
     return { handle(req) {
       if (req.path === '/login') return { status: 200, headers: { 'set-cookie': 'app_session=demo; HttpOnly; Path=/' }, body: 'ok' };
+      if (req.path === '/logout') return { status: 200, headers: { 'set-cookie': 'app_session=; Max-Age=0; HttpOnly; Path=/' }, body: 'bye' };
       return { status: req.headers.cookie === 'app_session=demo' ? 200 : 401, body: 'whoami' };
     } };
   }`);
@@ -312,12 +313,24 @@ test('real acceptance preserves the original cookie across a restart but rejects
     import assert from 'node:assert/strict';
     import { requestJson, restartApp, resetApp } from './harness.mjs';
     test('original cookie survives restart only', async () => {
-      const { cookieHeader } = await requestJson('/login', { method: 'POST' });
+      const { cookieHeader, setCookies, headers } = await requestJson('/login', { method: 'POST' });
+      assert.deepEqual(setCookies, ['app_session=demo; HttpOnly; Path=/']);
+      assert.equal(headers['set-cookie'], setCookies[0]);
       const who = () => requestJson('/me', { headers: { cookie: cookieHeader } });
+      const pair = setCookies[0].split(';')[0];
+      const manual = () => requestJson('/me', { headers: { Cookie: pair } });
+      assert.equal((await manual()).status, 200);
       assert.equal((await who()).status, 200);
       await restartApp();
       assert.equal((await who()).status, 200);
+      assert.equal((await manual()).status, 200);
+      const logout = await requestJson('/logout', { method: 'POST', headers: { cookie: cookieHeader } });
+      assert.deepEqual(logout.setCookies, ['app_session=; Max-Age=0; HttpOnly; Path=/']);
       await resetApp();
+      assert.equal((await who()).status, 401);
+      assert.equal((await manual()).status, 401);
+      const next = await requestJson('/login', { method: 'POST' });
+      assert.notEqual(next.cookieHeader, cookieHeader);
       assert.equal((await who()).status, 401);
     });
   `;
