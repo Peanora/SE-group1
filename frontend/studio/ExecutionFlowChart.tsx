@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useActiveRail } from './useActiveRail';
 import { Check, CircleAlert, Clock3, CodeXml, FileInput, FileText, GitBranch, Globe2, ListChecks, Loader2, MessagesSquare, PackageCheck, SearchCheck, SkipForward, TestTube2 } from 'lucide-react';
 import type { AutomaticDeliveryStatus, NodeTrace, RunRecord, StudioViewId } from './types';
 
@@ -46,21 +46,7 @@ export function ExecutionFlowChart({ selected, traces, onSelect }: {
   traces: Record<string, NodeTrace>;
   onSelect: (id: string) => void;
 }) {
-  const rail = useRef<HTMLElement>(null);
-  useEffect(() => {
-    const parent = rail.current;
-    const item = parent?.querySelector<HTMLElement>('[aria-current="step"]');
-    if (!parent || !item) return;
-    const center = () => {
-      if (parent.scrollWidth > parent.clientWidth) {
-        parent.scrollLeft = item.offsetLeft - (parent.clientWidth - item.offsetWidth) / 2;
-      }
-    };
-    center();
-    const observer = new ResizeObserver(center);
-    observer.observe(parent);
-    return () => observer.disconnect();
-  }, [selected]);
+  const rail = useActiveRail(selected);
   return <nav className="tf-path" aria-label="交付进度" ref={rail}>
     {stages.map(({ id, label, icon: Icon }) => {
       const status = traces[id]?.status || 'pending';

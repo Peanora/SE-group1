@@ -241,6 +241,16 @@ test('workbench UI supports starting, observing, and downloading an Agentic deli
         await page.locator('.st-mobile-tabs button', { hasText: '任务编排图' }).click();
         await page.getByTestId('dag-tab-gantt').click();
         await page.getByTestId('dag-gantt-view').waitFor({ state: 'visible', timeout: 10_000 });
+        await page.locator('.st-mobile-tabs button', { hasText: '运行复盘' }).click();
+        const historyTab = page.locator('.st-mobile-tabs [aria-current="page"]');
+        await page.getByTestId('rtm-matrix-card').waitFor({ state: 'visible' });
+        assert.equal(await historyTab.count(), 1);
+        await page.setViewportSize({ width: 1280, height: 800 });
+        await page.setViewportSize({ width: 375, height: 812 });
+        await page.waitForFunction(() => {
+          const item = document.querySelector('.st-mobile-tabs [aria-current="page"]')?.getBoundingClientRect();
+          return item && item.width > 0 && item.left >= 0 && item.right <= innerWidth + 1;
+        }, null, { timeout: 5000 });
       }
 
       const dims = await page.evaluate(() => ({

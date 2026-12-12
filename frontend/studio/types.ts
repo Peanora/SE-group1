@@ -192,7 +192,17 @@ export interface NodeHandoffContract {
   nextPromptPreview?: string;
 }
 
+export interface SessionSwitchEvidence {
+  ok: boolean;
+  viewport?: string;
+  sourceHash?: string;
+  delayedReads?: number;
+  latencyMs?: number;
+  error?: string;
+}
+
 export interface NodeTestSuite {
+  sessionSwitch?: SessionSwitchEvidence;
   skipped?: boolean;
   notRun?: number;
   latencyStats?: { count?: number; p95Ms?: number; maxMs?: number } | null;
@@ -389,6 +399,7 @@ export interface DeliveryAttempt {
     testsPassed: number;
     testsFailed: number;
     smokeOk: boolean;
+    sessionSwitch?: SessionSwitchEvidence;
   } | null;
   http?: { passed: number; failed: number; cases?: AttemptCase[] };
   browser?: { passed: number; failed: number; cases?: AttemptCase[] };

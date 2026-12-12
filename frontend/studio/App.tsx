@@ -1,3 +1,4 @@
+import { useActiveRail } from './useActiveRail';
 import { canDownload } from './delivery';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -93,6 +94,7 @@ export function StudioApp() {
   const [selectedRunId, setSelectedRunId] = useState<string>('');
   const [automatic, setAutomatic] = useState<AutomaticDeliveryStatus | null>(null);
   const [view, setView] = useState<StudioViewId>('requirements');
+  const mobileTabs = useActiveRail(view, Boolean(project));
   const selection = useRef(0);
   const [loadedSelection, setLoadedSelection] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -792,11 +794,12 @@ export function StudioApp() {
 
         {/* Mobile Quick View Bar */}
         {project && (
-          <nav className="st-mobile-tabs" aria-label="视图切换">
+          <nav className="st-mobile-tabs" aria-label="视图切换" ref={mobileTabs}>
             {navItems.map(({ id, label }) => (
               <button
                 key={id}
                 type="button"
+                aria-current={view === id ? 'page' : undefined}
                 className={view === id ? 'is-active' : ''}
                 onClick={() => setView(id)}
               >

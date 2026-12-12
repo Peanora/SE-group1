@@ -2,9 +2,24 @@ import { safeTrace } from '../../lib/agentic/diagnostics.mjs';
 import { useState } from 'react';
 import { CheckCircle2, CircleDashed, FileCode2, FileText, Search, ChevronRight, XCircle } from 'lucide-react';
 import { executionDetail, resultLabel, summarizeCoverage, verifiedCount } from './coverage';
-import type { AutomaticDeliveryStatus, NodeReviewSeats, NodeTestSuite, RunRecord } from './types';
+import type { AutomaticDeliveryStatus, NodeReviewSeats, NodeTestSuite, RunRecord, SessionSwitchEvidence } from './types';
 
 type ShowDocument = { openDocument: (name: string) => void };
+
+function SessionSwitchCheck({ check }: { check: SessionSwitchEvidence }) {
+  const viewport = check.viewport === 'mobile' ? '390 × 844' : check.viewport === 'desktop' ? '1280 × 800' : '';
+  return <details className="tf-fold" data-testid="session-switch-evidence">
+    <summary>保存后立即切换账号　<span className={'tf-state is-' + (check.ok ? 'passed' : 'failed')}>
+      {check.ok ? '通过' : '待修复'}
+    </span></summary>
+    <p className="tf-note">真实浏览器 {viewport}。先核对登录身份，提交写入并立即退出，再核对第二个用户和页面反馈。</p>
+    {check.delayedReads != null && <p className="tf-note">
+      {check.delayedReads > 0 ? '共延迟 ' + check.delayedReads + ' 次旧会话读取，每次 ' + check.latencyMs + ' ms。' : '没有观察到需要延迟的后续读取。'}
+      {check.sourceHash && '　源码 ' + check.sourceHash.slice(0, 12)}
+    </p>}
+    {check.error && <pre className="tf-failure">{safeTrace(check.error)}</pre>}
+  </details>;
+}
 
 export function TestEvidence({ suite, openDocument }: { suite: NodeTestSuite } & ShowDocument) {
   const [filter, setFilter] = useState<'all' | 'attention'>('all');
@@ -32,6 +47,7 @@ export function TestEvidence({ suite, openDocument }: { suite: NodeTestSuite } &
       {!!durations.length && <span>{durations.length} 次请求　P95 {durations[Math.ceil(durations.length * .95) - 1].toFixed(1)} ms</span>}
       {!!(suite.failed || omitted) && samples.length > 0 && <button className="tf-link" onClick={() => setFilter(filter === 'all' ? 'attention' : 'all')}>{filter === 'all' ? '只看异常' : '全部用例'}</button>}
     </div>
+    {suite.sessionSwitch && <SessionSwitchCheck check={suite.sessionSwitch} />}
     {suite.failures?.map((f, i) => <div key={i} className="tf-failure">
       <b>{f.name}</b><pre>{safeTrace(f.message)}</pre>{f.stack && <details><summary>错误堆栈</summary><pre>{safeTrace(f.stack)}</pre></details>}
     </div>)}
@@ -152,6 +168,7 @@ export function ReleaseEvidence({ run, ad, openDocument, select }: {
         </button> : content}
       </li>;
     })}</ul>
+    {unit?.sessionSwitch && <SessionSwitchCheck check={unit.sessionSwitch} />}
     {!!gaps.length && <details className="tf-fold tf-remaining" data-testid="release-open-requirements">
       <summary>仍有 {gaps.length} 条需求待核对，展开查看原因</summary>
       {gaps.map(row => <p key={row.reqId}>
