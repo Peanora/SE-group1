@@ -170,7 +170,8 @@ export function DagCanvas({
   }, [layout, collapsedBands, itemById, customPositions]);
 
   const lineage = useMemo(() => (selectedId ? collectLineage(visibleItems, selectedId) : null), [visibleItems, selectedId]);
-  const reworkRounds = Math.max(0, (automatic?.attempts?.length ?? run?.automaticDelivery?.attempts?.length ?? 0) - 1);
+  const deliveryAttempts = automatic?.attempts ?? run?.automaticDelivery?.attempts ?? [];
+  const reworkRounds = Math.max(0, deliveryAttempts.filter(a => a.status !== 'coding_partial_recovery').length - 1);
 
   const { edges, activeHandlesMap } = useMemo(() => {
     const byId = new Map(visibleItems.map(t => [t.id, t]));

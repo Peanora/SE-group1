@@ -52,8 +52,8 @@ flowchart TD
 
 ### 2.3 一等验收节点、三级精准回退与 AST 校验
 - **拆解验收黑盒**：`api_test`（[api-test.mjs](../lib/agentic/nodes/api-test.mjs)）、`e2e_test`（[e2e-test.mjs](../lib/agentic/nodes/e2e-test.mjs)）、`review`（[review.mjs](../lib/agentic/nodes/review.mjs)）为三个独立一等 `DeliveryNodeHandler`：
-  - **L1（API 短路与重复失败评审甄别）**：HTTP/SQLite 行为失败时直接携带失败用例与目标任务映射（[rework-targets.mjs](../lib/agentic/nodes/rework-targets.mjs)）打回 `coding`，本轮跳过 `e2e_test` 与 4 席 `review`；若连续两轮出现完全一致的失败签名且剩余测试重修轮次，在判定 `stalled` 前允许 1 次有界升级至 `review`（仍跳过 `e2e_test`），由评审甄别是否为测试脚本偏差（`verification_gap`）并在同候选按反放宽门禁修复，若确认为 `code_defect` 仍如实 `stalled`；
-  - **L2（E2E 短路 / 验证缺口隔离）**：E2E 行为失败时跳过 `review` 直接定向打回前端任务（连续两轮一致失败同样允许 1 次有界升级至 `review` 甄别）；若为测试脚本语法或 `verification_gap`，仅在同候选快照（`sourceHash` 不变）上执行有界测试脚本重修，耗尽时停止为 `verification_failed` / `stalled`，绝不误转 `rework_code`；
+  - **L1 接口验收**。单 Dev 纵向切片在提交前运行已就绪的独立检查。最终候选先跑完整冻结场景，再运行独立 HTTP 测试。冻结场景失败阻断后续步骤，保留原始期望和实测结果。
+  - **L2 页面验收**。浏览器脚本的生成、语法修复和反馈按套件隔离。平台记录控件、请求和失败证据。普通验证失败按[归因逻辑](../lib/agentic/acceptance/triage.mjs)处理，证据不足时停止。确认的产品缺陷由[责任任务](../lib/agentic/nodes/rework-targets.mjs)处理，下游用于计算复验范围。具体行为见[增量验收](INCREMENTAL_ACCEPTANCE.md)。
   - **L3（四席并行审查定向返工）**：结合 Acorn AST 静态安全审计（[static-audit.mjs](../lib/agentic/static-audit.mjs)）与 ESLint 规则执行 4 席并发审查，阻塞缺陷按文件路径映射受影响任务定向返工，并跨轮追踪 Bug 生命周期。
 - **反放宽与完整证据**：[validation.mjs](../lib/agentic/acceptance/validation.mjs) 使用 `acorn` AST 拦截空测试与永真断言（如 `assert.ok(true)`）、强制 `[REQ-xxx]` / `[TC-xxx]` 标签与覆盖基线保护；日志/报告按 `a{attempt}-r{round}` 防覆盖留存；E2E 失败自动抓图保存 PNG；零 LLM 生成标准 JUnit XML（[junit.mjs](../lib/agentic/acceptance/junit.mjs)）。
 

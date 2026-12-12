@@ -169,6 +169,20 @@ test('four slices including a same-layer UI slice commit independently, preload 
   assert.equal(entries[3].priorTestInventory[openTest.path].hash, entries[0].ownedTestHash);
 });
 
+test('a failing independent scenario stops the slice before commit and preserves prior checkpoints', async t => {
+  const { freezeScenarios } = await import('../lib/agentic/acceptance/scenarios.mjs');
+  const scenarios = freezeScenarios([{ id: 'TC-001', layer: 'api', reqIds: ['REQ-001'],
+    checks: [{ path: '/close', status: 409 }] }]);
+  const checkpoints = [];
+  const { coding } = await runFixture(t, null, { scenarios, onSliceCheckpoint: state => checkpoints.push(state) });
+  assert.equal(coding.status, 'failed');
+  assert.match(coding.error, /Expected HTTP 409, received 200/u);
+  assert.equal(coding.scenarioFailure.cases[0].hash, scenarios[0].hash);
+  assert.equal(checkpoints.length, 3);
+  assert.equal(coding.taskLedger['TASK-004'].status, 'failed');
+  assert.deepEqual(coding.taskLedger['TASK-001'].checkEvidence.pendingScenarios, ['TC-001']);
+});
+
 for (const failureMode of ['break', 'skip', 'omit', 'delete']) {
   test('slice refuses earlier test regression: ' + failureMode, async t => {
     const { coding } = await runFixture(t, async (task, request, root) => {

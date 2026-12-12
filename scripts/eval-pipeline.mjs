@@ -13,6 +13,8 @@ import { loadEnv } from '../server.mjs';
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_BENCHMARK_DIR = path.resolve(THIS_DIR, '..', 'examples', 'eval-benchmarks');
 
+import { deliveryCounts, firstFailure } from '../lib/agentic/acceptance/outcomes.mjs';
+
 export const ABLATION_PRESETS = Object.freeze({
   full: Object.freeze({
     name: 'full',
@@ -163,7 +165,7 @@ function extractReviewAggregates(attempts, result) {
 }
 
 function applyReceiptToNodeMetrics(metrics, receipt, nodeTraces) {
-  const bucket = receipt?.purpose?.startsWith('design_review_') ? 'design_review' : (receipt?.role || 'unknown');
+  const bucket = receipt?.phase || (receipt?.purpose?.startsWith('design_review_') ? 'design_review' : (receipt?.role || 'unknown'));
   metrics[bucket] ??= { status: 'unknown', durationMs: 0, calls: 0 };
   metrics[bucket].calls += 1;
   if (metrics[bucket].durationMs === null) metrics[bucket].durationMs = 0;
@@ -184,6 +186,11 @@ function extractNodeMetrics(result) {
   }
   for (const receipt of result.receipts || []) {
     applyReceiptToNodeMetrics(metrics, receipt, nodeTraces);
+  }
+  if (!result.receipts?.length) {
+    for (const [id, trace] of Object.entries(nodeTraces)) {
+      if (Number.isInteger(trace.nodeMetrics?.calls)) metrics[id].calls = trace.nodeMetrics.calls;
+    }
   }
   return metrics;
 }
@@ -211,7 +218,7 @@ function extractRoutingMetrics(result) {
   return {
     complexityTier: result.executionTrack ?? assessment?.selectedTier ?? null,
     complexityScore: assessment?.score ?? null,
-    codingMode: result.codingMode ?? assessment?.codingMode ?? null,
+    codingMode: result.actualCodingMode ?? result.codingMode ?? assessment?.codingMode ?? null,
     maxTotalCalls: result.budgetLimits?.maxTotalCalls ?? assessment?.budget?.maxTotalCalls ?? null,
   };
 }
@@ -226,8 +233,31 @@ function extractObservedSuites(lastAttempt, nodeMetrics) {
   };
 }
 
+function archivedSelfCheck(suite) {
+  return suite && { testsPassed: suite.passed, testsFailed: suite.failed };
+}
+
+// Old exports may contain only the last node snapshots. Never infer earlier
+// candidates from a round number, which also included local coding recoveries.
+function archivedAttempt(traces) {
+  const { coding, api_test: api, e2e_test: browser } = traces;
+  const binding = [api, browser].find(t => t?.inputContext?.candidateCommit)?.inputContext;
+  const partialRecoveries = coding?.logs?.filter(l => l.category === 'task_recovery').length ?? 0;
+  const candidates = [];
+  if (binding) candidates.push({
+    candidateCommit: binding.candidateCommit, sourceHash: binding.sourceHash,
+    http: api?.testSuite, browser: browser?.testSuite,
+    selfCheck: archivedSelfCheck(coding?.testSuite),
+    routedBy: api?.status === 'failed' ? 'api_test' : browser?.status === 'failed' ? 'e2e_test' : undefined,
+    status: 'archived',
+  });
+  return { candidates, partialRecoveries };
+}
+
 export function extractRunMetrics({ result, benchmark, preset, mode, elapsedMs }) {
-  const attempts = Array.isArray(result.attempts) ? result.attempts : [];
+  const archived = !result.attempts?.length && result.nodeTraces?.coding;
+  const { candidates: attempts, partialRecoveries } = archived
+    ? archivedAttempt(result.nodeTraces) : deliveryCounts(result.attempts);
   const lastAttempt = attempts.at(-1) || {};
   const usage = summarizeUnknownUsage(result);
   const reviewAgg = extractReviewAggregates(attempts, result);
@@ -250,7 +280,8 @@ export function extractRunMetrics({ result, benchmark, preset, mode, elapsedMs }
     durationMs: Number.isFinite(result.durationMs) ? result.durationMs : elapsedMs,
     ...usage,
     nodeMetrics,
-    attemptsCount: attempts.length,
+    attemptsCount: attempts.length, partialRecoveries, firstFailure: firstFailure(attempts),
+    ...(archived && { attemptsSource: 'last_node_snapshot' }),
     ...extractObservedSuites(lastAttempt, nodeMetrics),
     ...extractReleaseSummary(result),
     ...reviewAgg,

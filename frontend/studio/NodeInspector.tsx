@@ -188,10 +188,13 @@ export function NodeInspector({
     }
   };
 
-  const reworkRounds = Math.max(0, (automatic?.attempts?.length ?? run.automaticDelivery?.attempts?.length ?? 1) - 1);
+  const attempts = automatic?.attempts ?? run.automaticDelivery?.attempts ?? [];
+  const recoveries = attempts.filter(a => a.status === 'coding_partial_recovery').length;
+  const reworkRounds = Math.max(0, attempts.length - recoveries - 1);
   const routing = automatic?.complexityAssessment ?? run.automaticDelivery?.complexityAssessment ?? run.complexityAssessment ?? null;
   const executionTrack = automatic?.executionTrack ?? run.automaticDelivery?.executionTrack ?? run.executionTrack ?? routing?.selectedTier ?? null;
-  const codingMode = automatic?.codingMode ?? run.automaticDelivery?.codingMode ?? run.codingMode ?? routing?.codingMode ?? null;
+  const codingMode = automatic?.actualCodingMode ?? run.automaticDelivery?.actualCodingMode ?? run.actualCodingMode
+    ?? automatic?.codingMode ?? run.automaticDelivery?.codingMode ?? run.codingMode ?? routing?.codingMode ?? null;
   const budgetLimits = automatic?.budgetLimits ?? run.automaticDelivery?.budgetLimits ?? run.budgetLimits ?? routing?.budget ?? null;
   const usedCalls = automatic?.usage?.calls ?? run.automaticDelivery?.usage?.calls ?? 0;
 
@@ -201,7 +204,9 @@ export function NodeInspector({
         <div>
           <h3>10 节点白盒研发流水线（点击任意节点检视日志 / 产出 / 上下文提示词 / 测试与审查报告）</h3>
           <p className="st-flow-sub">
-            {executionTrack === 'complex'
+            {codingMode === 'vertical_slices'
+              ? '单 Dev 增量开发 → 切片检查 → 接口回归 → 桌面与窄屏验收 → 代码审查 → ZIP 复验'
+              : executionTrack === 'complex'
               ? '复杂轨道 · 三席会议 → 规格 → PM DAG/CPM → 前置设评 → 多 Dev 并行(Worktree) → 接口测 → E2E → 四席并审 → ZIP 复验'
               : executionTrack === 'simple'
                 ? '简单轨道 · 三席会议 → 规格 → 轻量规划 → 单 Dev 直连编码 → 接口测 → E2E → 四席并审 → ZIP 复验'
@@ -214,7 +219,7 @@ export function NodeInspector({
               className={`st-flow-pill ${executionTrack === 'complex' ? 'st-pill-complex' : 'st-pill-simple'}`}
               data-testid="run-track-badge"
             >
-              {executionTrack === 'complex' ? '多 Dev 并行复杂流' : '单 Dev 精简流'}
+              {codingMode === 'vertical_slices' ? '单 Dev 增量开发' : executionTrack === 'complex' ? '多 Dev 并行复杂流' : '单 Dev 精简流'}
               {routing ? ` · ${routing.score}/100` : ''}
             </span>
           )}
@@ -228,6 +233,7 @@ export function NodeInspector({
               调用 {usedCalls} / {budgetLimits.maxTotalCalls}
             </span>
           )}
+          {recoveries > 0 && <span className="st-flow-pill">局部恢复 {recoveries} 次</span>}
           {reworkRounds > 0 && <span className="st-flow-pill st-pill-warn">返工 {reworkRounds} 轮</span>}
           {activeNode.mode && <span className="st-flow-pill">{MODE_LABELS[activeNode.mode] || activeNode.mode}</span>}
         </div>
@@ -259,7 +265,7 @@ export function NodeInspector({
                   {st === 'awaiting_approval'
                     ? '待人工确认'
                     : id === 'coding' && codingMode
-                      ? (codingMode === 'multi_dev_parallel' ? '多 Dev 并行' : '单 Dev 直连')
+                      ? (codingMode === 'vertical_slices' ? '单 Dev 增量切片' : codingMode === 'multi_dev_parallel' ? '多 Dev 并行' : '单 Dev 直连')
                       : trace?.mode === 'multi_agent_parallel'
                         ? (id === 'review' ? '四席并发' : '三席并发')
                         : trace?.durationMs != null
@@ -674,7 +680,7 @@ export function NodeInspector({
                       </ul>
                     )}
                     {activeNode.handoffToNext.nextPromptPreview && (
-                      <details open>
+                      <details>
                         <summary>下发给「{activeNode.handoffToNext.toNode}」的上下文/提示词正文</summary>
                         <pre className="st-ni-code-block">{activeNode.handoffToNext.nextPromptPreview}</pre>
                       </details>
@@ -692,7 +698,7 @@ export function NodeInspector({
                 <p className="st-muted-empty">本节点未直接发起模型调用（属于平台确定性门禁或尚未执行）。</p>
               ) : (
                 activeNode.promptsSent.map(p => (
-                  <details key={`${p.callIndex}-${p.purpose}`} className="st-ni-prompt-card" open={p.callIndex === 1}>
+                  <details key={`${p.callIndex}-${p.purpose}`} className="st-ni-prompt-card">
                     <summary>
                       <strong>#{p.callIndex} · {p.purpose}</strong>
                       <span>（角色：{p.role}{p.model ? ` · ${p.model}` : ''}{p.durationMs != null ? ` · ${p.durationMs}ms` : ''}）</span>
@@ -751,8 +757,20 @@ export function NodeInspector({
                     ))}
                   </ul>
                 )}
+                {activeNode.testSuite.failures?.[0] && (
+                  <div role="status" className="st-ni-box">
+                    <h4>首次失败 · {activeNode.testSuite.failures[0].name}</h4>
+                    <pre className="st-ni-code-block">{activeNode.testSuite.failures[0].message}</pre>
+                    {!!activeNode.testSuite.failures[0].observations?.length && (
+                      <details>
+                        <summary>查看操作和请求时间线</summary>
+                        <pre className="st-ni-code-block">{JSON.stringify(activeNode.testSuite.failures[0].observations, null, 2)}</pre>
+                      </details>
+                    )}
+                  </div>
+                )}
                 {activeNode.testSuite.rawLog && (
-                  <details open>
+                  <details>
                     <summary>原始测试执行日志</summary>
                     <pre className="st-ni-code-block">{activeNode.testSuite.rawLog}</pre>
                   </details>

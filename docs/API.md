@@ -1,5 +1,7 @@
 # 本地服务 HTTP 接口约定
 
+[增量验收](INCREMENTAL_ACCEPTANCE.md)沿用原有节点与路由。设计用例可含 `checks`。运行结果可含 `actualCodingMode`，尝试记录可含 `frozenChecks` 和 `suiteRounds`，失败项可含 `observations`。历史记录缺失这些字段时按未提供处理。
+
 ## 1. Agentic SE 10 节点白盒交付与工作流引擎（默认引擎）
 
 路由定义位于 [routes-agentic.mjs](../lib/server/routes-agentic.mjs)，编排与一等节点位于 [delivery.mjs](../lib/agentic/delivery.mjs) 与 `lib/agentic/nodes/*.mjs`，可编辑工作流与存量引擎位于 [workflow-engine.mjs](../lib/agentic/workflow-engine.mjs)。`GET /api/health` 返回 `agenticDelivery:{engine:"agentic",ready,default:true,modelConfigured,sandboxConfigured,budget,workflowTemplates}`。
@@ -13,9 +15,9 @@
   4. `planning`（[planning.mjs](../lib/agentic/planning.mjs) + [schedule.mjs](../lib/agentic/schedule.mjs)：PM 任务 DAG 拆解、零 LLM PERT/CPM、真实环与覆盖门禁（违规触发 1 轮修订，仍失败则阻断），生成工程级 `task.md`、`tasks.json`、`schedule-plan.md`）
   5. `design_review`（[design-review.mjs](../lib/agentic/design-review.mjs)：前置设计评审 Checklist、测试左移冻结结构化 `test-cases.json` / `test-plan.md` 与 RMMM `risk-register.md`，并回填 `TC-xxx` / `RSK-xxx` 至 `task.md`）
   6. `change_impact`（迭代模式激活：变更影响分析与上一版回归基线锁定）
-  7. `coding`（[coder.mjs](../lib/agentic/coder.mjs) + [parallel-subworkflow.mjs](../lib/agentic/coder/parallel-subworkflow.mjs)：`simple` 轨执行轻量单 Dev 直连编码 `single_dev_direct`；`complex` 轨执行 Layer 0 契约冻结 + Layer 1+ 互不重叠任务独立 Git Worktree 并行单 Dev 子工作流 `multi_dev_parallel` + 写白名单强校验 + 确定性合并与自检）
-  8. `api_test`（[api-test.mjs](../lib/agentic/nodes/api-test.mjs)：基于 Repo Map 分片生成与 `acorn` AST 校验的 `node:test` HTTP/SQLite 验收与 JUnit XML；行为失败 L1 短路直接打回 `coding`，连续两轮相同失败时允许 1 次有界升级至 `review` 甄别 `verification_gap` 与 `code_defect`）
-  9. `e2e_test`（[e2e-test.mjs](../lib/agentic/nodes/e2e-test.mjs)：真实 Microsoft Edge 桌面 `1280×800` / 窄屏 `390×844` 验收 + 失败自动截图 PNG + JUnit XML；失败 L2 短路打回 `coding`，连续两轮相同失败允许 1 次有界升级至 `review` 甄别脚本偏差）
+  7. `coding`（[编码执行器](../lib/agentic/coder.mjs)依计划选择单 Dev 直连、单 Dev 增量切片或分层并行。切片模式在提交前运行已具备前置条件的独立检查）
+  8. `api_test`（[接口测试](../lib/agentic/nodes/api-test.mjs)复验冻结场景，独立生成并校验 HTTP / SQLite 脚本）
+  9. `e2e_test`（[端到端测试](../lib/agentic/nodes/e2e-test.mjs)独立准备浏览器脚本，在桌面和窄屏采集操作证据。生成失败保留 API 成绩）
   10. `review`（[review.mjs](../lib/agentic/nodes/review.mjs) + [static-audit.mjs](../lib/agentic/static-audit.mjs)：Acorn AST 静态安全审计 + ESLint + **四席**并行证据代码审查、缺陷密度/KLOC、Bug 生命周期 + L3 定向返工；验证缺口仅在同候选快照重修测试，耗尽时停止为 `verification_failed` / `stalled`）
   11. `release`（[release.mjs](../lib/agentic/nodes/release.mjs) + [reports.mjs](../lib/agentic/reports.mjs) + [archive.mjs](../lib/agentic/delivery/archive.mjs)：零 LLM 生成一页决策摘要 `executive-summary.md`、`rtm-matrix.md`、`integration-test-report.md`、`psp-postmortem.md` → 封存 SHA-256 ZIP → 干净目录冷启与冻结脚本复验 → 输出诚实 `releaseGate`）
 - **`fast`（轻量快速工作流）**：跳过重型前置会议与设计评审，保留编码、独立验收、正式报告与 ZIP 复验，并显式标注 `degradedFallback`。

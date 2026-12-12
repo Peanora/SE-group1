@@ -2,6 +2,8 @@
 
 Taskflow 是一个面向受控 Node.js Web 应用与本地 Git 存量仓库的多角色白盒研发工作台：输入 `.md` / `.txt` / `.docx` 需求文档，可视化追踪从需求评审、规格、任务编排、设计评审、并行/分层编码到独立验收、四席代码审查与交付复验的完整链路。所有通过/跳过/未验证状态均按真实执行记录输出，绝不以兜底默认值伪装通过。
 
+单 Dev 增量流程的操作说明、场景样例和失败处理见[增量验收](docs/INCREMENTAL_ACCEPTANCE.md)。
+
 ## 10 节点白盒流水线架构
 
 ```text
@@ -23,11 +25,11 @@ design_review (前置设计评审 Checklist + 测试左移冻结 test-cases.json
 change_impact (迭代模式自动激活：变更影响范围分析 + 锁定上一版回归基线)
   │
   ▼
-coding (Layer 0 契约冻结 → Layer 1+ 互不重叠任务按独立 Git Worktree 并发运行单 Dev 子工作流 + 写白名单强校验 + 确定性合并与自检)
+coding (根据计划执行单 Dev 直连、单 Dev 纵向切片或分层并行。切片通过自检和就绪的独立场景后提交)
   │
-  ├─► api_test (一等节点：基于 Repo Map 分片生成 + node:test HTTP/SQLite 重启持久化与 JUnit XML；行为失败 L1 短路直接打回 coding)
+  ├─► api_test (先复验冻结场景，再独立生成并执行 HTTP / SQLite 测试，保留用例结果与 JUnit)
   │
-  ├─► e2e_test (一等节点：真实 Microsoft Edge 桌面 1280×800 / 窄屏 390×844 验收 + 失败自动截图 PNG + JUnit XML；失败 L2 短路打回 coding)
+  ├─► e2e_test (独立准备桌面与窄屏 Edge 脚本，记录操作与请求、失败截图及 JUnit。按证据决定返工范围)
   │
   ├─► review (一等节点：Acorn AST 静态安全审计 + ESLint + 四席并行证据审查、缺陷密度/KLOC、Bug 生命周期 + L3 定向返工/验证缺口隔离)
   │

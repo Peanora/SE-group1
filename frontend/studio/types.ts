@@ -190,7 +190,7 @@ export interface NodeTestSuite {
   passed: number;
   failed: number;
   cases?: AttemptCase[];
-  failures?: { name: string; message: string; stack?: string }[];
+  failures?: { name: string; message: string; stack?: string; observations?: unknown[] }[];
   rawLog?: string;
 }
 
@@ -594,6 +594,7 @@ export interface ComplexityAssessment {
 }
 
 export interface AutomaticDeliveryStatus {
+  actualCodingMode?: string;
   enabled?: boolean;
   engine?: string;
   workflowTemplate?: 'standard' | 'fast';
@@ -688,6 +689,7 @@ export interface RunRecord {
   workflowVersion?: number;
   workflowVersionId?: string | null;
   workflowVersionTag?: string | null;
+  actualCodingMode?: string;
   workflowGraph?: WorkflowGraphDraft | null;
   workflowTemplate?: 'standard' | 'fast';
   complexityAssessment?: ComplexityAssessment | null;
