@@ -219,3 +219,26 @@ test('interrupted HTTP authoring resumes at the first unfinished batch only on t
   await generateAcceptanceScripts({ ...options, llm: discarded, httpDraft: tampered });
   assert.equal(discarded.calls.length, 3);
 });
+
+test('review targets with a line or a case label preserve the passing suite across the HTTP checkpoint', async () => {
+  const code = browser();
+  const previousScripts = { ...await generateAcceptanceScripts({ ...options, llm: mock(ok) }),
+    browserTestCode: code, browserHash: createHash('sha256').update(code).digest('hex'), browserTitles: ['[REQ-008] ready'] };
+  const name = '[REQ-003][REQ-004][REQ-005][REQ-006] home';
+  for (const target of ['http.test.mjs 用例 ' + name, 'http.test.mjs:20:3']) {
+    const llm = mock(ok);
+    const feedback = { httpFailures: [{ name }], issues: [{ target, detail: name }] };
+    const result = await generateAcceptanceScripts({ ...options, llm, previousScripts, feedback });
+    assert.deepEqual(llm.calls.map(c => c.purpose), ['revise_http_script_2']);
+    assert.equal(result.browserTestCode, code);
+    assert.equal(result.browserHash, previousScripts.browserHash);
+    assert.deepEqual(result.browserTitles, previousScripts.browserTitles);
+  }
+  for (const target of ['http.test.mjs and browser.test.mjs', 'http.test.mjs.bak', 'src/api.mjs']) {
+    const llm = mock(ok);
+    const feedback = { httpFailures: [{ name }], issues: [{ target, detail: name }] };
+    const result = await generateAcceptanceScripts({ ...options, llm, previousScripts, feedback });
+    assert.equal(llm.calls.length, 3);
+    assert.equal(result.browserTestCode, '');
+  }
+});
