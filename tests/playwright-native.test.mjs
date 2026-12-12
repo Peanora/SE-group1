@@ -684,3 +684,34 @@ test('native runner keeps a failure that disappears in the debugger as a blockin
   assert.match(result.applicationError, /intermittent|flaky/iu);
   assert.match(result.applicationError, /waiting for stable table/u);
 });
+
+test('a detached modalStates snapshot keeps the actual case failure and never hides cancellation', async () => {
+  const { runCase } = await import('../lib/agentic/acceptance/playwright-session.mjs');
+  const mockCall = message => async name => {
+    if (name === 'browser_snapshot') throw new Error(message);
+    return {
+      test_list: '[id=c4] [project=desktop] tests/case-4.spec.mjs:4',
+      test_run: '1) [id=c4] [project=desktop] Error: strict mode violation: getByText("Alice")',
+      test_debug: 'Paused on error: two records found',
+    }[name];
+  };
+  const failure = await runCase(mockCall("Cannot read properties of undefined (reading 'modalStates')"), 'tests/case-4.spec.mjs', 'Approve');
+  assert.equal(failure.detached, true);
+  assert.match(failure.completed.test_run, /strict mode violation/u);
+  assert.match(failure.completed.test_debug, /two records found/u);
+  assert.equal(failure.applicationError, undefined);
+  await assert.rejects(runCase(mockCall('stopped_by_user'), 'tests/case-4.spec.mjs', 'Approve'), /stopped_by_user/u);
+});
+
+test('debug ariaSnapshot after test ended still exposes native assertion evidence to the healer', async () => {
+  const { runCase } = await import('../lib/agentic/acceptance/playwright-session.mjs');
+  const failure = await runCase(async name => {
+    if (name === 'test_list') return '[id=c4] [project=desktop] tests/case-4.spec.mjs:4';
+    if (name === 'test_run') return '1) [id=c4] [project=desktop] Error: locator strict mode';
+    if (name === 'test_debug') throw new Error('test_debug: page.ariaSnapshot: Test ended.');
+    assert.fail('Detached debugger cannot be queried');
+  }, 'tests/case-4.spec.mjs', 'Approve');
+  assert.ok(failure.detached);
+  assert.match(failure.completed.test_run, /locator strict mode/u);
+  assert.match(failure.completed.test_debug, /Test ended/u);
+});
