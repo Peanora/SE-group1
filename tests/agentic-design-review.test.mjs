@@ -90,14 +90,8 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
 test('design_review blocks coding when revised plan still has unresolved blockers', () => exerciseRevision('blocked'));
 test('design_review invalidates human approval when the plan changes', () => exerciseRevision('human'));
 
-async function exerciseRevision(pathway) {
-  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-dr-revise-'));
-  const workflowGraph = createDefaultWorkflowGraphDraft({ projectId: 'test-revision', executionMode: 'greenfield' });
-  workflowGraph.nodes.find(n => n.id === 'planning').requireHumanApproval = true;
-  let pmCalls = 0, designCalls = 0, codingCalls = 0;
-  const verificationPrompts = [];
-
-  const httpScript = [
+function revisionHttpScript() {
+  return [
     'import test from "node:test";',
     'import assert from "node:assert/strict";',
     'import { requestJson } from "./harness.mjs";',
@@ -106,7 +100,16 @@ async function exerciseRevision(pathway) {
     '  assert.equal(r.status, 200);',
     '});',
   ].join('\n');
+}
 
+async function exerciseRevision(pathway) {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-dr-revise-'));
+  const workflowGraph = createDefaultWorkflowGraphDraft({ projectId: 'test-revision', executionMode: 'greenfield' });
+  workflowGraph.nodes.find(n => n.id === 'planning').requireHumanApproval = true;
+  let pmCalls = 0, designCalls = 0, codingCalls = 0;
+  const verificationPrompts = [];
+
+  const httpScript = revisionHttpScript();
   const llmForRole = role => ({
     async chat({ purpose, messages }) {
       const receipt = { role, purpose, model: 'mock-dr', finishReason: 'stop', inputTokens: 50, outputTokens: 30, usageKnown: true, durationMs: 3, error: null };

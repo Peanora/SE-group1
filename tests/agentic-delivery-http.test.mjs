@@ -2,7 +2,7 @@ import { withBrowserJourney, checkLocalColdStart } from './helpers/native-delive
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -656,6 +656,15 @@ test('failed clean-directory ZIP re-verification blocks download and allows zero
     assert.equal(passedStatus.status, 'completed');
     assert.equal(passedStatus.downloadReady, true);
     assert.equal(passedStatus.canRetryArchiveVerification, false);
+    const reportPath = path.join(dataDir, 'agentic-deliveries', started.id, 'report.json');
+    const record = JSON.parse(await readFile(reportPath, 'utf8'));
+    assert.equal(record.status, 'completed');
+    assert.equal(record.releaseVerification.status, 'checks_passed');
+    assert.equal(record.integrationReport.overallPassed, true);
+    assert.equal(record.nodeTraces.release.status, 'passed');
+    assert.equal(record.artifacts.filter(a => a.name === 'integration-test-report.md').length, 1);
+    assert.ok(record.artifacts.some(a => a.versionOf === 'integration-test-report.md'));
+    assert.equal(record.error, null);
 
     const dlRes = await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${started.id}/automatic-delivery/download`);
     assert.equal(dlRes.status, 200);
