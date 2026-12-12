@@ -377,6 +377,40 @@ test('stock regression: a different assertion also works on a native checkpoint,
   assert.match(wrong.execution.browserSuite.failures[0].message, /Received.*3/u);
 });
 
+test('frozen desktop scenarios follow host IDs despite short repeated titles and reordered suites', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-host-ids-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  const short = 'Session persistence across page reloads';
+  const titles = ['TM-NFR-007 [REQ-009] ' + short, second, first];
+  const nested = group => [
+    '{', 'test.describe("' + group + '", () => {',
+    '  test("' + short + '", async ({ page }) => {',
+    '    await page.reload();',
+    '    await expect(page.getByRole("button")).toHaveText("Press me");',
+    '  });', '});', '}',
+  ].join('\n');
+  const code = [header, nested('A'), '{', click.slice(header.length), '}', nested('B')].join('\n');
+  const previousScripts = { ...stockScripts(code), browserTitles: titles };
+  const result = await runAgenticAcceptance({ rootDir, candidateCommit, candidateFiles: files, previousScripts,
+    requirements: 'Click and reload.', runBrowser: true, maxTestRounds: 1, startRuntime: fixtureRuntime([]), llm: model([]) });
+  assert.equal(result.status, 'passed', result.error);
+  const cases = result.execution.browserSuite.cases;
+  assert.equal(cases.length, 3);
+  for (const [i, title] of titles.entries()) {
+    const item = cases.find(c => c.caseId === 'case-' + (i + 1));
+    assert.equal(item.title, title);
+    assert.ok(item.passed && item.pageChecked && item.assertions);
+    if (i !== 1) assert.equal(item.playwrightTitle, short);
+  }
+  assert.equal(result.scripts.browserTestCode, code);
+  const archive = await sealAgenticDeliveryArchive({ projectId: 'test', runId: 'case-id', requirements: 'Click and reload.',
+    spec: {}, files, candidateCommit, acceptance: result });
+  const checked = await verifyAgenticDeliveryArchive({ zipBytes: archive.zipBytes, expectedSha256: archive.sha256,
+    outputDir: rootDir, startRuntime: fixtureRuntime([]), runBrowser: true, coldStartCheck: false });
+  assert.equal(checked.status, 'checks_passed');
+  assert.deepEqual(checked.browserSuite.cases.map(c => [c.caseId, c.title]), cases.map(c => [c.caseId, c.title]));
+});
+
 test('frozen browser results must cover the plan, start the app and reject skipped or focused runs', async t => {
   const { runBrowserStageOnWorkspace } = await import('../lib/agentic/acceptance/runner.mjs');
   const { installWebShell } = await import('../lib/runtime/web-delivery.mjs');
@@ -410,6 +444,10 @@ test('frozen browser results must cover the plan, start the app and reject skipp
   assert.ok(noCheck.cases.every(item => item.pageChecked && item.assertions === 0));
   const incomplete = await run(read, [first, second]);
   assert.deepEqual(incomplete.failures.map(f => f.name), [second + ' (desktop)']);
+  const misplaced = await run([header, '{', read.slice(header.length), click.slice(header.length), '}', '{}'].join('\n'), [first, second]);
+  assert.equal(misplaced.passed, 1);
+  assert.ok(misplaced.failures.some(f => /duplicate/u.test(f.message)));
+  assert.ok(misplaced.failures.some(f => f.name === second + ' (desktop)' && /Missing/u.test(f.message)));
   const soft = await run(read.replace('expect(', 'expect.soft(').replace('toHaveText("Press me")', 'toHaveText("Wrong", { timeout: 400 })'));
   assert.equal(soft.failed, 1);
   assert.equal(soft.notRun, 0);
