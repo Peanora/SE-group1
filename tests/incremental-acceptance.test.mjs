@@ -173,7 +173,7 @@ test('platform executes frozen checks in an isolated copy, catches lost sessions
   const plan = freezeScenarios([{ ...tc, checks: [
     { method: 'POST', path: '/login', login: 'user', status: 200, cookie: { name: 'sid', httpOnly: true, path: '/' } },
     { path: '/me', as: 'user', restart: true, status: 200 },
-    ...checks,
+    ...checks.map(step => ({ ...step, as: 'user' })),
   ] }]);
   const run = options => runFrozenChecks({ rootDir, startRuntime: fixture(options), executable: null }, plan, files, 'final');
   const pass = await run();

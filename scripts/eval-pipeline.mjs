@@ -538,6 +538,10 @@ async function saveLiveRunArtifacts(targetOutDir, benchmark, preset, deliveryRes
   if (summary?.content) {
     await writeFile(path.join(artifactsDir, 'executive-summary.md'), summary.content, 'utf8');
   }
+  const checks = (deliveryResult.artifacts ?? []).filter(a => /^independent-.*\.json$/u.test(a.name) && a.content);
+  if (checks.length) {
+    await writeFile(path.join(artifactsDir, 'slice-results.json'), JSON.stringify(checks.map(a => JSON.parse(a.content)), null, 2));
+  }
   if (deliveryResult.nodeTraces) {
     await writeFile(path.join(artifactsDir, 'node-traces.json'), `${JSON.stringify(deliveryResult.nodeTraces, null, 2)}\n`, 'utf8');
   }
@@ -552,7 +556,7 @@ async function removeEvalWorkRoot(workRoot, runError) {
   }
 }
 
-async function executeSingleEvaluation({ benchmark, preset, mode, localRuntime, targetOutDir, executor, llmForRole, track, signal }) {
+async function executeSingleEvaluation({ benchmark, preset, mode, localRuntime, targetOutDir, executor, llmForRole, track, signal, stopOnFirstFailure }) {
   const workflowGraph = buildAblationWorkflowGraph(`eval-${benchmark.id}`, preset);
   const startedAt = Date.now();
   const useLocal = mode === 'live' && localRuntime;
@@ -573,12 +577,18 @@ async function executeSingleEvaluation({ benchmark, preset, mode, localRuntime, 
       ablationConfig: preset,
       rootDir: workRoot,
       runBrowser: preset.e2eTest,
+      stopOnFirstFailure,
       verifyArchive: mode === 'live',
       coldStartCheck: mode === 'live' && !useLocal && Boolean(process.env.EXECUTION_SANDBOX_EXE),
       ...(signal ? { signal } : {}),
       ...(useLocal ? { useSandbox: false, executable: null, startRuntime: createLocalProtocolRuntime() } : {}),
       ...(llmForRole ? { llmForRole } : {}),
-      ...(mode === 'live' ? { onProgress: ev => { if (ev?.phase) console.log(`[live ${benchmark.id}/${preset.name}] phase=${ev.phase}`); } } : {}),
+      ...(mode === 'live' && { onProgress: ev => {
+        if (!ev?.phase || ev.phase === 'trace_update') return;
+        const task = ev.taskId ? ' task=' + ev.taskId : '';
+        const verdict = ev.phase === 'slice_acceptance' ? ' ok=' + ev.ok + ' added=' + ev.added.length + ' regression=' + ev.regressed.length : '';
+        console.log(`[live ${benchmark.id}/${preset.name}] phase=${ev.phase}` + task + verdict);
+      } }),
     });
   } catch (error) {
     runError = error;
@@ -626,19 +636,23 @@ async function resolveEvalContext(rawOptions) {
     mode: opts.mode,
     track: opts.track,
     localRuntime: Boolean(opts.localRuntime),
+    stopOnFirstFailure: opts.stopOnFirstFailure === true,
     selectedCases: selectBenchmarks(allBenchmarks, opts.caseIds),
     selectedPresets: selectPresets(opts.ablations),
     targetOutDir,
     signal: opts.signal ?? null,
     executor: opts.runDelivery ?? (opts.mode === 'live' ? runAgenticDelivery : createOfflineMockRunner()),
-    llmForRole: opts.mode === 'live' && !opts.runDelivery ? () => createAgenticLlm() : null,
+    llmForRole: opts.mode === 'live' && !opts.runDelivery ? () => createAgenticLlm(opts.stopOnFirstFailure ? {
+      maxTransportRetries: 0,
+      onReceipt: receipt => console.log('[model receipt] ' + JSON.stringify(receipt)),
+    } : {}) : null,
   };
 }
 
 export async function runEvaluationSuite(rawOptions = {}) {
   const ctx = await resolveEvalContext(rawOptions);
   const results = [];
-  for (const benchmark of ctx.selectedCases) {
+  benchmarks: for (const benchmark of ctx.selectedCases) {
     for (const preset of ctx.selectedPresets) {
       ctx.signal?.throwIfAborted();
       const metrics = await executeSingleEvaluation({
@@ -647,6 +661,7 @@ export async function runEvaluationSuite(rawOptions = {}) {
         mode: ctx.mode,
         track: ctx.track,
         localRuntime: ctx.localRuntime,
+        stopOnFirstFailure: ctx.stopOnFirstFailure,
         targetOutDir: ctx.targetOutDir,
         executor: ctx.executor,
         llmForRole: ctx.llmForRole,
@@ -654,6 +669,7 @@ export async function runEvaluationSuite(rawOptions = {}) {
       });
       ctx.signal?.throwIfAborted();
       results.push(metrics);
+      if (ctx.stopOnFirstFailure && metrics.status === 'failed') break benchmarks;
     }
   }
   const report = {
@@ -701,6 +717,7 @@ export function parseCliArgs(argv) {
     else if (arg === '--live') opts.mode = 'live';
     else if (arg === '--confirm-model-usage') opts.confirmModelUsage = true;
     else if (arg === '--local-runtime') opts.localRuntime = true;
+    else if (arg === '--stop-on-first-failure') opts.stopOnFirstFailure = true;
     else if (arg === '--case') { opts.caseIds = consumeOptionValue(argv, i, arg).split(',').filter(Boolean); i += 1; }
     else if (arg === '--ablation' || arg === '--ablations') {
       opts.ablations = consumeOptionValue(argv, i, arg).split(',').filter(Boolean);
@@ -744,7 +761,7 @@ export async function main(argv = process.argv.slice(2)) {
     console.log(`Evaluation complete (${report.mode}): ${report.results.length} runs.`);
     console.log(`JSON report: ${report.jsonPath}`);
     console.log(`Markdown report: ${report.markdownPath}`);
-    return 0;
+    return opts.stopOnFirstFailure && report.results.some(run => run.status === 'failed') ? 1 : 0;
   } catch (error) {
     if (controller.signal.aborted || error?.code === 'evaluation_aborted') {
       console.error(error?.message || 'Evaluation interrupted by signal.');

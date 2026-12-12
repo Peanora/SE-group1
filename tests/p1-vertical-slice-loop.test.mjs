@@ -339,6 +339,99 @@ test('attempt 2 rework on a vertical_slices plan runs a single targeted rework p
   assert.doesNotMatch(purposes[0], /coding_slice_/u);
 });
 
+function sliceAnswer(request, path = '/open', text = 'open') {
+  const { cases } = JSON.parse(request.messages.at(-1).content);
+  return { finishReason: 'stop', content: JSON.stringify({
+    cases: cases.map(({ id }) => ({ id, checks: [{ path, as: 'guest', status: 200, text }] })),
+  }) };
+}
+
+async function runGatedSlices(t, { breakOld = false, stopOnFirstFailure = false, rejectTool = false } = {}) {
+  const { cleanupDeliveryContext, createDeliveryContext } = await import('../lib/agentic/nodes/context.mjs');
+  const { codingNode } = await import('../lib/agentic/nodes/coding.mjs');
+  const { createAttemptVerification } = await import('../lib/agentic/nodes/acceptance.mjs');
+  const activity = [];
+  const checks = [];
+  const ctx = await createDeliveryContext({
+    rootDir: await tempDir(t), requirements: 'Implement the workflow.', executable: null, useSandbox: false,
+    startRuntime: localRuntime, runBrowser: false, stopOnFirstFailure,
+    onProgress: ev => {
+      if (ev.phase === 'slice_acceptance') {
+        checks.push(ev);
+        activity.push('gate:' + ev.taskId);
+      }
+    },
+    llmForRole: role => ({ async chat(request) {
+      const task = request.purpose.match(/TASK-\d+/u)?.[0];
+      activity.push(role + ':' + task);
+      if (role === 'coding') {
+        if (rejectTool && task === 'TASK-002') return reply(request.purpose, [['write_file', publicFiles[0]]]);
+        const files = structuredClone(changes[task]);
+        if (breakOld && task === 'TASK-002') {
+          // The developer's tests still pass. The independent check from slice 1 must fail.
+          files[0] = application({ '/open': 'open', '/review': 'review', '/public-state': 'broken' });
+        }
+        return writeAndFinish(request.purpose, files);
+      }
+      assert.match(request.purpose, /^slice_api_TASK-/u);
+      const endpoint = { 'TASK-001': ['/public-state', 'unknown'], 'TASK-002': ['/review', 'review'], 'TASK-004': ['/close', 'closed'] };
+      return sliceAnswer(request, ...endpoint[task]);
+    } }),
+  });
+  t.after(() => cleanupDeliveryContext(ctx));
+  Object.assign(ctx, {
+    runDesignReview: false, taskPlan: plan, specResult: { spec }, attemptNumber: 1, attemptId: 'attempt-1',
+    attemptVerification: createAttemptVerification(null),
+    testCases: [{ id: 'TC-001', layer: 'api', reqIds: ['REQ-001'], title: 'Observe closed state' }],
+  });
+  await codingNode.run(ctx);
+  return { ctx, activity, checks };
+}
+
+test('incremental gates generate only new cases, checkpoint them before the next slice and replay without a final model call', async t => {
+  const { ctx, activity, checks } = await runGatedSlices(t);
+  assert.equal(ctx.lastCoding.status, 'completed', ctx.lastCoding.error);
+  assert.deepEqual(checks.map(e => [e.added.length, e.regressed.length, e.ok]), [
+    [1, 0, true], [1, 1, true], [0, 2, true], [1, 2, true],
+  ]);
+  assert.deepEqual(activity, fixture.flatMap(({ id }) => [
+    'coding:' + id, ...(id === 'TASK-003' ? [] : ['verification:' + id]), 'gate:' + id,
+  ]));
+  const { verifySliceHistory } = await import('../lib/agentic/acceptance/incremental.mjs');
+  const ledger = fixture.map(task => ctx.lastCoding.taskLedger[task.id]);
+  const stale = structuredClone(ctx.sliceTests);
+  stale[0].api[0].checks[0].text = 'broken';
+  assert.throws(() => verifySliceHistory(ctx, stale, ledger), /mismatch/u);
+  assert.throws(() => verifySliceHistory(ctx, [], ledger), /Missing/u);
+  const { apiTestNode } = await import('../lib/agentic/nodes/api-test.mjs');
+  const before = [...activity];
+  await apiTestNode.run(ctx);
+  const { http } = ctx.attemptVerification.httpExecution;
+  assert.equal(http.passed, 3, JSON.stringify(http.failures));
+  assert.equal(http.scriptHash, ctx.attemptVerification.scripts.httpHash);
+  assert.equal(http.candidateCommit, ctx.lastCoding.candidateCommit);
+  assert.deepEqual(activity, before);
+});
+
+test('incremental gates block the offending slice even when its developer tests and its new independent case pass', async t => {
+  const { ctx, activity, checks } = await runGatedSlices(t, { breakOld: true });
+  assert.equal(ctx.lastCoding.status, 'failed');
+  assert.match(ctx.lastCoding.error, /TASK-002.*TC-002.*Response text differs/u);
+  assert.deepEqual(checks.map(e => e.ok), [true, false]);
+  assert.equal(ctx.codingRecoveryState.sliceTests.length, 1);
+  assert.deepEqual(ctx.codingRecoveryState.layerCommits.map(l => l.taskId), ['TASK-001']);
+  assert.equal(activity.at(-1), 'gate:TASK-002');
+  assert.equal(ctx.attempts.some(a => a.status === 'coding_partial_recovery'), false);
+});
+
+test('incremental strict run stops at a rejected tool without another turn, retry or downstream model', async t => {
+  const { ctx, activity } = await runGatedSlices(t, { stopOnFirstFailure: true, rejectTool: true });
+  assert.match(ctx.lastCoding.error, /write_file failed.*scope/iu);
+  assert.equal(activity.filter(a => a === 'coding:TASK-002').length, 1);
+  assert.equal(activity.at(-1), 'coding:TASK-002');
+  assert.equal(ctx.attempts.filter(a => a.status === 'coding_partial_recovery').length, 0);
+});
+
 test('partial coding slice recovery preserves outer attemptNumber budget for acceptance', async t => {
   const { runAgenticDelivery } = await import('../lib/agentic/delivery.mjs');
   const { createDefaultWorkflowGraphDraft } = await import('../lib/core/contracts.mjs');
@@ -387,6 +480,7 @@ test('partial coding slice recovery preserves outer attemptNumber budget for acc
     llmForRole: () => ({
       async chat(request) {
         const task = request.purpose?.match(/TASK-\d+/u)?.[0];
+        if (request.purpose?.startsWith('slice_api_')) return sliceAnswer(request);
         if (task) {
           if (task === 'TASK-003' && codingStarts <= 2) {
             return reply(request.purpose, [['run_self_check', {}]]);
