@@ -96,7 +96,24 @@ async function verifyDesktopWorkbenchFlow(page, startBtn) {
   // Verify the inspector, independent review, online preview, manifest and iteration.
   await page.locator('[data-delivery-step="delivery"]').click();
   await page.getByTestId('whitebox-node-inspector').waitFor({ state: 'visible', timeout: 10_000 });
-  await page.getByTestId('release-evidence').waitFor({ timeout: 5_000 });
+  const delivery = page.getByTestId('release-evidence');
+  await delivery.waitFor({ timeout: 5_000 });
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(() => {
+    const active = document.querySelector('[aria-label="交付进度"] [aria-current="step"]');
+    const b = active?.getBoundingClientRect();
+    return b && b.left >= 0 && b.right <= window.innerWidth;
+  }, null, { timeout: 3000 });
+  assert.match(await delivery.textContent(), /\d+\s*\/\s*\d+ 项/u);
+  await delivery.getByRole('button', { name: '查看接口测试用例' }).click({ timeout: 4000 });
+  const find = page.getByLabel('搜索测试用例');
+  await find.fill('case-that-does-not-exist', { timeout: 4000 });
+  await page.getByText('没有匹配的用例').waitFor({ timeout: 4000 });
+  await find.clear();
+  assert.ok(await page.getByTestId('test-results').locator('.tf-samples > li').count() > 0);
+  await page.getByTestId('pipeline-node-release').click();
+  await page.setViewportSize(viewport);
   assert.equal(await page.getByTestId('retry-node-open').count(), 0);
   await page.locator('[data-delivery-step="meeting"]').click({ timeout: 5_000 });
   await page.getByTestId('meeting-room').waitFor({ timeout: 5_000 });

@@ -126,9 +126,9 @@ export function NodeInspector({ run, automatic, busy, onPrdDecision, view, onRet
         {active === 'context' && <ContextPane key={run.id + selected} run={run} node={node} traces={traces} select={select} />}
         {active === 'artifacts' && <Documents run={run} files={files} chosen={chosen} onChoose={chooseFile} />}
         {active === 'evidence' && <div data-testid="inspector-evidence-pane">
-          {node.testSuite && <TestEvidence suite={node.testSuite} openDocument={openDocument} />}
+          {node.testSuite && <TestEvidence key={selected} suite={node.testSuite} openDocument={openDocument} />}
           {node.reviewSeats && <ReviewEvidence review={node.reviewSeats} openDocument={openDocument} />}
-          {selected === 'release' && <ReleaseEvidence run={run} ad={ad} openDocument={openDocument} />}
+          {selected === 'release' && <ReleaseEvidence run={run} ad={ad} openDocument={openDocument} select={select} />}
         </div>}
         {node.status === 'pending' && selected !== current && <button type="button" className="tf-link" onClick={() => select(current)}>
           查看当前进度 <ChevronRight size={15} />

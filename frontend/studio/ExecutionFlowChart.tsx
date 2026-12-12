@@ -50,8 +50,16 @@ export function ExecutionFlowChart({ selected, traces, onSelect }: {
   useEffect(() => {
     const parent = rail.current;
     const item = parent?.querySelector<HTMLElement>('[aria-current="step"]');
-    if (!parent || !item || parent.scrollWidth <= parent.offsetWidth) return;
-    parent.scrollLeft = item.offsetLeft - (parent.clientWidth - item.offsetWidth) / 2;
+    if (!parent || !item) return;
+    const center = () => {
+      if (parent.scrollWidth > parent.clientWidth) {
+        parent.scrollLeft = item.offsetLeft - (parent.clientWidth - item.offsetWidth) / 2;
+      }
+    };
+    center();
+    const observer = new ResizeObserver(center);
+    observer.observe(parent);
+    return () => observer.disconnect();
   }, [selected]);
   return <nav className="tf-path" aria-label="交付进度" ref={rail}>
     {stages.map(({ id, label, icon: Icon }) => {

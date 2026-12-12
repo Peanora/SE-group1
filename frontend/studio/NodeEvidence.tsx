@@ -1,16 +1,19 @@
 import { safeTrace } from '../../lib/agentic/diagnostics.mjs';
 import { useState } from 'react';
-import { CheckCircle2, CircleDashed, FileCode2, FileText, XCircle } from 'lucide-react';
+import { CheckCircle2, CircleDashed, FileCode2, FileText, Search, ChevronRight, XCircle } from 'lucide-react';
 import type { AutomaticDeliveryStatus, NodeReviewSeats, NodeTestSuite, RunRecord } from './types';
 
 type ShowDocument = { openDocument: (name: string) => void };
 
 export function TestEvidence({ suite, openDocument }: { suite: NodeTestSuite } & ShowDocument) {
   const [filter, setFilter] = useState<'all' | 'attention'>('all');
+  const [query, setQuery] = useState('');
   const samples = suite.cases || [];
+  const target = query.trim().toLocaleLowerCase();
   const omitted = suite.notRun ?? samples.filter(c => c.skipped || c.notRun).length;
   const durations = samples.flatMap(c => c.requestDurationsMs || []).sort((a, b) => a - b);
-  const shown = filter === 'all' ? samples : samples.filter(c => !c.passed || c.skipped || c.notRun);
+  const shown = samples.filter(c => (filter === 'all' || !c.passed || c.skipped || c.notRun)
+    && (!target || c.name.toLocaleLowerCase().includes(target)));
   return <section className="tf-test" data-testid="test-results">
     <div className="tf-heading-line">
       <h3>{suite.kind === 'api_http_sqlite' ? 'HTTP 接口用例' : suite.kind === 'e2e_browser_edge' ? 'Playwright 浏览器用例' : '开发自测'}</h3>
@@ -31,13 +34,19 @@ export function TestEvidence({ suite, openDocument }: { suite: NodeTestSuite } &
     {suite.failures?.map((f, i) => <div key={i} className="tf-failure">
       <b>{f.name}</b><pre>{safeTrace(f.message)}</pre>{f.stack && <details><summary>错误堆栈</summary><pre>{safeTrace(f.stack)}</pre></details>}
     </div>)}
+    {samples.length > 0 && <div className="tf-find-cases">
+      <label><Search size={15} aria-hidden="true" />
+        <input aria-label="搜索测试用例" type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="按需求编号或用例名称筛选" />
+      </label>
+      <span role="status">{shown.length ? shown.length + ' / ' + samples.length + ' 条' : '没有匹配的用例'}</span>
+    </div>}
     <ul className="tf-samples">
       {shown.map((sample, i) => {
         const skip = sample.skipped || sample.notRun;
         const Icon = skip ? CircleDashed : sample.passed ? CheckCircle2 : XCircle;
-        return <li key={i} className={skip ? 'is-idle' : sample.passed ? 'is-ok' : 'is-bad'}>
+        return <li key={sample.name + i} className={skip ? 'is-idle' : sample.passed ? 'is-ok' : 'is-bad'}>
           <Icon size={16} aria-label={skip ? '未执行' : sample.passed ? '通过' : '失败'} />
-          <div>{sample.name}
+          <div>{safeTrace(sample.name)}
             {!!sample.requestDurationsMs?.length && <details>
               <summary>{sample.requestDurationsMs.length} 次请求</summary>
               <small>{sample.requestDurationsMs.map((ms, j) => '#' + (j + 1) + '　' + ms.toFixed(1) + ' ms').join('　')}</small>
@@ -93,18 +102,36 @@ export function ReviewEvidence({ review, openDocument }: { review: NodeReviewSea
   </section>;
 }
 
-export function ReleaseEvidence({ run, ad, openDocument }: { run: RunRecord; ad: AutomaticDeliveryStatus | null } & ShowDocument) {
+type VerificationLink = { id: string; hint: string };
+const detailsByStep: Record<string, VerificationLink> = {
+  开发自测: { id: 'coding', hint: '查看开发自测记录' },
+  独立审查: { id: 'review', hint: '查看独立审查结论' },
+  接口复验: { id: 'api_test', hint: '查看接口测试用例' },
+  端到端复验: { id: 'e2e_test', hint: '查看端到端用例' },
+};
+
+export function ReleaseEvidence({ run, ad, openDocument, select }: {
+  run: RunRecord; ad: AutomaticDeliveryStatus | null; select: (id: string) => void;
+} & ShowDocument) {
   const v = ad?.releaseVerification;
   const report = run.integrationReport;
+  const attempt = ad?.attempts?.at(-1);
+  const unit = attempt?.selfCheck;
+  const review = attempt?.review;
+  const requirements = (run.rtm ?? ad?.rtm)?.rows.filter(row => row.priority !== 'NFR') ?? [];
+  const p0 = requirements.filter(row => row.priority === 'P0');
+  const core = p0.length ? p0 : requirements;
+  const coverage = core.filter(row => row.status === 'verified').length;
+  const missing = '等待记录';
   const rows: [string, boolean | undefined, string][] = [
-    ['开发自测', report?.exitCriteria?.unit_passed, '单元测试'],
-    ['核心需求', report?.exitCriteria?.p0_verified, 'P0 覆盖'],
-    ['独立审查', report?.exitCriteria?.no_blocking_review, '无阻塞项'],
+    ['开发自测', report?.exitCriteria?.unit_passed, unit ? unit.testsPassed + ' 条通过，' + unit.testsFailed + ' 条失败' : missing],
+    ['核心需求', report?.exitCriteria?.p0_verified, core.length ? (p0.length ? 'P0　' : '') + coverage + ' / ' + core.length + ' 项' : missing],
+    ['独立审查', report?.exitCriteria?.no_blocking_review, review ? review.openBlockingIssues + ' 项阻塞，' + review.advisoryCount + ' 项建议' : missing],
     ['冷启动', v?.coldStart?.passed, v?.coldStart?.httpStatus ? 'HTTP ' + v.coldStart.httpStatus : '等待记录'],
     ['接口复验', v?.http?.ok, v?.http ? v.http.passed + ' 条通过，' + v.http.failed + ' 条失败' : '等待记录'],
     ['端到端复验', v?.browserSuite?.ok, v?.browserSuite ? v.browserSuite.passed + ' 条通过，' + v.browserSuite.failed + ' 条失败' : '等待记录'],
-    ['源码完整', v?.sourceUnchanged, '复验前后比对'],
-    ['环境清理', v?.terminationConfirmed, '进程退出'],
+    ['源码完整', v?.sourceUnchanged, v?.sourceUnchanged == null ? missing : v.sourceUnchanged ? '复验前后一致' : '内容变化'],
+    ['环境清理', v?.terminationConfirmed, v?.terminationConfirmed == null ? missing : v.terminationConfirmed ? '进程已退出' : '退出未确认'],
   ];
   const file = run.artifacts?.find(a => a.name === 'integration-report.md' || a.name === 'integration-test-report.md');
   return <section data-testid="release-evidence">
@@ -113,13 +140,19 @@ export function ReleaseEvidence({ run, ad, openDocument }: { run: RunRecord; ad:
     </div>
     <ul className="tf-verification">{rows.map(([label, ok, detail]) => {
       const Icon = ok == null ? CircleDashed : ok ? CheckCircle2 : XCircle;
-      return <li className={ok == null ? 'is-idle' : ok ? 'is-ok' : 'is-bad'} key={label}>
+      const link = detailsByStep[label];
+      const content = <>
         <Icon size={17} aria-label={ok == null ? '无结果' : ok ? '通过' : '未通过'} />
         <b>{label}</b><small>{detail}</small>
+      </>;
+      return <li className={ok == null ? 'is-idle' : ok ? 'is-ok' : 'is-bad'} key={label}>
+        {link ? <button type="button" aria-label={link.hint} onClick={() => select(link.id)}>
+          {content}<ChevronRight size={15} aria-hidden="true" />
+        </button> : content}
       </li>;
     })}</ul>
     {report?.exitEvaluations?.filter(e => !e.passed).map((e, i) => <p className="tf-warning" key={i}>{e.criterion}</p>)}
-    {v?.error && <pre className="tf-failure">{v.error}</pre>}
+    {v?.error && <pre className="tf-failure">{safeTrace(v.error)}</pre>}
     {ad?.delivery && <details className="tf-fold"><summary>候选提交与归档指纹</summary>
       <p>提交　{ad.delivery.candidateCommit}</p><p>源码哈希　{ad.delivery.sourceHash}</p>
       <p>ZIP 哈希　{ad.delivery.sha256}</p><p>复验对象　{v?.archiveHash || '暂无记录'}</p>
