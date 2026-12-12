@@ -142,3 +142,21 @@ test('regression comparison requires the same frozen script, a different candida
   assert.deepEqual(findRegressions(baseline, 'second', 'changed', failures), []);
   assert.deepEqual(findRegressions(null, 'first', 'frozen', failures), []);
 });
+
+test('frozen repair prevents unrelated rewrites and offers exact context for a missed edit without applying guesses', async t => {
+  const path = 'src/app.mjs';
+  const original = '// notes\n'.repeat(600) + 'export function createApp() {\n  const value = 17;\n  return value;\n}';
+  const workspace = await workspaceFor(t, [{ path, content: original }]);
+  const ctx = { workspace, frozenRepair: true };
+  const tool = (name, args) => dispatchCoderToolCall(ctx, { name, arguments: { path, ...args } }, {}, {});
+  const rewrite = await tool('write_file', { content: 'export function createApp() { return 18; }' });
+  assert.equal(rewrite.output.ok, false);
+  assert.match(rewrite.output.error, /edit_file/u);
+  const missed = await tool('edit_file', { target: 'export function createApp() {\n  const value = 14;', replacement: 'changed' });
+  assert.equal(missed.output.ok, false);
+  assert.match(missed.output.context.content, /const value = 17/u);
+  assert.ok(missed.output.context.startLine > 590);
+  const valid = await tool('edit_file', { target: 'const value = 17;', replacement: 'const value = 18;' });
+  assert.equal(valid.output.ok, true);
+  assert.equal(await readFile(workspace + '/' + path, 'utf8'), original.replace('17', '18'));
+});
