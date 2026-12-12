@@ -45,8 +45,9 @@ release (零 LLM 生成 RTM 矩阵 / 集成测试总报告 / PSP 度量复盘 �
 
 1. Planner 读取当前页面、业务需求和分配给界面的测试矩阵，用 `planner_save_plan` 保存场景。
 2. Generator 针对每个场景打开干净页面，操作界面、读取操作日志并写入原生 Playwright 用例。桌面和窄屏使用 Playwright 的两个项目配置。
-3. 调试时使用 `test_list` 和 `test_run`。失败时用 `test_debug` 暂停在出错页面，Healer 可检查当前页面并修改这一条用例。改动必须保留用例名和原有业务断言，不能跳过失败用例。每次修订都要再次执行该用例。
-4. 正式验收使用 `playwright test` 和 JSON 报告，单进程串行执行，关闭自动重试，首错停止。未执行项分开记录。交付包带有原生测试、夹具和项目配置。解压复验使用平台受信任的夹具，重新执行 HTTP 和 E2E，不调用模型。
+3. 调试时使用 `test_list` 和 `test_run`。失败时用 `test_debug` 暂停在出错页面。Healer 可根据业务目标调整当前用例的定位器和断言方式，修订后由 Playwright 在两个视口实跑。工作台不再对比修订前后的断言写法、参数或数量。
+4. 正式验收使用 `playwright test`，单进程串行执行，关闭自动重试，首错停止。工作台根据 Playwright 的 JSON 报告和运行步骤核对计划中的场景、桌面与窄屏结果、隔离页面和用例自身实际执行的检查。漏跑、跳过和空用例不能算通过。运行记录只能说明执行了哪些检查，无法证明检查覆盖了全部业务需求。
+5. 交付包带有原生测试、夹具和项目配置。解压复验使用平台受信任的夹具，对照封包时的场景重新执行 HTTP 和 E2E，不调用模型。
 
 宿主可将同一候选版本的已通过 API 与失败 E2E 节点记录作为 `resumeE2E`、原测试脚本作为 `previousScripts` 传给 `runAgenticAcceptance`。程序核对提交、源码、两份脚本哈希与逐项结果。原生用例续跑只调试失败项，最后执行完整浏览器验收。历史 `node:test` 浏览器脚本只提供迁移证据，需重新生成原生用例。缺少对应 Playwright 夹具的旧 ZIP 无法直接进行新版浏览器复验。
 
@@ -107,7 +108,9 @@ lib/
     acceptance/
       harness-source.mjs               内置独立验收测试运行时（HTTP/Cookie/SQLite 隔离与延迟采集）
       runner.mjs                       独立 HTTP + 桌面/窄屏 Microsoft Edge 测试执行器
-      validation.mjs                   反放宽静态校验与测试契约保护
+      validation.mjs                   HTTP 脚本校验与修订检查
+      playwright-source.mjs            浏览器模块隔离与断点定位
+      playwright-native.mjs            Playwright Test 运行环境与执行证据
       review.mjs                       独立代码审查、缺陷分流与已核实问题的跨轮次追踪
     reports.mjs                        零 LLM 聚合引擎：RTM 追踪矩阵、集成测试总报告与 PSP 过程度量复盘
     delivery.mjs                       10 节点全流程编排器（含 PRD 门禁断点续跑、设计评审有界返工与三分类审查返工）

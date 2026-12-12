@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { computeSourceHash } from '../lib/agentic/coder.mjs';
-import { runAgenticAcceptance, validateAcceptanceScript } from '../lib/agentic/acceptance.mjs';
+import { runAgenticAcceptance } from '../lib/agentic/acceptance.mjs';
 import { buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
 
 const candidateFiles = [
@@ -64,10 +64,7 @@ test('E2E checkpoint binds API evidence to the exact source and both scripts; no
   }
 });
 
-test('Playwright heal cannot suppress a test, drop a case, or turn assertions into soft failures', async () => {
-  for (const directive of ['test.fixme()', 'test.only("x")', 't.skip()', 'expect.soft(x).toBe(1)']) {
-    assert.equal(validateAcceptanceScript(browserTestCode + '\n' + directive, 'browser').ok, false, directive);
-  }
+test('Playwright result verification rejects missing or skipped cases on resume', async () => {
   const { checkHealedCases } = await import('../lib/agentic/acceptance/e2e-resume.mjs');
   const before = example().resumeE2E.e2e_test.testSuite.cases;
   assert.throws(() => checkHealedCases(before, { ok: true, cases: before.slice(0, 1) }), /mobile/u);

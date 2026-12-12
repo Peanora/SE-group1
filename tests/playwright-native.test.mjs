@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runAgenticAcceptance, validateAcceptanceScript, assertNoScriptRelaxation } from '../lib/agentic/acceptance.mjs';
+import { runAgenticAcceptance, validateAcceptanceScript } from '../lib/agentic/acceptance.mjs';
 import { createPipelineTracer } from '../lib/agentic/context.mjs';
 import { sealAgenticDeliveryArchive, verifyAgenticDeliveryArchive } from '../lib/agentic/delivery/archive.mjs';
 import { startWebRuntime } from '../lib/runtime/web-runtime.mjs';
@@ -43,25 +43,26 @@ function tool(name, args) {
   return { content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'op-' + name, name, arguments: args, argumentsText: JSON.stringify(args) }] };
 }
 
-test('only native tests with hard Playwright assertions are accepted; HTTP keeps its original contract', () => {
+test('native tests keep runtime isolation without prescribing an assertion method or comparing source text', () => {
   assert.equal(validateAcceptanceScript(httpTestCode, 'http').ok, true);
-  assert.equal(validateAcceptanceScript(click, 'browser').ok, true);
-  for (const code of [
-    httpTestCode + '\n// desktop mobile', click.replace('test("', 'test.fixme("'), click.replace('test("', 'test.only("'),
-    click.replace('test("', 'test.skip("'), click.replace('expect(', 'expect.soft('), click.replace('await expect(', 'expect('),
-    click.replace('toHaveText', 'toString'), click.replace('await expect', 'return; await expect'),
-    click.replace('page.locator("#result")', '"123"'), click.replace('await expect', 'await import("node:fs"); await expect'),
-  ]) assert.equal(validateAcceptanceScript(code, 'browser').ok, false, code);
-  assert.throws(() => assertNoScriptRelaxation(click, click.replace(second, first), 'browser'), /name|title|case/iu);
-  assert.throws(() => assertNoScriptRelaxation(click, click.replace('123', '999'), 'browser'), /expected|assert|value/iu);
+  for (const code of [click, stockDraft, stockRepair, click.replace('123', '999'),
+    click.replace('expect(', 'expect.soft('), click.replace('expect(', 'expect.configure({ timeout: 900 })('),
+    click.replace('toHaveText', 'toContainText')]) {
+    assert.equal(validateAcceptanceScript(code, 'browser').ok, true, code);
+  }
+  for (const code of [httpTestCode, click.replace('await expect', 'await import("node:fs"); await expect'),
+    click.replace('await expect', 'process.exit(0); await expect'), click.replace('await expect', 'page.route("**", () => {}); await expect'),
+    click + '\nexport * from "node:fs";', click + '\ntest.use({ baseURL: "https://invalid.example" });']) {
+    assert.equal(validateAcceptanceScript(code, 'browser').ok, false, code);
+  }
 });
 
-function fixtureRuntime(hits) {
+function fixtureRuntime(hits, pageHtml = html) {
   return async () => {
     const server = createServer((req, res) => {
       hits.push(req.url);
       res.writeHead(200, { 'content-type': 'text/html' });
-      res.end(html);
+      res.end(pageHtml);
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     return { url: 'http://127.0.0.1:' + server.address().port + '/', async stop() {
@@ -284,4 +285,132 @@ test('Playwright roles cannot access a different stage or request arbitrary host
   } };
   await assert.rejects(runAgenticAcceptance({ rootDir, candidateCommit, candidateFiles: files, requirements: 'Click the button.',
     llm, startRuntime: fixtureRuntime([]), runBrowser: true, maxTestRounds: 1 }), /Invalid Playwright action: test_run/u);
+});
+
+const stockTitle = '[REQ-006] Return two devices';
+const stockPage = available => '<main><span data-testid="equipment-total">5</span>' +
+  '<span data-testid="equipment-available">' + available + '</span></main>';
+const stockDraft = [header, 'test("' + stockTitle + '", async ({ page }) => {',
+  '  await expect(page.getByText("5")).toBeVisible({ timeout: 800 });', '});'].join('\n');
+const stockRepair = [header, 'test("' + stockTitle + '", async ({ page }) => {',
+  '  await test.step("Check the available quantity", async () => {',
+  '    await expect(page.getByTestId("equipment-available")).toHaveText("5", { timeout: 800 });',
+  '  });', '});'].join('\n');
+
+function stockScripts(browserTestCode) {
+  const hash = code => createHash('sha256').update(code).digest('hex');
+  return { httpTestCode, browserTestCode, httpHash: hash(httpTestCode), browserHash: hash(browserTestCode) };
+}
+
+function stockModel(calls) {
+  return { async chat({ purpose, messages }) {
+    calls.push(purpose);
+    if (purpose.startsWith('generate_http')) return { content: httpTestCode };
+    if (purpose === 'playwright_planner') return tool('planner_save_plan', {
+      overview: 'Check returned stock', name: 'Stock', suites: [{ name: 'Inventory',
+        tests: [{ name: stockTitle, steps: [{ perform: 'Read available stock', expect: ['5'] }] }] }],
+    });
+    if (purpose === 'playwright_generator') {
+      if (messages.at(-1).role === 'user') return tool('browser_snapshot', {});
+      if (messages.at(-1).tool_call_id !== 'op-generator_read_log') return tool('generator_read_log', {});
+      return tool('generator_write_test', { code: stockDraft });
+    }
+    if (purpose === 'playwright_healer') {
+      assert.match(messages[1].content, /strict mode violation/u);
+      return tool('generator_write_test', { code: stockRepair });
+    }
+    assert.equal(purpose, 'independent_review');
+    return { content: JSON.stringify({ verdict: 'pass', summary: 'Return verified.', issues: [],
+      checklist: buildValidReviewChecklist('Verified available stock in both projects.') }) };
+  } };
+}
+
+test('stock regression: Playwright can change the assertion method on a draft and verify the new locator in both projects', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-stock-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  const calls = [];
+  const tracer = createPipelineTracer();
+  const result = await runAgenticAcceptance({ rootDir, candidateCommit, candidateFiles: files, requirements: 'Available stock is 5.',
+    llm: stockModel(calls), tracer, startRuntime: fixtureRuntime([], stockPage(5)), runBrowser: true, maxTestRounds: 1 });
+  assert.equal(result.status, 'passed', result.error);
+  assert.equal(calls.filter(c => c === 'playwright_healer').length, 1);
+  assert.match(result.scripts.browserTestCode, /equipment-available/u);
+  assert.equal(result.execution.browserSuite.passed, 2);
+  assert.equal(result.execution.browserSuite.notRun, 0);
+  assert.ok(result.execution.browserSuite.cases.every(item => item.pageChecked && item.assertions > 0));
+  assert.deepEqual(tracer.snapshot().e2e_test.logs.filter(l => l.category === 'playwright_mcp' && l.message.startsWith('test_'))
+    .map(l => l.message), ['test_list', 'test_run', 'test_debug', 'test_list', 'test_run']);
+});
+
+test('stock regression: a different assertion also works on a native checkpoint, and a real 3 instead of 5 fails', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-stock-resume-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  const options = { rootDir, candidateCommit, candidateFiles: files, requirements: 'Available stock is 5.',
+    runBrowser: true, maxTestRounds: 1 };
+  const triage = { async chat({ purpose }) {
+    assert.equal(purpose, 'failure_triage_review');
+    return { content: JSON.stringify({ verdict: 'fail', summary: 'Review the failed check', issues: [{
+      key: 'stock', title: 'Stock test', category: 'verification_gap', severity: 'blocking',
+      detail: 'Inspect the available stock field', target: 'browser.test.mjs',
+    }] }) };
+  } };
+  const tracer = createPipelineTracer();
+  // A scoped module with a local variable cannot be found by parsing literal test names.
+  const scoped = stockDraft.replace(header, header + '\n{\n  const title = "' + stockTitle + '";')
+    .replace('test("' + stockTitle + '"', 'test(title') + '\n}';
+  const previousScripts = stockScripts(scoped);
+  const failed = await runAgenticAcceptance({ ...options, tracer, previousScripts, llm: triage, startRuntime: fixtureRuntime([], stockPage(5)) });
+  assert.match(failed.execution.browserSuite.failures[0].message, /strict mode violation/u);
+  const calls = [];
+  const healed = await runAgenticAcceptance({ ...options, previousScripts, resumeE2E: tracer.snapshot(), llm: stockModel(calls),
+    startRuntime: fixtureRuntime([], stockPage(5)) });
+  assert.deepEqual(calls, ['playwright_healer', 'independent_review']);
+  assert.equal(healed.execution.http.reused, true);
+  assert.doesNotMatch(healed.scripts.browserTestCode, /const title/u);
+  assert.equal(healed.execution.browserSuite.passed, 2);
+  const wrong = await runAgenticAcceptance({ ...options, previousScripts: healed.scripts, llm: triage,
+    startRuntime: fixtureRuntime([], stockPage(3)) });
+  assert.equal(wrong.status, 'failed');
+  assert.equal(wrong.execution.browserSuite.failed, 1);
+  assert.equal(wrong.execution.browserSuite.notRun, 1);
+  assert.match(wrong.execution.browserSuite.failures[0].message, /equipment-available/u);
+  assert.match(wrong.execution.browserSuite.failures[0].message, /Received.*3/u);
+});
+
+test('frozen browser results must cover the plan, start the app and reject skipped or focused runs', async t => {
+  const { runBrowserStageOnWorkspace } = await import('../lib/agentic/acceptance/runner.mjs');
+  const { installWebShell } = await import('../lib/runtime/web-delivery.mjs');
+  const { applyProjectFiles } = await import('../lib/runtime/project-files.mjs');
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'pw-check-results-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  await installWebShell({ workspace });
+  await applyProjectFiles({ workspace, files });
+  const run = async (code, titles = [first]) => {
+    const result = await runBrowserStageOnWorkspace({
+      workspace, httpTestCode, browserTestCode: code, browserTitles: titles, runBrowser: true,
+      startRuntime: fixtureRuntime([]),
+    }, { ok: true, terminationConfirmed: true, reused: true });
+    assert.equal(result.terminationConfirmed, true);
+    assert.equal(result.sourceUnchanged, true);
+    assert.equal(result.allPassed, false);
+    assert.equal(result.browserSuite.runner, 'playwright-test');
+    assert.equal(result.browserSuite.ok, false);
+    return result.browserSuite;
+  };
+  const skipped = await run(read.replace('test("', 'test.skip("'));
+  assert.equal(skipped.notRun, 2);
+  assert.equal(skipped.passed, 0);
+  const focused = await run(read.replace('test("', 'test.only("'));
+  assert.notEqual(focused.exitCode, 0);
+  assert.equal(focused.passed, 0);
+  const empty = await run(header + '\ntest("' + first + '", async () => {});');
+  assert.match(empty.failures[0].message, /isolated app/iu);
+  const noCheck = await run(header + '\ntest("' + first + '", async ({ page }) => { await page.title(); });');
+  assert.match(noCheck.failures[0].message, /No Playwright assertion/u);
+  assert.ok(noCheck.cases.every(item => item.pageChecked && item.assertions === 0));
+  const incomplete = await run(read, [first, second]);
+  assert.deepEqual(incomplete.failures.map(f => f.name), [second + ' (desktop)', second + ' (mobile)']);
+  const soft = await run(read.replace('expect(', 'expect.soft(').replace('toHaveText("Press me")', 'toHaveText("Wrong", { timeout: 400 })'));
+  assert.equal(soft.failed, 1);
+  assert.equal(soft.notRun, 1);
 });

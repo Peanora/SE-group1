@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  assertNoScriptRelaxation,
+  assertNoHttpRelaxation,
   runAgenticAcceptance,
   validateAcceptanceScript,
 } from '../lib/agentic/acceptance.mjs';
@@ -96,7 +96,7 @@ test('validateAcceptanceScript blocks unsafe imports, skipped tests and legacy b
 
   const prev = 'import test from "node:test"; import assert from "node:assert/strict"; test("a",()=>{assert.equal(1,1);assert.equal(2,2);}); test("b",()=>{assert.equal(3,3);assert.equal(4,4);}); test("c",()=>{assert.equal(5,5);});';
   const relaxed = 'import test from "node:test"; import assert from "node:assert/strict"; test("a",()=>{assert.equal(1,1);});';
-  assert.throws(() => assertNoScriptRelaxation(prev, relaxed, 'http'), /relaxation/u);
+  assert.throws(() => assertNoHttpRelaxation(prev, relaxed), /relaxation/u);
 });
 
 test('final review uses one independent reviewer per result and fixes a test on the same commit', async t => {
