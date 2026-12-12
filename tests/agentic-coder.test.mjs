@@ -906,3 +906,28 @@ test('a resumed integration repair gets one full work slot without shrinking the
   assert.equal(ctx.limits.maxTotalCalls, 120);
   assert.equal(ctx.limits.timeoutMs, 58_000);
 });
+
+test('restoring directly at verification still allocates work for the planned browser journeys and respects explicit budgets', async t => {
+  const { allocateVerificationBudget } = await import('../lib/agentic/nodes/context.mjs');
+  const ctx = { limits: { ...AGENTIC_BUDGET }, totalCalls: 36, budgetOverrides: {}, runBrowser: true,
+    controller: new AbortController(), startedAt: Date.now(), specResult: { spec: {} },
+    designReview: { testPlan: { testMatrix: [
+      ...Array(6).fill({ viewport: 'desktop' }), ...Array(30).fill({ viewport: 'api' }),
+    ] } },
+  };
+  t.after(() => clearTimeout(ctx.timer));
+  allocateVerificationBudget(ctx);
+  assert.ok(ctx.limits.maxTotalCalls > ctx.totalCalls + 120);
+  assert.ok(ctx.limits.timeoutMs > 900_000);
+  const first = { ...ctx.limits };
+  allocateVerificationBudget(ctx);
+  assert.deepEqual(ctx.limits, first);
+  ctx.designReview.testPlan.testMatrix.push(...Array(40).fill({ viewport: 'api' }));
+  allocateVerificationBudget(ctx);
+  assert.deepEqual(ctx.limits, first);
+  ctx.budgetOverrides = { maxTotalCalls: 57, timeoutMs: 15_000 };
+  Object.assign(ctx.limits, ctx.budgetOverrides);
+  allocateVerificationBudget(ctx);
+  assert.equal(ctx.limits.maxTotalCalls, 57);
+  assert.equal(ctx.limits.timeoutMs, 15_000);
+});

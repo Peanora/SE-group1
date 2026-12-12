@@ -715,3 +715,33 @@ test('debug ariaSnapshot after test ended still exposes native assertion evidenc
   assert.match(failure.completed.test_run, /locator strict mode/u);
   assert.match(failure.completed.test_debug, /Test ended/u);
 });
+
+test('automatic verification repair heals the failing native case and keeps passing scripts without replanning', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-local-repair-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  const browserTestCode = [read, broken.slice(header.length)].join('\n');
+  const hash = code => createHash('sha256').update(code).digest('hex');
+  const previousScripts = { httpTestCode, browserTestCode, httpHash: hash(httpTestCode), browserHash: hash(browserTestCode) };
+  const calls = [], good = model(calls);
+  const llm = { async chat(input) {
+    if (input.purpose === 'failure_triage_review') {
+      calls.push(input.purpose);
+      return { content: JSON.stringify({ verdict: 'fail', summary: 'Wrong locator', issues: [{
+        key: 'selector', title: 'Broken selector', category: 'verification_gap', severity: 'blocking',
+        detail: 'Check DOM ID', target: 'browser.test.mjs',
+      }] }) };
+    }
+    assert.ok(['playwright_healer', 'independent_review'].includes(input.purpose), input.purpose);
+    return good.chat(input);
+  } };
+  const result = await runAgenticAcceptance({ llm, rootDir, candidateFiles: files, candidateCommit,
+    requirements: 'Press me changes to 123.', tracer: createPipelineTracer(), startRuntime: fixtureRuntime([]),
+    runBrowser: true, maxTestRounds: 2, previousScripts });
+  assert.equal(result.status, 'passed');
+  assert.equal(result.rounds.length, 2);
+  assert.equal(result.execution.http.ok, true);
+  assert.equal(result.scripts.httpHash, previousScripts.httpHash);
+  assert.equal(result.scripts.browserTestCode.includes(read), true);
+  assert.equal(result.execution.browserSuite.passed, 2);
+  assert.deepEqual(calls, ['failure_triage_review', 'playwright_healer', 'playwright_healer', 'independent_review']);
+});
