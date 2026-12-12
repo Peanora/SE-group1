@@ -31,10 +31,17 @@ function makeTabs(node: NodeTrace, files: RunArtifact[]) {
   return items;
 }
 
-function Retry({ node, busy, onRetryNode }: Pick<Props, 'onRetryNode' | 'busy'> & { node: NodeTrace }) {
+function Retry({ node, busy, onRetryNode, run }: Pick<Props, 'onRetryNode' | 'busy' | 'run'> & { node: NodeTrace }) {
   const [open, setOpen] = useState(false);
   const [comment, setComment] = useState('');
-  const descendants = stages.slice(stages.findIndex(s => s.id === node.nodeId) + 1);
+  const archiveOnly = node.nodeId === 'release' && run.executionMode !== 'brownfield';
+  const nodes = run.workflowGraph?.nodes ?? [];
+  const descendants = stages.filter((s, index) => {
+    const item = nodes.find(n => n.id === s.id);
+    if (s.id === node.nodeId || item?.enabled === false) return false;
+    const later = index > stages.findIndex(step => step.id === node.nodeId);
+    return later || !!item?.dependsOn?.includes(node.nodeId);
+  });
   return <div className="tf-retry">
     <button type="button" data-testid="retry-node-open" className="st-btn st-btn-ghost st-btn-sm"
       aria-expanded={open} disabled={busy} onClick={() => setOpen(!open)}><RefreshCw size={14} />从此节点重试</button>
@@ -43,12 +50,13 @@ function Retry({ node, busy, onRetryNode }: Pick<Props, 'onRetryNode' | 'busy'> 
       void onRetryNode(node.nodeId, comment.trim()).then(() => setOpen(false)).catch(() => {});
     }}>
       <h3>从“{stageName(node.nodeId)}”继续</h3>
-      <p>保留此前通过的步骤，重新计算所选步骤{descendants.length ? '及后续结果' : ''}。历史日志保留，重试可能产生模型费用。</p>
+      {archiveOnly ? <p>保留已通过审查的候选与测试，重新执行打包和复验。此操作不调用模型。</p>
+        : <p>保留此前通过的步骤，重新计算所选步骤{descendants.length ? '及后续结果' : ''}。历史日志保留，重试可能产生模型费用。</p>}
       {descendants.length > 0 && <small>影响范围　{descendants.map(s => s.label).join('、')}</small>}
-      <textarea aria-label="重试说明" value={comment} onChange={e => setComment(e.target.value)} maxLength={4000} rows={2} placeholder="补充修复要求（可选）" />
+      {!archiveOnly && <textarea aria-label="重试说明" value={comment} onChange={e => setComment(e.target.value)} maxLength={4000} rows={2} placeholder="补充修复要求（可选）" />}
       <div className="st-btn-row">
         <button type="button" className="st-btn st-btn-ghost" onClick={() => setOpen(false)}>取消</button>
-        <button type="submit" disabled={busy} data-testid="retry-node-confirm" className="st-btn st-btn-primary">确认重试并授权用量</button>
+        <button type="submit" disabled={busy} data-testid="retry-node-confirm" className="st-btn st-btn-primary">{archiveOnly ? '重新打包并复验' : '确认重试并授权用量'}</button>
       </div>
     </form>}
   </div>;
@@ -111,7 +119,7 @@ export function NodeInspector({ run, automatic, busy, onPrdDecision, view, onRet
       </div>
       {node.summary && (selected !== 'meeting' || !node.meetingAudit) && node.status !== 'pending' &&
         <p className="tf-node-summary">{safeTrace(node.summary)}</p>}
-      {allowRetry && <Retry node={node} busy={busy} onRetryNode={onRetryNode} />}
+      {allowRetry && <Retry key={run.id + selected} run={run} node={node} busy={busy} onRetryNode={onRetryNode} />}
       <div className="tf-tabs" aria-label="节点资料">
         {tabs.map(({ id, label, icon: Icon }) => <button type="button" key={id}
           data-testid={'inspector-tab-' + id} aria-pressed={active === id} onClick={() => setTab(id)}>

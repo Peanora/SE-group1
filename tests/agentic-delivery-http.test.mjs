@@ -1198,3 +1198,49 @@ test('agenticDelivery.shutdown drains in-flight persist writes before store clos
     await rm(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
+
+test('a code fix with a simultaneous test concern replays sealed cases and carries both findings into Review', async t => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'tf-mixed-review-'));
+  const calls = [], reviewer = [];
+  const factory = withBrowserJourney(createReworkFlowLlm());
+  const app = await createApp({
+    dataDir, agenticUseSandbox: false, agenticStartRuntime: createLocalSqliteRuntime(),
+    agenticRunBrowser: true, agenticColdStartCheck: checkLocalColdStart(createLocalSqliteRuntime()),
+    agenticVerifyArchive: true, agenticLlmForRole: role => ({ async chat(input) {
+      calls.push(input.purpose);
+      const result = await factory(role).chat(input);
+      if (input.purpose === 'failure_triage_review') {
+        const report = JSON.parse(result.content);
+        const lines = JSON.parse(input.messages.at(-1).content).httpTestCode.split('\n');
+        const line = lines.findIndex(text => text.includes('await restartApp()'));
+        report.issues.push({ category: 'verification_gap', severity: 'blocking', key: 'check_after_restart',
+          title: 'Double-check persistence', detail: 'Confirm the original test reads notes after restart.',
+          target: 'http.test.mjs',
+          evidence: { path: 'http.test.mjs', startLine: line + 1, endLine: line + 1, quote: lines[line] },
+          regressionTests: [{ suite: 'http', name: '[REQ-001][REQ-002][REQ-003] notes CRUD + persistence across restart' }] });
+        return { ...result, content: JSON.stringify(report) };
+      }
+      if (input.purpose === 'independent_review') reviewer.push(input.messages.at(-1).content);
+      return result;
+    } }),
+  });
+  t.after(async () => { await app.close(); await removeTempDir(dataDir); });
+  await new Promise(r => app.server.listen(0, '127.0.0.1', r));
+  const base = 'http://127.0.0.1:' + app.server.address().port;
+  const post = async (route, body) => (await fetch(base + '/api/projects' + route, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  })).json();
+  const { project } = await post('', { name: 'Notes', filename: 'requirements.md',
+    content: 'Build a persistent Notes app with GET/POST /api/notes rejecting empty text.' });
+  const { run } = await post('/' + project.id + '/runs', { mode: 'model',
+    automaticDelivery: { engine: 'agentic', modelUsageConfirmed: true } });
+  const status = await pollUntilDone(base, project.id, run.id);
+  assert.equal(calls.filter(c => c === 'generate_http_script_1').length, 1);
+  assert.equal(calls.filter(c => c === 'playwright_planner').length, 1);
+  assert.ok(reviewer.length, JSON.stringify({ error: status.error, calls, routes: status.attempts?.map(a => a.routing) }));
+  assert.match(reviewer[0], /check_after_restart/u);
+  assert.match(reviewer[0], /empty_note_400/u);
+  assert.equal(status.attempts.length, 2);
+  assert.equal(status.attempts[0].http.scriptHash, status.attempts[1].http.scriptHash);
+  assert.equal(status.status, 'completed', status.error);
+});

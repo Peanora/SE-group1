@@ -9,12 +9,13 @@ import { createDefaultWorkflowGraphDraft } from '../lib/core/contracts.mjs';
 import { withBrowserJourney, checkLocalColdStart } from './helpers/native-delivery.mjs';
 import { createLocalSqliteRuntime, createMockLlmForRole } from './helpers/studio-fixture.mjs';
 
-async function setup(t, intercept) {
+async function setup(t, intercept, beforeRuntime) {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'tf-stage-'));
   const factory = withBrowserJourney(createMockLlmForRole(), 'Demo');
   const calls = [];
+  const runtime = createLocalSqliteRuntime();
   const app = await createApp({
-    dataDir, agenticDeliveryDefault: true, agenticUseSandbox: false, agenticStartRuntime: createLocalSqliteRuntime(),
+    dataDir, agenticDeliveryDefault: true, agenticUseSandbox: false, agenticStartRuntime: options => { beforeRuntime?.(); return runtime(options); },
     agenticColdStartCheck: checkLocalColdStart(createLocalSqliteRuntime()), agenticRunBrowser: true, agenticVerifyArchive: true,
     agenticLlmForRole: role => ({ chat: async input => {
       calls.push(input.purpose);
@@ -187,4 +188,24 @@ test('retrying the API stage or the browser stage replays frozen scripts without
     assert.equal(next.nodeTraces.e2e_test.inputContext.candidateCommit, first.nodeTraces.e2e_test.inputContext.candidateCommit);
     assert.notEqual(next.nodeTraces[nodeId].startedAt, first.nodeTraces[nodeId].startedAt);
   }
+});
+
+test('API retry restores the authored HTTP modules after the runtime fails to start', async t => {
+  let armed = false;
+  const { launch, calls, settle, control } = await setup(t, input => {
+    if (input.purpose.startsWith('generate_http')) armed = true;
+  }, () => { if (armed) throw new Error('injected HTTP test runtime interruption'); });
+  await launch();
+  const interrupted = await settle();
+  assert.equal(interrupted.status, 'failed');
+  assert.equal(interrupted.nodeTraces.coding.status, 'passed');
+  assert.ok(armed);
+  const prior = calls.length;
+  armed = false;
+  await control('retry-node', { nodeId: 'api_test', modelUsageConfirmed: true });
+  const done = await settle();
+  assert.equal(done.status, 'completed', done.automaticDelivery.error);
+  assert.equal(calls.slice(prior).filter(p => p.includes('http_script') || p.startsWith('coding_')).length, 0);
+  assert.equal(done.nodeTraces.api_test.status, 'passed');
+  assert.ok(done.nodeTraces.api_test.logs.some(l => l.message.includes('恢复已校验的接口脚本批次')));
 });

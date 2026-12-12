@@ -160,3 +160,47 @@ test('frozen repair prevents unrelated rewrites and offers exact context for a m
   assert.equal(valid.output.ok, true);
   assert.equal(await readFile(workspace + '/' + path, 'utf8'), original.replace('17', '18'));
 });
+
+test('a paid node retry requires explicit confirmation before dispatch, while archive-only release needs no model', async () => {
+  const { createWorkflowControlHandlers } = await import('../lib/agentic/workflow/controls.mjs');
+  const run = { workflowGraph: { nodes: [{ id: 'api_test' }, { id: 'release' }] }, executionMode: 'greenfield' };
+  const calls = [];
+  const controls = createWorkflowControlHandlers({
+    store: { getRun: () => ({ run }) }, activeControllers: new Map(),
+    deliveryController: { available: true, retryStageNode: async (...args) => calls.push(args.at(-1).nodeId) },
+  });
+  for (const value of [undefined, false, 'true']) {
+    await assert.rejects(controls.retryNode('project', 'run', { nodeId: 'api_test', modelUsageConfirmed: value }),
+      /modelUsageConfirmed/u);
+  }
+  assert.deepEqual(calls, []);
+  await controls.retryNode('project', 'run', { nodeId: 'api_test', modelUsageConfirmed: true });
+  await controls.retryNode('project', 'run', { nodeId: 'release' });
+  assert.deepEqual(calls, ['api_test', 'release']);
+});
+
+test('progress for serial native repair requires a longer verified prefix, stable IDs, and no hard round override', async () => {
+  const { advancedToNextCase, verificationWindow } = await import('../lib/agentic/acceptance/e2e-resume.mjs');
+  const suite = fail => ({ failed: 1, cases: ['a', 'b', 'c'].map((name, i) => ({
+    name, caseId: 'case-' + i, passed: i < fail, skipped: i > fail,
+  })) });
+  assert.equal(advancedToNextCase(suite(0), suite(1)), true);
+  assert.equal(advancedToNextCase(suite(1), suite(1)), false);
+  assert.equal(advancedToNextCase(suite(1), suite(0)), false);
+  const altered = suite(1);
+  altered.cases[0].name = 'unrelated';
+  assert.equal(advancedToNextCase(suite(0), altered), false);
+  const rounds = [0, 1].map(i => ({
+    execution: { browserSuite: suite(i), http: { ok: true } },
+    review: { blockingVerificationGaps: [{ key: 'selector' }] },
+  }));
+  for (const followNewFailures of [true, false]) {
+    const window = verificationWindow({ maxTestRounds: 2, followNewFailures });
+    window.evaluate(rounds.slice(0, 1));
+    window.evaluate(rounds);
+    assert.equal(window.limit, followNewFailures ? 3 : 2);
+    assert.equal(window.stalled, false);
+    window.evaluate([...rounds, rounds.at(-1)]);
+    assert.equal(window.stalled, true);
+  }
+});

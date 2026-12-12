@@ -185,3 +185,37 @@ test('a matrix identifier in the review targets the specific failing HTTP group'
   await generateAcceptanceScripts({ ...options, llm, previousScripts, feedback });
   assert.deepEqual(llm.calls.map(c => c.purpose), ['revise_http_script_2']);
 });
+
+test('interrupted HTTP authoring resumes at the first unfinished batch only on the matching candidate and plan', async () => {
+  const snapshots = [];
+  const interrupt = mock((entry, index) => {
+    if (index === 3) throw new Error('verification service disconnected');
+    return ok(entry);
+  });
+  await assert.rejects(generateAcceptanceScripts({ ...options, llm: interrupt, onHttpDraft: d => snapshots.push(d) }),
+    /disconnected/u);
+  assert.deepEqual(snapshots.map(d => d.completed), [1, 2]);
+  assert.equal(snapshots[0].parts.length, 1);
+  const llm = mock(ok), httpDraft = snapshots.at(-1);
+  const resumed = await generateAcceptanceScripts({ ...options, llm, httpDraft, onHttpDraft: d => snapshots.push(d) });
+  assert.deepEqual(llm.calls.map(c => c.purpose), ['generate_http_script_3']);
+  const full = await generateAcceptanceScripts({ ...options, llm: mock(ok) });
+  assert.equal(resumed.httpHash, full.httpHash);
+  assert.equal(resumed.receipts.length, 1);
+  const replay = mock(ok);
+  assert.equal((await generateAcceptanceScripts({ ...options, llm: replay, httpDraft: snapshots.at(-1) })).httpHash, full.httpHash);
+  assert.equal(replay.calls.length, 0);
+  for (const changed of [
+    { candidateFiles: [...options.candidateFiles, { path: 'src/fix.mjs', content: 'export {};' }] },
+    { spec: { ...options.spec, requirements: options.spec.requirements.map(r => ({ ...r, title: 'New' })) } },
+  ]) {
+    const fresh = mock(ok);
+    await generateAcceptanceScripts({ ...options, ...changed, llm: fresh, httpDraft });
+    assert.equal(fresh.calls.length, 3);
+  }
+  const tampered = structuredClone(httpDraft);
+  tampered.parts[0].code += '\n// altered';
+  const discarded = mock(ok);
+  await generateAcceptanceScripts({ ...options, llm: discarded, httpDraft: tampered });
+  assert.equal(discarded.calls.length, 3);
+});

@@ -447,7 +447,8 @@ export function StudioApp() {
     setBusy(true);
     setError('');
     try {
-      const { run } = await studioApi.retryNode(project.id, currentRun.id, { nodeId, feedback, modelUsageConfirmed: true });
+      const { run } = await studioApi.retryNode(project.id, currentRun.id, { nodeId, feedback,
+        modelUsageConfirmed: nodeId !== 'release' || currentRun.executionMode === 'brownfield' });
       setProject(prev => prev?.id === project.id ? { ...prev, runs: prev.runs.map(r => r.id === run.id ? run : r) } : prev);
       setAutomatic(run.automaticDelivery ?? null);
       setView('execution');
