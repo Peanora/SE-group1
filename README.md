@@ -24,7 +24,7 @@ coding (按 DAG 逐项增量编码，开发 Agent 提交摘要，程序检查实
   │
   ├─► api_test (HTTP 测试按需求分批生成，合并后执行接口与 SQLite 重启测试并统计响应延迟)
   │
-  ├─► e2e_test (单独生成核心流程脚本，在 Microsoft Edge 桌面 1280×800 和窄屏 390×844 执行)
+  ├─► e2e_test (Playwright Test Agents 探索页面并编写用例，程序在独立 Edge 桌面 1280×800 和窄屏 390×844 验收)
   │
   ▼
 review (一名独立审查员对照需求、源码、测试脚本与执行结果，区分代码缺陷、测试缺口和文档建议)
@@ -36,6 +36,12 @@ release (零 LLM 生成 RTM 矩阵 / 集成测试总报告 / PSP 度量复盘 �
 > 平台提供两种工作流模板：
 > - **`standard`（默认 · 完整 SE 工作流）**：配置上述 10 个节点，包含多角色需求会议、PM 规划、设计评审、分层编码和审查。运行结果及实际归档文件按该次记录查看。
 > - **`fast`（轻量快速工作流）**：跳过 PM 规划、前置设计评审与部分重型会议步骤，保留核心编码、静态审计、独立验收、三份零 LLM 正式报告与 ZIP 复验，适合轻量工具快速交付。
+
+### E2E 脚本如何生成与复验
+
+工作台通过同版本的 `@playwright/test` 和 `playwright-core` 加载 [Playwright Test Agents](https://playwright.dev/docs/test-agents) 的角色定义，启动本地 `run-test-mcp-server`。Planner 读取真实页面和既有测试计划，Generator 在临时应用上操作并读取定位记录。测试脚本仍使用平台的 `node:test` 入口和 Playwright 页面，支持从 `./harness.mjs` 导入 `expect` 等待界面状态。
+
+同一候选版本有已通过的 API 记录和失败的 E2E 记录时，宿主可以把两份节点记录作为 `resumeE2E`、原脚本作为 `previousScripts` 交给 `runAgenticAcceptance`。程序核对提交、源码、脚本哈希和逐项结果。Healer 只修订浏览器脚本，程序重新执行完整的浏览器用例并核对原有名称。宿主控制执行次数，禁止跳过失败用例。交付时仍然对解压后的应用重跑两套冻结脚本，不调用模型。
 
 ## 快速开始
 

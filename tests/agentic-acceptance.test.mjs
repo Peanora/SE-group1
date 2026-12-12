@@ -406,13 +406,22 @@ test('independent acceptance runs real Edge Desktop + Mobile browser verificatio
   t.after(() => rm(rootDir, { recursive: true, force: true }));
   const requirements = Array.from({ length: 9 }, (_, i) => ({ id: 'REQ-00' + (i + 1) }));
   const calls = [];
-  const llm = { async chat({ purpose, role, messages }) {
+  const llm = { async chat({ purpose, role, messages, tools }) {
     calls.push(purpose);
     if (role === 'review') return { content: JSON.stringify({
       verdict: 'pass', summary: 'Edge desktop and mobile passed.', issues: [],
       checklist: buildValidReviewChecklist('Verified Edge desktop and mobile viewports.'),
     }) };
-    if (purpose.endsWith('browser_script_4')) return { finishReason: 'length', content: 'not a complete module' };
+    if (purpose === 'playwright_planner') {
+      assert.match(messages[1].content, /Items/u);
+      return { content: 'Read the Items view on desktop and mobile.' };
+    }
+    if (purpose === 'playwright_generator' && tools) {
+      if (messages.at(-1).role === 'tool') return { content: 'Items was visible.' };
+      const args = { text: 'Items', intent: 'Verify Items' };
+      return { toolCalls: [{ id: 'verify', name: 'browser_verify_text_visible', arguments: args, argumentsText: JSON.stringify(args) }] };
+    }
+    if (purpose === 'playwright_generator') return { finishReason: 'length', content: 'not a complete module' };
     const header = 'import { test } from "node:test"; import assert from "node:assert/strict";';
     if (purpose.includes('http')) {
       const tags = messages[1].content.match(/Mandatory Requirement Tags in Test Names: (.*)/u)[1];
@@ -442,6 +451,10 @@ test('independent acceptance runs real Edge Desktop + Mobile browser verificatio
   });
   assert.equal(result.status, 'passed', result.error);
   assert.equal(result.execution.http.passed, 3);
+  assert.deepEqual(calls.filter(c => c.startsWith('playwright_')), [
+    'playwright_planner', 'playwright_generator', 'playwright_generator', 'playwright_generator',
+    'playwright_generator_desktop', 'playwright_generator_mobile',
+  ]);
   assert.equal(result.execution.browserSuite.passed, 2);
   assert.equal(result.execution.browser.closed, true);
   assert.equal(result.execution.sourceUnchanged, true);

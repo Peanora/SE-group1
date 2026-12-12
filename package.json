@@ -27,6 +27,7 @@
     "server:typecheck": "tsc --project tsconfig.server.json"
   },
   "dependencies": {
+    "@playwright/test": "1.65.0",
     "@radix-ui/react-slot": "1.2.4",
     "@xyflow/react": "13.0.3",
     "acorn": "8.19.0",
