@@ -42,7 +42,13 @@ export function withBrowserJourney(factory, label = 'Notes') {
             '", async ({ page }) => { await expect(page.locator("main")).toContainText("' + label + '"); });';
           return tool('generator_write_test', { fileName: file, code });
         }
-        return delegate.chat(input);
+        const response = await delegate.chat(input);
+        if (purpose === 'meeting_moderator_converge') {
+          const draft = JSON.parse(response.content);
+          if (!draft.inScope?.length) response.content = JSON.stringify({ ...draft, inScope: [{ id: 'PRD-001', title: label, requirement: label, sourceIds: ['SRC-01'] }] });
+        }
+        if (purpose.startsWith('meeting_vote_')) response.content = JSON.stringify({ votes: [{ prdId: 'PRD-001', vote: 'agree' }] });
+        return response;
       },
     };
   };

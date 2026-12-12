@@ -372,8 +372,8 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
     assert.equal(status.attempts[1].routing, 'accepted');
     assert.equal(status.releaseVerification.status, 'checks_passed');
     assert.equal(status.downloadReady, true);
-    // 18 workflow responses and 3 native Playwright planner / generator calls.
-    assert.equal(status.usage.calls, 21);
+    // 18 workflow responses, 3 votes and 3 native Playwright planner / generator calls.
+    assert.equal(status.usage.calls, 24);
 
     await assertReworkDeliveryArtifacts(baseUrl, projectId, runId);
     await assertReworkZipAndVerify(baseUrl, projectId, runId);
@@ -389,7 +389,7 @@ test('agentic delivery stops after 2 consecutive attempts with identical blockin
     async chat({ purpose }) {
       const receipt = { role, purpose, model: 'mock-stall', finishReason: 'stop', inputTokens: 50, outputTokens: 30, usageKnown: true, durationMs: 5, error: null };
       if (role === 'spec') {
-        return { content: JSON.stringify({ title: 'Stall', summary: 'x', persistenceRequired: false, features: [], dataModel: [], apiRoutes: [], uiFlows: [], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
+        return { content: JSON.stringify({ title: 'Stall', inScope: [{ id: 'PRD-001', title: 'Notes' }], summary: 'x', persistenceRequired: false, features: [], dataModel: [], apiRoutes: [], uiFlows: [], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
       }
       if (role === 'coding') {
         const stubSource = 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>stub</main>" }; }, close(){} }; }';
@@ -468,7 +468,7 @@ test('agenticDeliveryDefault routes default automatic runs to agentic and honors
   const llmForRole = role => ({
     async chat({ purpose }) {
       const receipt = { role, purpose, model: 'mock-default', finishReason: 'stop', inputTokens: 20, outputTokens: 10, usageKnown: true, durationMs: 2, error: null };
-      if (role === 'spec') return { content: JSON.stringify({ title: 'Default', summary: 'x', persistenceRequired: false, features: [], dataModel: [], apiRoutes: [], uiFlows: [], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
+      if (role === 'spec') return { content: JSON.stringify({ title: 'Default', inScope: [{ id: 'PRD-001', title: 'Default page' }], summary: 'x', persistenceRequired: false, features: [], dataModel: [], apiRoutes: [], uiFlows: [], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
       if (role === 'coding') return { content: '', toolCalls: [{ id: 'c1', name: 'finish', arguments: { summary: 'done' }, argumentsText: '{}', parseError: null }], finishReason: 'tool_calls', receipt };
       if (role === 'verification') return { content: JSON.stringify({ coverageSummary: 'ok', httpTestCode: HTTP_TEST_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
       return { content: JSON.stringify({ verdict: 'pass', summary: 'ok', issues: [] }), toolCalls: [], finishReason: 'stop', receipt };

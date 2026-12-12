@@ -205,6 +205,43 @@ test('native first failure reports the failing desktop case; resume repairs only
   assert.equal(recovered.status, 'passed');
 });
 
+test('native application errors survive authoring and force a Dev fix without weakening the frozen script', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-native-app-error-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  const tracer = createPipelineTracer();
+  const calls = [];
+  const use = model(calls);
+  const llm = {
+    async chat(request) {
+      if (request.purpose === 'playwright_planner') {
+        const response = planner();
+        const plan = response.toolCalls[0].arguments;
+        plan.suites[0].tests = plan.suites[0].tests.slice(0, 1);
+        return tool('planner_save_plan', plan);
+      }
+      if (request.purpose === 'failure_triage_review') {
+        calls.push(request.purpose);
+        return { content: JSON.stringify({ verdict: 'pass', summary: 'False positive review', issues: [] }) };
+      }
+      return use.chat(request);
+    },
+  };
+  const options = { rootDir, llm, requirements: 'Show Press me.', runBrowser: true, candidateFiles: files, candidateCommit, tracer };
+  const failing = await runAgenticAcceptance({ ...options, startRuntime: fixtureRuntime([], html + '<script>console.error("late read after logout")</script>') });
+  assert.equal(failing.routing, 'rework_code');
+  assert.ok(failing.execution.browserSuite.failures.some(f => f.message.includes('late read after logout')));
+  assert.equal(failing.execution.browserSuite.ok, false);
+  assert.ok(failing.scripts.browserTestCode.includes('Press me'));
+  assert.equal(calls.includes('playwright_healer'), false);
+  assert.ok(tracer.listArtifacts().some(a => a.name === 'e2e-test-log-r1.txt' && a.content.includes('late read after logout')));
+  const before = calls.length;
+  const fixed = await runAgenticAcceptance({ ...options, attempt: 2, previousScripts: failing.scripts,
+    candidateCommit: 'e'.repeat(40), startRuntime: fixtureRuntime([]) });
+  assert.equal(fixed.routing, 'accepted');
+  assert.equal(fixed.scripts.browserHash, failing.scripts.browserHash);
+  assert.deepEqual(calls.slice(before), ['independent_review']);
+});
+
 test('Playwright roles can read completed steps without resetting a page or repeating execution', async t => {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-completed-'));
   t.after(() => rm(rootDir, { recursive: true, force: true }));

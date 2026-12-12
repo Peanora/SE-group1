@@ -107,6 +107,7 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
         return {
           content: JSON.stringify({
             title: 'Shift-Left Demo',
+            inScope: [{ id: 'PRD-001', title: 'Render homepage' }],
             summary: 'Verify shift-left design review.',
             persistenceRequired: false,
             features: ['Render homepage'],
@@ -193,7 +194,9 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
       coldStartCheck: false,
       verifyArchive: false,
     });
-    assert.equal(result.status, 'completed', `Unexpected error: ${result.error}`);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.phase, 'quality_gate');
+    assert.equal(result.integrationReport.exitCriteria.e2e_not_skipped, false);
     assert.equal(pmCalls, 2, 'PM planning should run once initially + at most 1 bounded revision');
     assert.equal(result.designReview.revisedBeforeCoding, true);
     assert.match(verificationPrompts[0], /TM-SHIFT-001/u, 'HTTP prompt must include the API test case');

@@ -113,3 +113,27 @@ test('a review service interruption resumes from the frozen browser result witho
   assert.equal(done.nodeTraces.review.inputContext.candidateCommit, failed.nodeTraces.e2e_test.inputContext.candidateCommit);
   assert.equal(done.automaticDelivery.releaseVerification.status, 'checks_passed');
 });
+
+test('incremental Dev retry starts at the interrupted task and preserves verified earlier work', async t => {
+  let interrupted = false;
+  const { launch, settle, control, calls } = await setup(t, ({ purpose }) => {
+    if (!interrupted && purpose.startsWith('coding_layer_1_')) {
+      interrupted = true;
+      throw new Error('connection interrupted at second increment');
+    }
+  });
+  await launch();
+  const failed = await settle();
+  assert.equal(failed.status, 'failed');
+  assert.ok(interrupted);
+  const first = failed.taskStatuses['TASK-001'].commitSha;
+  assert.ok(first);
+  const before = calls.length;
+  await control('retry-node', { nodeId: 'coding', modelUsageConfirmed: true });
+  const done = await settle();
+  assert.match(calls[before], /^coding_layer_1_/u);
+  assert.equal(done.status, 'completed', done.automaticDelivery.error);
+  assert.equal(done.taskStatuses['TASK-001'].commitSha, first);
+  assert.equal(calls.filter(p => p.startsWith('coding_layer_0_')).length, 1);
+  assert.equal(done.layerCommits.length, 3);
+});

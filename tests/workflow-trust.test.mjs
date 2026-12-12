@@ -33,6 +33,21 @@ test('OpenAI GPT-5 uses completion token limits without provider-specific thinki
   assert.equal(requests[1].thinking.type, 'disabled');
 });
 
+test('OpenAI Chat tool requests use a supported reasoning mode without altering non-tool calls', async () => {
+  const sent = [];
+  const llm = createAgenticLlm({
+    config: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-5.4', reasoningEffort: 'low' },
+    fetchImpl: async (_url, { body }) => {
+      sent.push(JSON.parse(body));
+      return Response.json({ choices: [{ message: { content: '{}' }, finish_reason: 'stop' }] });
+    },
+  });
+  await llm.chat({ tools: [{ type: 'function', function: { name: 'list_files' } }], messages: [] });
+  await llm.chat({ messages: [] });
+  assert.equal(sent[0].reasoning_effort, 'none');
+  assert.equal(sent[1].reasoning_effort, 'low');
+});
+
 test('a failed integrated exit gate blocks the source archive before reading any bytes', async () => {
   const run = { id: 'demo', automaticDelivery: { status: 'completed', delivery: { sha256: 'a'.repeat(64) },
     releaseVerification: { status: 'checks_passed' } }, integrationReport: { overallPassed: false } };
