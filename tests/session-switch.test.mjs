@@ -73,11 +73,18 @@ function demo(initial) {
     <button data-testid="second" onclick="login('reader')" hidden>Reader</button>
     <span data-testid="identity"></span><div role="status" data-testid="message"></div>
     <button data-testid="save" onclick="save()" hidden>Save</button>
+    ${initial.startsWith('filter-') ? '<select data-testid="filter-status" onchange="applyFilter()"><option value="">All</option><option value="closed">Closed</option></select>' : ''}
     <button data-testid="logout" onclick="logout()" hidden>Logout</button>
     <script>
     const get=id=>document.querySelector('[data-testid="'+id+'"]');
     const post=path=>fetch('/api/'+path,{method:'POST'}).then(r=>r.text());
     let version=0;
+    let reader;
+    async function applyFilter() {
+      reader=new AbortController();
+      try { await fetch('/api/items',{signal:reader.signal}).then(r=>r.text()); }
+      catch(e){ if (${initial === 'filter-abort'} || !reader.signal.aborted) throw e; }
+    }
     if (${['cold-stale', 'cold-safe'].includes(initial)}) {
       const observed=version;
       fetch('/api/auth/session').then(r=>r.json()).then(() => {
@@ -92,13 +99,16 @@ function demo(initial) {
     }
     async function save() {
       const started=version;
+      if (${initial === 'busy-save'}) get('save').disabled=true;
       await post('items');
       await fetch('/api/items').then(r=>r.text());
-      if (${['fixed', 'cold-stale', 'cold-safe'].includes(initial)} && started!==version) return;
+      if (${['fixed', 'cold-stale', 'cold-safe', 'busy-save', 'filter-abort', 'filter-safe'].includes(initial)} && started!==version) return;
       get('message').textContent='条目已保存';
     }
     async function logout() {
-      version++; await post('auth/logout');
+      version++;
+      reader?.abort();
+      await post('auth/logout');
       get('identity').textContent=''; get('message').textContent='';
       get('save').hidden=true; get('second').hidden=false;
     }
@@ -172,5 +182,22 @@ test('delayed initial anonymous response cannot clear a fresh login', async t =>
     assert.equal(report.ok, mode === 'cold-safe', JSON.stringify(report));
     if (mode === 'cold-stale') assert.match(report.error, /initial session/iu);
     else assert.ok(report.sessionSwitch.initialDelayMs > 0);
+  }
+});
+
+test('account round trip exercises pending filters and detects a permanently busy save button on return', async t => {
+  const workspace = await mkdtemp(path.join(tmpdir(), 'session-return-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  for (const mode of ['busy-save', 'filter-abort', 'filter-safe']) {
+    const report = await runDeclarativeBrowserProbe({ workspace, startRuntime: () => serve(mode), steps });
+    assert.equal(report.ok, mode === 'filter-safe', JSON.stringify(report));
+    if (mode === 'busy-save') assert.match(report.error, /disabled.*return/iu);
+    if (mode === 'filter-abort') assert.match(report.error, /abort/iu);
+    if (mode === 'filter-safe') {
+      assert.equal(report.sessionSwitch.roundTrip, true);
+      assert.equal(report.sessionSwitch.changedFilter, true);
+      assert.ok(report.sessionSwitch.returnDelayedReads > 0);
+      assert.equal(report.steps.length, steps.length);
+    }
   }
 });
