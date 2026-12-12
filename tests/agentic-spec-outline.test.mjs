@@ -1,0 +1,136 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createDefaultWorkflowGraphDraft } from '../lib/core/contracts.mjs';
+import { runAgenticDelivery } from '../lib/agentic/delivery.mjs';
+import { createAgenticLlm } from '../lib/agentic/llm.mjs';
+
+const raw = [
+  '# 多角色库存审批流',
+  '- **REQ-001 登录**：管理员登录后建立会话。',
+  '- **REQ-002 审批**：库存扣减和审批必须在同一事务中完成。',
+  '并发重复操作返回 409，不再次扣减库存。',
+].join('\n');
+
+const outline = {
+  title: '审批', summary: '管理员确认库存变更', persistenceRequired: true,
+  requirements: [
+    { id: 'REQ-001', outcome: '登录' },
+    { id: 'REQ-002', outcome: '审批', nonFunctionalRequirements: [{ requirement: '并发保护', testableClause: '重复审批返回 409' }] },
+  ],
+  dataModel: ['accounts', 'requests'], sharedRules: ['仅管理员可以审批'],
+  apiIndex: [
+    { method: 'POST', path: '/api/login', owner: 'REQ-001', intent: '登录' },
+    { method: 'POST', path: '/api/requests/:id', owner: 'REQ-002', intent: '管理员审批' },
+  ],
+  uiFlows: ['登录再审批'], edgeCases: ['并发冲突'],
+  journeys: [{ title: '审批', steps: ['登录', '审批'], reqIds: ['REQ-001', 'REQ-002'], expectedResult: '库存扣减一次' }],
+};
+
+// End at the existing human boundary. All model responses stay local.
+async function reachSpec(t, respond, overrides = {}) {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'outline-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  const workflowGraph = createDefaultWorkflowGraphDraft({ projectId: 'outline' });
+  workflowGraph.nodes.find(n => n.id === 'spec').requireHumanApproval = true;
+  const requests = [];
+  const llmForRole = role => ({
+    async chat(options) {
+      requests.push({ ...options, role });
+      const response = respond(options, requests.length);
+      return {
+        content: JSON.stringify(outline), finishReason: 'stop', ...response,
+        receipt: { role, purpose: options.purpose, model: 'local-test', inputTokens: 32, outputTokens: 20, usageKnown: true },
+      };
+    },
+  });
+  const result = await runAgenticDelivery({
+    projectId: 'outline', requirements: raw, rootDir, workflowGraph, llmForRole, ...overrides,
+  });
+  return { requests, result };
+}
+
+test('outline binds numbered source text and boundaries without spending model calls on votes', async t => {
+  const { result, requests } = await reachSpec(t, () => ({}));
+  assert.equal(result.status, 'awaiting_human', result.error);
+  assert.deepEqual(requests.map(r => r.purpose), ['design_outline']);
+  assert.equal(requests[0].maxOutputTokens, 8192);
+  assert.equal(requests[0].messages[1].content, '## 原始用户需求快照\n' + raw);
+  assert.equal(result.meeting.prd.inScope.length, 2);
+  assert.equal(result.spec.requirements[0].title, '登录');
+  assert.match(result.spec.requirements[1].description, /同一事务/u);
+  assert.match(result.spec.sliceOutline.sourceNotes, /409/u);
+  assert.deepEqual(result.spec.sliceOutline.outcomes, [['REQ-001'], ['REQ-002']]);
+  assert.equal(result.spec.sliceOutline.routes[1].owner, 'REQ-002');
+  assert.equal(result.spec.nonFunctionalRequirements[0].owner, 'REQ-002');
+  assert.equal(result.spec.nonFunctionalRequirements[0].testableClause, '重复审批返回 409');
+  assert.equal(result.nodeTraces.planning.status, 'pending');
+  assert.equal(result.artifacts.filter(a => a.name === 'spec.json').length, 1);
+});
+
+test('outline refuses a truncated response even if parseable and validates the corrected draft', async t => {
+  const { result, requests } = await reachSpec(t, (_, n) => n === 1 ? { finishReason: 'length' } : {});
+  assert.equal(result.status, 'awaiting_human', result.error);
+  assert.deepEqual(requests.map(r => r.purpose), ['design_outline', 'design_outline_correct']);
+  assert.equal(result.usage.calls, 2);
+  assert.equal(result.spec.sliceOutline.journeys[0].title, '审批');
+});
+
+test('outline keeps valid fields while repairing a broken section without allowing unrelated rewrites', async t => {
+  const broken = JSON.stringify(outline).replace('["并发冲突"]', '[missing]');
+  const { result, requests } = await reachSpec(t, (_, n) => n === 1 ? { content: broken } :
+    { content: JSON.stringify({ title: '被改写', edgeCases: ['重复审批冲突'] }) });
+  assert.equal(result.status, 'awaiting_human', result.error);
+  assert.equal(result.spec.title, outline.title);
+  assert.deepEqual(result.spec.edgeCases, ['重复审批冲突']);
+  assert.deepEqual(Object.keys(JSON.parse(requests[1].messages.at(-1).content).fields), ['edgeCases']);
+});
+
+test('outline cannot drop a source requirement or pass a broken draft to planning', async t => {
+  const incomplete = { ...outline, requirements: outline.requirements.slice(0, 1) };
+  const { result, requests } = await reachSpec(t, () => ({ content: JSON.stringify(incomplete) }));
+  assert.equal(result.status, 'failed');
+  assert.match(result.error, /omitted original REQ-002/u);
+  assert.equal(requests.length, 2);
+  assert.equal(result.nodeTraces.spec.status, 'failed');
+  assert.equal(result.nodeTraces.planning.status, 'pending');
+  assert.equal(result.spec, null);
+});
+
+test('outline rejects duplicate route patterns, explicit blockers and transport errors', async t => {
+  const duplicate = { ...outline, apiIndex: [...outline.apiIndex, { ...outline.apiIndex[1], path: '/api/requests/{item}' }] };
+  const duplicateRun = await reachSpec(t, () => ({ content: JSON.stringify(duplicate) }));
+  assert.match(duplicateRun.result.error, /duplicate route/u);
+  const blocker = await reachSpec(t, () => ({ content: '{"blocked":"needs user decision"}' }));
+  assert.match(blocker.result.error, /needs user decision/u);
+  assert.equal(blocker.requests.length, 1);
+  const offline = await reachSpec(t, () => { throw new Error('offline'); });
+  assert.equal(offline.result.status, 'failed');
+  assert.equal(offline.requests.length, 1);
+});
+
+test('outline honors explicit PRD review and keeps the original lightweight specification path', async t => {
+  const simple = await reachSpec(t, () => ({}), { requirements: 'Simple welcome page.' });
+  assert.equal(simple.result.status, 'awaiting_human');
+  assert.equal(simple.requests.at(-1).purpose, 'design_spec');
+  const gated = await reachSpec(t, () => ({}), { requirePrdApproval: true });
+  assert.ok(gated.requests.some(r => r.purpose === 'meeting_moderator_converge'));
+  assert.equal(gated.result.spec, null);
+});
+
+test('outline model settings stay local to the outline request', async () => {
+  const requests = [];
+  const llm = createAgenticLlm({
+    config: { baseUrl: 'https://example.invalid/v1', model: 'local', reasoningEffort: 'low' },
+    fetchImpl: async (_url, options) => {
+      requests.push(JSON.parse(options.body));
+      return Response.json({ choices: [{ message: { content: '{}' }, finish_reason: 'stop' }] });
+    },
+  });
+  await llm.chat({ messages: [], purpose: 'design_outline', useConfiguredReasoning: true });
+  await llm.chat({ messages: [], purpose: 'coding_layer_0_turn_1' });
+  await llm.chat({ messages: [], purpose: 'verification' });
+  assert.deepEqual(requests.map(r => r.reasoning_effort), ['low', undefined, undefined]);
+});
