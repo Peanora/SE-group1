@@ -627,7 +627,7 @@ test('healer sees prior setup, a concise failure history and durable repairs wit
     },
   };
   const input = {
-    setupExamples: [setup],
+    repairNotes: [], setupExamples: [setup],
     candidateFiles: [{ path: 'public/index.html', content: '<input data-testid="amount" type="number" placeholder="123" min="1">' }],
     requirements: 'Add a resource before submission.', applicationFailures: [],
     async chat({ messages }) {
@@ -637,6 +637,9 @@ test('healer sees prior setup, a concise failure history and durable repairs wit
   };
   const result = await verifyAndHeal(session, input, trial, read, code => { drafts.push(code); });
   assert.equal(drafts.length, 2);
+  assert.equal(input.repairNotes.length, 2);
+  assert.match(input.repairNotes[0].diagnosis, /Expected.*Received/u);
+  assert.notEqual(input.repairNotes[0].before, input.repairNotes[0].after);
   assert.match(result, /repaired 2/u);
   assert.match(prompts[0], /add-entry/u);
   assert.match(prompts[0], /placeholder.*not.*value/iu);
@@ -732,6 +735,10 @@ test('automatic verification repair heals the failing native case and keeps pass
       }] }) };
     }
     assert.ok(['playwright_healer', 'independent_review'].includes(input.purpose), input.purpose);
+    if (input.purpose === 'independent_review') {
+      const browser = JSON.parse(input.messages.at(-1).content).executionSummary.browser;
+      assert.ok(browser.repairNotes[0].diagnosis, 'review must receive the original assertion evidence');
+    }
     return good.chat(input);
   } };
   const result = await runAgenticAcceptance({ llm, rootDir, candidateFiles: files, candidateCommit,

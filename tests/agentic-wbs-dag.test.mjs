@@ -212,3 +212,36 @@ test('generatePmTaskPlan exposes the measured DAG structure for the model plan',
   assert.equal(plan.structure.ok, true);
   assert.deepEqual(plan.structure.uncoveredRequirementIds, []);
 });
+
+test('a truncated PM response gets a compact complete replan with both calls visible before deterministic fallback', async () => {
+  const spec = { title: 'Delivery', persistenceRequired: true, requirements: Array.from({ length: 9 },
+    (_, i) => ({ id: 'REQ-00' + (i + 1), title: 'Scenario ' + i })) };
+  const calls = [], prompts = [], warnings = [];
+  const tracer = {
+    recordPrompt: (node, item) => prompts.push([node, item.purpose]),
+    log: (node, level, code) => warnings.push([node, level, code]),
+  };
+  const res = { content: '{"tasks":[', finishReason: 'length', receipt: { finishReason: 'length' } };
+  const plan = await generatePmTaskPlan({ llm: { async chat(input) {
+    calls.push(input);
+    if (calls.length === 1) return res;
+    return { content: JSON.stringify({ tasks: [
+      task('TASK-001', [], ['src/app.mjs'], spec.requirements.slice(0, 5).map(r => r.id)),
+      task('TASK-002', ['TASK-001'], ['public/app.js'], spec.requirements.slice(5).map(r => r.id)),
+    ] }) };
+  } }, spec, requirements: 'Nine business scenarios', tracer });
+  assert.equal(plan.source, 'model');
+  assert.equal(plan.structure.ok, true);
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0].maxOutputTokens > 4096);
+  assert.ok(calls[1].maxOutputTokens >= calls[0].maxOutputTokens);
+  assert.equal(calls[1].messages.some(m => m.content.includes(res.content)), false);
+  assert.deepEqual(prompts, [['planning', 'pm_task_plan'], ['planning', 'pm_task_plan_recover']]);
+  assert.deepEqual(warnings[0], ['planning', 'warn', 'plan_truncated']);
+
+  let attempts = 0;
+  const fallback = await generatePmTaskPlan({ llm: { async chat() { attempts++; return res; } }, tracer, spec, requirements: 'A' });
+  assert.equal(attempts, 2);
+  assert.equal(fallback.source, 'fallback');
+  assert.deepEqual(warnings.at(-1), ['planning', 'warn', 'plan_fallback']);
+});
