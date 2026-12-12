@@ -56,6 +56,18 @@ const steps = [
 ];
 
 function demo(initial) {
+  if (initial.startsWith('hint-')) return `<!doctype html><meta charset="utf-8">
+    <p hidden>owner / wrong-01</p>
+    <p>演示账号：reader / inactive-02</p>
+    <p>演示账号：owner / ${initial === 'hint-bad' ? 'outdated-03' : 'valid-04'}</p>
+    <form onsubmit="login();return false">
+      <input name="username" data-testid="user"><input type="password" data-testid="pw">
+      <button data-testid="first">登录</button>
+    </form><span data-testid="identity"></span>
+    <script>async function login(){
+      await fetch('/api/login',{method:'POST'});
+      document.querySelector('span').textContent='owner';
+    }</script>`;
   if (initial === 'caught') return `<!doctype html><input data-testid="input">
   <button data-testid="first" onclick="login()">Log in</button><div role="alert" data-testid="error" hidden></div>
   <script>
@@ -224,4 +236,23 @@ test('a late Edge response after probe success cannot crash the controller or mu
   assert.equal(events.size, 0);
   assert.doesNotThrow(() => queued(response));
   assert.deepEqual(report, {});
+});
+
+test('successful browser login must agree with an explicit visible demo credential pair without recording values', async t => {
+  const workspace = await mkdtemp(path.join(tmpdir(), 'probe-hints-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  for (const mode of ['hint-bad', 'hint-good']) {
+    const report = await runDeclarativeBrowserProbe({
+      workspace, startRuntime: () => serve(mode),
+      steps: [
+        { action: 'fill', testId: 'user', value: 'owner' },
+        { action: 'fill', testId: 'pw', value: 'valid-04' },
+        { action: 'click', testId: 'first' },
+        { action: 'assertText', testId: 'identity', value: 'owner' },
+      ],
+    });
+    assert.equal(report.ok, mode === 'hint-good', JSON.stringify(report));
+    if (mode === 'hint-bad') assert.match(report.error, /demo login hint/u);
+    assert.doesNotMatch(JSON.stringify(report), /outdated-03|wrong-01|valid-04|inactive-02/u);
+  }
 });
