@@ -242,7 +242,10 @@ test('parallel review still verifies SQLite restart persistence and downgrades d
   }
 });
 
-test('verification_gap routes back to Test Agent and re-verifies the exact same candidate commit', async () => {
+test('verification_gap routes back to Test Agent and re-verifies the exact same candidate commit', () => verifySameCandidate(2));
+test('verification_gap at the final round retains candidate rather than asking Dev to repair a test', () => verifySameCandidate(1));
+
+async function verifySameCandidate(maxTestRounds) {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-acc-gap-'));
   try {
     const brokenTest = [
@@ -325,9 +328,16 @@ test('verification_gap routes back to Test Agent and re-verifies the exact same 
       rootDir,
       startRuntime: createLocalSqliteRuntime(),
       runBrowser: false,
-      maxTestRounds: 2,
+      maxTestRounds,
     });
 
+    if (maxTestRounds === 1) {
+      assert.equal(result.status, 'failed');
+      assert.equal(result.routing, 'stalled');
+      assert.equal(result.candidateCommit, 'b'.repeat(40));
+      assert.equal(result.stalled, true);
+      return;
+    }
     assert.equal(result.status, 'passed');
     assert.equal(result.routing, 'accepted');
     assert.equal(result.rounds.length, 2);
@@ -337,7 +347,7 @@ test('verification_gap routes back to Test Agent and re-verifies the exact same 
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }
-});
+}
 
 test('failing tests cannot be overridden by a lenient review verdict and route to rework_code', async () => {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-acc-fail-'));

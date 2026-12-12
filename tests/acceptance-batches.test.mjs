@@ -173,3 +173,15 @@ test('HTTP correction rejects missing cases, tags, assertion loss and test names
   assert.equal(validateAcceptanceScript('// test("fake", () => { assert.equal(1,1); });').ok, false);
   assert.doesNotThrow(() => assertNoHttpRelaxation(two, two.replace(' home', ' repaired fixture')));
 });
+
+test('a matrix identifier in the review targets the specific failing HTTP group', async () => {
+  const previousScripts = await generateAcceptanceScripts({ ...options, llm: mock(ok) });
+  const name = '[REQ-003][REQ-004][REQ-005][REQ-006] home';
+  const description = name + ' TM-011';
+  previousScripts.parts[1].code = previousScripts.parts[1].code.replace(name, description);
+  previousScripts.httpTestCode = previousScripts.httpTestCode.replace(name, description);
+  const llm = mock(ok);
+  const feedback = { httpFailures: [{ name: description }], issues: [{ target: 'http.test.mjs', title: 'Fix setup for TM-011' }] };
+  await generateAcceptanceScripts({ ...options, llm, previousScripts, feedback });
+  assert.deepEqual(llm.calls.map(c => c.purpose), ['revise_http_script_2']);
+});

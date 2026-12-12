@@ -117,3 +117,28 @@ test('rewind retires only invalidated files, clears obsolete approvals, and keep
   assert.equal(run.automaticDelivery.releaseVerification, null);
   assert.deepEqual(cp, before);
 });
+
+test('unchanged HTTP test that passed the prior candidate cannot be erased as a test-only defect', async () => {
+  const { decideReview } = await import('../lib/agentic/review/decision.mjs');
+  const executionResult = {
+    http: { ok: false, failures: [{ name: 'existing API response', message: 'undefined !== 1' }], regressions: ['existing API response'] },
+    browserSuite: { ok: true, failures: [] }, allPassed: false,
+  };
+  const outcome = decideReview({ executionResult, attempt: 2, complete: true, normalizedIssues: [
+    { key: 'test_only', category: 'verification_gap', severity: 'blocking', target: 'http.test.mjs' },
+  ] });
+  assert.equal(outcome.routing, 'rework_code');
+  assert.match(outcome.blockingCodeDefects[0].detail, /existing API response/u);
+});
+
+test('regression comparison requires the same frozen script, a different candidate and a genuine earlier pass', async () => {
+  const { findRegressions } = await import('../lib/agentic/review/decision.mjs');
+  const baseline = { candidateCommit: 'first', http: { scriptHash: 'frozen', cases: [
+    { name: 'passed', passed: true }, { name: 'failed', passed: false }, { name: 'skipped', passed: true, skipped: true },
+  ] } };
+  const failures = ['passed', 'failed', 'skipped', 'new'].map(name => ({ name }));
+  assert.deepEqual(findRegressions(baseline, 'second', 'frozen', failures), ['passed']);
+  assert.deepEqual(findRegressions(baseline, 'first', 'frozen', failures), []);
+  assert.deepEqual(findRegressions(baseline, 'second', 'changed', failures), []);
+  assert.deepEqual(findRegressions(null, 'first', 'frozen', failures), []);
+});
