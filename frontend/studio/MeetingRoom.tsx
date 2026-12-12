@@ -39,7 +39,7 @@ function Ballots({ vote }: { vote: ConsensusVote }) {
 }
 
 function Seat({ seat, audit }: { seat: SeatProposal; audit: MeetingAuditInfo }) {
-  return <details className="tf-seat" data-testid={'meeting-seat-' + seat.seatId}>
+  return <details className="tf-seat" tabIndex={-1} id={'meeting-seat-' + seat.seatId} data-testid={'meeting-seat-' + seat.seatId}>
     <summary>
       <span className={'tf-avatar is-' + seat.seatId}>{nameOf(seat.seatId).slice(0, 1)}</span>
       <span><b>{nameOf(seat.seatId)}</b><small>{seat.proposals?.length || 0} 项提案</small></span>
@@ -124,6 +124,10 @@ export function MeetingRoom(props: Props) {
   const { audit } = props;
   const { prd, proposals = [], sourceSegments = [], consensusVotes = [], critiques = [], evidenceAudit } = audit;
   const scope = prd?.inScope ?? [];
+  const [focus, setFocus] = useState(false);
+  const disputed = new Set(consensusVotes.filter(v => v.hasOpposition || v.reserveCount > 0).map(v => v.prdId));
+  const hasNotes = scope.some(item => disputed.has(item.id));
+  const visibleScope = focus && hasNotes ? scope.filter(item => disputed.has(item.id)) : scope;
   const objections = consensusVotes.filter(v => v.hasOpposition).length;
   const unanimous = consensusVotes.filter(v => v.agreeCount === 3).length;
   const fromSource = audit.mode === 'source';
@@ -131,8 +135,16 @@ export function MeetingRoom(props: Props) {
     <div className="tf-debate" id="meeting-conclusions" tabIndex={-1}>
       <nav className="tf-discussion-links" aria-label="会议导览">
         {!fromSource && <>
-          <button type="button" onClick={() => jump('meeting-proposals')}>{proposals.length} 席提案</button>
-          <button type="button" onClick={() => jump('meeting-discussion')}>{critiques.length} 条质疑</button>
+          {proposals.length > 0 && <span className="tf-people">
+            {proposals.map(seat => <button type="button" key={seat.seatId}
+              aria-label={'查看' + nameOf(seat.seatId) + '的提案'}
+              title={nameOf(seat.seatId) + ' · ' + seat.proposals.length + ' 项提案'}
+              onClick={() => jump('meeting-seat-' + seat.seatId)}>
+              <span aria-hidden="true" className={'tf-avatar is-' + seat.seatId}>{nameOf(seat.seatId).slice(0, 1)}</span>
+              {nameOf(seat.seatId)}
+            </button>)}
+          </span>}
+          {audit.enableCrossCritique !== false && <button type="button" onClick={() => jump('meeting-discussion')}>{critiques.length} 条质疑</button>}
         </>}
         {!!prd?.decisions?.length && <button type="button" onClick={() => jump('meeting-decisions')}>{prd.decisions.length} 项决策</button>}
         {props.waiting && <button type="button" className="tf-jump-approval" onClick={() => jump('meeting-resolution')}>去确认<ArrowRight size={13} /></button>}
@@ -141,13 +153,17 @@ export function MeetingRoom(props: Props) {
         <small>{scope.length} 条需求，{scope.filter(s => s.priority === 'P0').length} 条 P0</small></div>
       {prd?.executiveSummary && <p className="tf-summary">{prd.executiveSummary}</p>}
       {objections > 0 && <p className="tf-warning"><CircleAlert size={16} />{objections} 条需求仍有反对意见。请展开对应条款查看理由。</p>}
+      {!fromSource && hasNotes && <div className="tf-vote-filter" role="group" aria-label="按表决意见筛选">
+        <button type="button" aria-pressed={!focus} onClick={() => setFocus(false)}>全部需求 {scope.length}</button>
+        <button type="button" aria-pressed={focus} onClick={() => setFocus(true)}>有保留或反对 {disputed.size}</button>
+      </div>}
       {scope.length > 0 && <div className="tf-scope" data-testid="meeting-scope">
-        {scope.map(item => {
+        {visibleScope.map(item => {
           const vote = consensusVotes.find(v => v.prdId === item.id);
-          return <details key={item.id} open={vote?.hasOpposition || undefined} className="tf-scope-row">
+          return <details key={item.id} open={focus || vote?.hasOpposition || undefined} className="tf-scope-row">
             <summary><ChevronRight size={15} /><span className="tf-priority">{item.priority || '—'}</span>
               <span><b>{item.title}</b><small>{item.id}</small></span>
-              {!fromSource && <span className={'tf-vote ' + (vote?.hasOpposition ? 'is-oppose' : vote?.agreeCount === 3 ? 'is-agree' : '')}>
+              {!fromSource && <span className={'tf-vote ' + (vote?.hasOpposition ? 'is-oppose' : vote?.reserveCount ? 'is-reserve' : vote?.agreeCount === 3 ? 'is-agree' : '')}>
                 {vote?.hasOpposition ? vote.opposeCount + ' 票反对' : vote?.reserveCount ? vote.reserveCount + ' 票保留' :
                   vote && vote.agreeCount ? vote.agreeCount + '/3 同意' : '未投票'}</span>}
             </summary>
@@ -169,7 +185,7 @@ export function MeetingRoom(props: Props) {
             <span>{c.issue || c.challenge || c.topic || '未记录质疑内容'}</span>
             <ChevronRight size={15} />
           </summary>
-          <div className="tf-inset"><b>处理意见</b><p>{c.resolution || '尚未记录处理结果。'}</p>
+          <div className="tf-inset"><b>建议处理方式</b><p>{c.resolution || '尚未记录处理结果。'}</p>
             <SourceLinks audit={audit} ids={c.sourceIds} /></div>
         </details>)}
         {!critiques.length && <p>没有记录到交叉质疑。</p>}

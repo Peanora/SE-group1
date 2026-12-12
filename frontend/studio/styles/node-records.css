@@ -10,6 +10,18 @@
 .tf-discussion-links button { gap: 4px; align-items: center; display: inline-flex; background: none; border: 0; cursor: pointer; color: var(--accent); padding: 3px 0; }
 .tf-discussion-links button:hover { text-decoration: underline; }
 .tf-discussion-links .tf-jump-approval { display: none; }
+.tf-people, .tf-vote-filter { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px 15px; max-width: 100%; }
+.tf-people button { color: var(--ink-secondary); gap: 7px; font-weight: 560; }
+.tf-people button:is(:hover,:focus-visible) { color: var(--accent); }
+.tf-people button .tf-avatar { width: 26px; height: 26px; font-size: 12px; }
+.tf-vote-filter { align-self: flex-start; margin: 0 0 6px; gap: 12px; }
+.tf-vote-filter button { border: 0; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 560; padding: 7px 10px; background: transparent; color: var(--ink-muted); }
+.tf-vote-filter button[aria-pressed=true], .tf-vote-filter button:hover { color: var(--accent); background: #eef1ff; }
+@media (max-width: 590px) {
+  .tf-people { width: 100%; justify-content: space-between; gap: 4px; }
+  .tf-people button { font-size: 12px; gap: 5px; }
+  .tf-vote-filter { gap: 4px; }
+}
 .tf-meeting-grid [tabindex] { scroll-margin-top: 24px; }
 .tf-meeting-grid [tabindex="-1"]:focus:not(:focus-visible) { outline: 0; }
 .tf-back-top { align-self: start; justify-self: start; margin: 20px 0 0; }

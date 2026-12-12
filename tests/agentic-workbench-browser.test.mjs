@@ -325,7 +325,15 @@ test('workbench UI supports PRD human-in-the-loop approval gate (revise + approv
     const full = page.getByTestId('inspector-artifacts-pane');
     await full.locator('summary').first().click({ timeout: 3000 });
     assert.match(await full.locator('article').innerText({ timeout: 3000 }), /NABCD/u);
-    assert.equal(await page.getByTestId('meeting-room').locator('.tf-seat').count(), 3);
+    const room = page.getByTestId('meeting-room');
+    assert.equal(await room.locator('.tf-seat').count(), 3);
+    const people = room.getByRole('navigation', { name: '会议导览' }).getByRole('button', { name: /查看.*提案/u });
+    assert.equal(await people.count(), 3);
+    await people.nth(1).click({ timeout: 3000 });
+    assert.equal(await room.locator('.tf-seat').nth(1).evaluate(node => node.open), true);
+    assert.match(await room.locator('.tf-seat').nth(1).innerText(), /架构师|产品经理|测试负责人/u);
+    await room.getByRole('button', { name: /回到会议结论/u }).click({ timeout: 3000 });
+    assert.ok(await room.getByText('会议结论', { exact: true }).isVisible());
     await page.getByTestId('prd-approval-feedback').fill('待确认的文字');
     await page.getByText('完整需求文档（PRD）').click();
     assert.equal(await page.getByLabel('选择节点文件').inputValue(), 'prd.md');
