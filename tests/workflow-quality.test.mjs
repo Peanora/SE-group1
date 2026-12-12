@@ -77,3 +77,43 @@ test('node logs and handoff diagnostics redact opaque session and credential val
   assert.doesNotMatch(data, /abcdefghijklmnop|session-cookie-value|auth-private-value|my-private-token/u);
   assert.match(data, /redacted/u);
 });
+
+test('rewind retires only invalidated files, clears obsolete approvals, and keeps operator guidance off the input', async () => {
+  const { rewindCheckpoint, resetRewoundRun } = await import('../lib/agentic/delivery/checkpoint.mjs');
+  const cp = {
+    requirements: 'Original input', approvedGates: ['meeting','spec','planning','coding'],
+    priorNodeTraces: {
+      spec: { status: 'passed', artifacts: [{ name: 'spec.md' }] },
+      planning: { status: 'passed', artifacts: [{ name: 'plan.md' }] },
+      review: { status: 'failed', artifacts: [{ name: 'review.md' }], logs: [{ message: 'earlier' }] },
+    },
+    priorArtifacts: [
+      { name: 'spec.md', nodeId: 'spec' },
+      { name: 'plan.v1.md', nodeId: 'planning', versionOf: 'plan.md', revision: 1 },
+      { name: 'plan.md', nodeId: 'planning', title: 'Plan', content: 'old' },
+      { name: 'review.md', nodeId: 'review', title: 'Review', content: 'failed' },
+    ],
+    greenfieldSnapshot: { intakeHash: 'initial', meetingResult: {}, specResult: { spec: {} },
+      taskPlan: { tasks: [{ id: 'old' }] }, attempts: [{ status: 'failed' }], designReview: {} },
+  };
+  const before = structuredClone(cp);
+  const rewind = rewindCheckpoint(cp, 'planning', 'split the data layer');
+  assert.equal(rewind.requirements, cp.requirements);
+  assert.deepEqual(rewind.approvedGates, ['meeting','spec']);
+  assert.equal(rewind.greenfieldSnapshot.nodeNotes.planning, 'split the data layer');
+  assert.deepEqual(rewind.priorArtifacts.map(a => a.name), ['spec.md','plan.v1.md','plan.v2.md','review.v1.md']);
+  assert.equal(rewind.priorNodeTraces.planning.artifacts[0].versionOf, 'plan.md');
+  assert.equal(rewind.priorNodeTraces.review.logs[0].message, 'earlier');
+  const run = { spec: {}, approvals: { spec: {}, plan: {} }, tasks: [{}], schedule: {}, review: {}, designReview: {},
+    layerCommits: [{}], taskStatuses: { old: {} }, psp: {}, rtm: {}, decisions: [{}], integrationReport: {},
+    automaticDelivery: { delivery: {}, attempts: [{}], releaseVerification: { status: 'checks_passed' } } };
+  resetRewoundRun(run, rewind, 'planning');
+  assert.deepEqual(run.approvals, { spec: {}, plan: null });
+  assert.equal(run.decisions.length, 1);
+  assert.deepEqual(run.tasks, []);
+  assert.deepEqual(run.layerCommits, []);
+  for (const name of ['review','designReview','psp','rtm','integrationReport','schedule']) assert.equal(run[name], null);
+  assert.equal(run.automaticDelivery.delivery, null);
+  assert.equal(run.automaticDelivery.releaseVerification, null);
+  assert.deepEqual(cp, before);
+});
