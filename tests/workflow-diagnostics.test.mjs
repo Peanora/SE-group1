@@ -102,3 +102,68 @@ test('Edge smoke rejects undefined counters, while a literal in a record or a hi
   const good = await probeHeadlessEdgeSmoke({ url });
   assert.equal(good.ok, true, good.error);
 });
+
+test('local prompt archive survives pruning, clips no system or user text, excludes raw tools and masks credentials', async t => {
+  const { archivePrompt, readPrompt } = await import('../lib/agentic/delivery/prompt-archive.mjs');
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const dir = await mkdtemp(path.join(tmpdir(), 'tf-prompts-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const tracer = createPipelineTracer({ savePrompt: (node, record) => archivePrompt(dir, node, record) });
+  const system = 'system '.repeat(2200);
+  const messages = [{ role: 'system', content: system },
+    { role: 'user', content: 'note '.repeat(3000) + 'Bearer private-value\nend-of-user' },
+    ...turn('a', 'read_file', {}, { data: 'a'.repeat(500) + 'raw-tool-tail' })];
+  for (let i = 0; i < 26; i++) tracer.recordPrompt('coding', { role: 'coding', purpose: 'turn', messages });
+  const node = tracer.snapshot().coding;
+  assert.equal(node.promptIndex.length, 26);
+  assert.equal(node.promptsSent.length, 20);
+  assert.ok(JSON.stringify(node.promptsSent).length < 125_000, 'old previews must not keep 20 copies of a long context');
+  assert.equal(node.promptsSent[0].truncated, true);
+  assert.ok(node.promptsSent.at(-1).systemPrompt.length > 10_000);
+  assert.equal((await readPrompt(dir, node, '7')).systemPrompt, system);
+  const record = await readPrompt(dir, node, '2');
+  assert.equal(record.systemPrompt, system);
+  assert.match(record.userPrompt, /end-of-user/u);
+  assert.doesNotMatch(JSON.stringify(record), /private-value|raw-tool-tail/u);
+  await assert.rejects(readPrompt(dir, { ...node, nodeId: 'planning' }, '2'), { status: 404 });
+  await assert.rejects(readPrompt(dir, node, '../2'), { status: 404 });
+});
+
+test('controller recovers only an obsolete official WindowsApps path and respects an explicit sandbox setting', async () => {
+  const { controllerSandbox } = await import('../lib/agentic/delivery/controller-sandbox.mjs');
+  const old = 'C:\\Program Files\\WindowsApps\\OpenAI.Codex_1.0.0.0_x64__2p2nqsd0c76g0\\app\\resources\\codex.exe';
+  const current = old.replace('1.0.0.0', '2.0.0.0');
+  const options = { platform: 'win32', programFiles: 'C:\\Program Files', appCli: current, locate: () => null, exists: value => value === current };
+  assert.equal(controllerSandbox(old, options), current);
+  assert.equal(controllerSandbox(old, { ...options, appCli: '', locate: () => current }), current);
+  assert.equal(controllerSandbox(old, { ...options, exists: () => true }), old);
+  assert.equal(controllerSandbox('', options), '');
+  assert.equal(controllerSandbox('D:\\bin\\explicit.exe', options), 'D:\\bin\\explicit.exe');
+  assert.equal(controllerSandbox(old.replace('2p2nqsd0c76g0', 'different'), options), old.replace('2p2nqsd0c76g0', 'different'));
+  assert.equal(controllerSandbox(old.replace('x64', 'arm64'), options), old.replace('x64', 'arm64'));
+  assert.equal(controllerSandbox(old, { ...options, appCli: 'D:\\other\\codex.exe', exists: p => p.includes('other') }), old);
+});
+
+test('trace bursts persist only the latest snapshot without crossing lifecycle events or losing the real stage', async () => {
+  const { createServiceState, STAGE_MAP } = await import('../lib/agentic/delivery/service-state.mjs');
+  const { handleProgressEvent } = await import('../lib/agentic/delivery/progress-tracker.mjs');
+  const run = { id: 'run', events: [], automaticDelivery: { status: 'running', phase: 'playwright_agents' } };
+  const saves = [];
+  const state = createServiceState({ dataDir: '.', store: {
+    getRun: () => ({ project: {}, run }),
+    async save() { saves.push([run.nodeTraces?.version, run.automaticDelivery.phase]); },
+  } });
+  const ctx = { projectId: 'p', runId: run.id, workflowTemplate: 'standard' };
+  const frame = version => handleProgressEvent(state, ctx, { phase: 'trace_update', nodeTraces: { version } });
+  frame(1); frame(2); frame(3);
+  handleProgressEvent(state, ctx, { phase: 'execute_browser' });
+  frame(4); frame(5);
+  handleProgressEvent(state, ctx, { phase: 'model_reconnect', reason: 'ECONNRESET' });
+  await state.persistQueues.get(run.id);
+  assert.equal(run.automaticDelivery.phase, 'execute_browser');
+  assert.deepEqual(saves, [[3, 'playwright_agents'], [3, 'execute_browser'], [5, 'execute_browser'], [5, 'execute_browser']]);
+  assert.equal(STAGE_MAP.playwright_agents, 'testing');
+  assert.equal(STAGE_MAP.execute_browser, 'testing');
+});

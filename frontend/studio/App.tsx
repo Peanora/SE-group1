@@ -78,6 +78,13 @@ function runStatusText(run: RunRecord, automatic?: AutomaticDeliveryStatus | nul
   return run.automaticDelivery?.engine === 'agentic' ? `Agentic · ${label}` : label;
 }
 
+function mergeDelivery(run: RunRecord | null, flags?: AutomaticDeliveryStatus | null) {
+  const state = run?.automaticDelivery;
+  if (!state || !flags) return state ?? flags ?? null;
+  if (state.status !== flags.status) return state;
+  return { ...state, ...flags };
+}
+
 export function StudioApp() {
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -141,7 +148,7 @@ export function StudioApp() {
     setLoadedSelection(request);
     setProject(full);
     setSelectedRunId(targetRun?.id ?? '');
-    setAutomatic(status ?? null);
+    setAutomatic(mergeDelivery(targetRun, status));
     setSseEvents([]);
     if (!preferredRunId) setView(runView(targetRun));
     const url = new URL(window.location.href);
@@ -191,22 +198,28 @@ export function StudioApp() {
     let cancelled = false;
     let inFlight = false;
     let nextRefresh: number | undefined;
+    let lastUpdate = currentRun.updatedAt;
     const refreshRun = async () => {
       if (cancelled || inFlight || document.hidden) return;
       const snapshot = selection.current;
       inFlight = true;
       try {
-        const auto = currentRun.automaticDelivery
+        let auto = currentRun.automaticDelivery
           ? await studioApi.getAutomaticStatus(project.id, currentRun.id).catch(() => null) : null;
-        if (awaiting && auto?.status === activeRunStatus && auto?.prdApproval?.round === automatic?.prdApproval?.round) return;
-        const { run } = await studioApi.getRun(project.id, currentRun.id);
         if (cancelled || snapshot !== selection.current) return;
+        if (auto?.updatedAt && auto.updatedAt === lastUpdate && auto.status === activeRunStatus) return;
+        const { run } = await studioApi.getRun(project.id, currentRun.id);
+        if (run.automaticDelivery && run.automaticDelivery.status !== auto?.status) {
+          auto = await studioApi.getAutomaticStatus(project.id, currentRun.id).catch(() => null);
+        }
+        if (cancelled || snapshot !== selection.current) return;
+        lastUpdate = run.updatedAt;
         setProject(prev => {
           if (!prev || prev.id !== project.id) return prev;
           const nextRuns = prev.runs.map(r => (r.id === run.id ? run : r));
           return { ...prev, runs: nextRuns };
         });
-        setAutomatic(auto ?? run.automaticDelivery ?? null);
+        setAutomatic(mergeDelivery(run, auto));
       } catch { /* Fallback polling retries transient errors. */ }
       finally { inFlight = false; }
     };
@@ -265,7 +278,7 @@ export function StudioApp() {
       setProject(prev => prev?.id === project.id ? { ...prev, runs: prev.runs.map(r => (r.id === run.id ? run : r)) } : prev);
       setLoadedSelection(request);
       setSelectedRunId(runId);
-      setAutomatic(auto ?? null);
+      setAutomatic(mergeDelivery(run, auto));
       setSseEvents([]);
       setView(runView(run));
     } catch (err) {

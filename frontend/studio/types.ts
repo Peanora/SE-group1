@@ -162,6 +162,7 @@ export interface NodeTraceLog {
 
 export interface NodePromptEntry {
   callIndex: number;
+  fullPrompt?: boolean;
   messageCount?: number;
   totalChars?: number;
   truncated?: boolean;
@@ -331,6 +332,7 @@ export interface NodeTrace {
   durationMs?: number | null;
   summary?: string;
   inputContext?: Record<string, unknown> | null;
+  promptIndex?: Pick<NodePromptEntry, 'callIndex' | 'purpose' | 'time' | 'model'>[];
   promptCount?: number;
   promptsSent?: NodePromptEntry[];
   handoffToNext?: NodeHandoffContract | null;

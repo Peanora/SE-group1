@@ -51,7 +51,8 @@ async function setup(t, intercept) {
     assert.fail('Timed out at ' + (await read()).automaticDelivery.phase);
   };
   const control = (op, data, status = 200) => post(url + '/control/' + op, data, status);
-  return { graph, calls, launch, read, settle, control };
+  const load = suffix => fetch(url + suffix);
+  return { graph, calls, launch, read, settle, control, load };
 }
 
 test('the published graph keeps ten human gates and only repeats Review after a targeted revision', async t => {
@@ -136,4 +137,54 @@ test('incremental Dev retry starts at the interrupted task and preserves verifie
   assert.equal(done.taskStatuses['TASK-001'].commitSha, first);
   assert.equal(calls.filter(p => p.startsWith('coding_layer_0_')).length, 1);
   assert.equal(done.layerCommits.length, 3);
+});
+
+test('the studio loads a compact live status and a single authorized local prompt without entire traces', async t => {
+  const { graph, launch, settle, load } = await setup(t);
+  graph.nodes.find(n => n.id === 'spec').requireHumanApproval = true;
+  await launch();
+  const run = await settle();
+  const full = await (await load('/automatic-delivery')).json();
+  const compact = await (await load('/automatic-delivery?compact=1')).json();
+  assert.ok(full.nodeTraces.spec);
+  assert.equal(compact.status, full.status);
+  assert.equal(compact.updatedAt, run.updatedAt);
+  assert.equal(compact.downloadAvailable, full.downloadAvailable);
+  assert.ok(!('nodeTraces' in compact));
+  assert.ok(!('spec' in compact));
+  assert.ok(JSON.stringify(compact).length < JSON.stringify(full).length / 3);
+  const index = run.nodeTraces.spec.promptIndex;
+  assert.ok(index.length);
+  assert.ok(!('userPrompt' in index[0]));
+  const response = await load('/prompts/spec/' + index[0].callIndex);
+  assert.equal(response.status, 200);
+  const { prompt } = await response.json();
+  assert.equal(prompt.purpose, index[0].purpose);
+  assert.match(prompt.userPrompt, /Demo/iu);
+  assert.ok(prompt.systemPrompt.length > 20);
+  assert.equal((await load('/prompts/spec/999999')).status, 404);
+  assert.equal((await load('/prompts/release/1')).status, 404);
+  assert.equal((await load('/prompts/spec/1.json')).status, 404);
+});
+
+test('retrying the API stage or the browser stage replays frozen scripts without authoring them again', async t => {
+  let interrupt = true;
+  const { calls, launch, settle, control } = await setup(t, ({ purpose }) => {
+    if (purpose === 'independent_review' && interrupt) throw new Error('review service unavailable');
+  });
+  await launch();
+  const first = await settle();
+  assert.equal(first.status, 'failed');
+  assert.equal(first.nodeTraces.e2e_test.status, 'passed');
+  for (const nodeId of ['api_test', 'e2e_test']) {
+    const start = calls.length;
+    if (nodeId === 'e2e_test') interrupt = false;
+    await control('retry-node', { nodeId, modelUsageConfirmed: true });
+    const next = await settle();
+    assert.equal(next.status, interrupt ? 'failed' : 'completed', next.automaticDelivery.error);
+    assert.deepEqual(calls.slice(start), ['independent_review']);
+    assert.equal(next.nodeTraces.e2e_test.status, 'passed');
+    assert.equal(next.nodeTraces.e2e_test.inputContext.candidateCommit, first.nodeTraces.e2e_test.inputContext.candidateCommit);
+    assert.notEqual(next.nodeTraces[nodeId].startedAt, first.nodeTraces[nodeId].startedAt);
+  }
 });

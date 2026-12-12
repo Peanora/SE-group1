@@ -1,3 +1,4 @@
+import { safeTrace } from '../../lib/agentic/diagnostics.mjs';
 import { useEffect, useState } from 'react';
 import { ArrowRight, ChevronRight, FileText, History, MessagesSquare, Network, NotebookTabs, RefreshCw, TestTube2 } from 'lucide-react';
 import { formatDuration } from './api';
@@ -109,7 +110,7 @@ export function NodeInspector({ run, automatic, busy, onPrdDecision, view, onRet
         {selected !== current && <button type="button" className="tf-link" onClick={() => select(current)}>回到{stageName(current)}<ArrowRight size={13} /></button>}
       </div>
       {node.summary && (selected !== 'meeting' || !node.meetingAudit) && node.status !== 'pending' &&
-        <p className="tf-node-summary">{node.summary}</p>}
+        <p className="tf-node-summary">{safeTrace(node.summary)}</p>}
       {allowRetry && <Retry node={node} busy={busy} onRetryNode={onRetryNode} />}
       <div className="tf-tabs" aria-label="节点资料">
         {tabs.map(({ id, label, icon: Icon }) => <button type="button" key={id}
@@ -122,7 +123,7 @@ export function NodeInspector({ run, automatic, busy, onPrdDecision, view, onRet
           prdContent={files.find(f => f.name === 'prd.md')?.content} comment={comment} setComment={setComment}
           audit={node.meetingAudit} approval={approval} busy={busy} waiting={waiting} onDecision={onPrdDecision} openDocument={openDocument} />}
         {active === 'logs' && <NodeLogs node={node} />}
-        {active === 'context' && <ContextPane node={node} traces={traces} select={select} />}
+        {active === 'context' && <ContextPane key={run.id + selected} run={run} node={node} traces={traces} select={select} />}
         {active === 'artifacts' && <Documents run={run} files={files} chosen={chosen} onChoose={chooseFile} />}
         {active === 'evidence' && <div data-testid="inspector-evidence-pane">
           {node.testSuite && <TestEvidence suite={node.testSuite} openDocument={openDocument} />}

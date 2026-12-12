@@ -1,3 +1,4 @@
+import { safeTrace } from '../../lib/agentic/diagnostics.mjs';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
@@ -631,8 +632,8 @@ export function ExecutionView({
         </div>
         {ad?.error ? <details className="tf-run-error" data-testid="run-error-detail">
           <summary>查看中断原因</summary>
-          <p>{ad.error}</p>
-        </details> : isRunning && ad?.message && <p role="status" className="tf-run-message">{ad.message}</p>}
+          <p>{safeTrace(ad.error)}</p>
+        </details> : isRunning && ad?.message && <p role="status" className="tf-run-message">{safeTrace(ad.message)}</p>}
       </section>
 
       {isAwaitingHuman && run.pendingHumanNodeId && onHumanDecision && (
@@ -1122,7 +1123,7 @@ export function TraceView({
                 </span>
                 <span className="st-tl-time">{formatTime(ev.time)}</span>
                 {ev.stageId && <span className="st-tl-stage">{STAGE_LABELS[ev.stageId] || ev.stageId}</span>}
-                <span className="st-tl-msg">{ev.message}</span>
+                <span className="st-tl-msg">{safeTrace(ev.message)}</span>
               </li>
             ))}
           </ol>

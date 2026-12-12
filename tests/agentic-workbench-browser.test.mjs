@@ -104,7 +104,12 @@ async function verifyDesktopWorkbenchFlow(page, startBtn) {
   await page.getByTestId('inspector-tab-context').click();
   await page.getByTestId('inspector-context-pane').waitFor({ state: 'visible', timeout: 5_000 });
   assert.match(await page.getByTestId('inspector-context-pane').textContent(), /实际调用的提示词/u);
-  assert.ok(await page.getByLabel('选择模型调用').locator('option').count() > 0);
+  const history = page.getByLabel('选择模型调用');
+  assert.ok(await history.locator('option').count() > 1);
+  await history.selectOption('1');
+  await page.getByText(/已读取本次 System 和 User 全文/u).waitFor({ timeout: 5000 });
+  await history.selectOption('0');
+  assert.match(await page.getByTestId('inspector-context-pane').textContent(), /上游输入/u);
   await page.getByTestId('pipeline-node-design_review').click();
   await page.getByTestId('inspector-artifacts-pane').waitFor({ state: 'visible', timeout: 5_000 });
   assert.match(await page.getByTestId('inspector-artifacts-pane').textContent(), /design-review-report\.md/u);

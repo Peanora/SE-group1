@@ -1,3 +1,4 @@
+import { safeTrace } from '../../lib/agentic/diagnostics.mjs';
 import { useState } from 'react';
 import { CheckCircle2, CircleDashed, FileCode2, FileText, XCircle } from 'lucide-react';
 import type { AutomaticDeliveryStatus, NodeReviewSeats, NodeTestSuite, RunRecord } from './types';
@@ -28,7 +29,7 @@ export function TestEvidence({ suite, openDocument }: { suite: NodeTestSuite } &
       {!!(suite.failed || omitted) && samples.length > 0 && <button className="tf-link" onClick={() => setFilter(filter === 'all' ? 'attention' : 'all')}>{filter === 'all' ? '只看异常' : '全部用例'}</button>}
     </div>
     {suite.failures?.map((f, i) => <div key={i} className="tf-failure">
-      <b>{f.name}</b><pre>{f.message}</pre>{f.stack && <details><summary>错误堆栈</summary><pre>{f.stack}</pre></details>}
+      <b>{f.name}</b><pre>{safeTrace(f.message)}</pre>{f.stack && <details><summary>错误堆栈</summary><pre>{safeTrace(f.stack)}</pre></details>}
     </div>)}
     <ul className="tf-samples">
       {shown.map((sample, i) => {
@@ -47,7 +48,7 @@ export function TestEvidence({ suite, openDocument }: { suite: NodeTestSuite } &
       })}
     </ul>
     {!samples.length && !suite.skipped && <p className="tf-note">本轮没有逐条用例记录，请查看执行日志。</p>}
-    {suite.rawLog && <details className="tf-fold"><summary>执行日志</summary><pre className="tf-code">{suite.rawLog}</pre></details>}
+    {suite.rawLog && <details className="tf-fold"><summary>执行日志</summary><pre className="tf-code">{safeTrace(suite.rawLog)}</pre></details>}
   </section>;
 }
 
@@ -71,7 +72,7 @@ export function ReviewEvidence({ review, openDocument }: { review: NodeReviewSea
         <span className={'tf-state is-' + (seat.verdict === 'pass' ? 'passed' : 'failed')}>
           {seat.verdict === 'pass' ? '通过' : seat.verdict}　{seat.blockingCount ?? 0} 项阻塞
         </span></div>
-      <p>{seat.summary}</p>
+      <p>{safeTrace(seat.summary)}</p>
       {seat.issues?.map((item, i) => <details key={i} className="tf-fold">
         <summary>{item.sev || item.severity}　{item.title}</summary>
         <p>{[item.target, item.symptom, item.rootCause, item.detail].filter(Boolean).join('　')}</p>

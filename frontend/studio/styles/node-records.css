@@ -181,3 +181,6 @@
   .tf-history-pane .st-psp-seg { font-size: 0; }
   .tf-history-pane .st-psp-bar { height: 12px; }
 }
+
+.tf-load-full { margin: 8px 0 0 6px; font-size: 13px; font-weight: 600; border: 0; color: var(--accent); background: transparent; }
+.tf-load-full:hover { text-decoration: underline; }
