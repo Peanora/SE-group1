@@ -93,10 +93,20 @@ test('acceptance batches bisect only a truncated group and never accept a valid-
 
 test('browser work cannot fall back to the HTTP generator or its legacy viewport splitting', () => {
   const ui = planScriptBatches(options).find(b => b.kind === 'browser');
-  assert.deepEqual(ui.viewports, ['desktop', 'mobile']);
+  assert.deepEqual(ui.viewports, ['desktop']);
   assert.throws(() => splitScriptBatch(ui, spec), /HTTP/u);
   assert.equal(validateAcceptanceScript(browser(), 'browser').ok, true);
   assert.equal(validateAcceptanceScript(browser(), 'http').ok, false);
+});
+
+test('desktop acceptance keeps business cases from older mobile plans and ships only the PC project', async () => {
+  const { projects, playwrightSupportFiles } = await import('../lib/agentic/acceptance/playwright-native.mjs');
+  const ui = planScriptBatches(options).find(b => b.kind === 'browser');
+  assert.deepEqual(ui.rows.map(r => [r.id, r.viewport]), [['TM-B', 'desktop']]);
+  assert.equal(options.testPlan.testMatrix[1].viewport, 'mobile');
+  assert.deepEqual(projects, [{ name: 'desktop', use: { viewport: { width: 1280, height: 800 } } }]);
+  const config = playwrightSupportFiles.find(file => file.path.endsWith('playwright.config.cjs'));
+  assert.doesNotMatch(config.content, /mobile|390|844/u);
 });
 
 test('acceptance batches fail explicitly when an indivisible requirement is cut off', async () => {

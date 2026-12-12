@@ -106,7 +106,7 @@ export function buildGateItems(
     {
       id: 'GATE-QA',
       title: '同版本三路独立验收门禁',
-      description: '绑定固定候选提交，并行执行 HTTP & SQLite、真实 Edge 双视口与独立代码审查。',
+      description: '绑定固定候选提交，依次执行 HTTP 与 SQLite 测试、真实 Edge 桌面验收和独立代码审查。',
       phase: '质量门禁',
       owner: '独立测试 & 审查 Agent',
       dependsOn: gateDeps,

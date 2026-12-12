@@ -548,9 +548,9 @@ test('E3 / E-4: greedy Pairwise reduces 3x3x3=27 combinations to 9-10 with 100% 
     }],
     releaseVerification: { status: 'checks_passed', coldStart: { skipped: false, httpStatus: 200 }, http: { passed: 1 }, browserSuite: { passed: 1 } },
   });
-  assert.equal(report.environmentMatrix.fullCombinationCount, 27);
+  assert.equal(report.environmentMatrix.fullCombinationCount, 9);
   assert.match(report.markdown, /环境测试矩阵（Pairwise 削减）/u);
-  assert.match(report.markdown, /全组合 `27` 组 → Pairwise 削减后 `(9|10)` 组/u);
+  assert.match(report.markdown, /全组合 `9` 组 → Pairwise 削减后 `9` 组/u);
 });
 
 test('E1 / E-3: acceptance test prompts require [REQ-xxx] tags in generated test names', () => {

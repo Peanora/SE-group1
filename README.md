@@ -24,7 +24,7 @@ coding (按 DAG 逐项增量编码，开发 Agent 提交摘要，程序检查实
   │
   ├─► api_test (HTTP 测试按需求分批生成，合并后执行接口与 SQLite 重启测试并统计响应延迟)
   │
-  ├─► e2e_test (Playwright Test Agents 逐场景生成和调试，Playwright Test 在 Edge 桌面 1280×800 和窄屏 390×844 独立验收)
+  ├─► e2e_test (Playwright Test Agents 逐场景生成和调试，Playwright Test 在 Edge 桌面 1280×800 独立验收)
   │
   ▼
 review (一名独立审查员对照需求、源码、测试脚本与执行结果，区分代码缺陷、测试缺口和文档建议)
@@ -44,9 +44,9 @@ release (零 LLM 生成 RTM 矩阵 / 集成测试总报告 / PSP 度量复盘 �
 工作台负责打开初始页面、运行用例和暂停调试。每个角色只接收当前阶段已完成的操作结果。再次请求初始化或调试时，工具返回这次操作的原始记录，保留当前页面和数据库。需要查看最新页面时使用 `browser_snapshot`。
 
 1. Planner 读取当前页面、业务需求和分配给界面的测试矩阵，用 `planner_save_plan` 保存场景。
-2. Generator 针对每个场景打开干净页面，操作界面、读取操作日志并写入原生 Playwright 用例。桌面和窄屏使用 Playwright 的两个项目配置。
-3. 调试时使用 `test_list` 和 `test_run`。失败时用 `test_debug` 暂停在出错页面。Healer 可根据业务目标调整当前用例的定位器和断言方式，修订后由 Playwright 在两个视口实跑。工作台不再对比修订前后的断言写法、参数或数量。
-4. 正式验收使用 `playwright test`，单进程串行执行，关闭自动重试，首错停止。工作台根据 Playwright 的 JSON 报告和运行步骤核对计划中的场景、桌面与窄屏结果、隔离页面和用例自身实际执行的检查。漏跑、跳过和空用例不能算通过。运行记录只能说明执行了哪些检查，无法证明检查覆盖了全部业务需求。
+2. Generator 针对每个场景打开干净页面，操作界面、读取操作日志并写入原生 Playwright 用例。Playwright 只运行桌面项目，视口固定为 1280×800。旧计划保留业务场景，按桌面环境重新验证。
+3. 调试时使用 `test_list` 和 `test_run`。失败时用 `test_debug` 暂停在出错页面。Healer 可根据业务目标调整当前用例的定位器和断言方式，修订后由 Playwright 在桌面实跑。工作台不再对比修订前后的断言写法、参数或数量。
+4. 正式验收使用 `playwright test`，单进程串行执行，关闭自动重试，首错停止。工作台根据 Playwright 的 JSON 报告和运行步骤核对计划中的场景、桌面结果、隔离页面和用例自身实际执行的检查。漏跑、跳过和空用例不能算通过。运行记录只能说明执行了哪些检查，无法证明检查覆盖了全部业务需求。
 5. 交付包带有原生测试、夹具和项目配置。解压复验使用平台受信任的夹具，对照封包时的场景重新执行 HTTP 和 E2E，不调用模型。
 
 宿主可将同一候选版本的已通过 API 与失败 E2E 节点记录作为 `resumeE2E`、原测试脚本作为 `previousScripts` 传给 `runAgenticAcceptance`。程序核对提交、源码、两份脚本哈希与逐项结果。原生用例续跑只调试失败项，最后执行完整浏览器验收。历史 `node:test` 浏览器脚本只提供迁移证据，需重新生成原生用例。缺少对应 Playwright 夹具的旧 ZIP 无法直接进行新版浏览器复验。
@@ -81,7 +81,7 @@ npm start
 | `npm run ui:watch` | 监视模式构建前端资源 |
 | `npm run ui:typecheck` | 运行 `tsc --noEmit` 检查前端 TypeScript 类型 |
 | `npm run check` | 运行 TypeScript 类型检查 + 全部 `.mjs`/`.cjs` 脚本语法检查 |
-| `npm test` | 构建前端并运行全量自动化单测、HTTP 集成测试与真实 Edge 双视口 E2E 测试（零付费模型调用） |
+| `npm test` | 构建前端并运行全量自动化单测、HTTP 集成测试与真实 Edge 桌面 E2E 测试（零付费模型调用） |
 | `npm run agentic:test` | 运行核心 Agentic 编码、验收、HTTP 与浏览器集成测试子集 |
 | `npm run model:check` | 使用本地 `.env` 发送一条简短真实模型连通性与结构检查（会产生正常 API 用量） |
 | `npm run factory:install` | 安装可选的本机 Factory 运行环境（详见 [FACTORY_WORKBENCH.md](docs/FACTORY_WORKBENCH.md)） |
@@ -101,13 +101,13 @@ lib/
     coder.mjs                          DAG 拓扑分层增量编码主循环与多轮返工调度
     coder/
       workspace.mjs                    受控工作区路径校验、脱敏、上下文压缩与增量 Git 提交
-      self-check.mjs                   受控单测与无头 Edge 双视口冒烟自检
+      self-check.mjs                   受控单测与无头 Edge 桌面冒烟自检
       browser-probe.mjs                声明式受控浏览器交互探测工具（probe_browser）
     static-audit.mjs                   零 LLM 静态安全/规范扫描器（SQL 拼接、CSP、危险调用、SLOC/WPS 度量）
     acceptance.mjs                     独立测试生成与端到端验收编排
     acceptance/
       harness-source.mjs               内置独立验收测试运行时（HTTP/Cookie/SQLite 隔离与延迟采集）
-      runner.mjs                       独立 HTTP + 桌面/窄屏 Microsoft Edge 测试执行器
+      runner.mjs                       独立 HTTP + 桌面 Microsoft Edge 测试执行器
       validation.mjs                   HTTP 脚本校验与修订检查
       playwright-source.mjs            浏览器模块隔离与断点定位
       playwright-native.mjs            Playwright Test 运行环境与执行证据
@@ -130,7 +130,7 @@ frontend/
   components/                          基础共享 UI 组件
 public/                                HTML 入口页与 Vite 构建输出（public/ui/）
 scripts/                               本地启动器（start-local.mjs）、全脚本语法检查（check-syntax.mjs）、模型连通检查
-tests/                                 单元、HTTP 闭环与真实 Microsoft Edge 桌面/窄屏 E2E 自动化测试
+tests/                                 单元、HTTP 闭环与真实 Microsoft Edge 桌面 E2E 自动化测试
 examples/                              示例需求文档（工单协作系统、校园图书借阅系统）
 docs/                                  状态与验证记录、接口约定、设计与升级清单
 ```
@@ -171,7 +171,7 @@ docs/                                  状态与验证记录、接口约定、�
 - **输入格式**：支持 UTF-8 `.md`、`.txt` 及标准 `.docx` 正文（JSON 请求上限 6 MB，DOCX 上限 3 MB，提取正文上限 100,000 字符）。
 - **提示注入防线**：需求文档、日志和模型输出均视为受检数据，不具备平台执行权限；编码文件工具强制限制在允许的相对路径白名单内，受保护启动外壳和独立验收脚本禁止被编码器篡改。
 - **凭据与运行数据保护**：`.env`、`data/`、`output/` 均不进入 Git 仓库或交付 ZIP；模型未知用量明确记录为 `null` 并统计 `unknownUsageCalls`，绝不补零。
-- **交付记录**：交付控制器根据运行和归档状态提供下载与预览。HTTP、SQLite、Edge 双视口及干净目录复验的执行情况以日志为准。沙盒、测试或审查缺少运行环境或数据时须单独核对。
+- **交付记录**：交付控制器根据运行和归档状态提供下载与预览。HTTP、SQLite、Edge 桌面及干净目录复验的执行情况以日志为准。沙盒、测试或审查缺少运行环境或数据时须单独核对。
 
 ## 已知边界与范围外说明
 

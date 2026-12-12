@@ -90,9 +90,9 @@ test('validateAcceptanceScript blocks unsafe imports, skipped tests and legacy b
   const skipped = validateAcceptanceScript('import test from "node:test"; import assert from "node:assert/strict"; test.skip("x", () => assert.ok(true));', 'http');
   assert.equal(skipped.ok, false);
 
-  const missingMobile = validateAcceptanceScript('import test from "node:test"; import assert from "node:assert/strict"; import { openPage } from "./harness.mjs"; test("d", async () => { const s = await openPage({ viewport: "desktop" }); assert.ok(s); });', 'browser');
-  assert.equal(missingMobile.ok, false);
-  assert.ok(missingMobile.errors.some(e => /desktop.*mobile/iu.test(e)));
+  const legacyModule = validateAcceptanceScript('import test from "node:test"; import assert from "node:assert/strict"; import { openPage } from "./harness.mjs"; test("d", async () => { const s = await openPage({ viewport: "desktop" }); assert.ok(s); });', 'browser');
+  assert.equal(legacyModule.ok, false);
+  assert.ok(legacyModule.errors.some(e => /fixtures\.mjs.*desktop/iu.test(e)));
 
   const prev = 'import test from "node:test"; import assert from "node:assert/strict"; test("a",()=>{assert.equal(1,1);assert.equal(2,2);}); test("b",()=>{assert.equal(3,3);assert.equal(4,4);}); test("c",()=>{assert.equal(5,5);});';
   const relaxed = 'import test from "node:test"; import assert from "node:assert/strict"; test("a",()=>{assert.equal(1,1);});';
@@ -388,7 +388,7 @@ test('failing tests cannot be overridden by a lenient review verdict and route t
   }
 });
 
-test('independent acceptance runs real Edge Desktop + Mobile browser verification cleanly with acceptance batches', async t => {
+test('independent acceptance runs real Edge Desktop browser verification cleanly with acceptance batches', async t => {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'acceptance-batch-'));
   t.after(() => rm(rootDir, { recursive: true, force: true }));
   const requirements = Array.from({ length: 9 }, (_, i) => ({ id: 'REQ-00' + (i + 1) }));
@@ -396,8 +396,8 @@ test('independent acceptance runs real Edge Desktop + Mobile browser verificatio
   const llm = { async chat({ purpose, role, messages, tools }) {
     calls.push(purpose);
     if (role === 'review') return { content: JSON.stringify({
-      verdict: 'pass', summary: 'Edge desktop and mobile passed.', issues: [],
-      checklist: buildValidReviewChecklist('Verified Edge desktop and mobile viewports.'),
+      verdict: 'pass', summary: 'Edge desktop passed.', issues: [],
+      checklist: buildValidReviewChecklist('Verified Edge desktop viewports.'),
     }) };
     const op = (name, args) => ({ toolCalls: [{ id: name, name, arguments: args, argumentsText: JSON.stringify(args) }] });
     const title = 'TM-UI [REQ-001] Read items';
@@ -445,7 +445,7 @@ test('independent acceptance runs real Edge Desktop + Mobile browser verificatio
   assert.deepEqual(calls.filter(c => c.startsWith('playwright_')), [
     'playwright_planner', 'playwright_generator', 'playwright_generator', 'playwright_generator',
   ]);
-  assert.equal(result.execution.browserSuite.passed, 2);
+  assert.equal(result.execution.browserSuite.passed, 1);
   assert.equal(result.execution.browser.closed, true);
   assert.equal(result.execution.sourceUnchanged, true);
   assert.equal(result.execution.terminationConfirmed, true);

@@ -115,12 +115,12 @@ function model(calls) {
       return tool('generator_write_test', { fileName: 'tests/case-2.spec.mjs', code: click });
     }
     assert.equal(purpose, 'independent_review');
-    return { content: JSON.stringify({ verdict: 'pass', summary: 'Both projects passed.', issues: [],
-      checklist: buildValidReviewChecklist('Two native Playwright projects passed.') }) };
+    return { content: JSON.stringify({ verdict: 'pass', summary: 'Desktop passed.', issues: [],
+      checklist: buildValidReviewChecklist('Native desktop tests passed.') }) };
   } };
 }
 
-test('official MCP pauses on a broken locator, repairs just that spec, then native CLI verifies both views and the frozen ZIP', async t => {
+test('official MCP pauses on a broken locator, repairs just that spec, then native CLI verifies desktop and the frozen ZIP', async t => {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-native-test-'));
   t.after(() => rm(rootDir, { recursive: true, force: true }));
   const hits = [], calls = [], tracer = createPipelineTracer();
@@ -137,9 +137,9 @@ test('official MCP pauses on a broken locator, repairs just that spec, then nati
   assert.equal(logs.filter(n => n === 'test_debug').length, 1);
   assert.equal(logs.filter(n => n === 'generator_setup_page').length, 2);
   assert.equal(calls.filter(n => n === 'independent_review').length, 1);
-  assert.equal(result.execution.browserSuite.passed, 4);
+  assert.equal(result.execution.browserSuite.passed, 2);
   assert.equal(result.execution.browserSuite.runner, 'playwright-test');
-  assert.deepEqual(new Set(result.execution.browserSuite.cases.map(c => c.project)), new Set(['desktop', 'mobile']));
+  assert.deepEqual(new Set(result.execution.browserSuite.cases.map(c => c.project)), new Set(['desktop']));
   assert.doesNotMatch(result.scripts.browserTestCode, /node:test|openPage|harness\.mjs|getByTestId/u);
   assert.match(result.scripts.browserTestCode, /#result/u);
   assert.equal(result.scripts.browserHash, createHash('sha256').update(result.scripts.browserTestCode).digest('hex'));
@@ -157,7 +157,7 @@ test('official MCP pauses on a broken locator, repairs just that spec, then nati
   assert.equal(verified.status, 'checks_passed', JSON.stringify(verified.browserSuite?.failures));
   assert.equal(verified.http.passed, 1);
   assert.equal(verified.browserSuite.runner, 'playwright-test');
-  assert.equal(verified.browserSuite.passed, 4);
+  assert.equal(verified.browserSuite.passed, 2);
   assert.equal(verified.terminationConfirmed, true);
   assert.equal(verified.sourceUnchanged, true);
   if (sandbox) {
@@ -166,14 +166,14 @@ test('official MCP pauses on a broken locator, repairs just that spec, then nati
     assert.equal(verified.coldStart.stopAcknowledged, true);
     assert.equal(verified.coldStart.portClosed, true);
   } else {
-    assert.ok(hits.length >= before + 5);
+    assert.ok(hits.length >= before + 3);
   }
   t.diagnostic(JSON.stringify({ sandbox, mcp: logs, browser: result.execution.browser, mockCalls: calls,
     suite: result.execution.browserSuite.cases, archive: { hash: sealed.sha256, status: verified.status,
       coldStart: verified.coldStart, http: verified.http.passed, browser: verified.browserSuite.passed } }));
 });
 
-test('native first failure reports the failing project and separately marks unexecuted projects; resume repairs only the failing case', async t => {
+test('native first failure reports the failing desktop case; resume repairs only the failing case', async t => {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-replay-'));
   t.after(() => rm(rootDir, { recursive: true, force: true }));
   const startRuntime = fixtureRuntime([]);
@@ -192,7 +192,7 @@ test('native first failure reports the failing project and separately marks unex
   } } });
   const suite = failed.execution.browserSuite;
   assert.equal(suite.failed, 1);
-  assert.equal(suite.notRun, 2);
+  assert.equal(suite.notRun, 0);
   assert.equal(suite.failures[0].name, second + ' (desktop)');
   assert.match(suite.failures[0].message, /getByTestId/u);
   assert.equal(suite.passed, 1);
@@ -200,7 +200,7 @@ test('native first failure reports the failing project and separately marks unex
   const recovered = await runAgenticAcceptance({ ...options, tracer: createPipelineTracer(), llm: model(calls), resumeE2E: tracer.snapshot() });
   assert.deepEqual(calls, ['playwright_healer', 'playwright_healer', 'independent_review']);
   assert.equal(recovered.execution.http.reused, true);
-  assert.equal(recovered.execution.browserSuite.passed, 4);
+  assert.equal(recovered.execution.browserSuite.passed, 2);
   assert.equal(recovered.scripts.browserTestCode.includes(read), true);
   assert.equal(recovered.status, 'passed');
 });
@@ -268,7 +268,7 @@ test('Playwright roles can read completed steps without resetting a page or repe
   const result = await runAgenticAcceptance({ rootDir, candidateCommit, candidateFiles: files, requirements: 'Click the button.',
     llm, tracer, startRuntime: fixtureRuntime([]), runBrowser: true, maxTestRounds: 1 });
   assert.equal(result.status, 'passed', result.error);
-  assert.equal(result.execution.browserSuite.passed, 2);
+  assert.equal(result.execution.browserSuite.passed, 1);
   const calls = tracer.snapshot().e2e_test.logs.filter(l => l.category === 'playwright_mcp').map(l => l.message);
   assert.deepEqual(calls.filter(name => Object.values(stages).flat().includes(name)), [
     'planner_setup_page', 'generator_setup_page', 'test_list', 'test_run', 'test_debug', 'test_list', 'test_run',
@@ -321,11 +321,11 @@ function stockModel(calls) {
     }
     assert.equal(purpose, 'independent_review');
     return { content: JSON.stringify({ verdict: 'pass', summary: 'Return verified.', issues: [],
-      checklist: buildValidReviewChecklist('Verified available stock in both projects.') }) };
+      checklist: buildValidReviewChecklist('Verified available stock on desktop.') }) };
   } };
 }
 
-test('stock regression: Playwright can change the assertion method on a draft and verify the new locator in both projects', async t => {
+test('stock regression: Playwright can change the assertion method on a draft and verify the new locator on desktop', async t => {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-stock-'));
   t.after(() => rm(rootDir, { recursive: true, force: true }));
   const calls = [];
@@ -335,7 +335,7 @@ test('stock regression: Playwright can change the assertion method on a draft an
   assert.equal(result.status, 'passed', result.error);
   assert.equal(calls.filter(c => c === 'playwright_healer').length, 1);
   assert.match(result.scripts.browserTestCode, /equipment-available/u);
-  assert.equal(result.execution.browserSuite.passed, 2);
+  assert.equal(result.execution.browserSuite.passed, 1);
   assert.equal(result.execution.browserSuite.notRun, 0);
   assert.ok(result.execution.browserSuite.cases.every(item => item.pageChecked && item.assertions > 0));
   assert.deepEqual(tracer.snapshot().e2e_test.logs.filter(l => l.category === 'playwright_mcp' && l.message.startsWith('test_'))
@@ -367,12 +367,12 @@ test('stock regression: a different assertion also works on a native checkpoint,
   assert.deepEqual(calls, ['playwright_healer', 'independent_review']);
   assert.equal(healed.execution.http.reused, true);
   assert.doesNotMatch(healed.scripts.browserTestCode, /const title/u);
-  assert.equal(healed.execution.browserSuite.passed, 2);
+  assert.equal(healed.execution.browserSuite.passed, 1);
   const wrong = await runAgenticAcceptance({ ...options, previousScripts: healed.scripts, llm: triage,
     startRuntime: fixtureRuntime([], stockPage(3)) });
   assert.equal(wrong.status, 'failed');
   assert.equal(wrong.execution.browserSuite.failed, 1);
-  assert.equal(wrong.execution.browserSuite.notRun, 1);
+  assert.equal(wrong.execution.browserSuite.notRun, 0);
   assert.match(wrong.execution.browserSuite.failures[0].message, /equipment-available/u);
   assert.match(wrong.execution.browserSuite.failures[0].message, /Received.*3/u);
 });
@@ -398,7 +398,7 @@ test('frozen browser results must cover the plan, start the app and reject skipp
     return result.browserSuite;
   };
   const skipped = await run(read.replace('test("', 'test.skip("'));
-  assert.equal(skipped.notRun, 2);
+  assert.equal(skipped.notRun, 1);
   assert.equal(skipped.passed, 0);
   const focused = await run(read.replace('test("', 'test.only("'));
   assert.notEqual(focused.exitCode, 0);
@@ -409,8 +409,8 @@ test('frozen browser results must cover the plan, start the app and reject skipp
   assert.match(noCheck.failures[0].message, /No Playwright assertion/u);
   assert.ok(noCheck.cases.every(item => item.pageChecked && item.assertions === 0));
   const incomplete = await run(read, [first, second]);
-  assert.deepEqual(incomplete.failures.map(f => f.name), [second + ' (desktop)', second + ' (mobile)']);
+  assert.deepEqual(incomplete.failures.map(f => f.name), [second + ' (desktop)']);
   const soft = await run(read.replace('expect(', 'expect.soft(').replace('toHaveText("Press me")', 'toHaveText("Wrong", { timeout: 400 })'));
   assert.equal(soft.failed, 1);
-  assert.equal(soft.notRun, 1);
+  assert.equal(soft.notRun, 0);
 });

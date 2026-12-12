@@ -60,7 +60,7 @@ test('normalizeDesignReviewOutput clamps out-of-range P/I, computes RE = P * I, 
         { id: 'RSK-004', category: 'performance', description: '负值边界风险', probability: -0.5, impact: 0, mitigation: 'm4', monitoring: 'mon4', contingency: 'c4' },
       ],
       testPlan: {
-        testStrategy: { unit: 'node --test', api: 'http.test.mjs', e2e: 'Edge 1280/390' },
+        testStrategy: { unit: 'node --test', api: 'http.test.mjs', e2e: 'Edge 1280' },
         testMatrix: [
           { id: 'TM-001', reqId: 'REQ-001', dimension: '核心创建', scenario: '提交合法记录', inputType: 'positive', viewport: 'api', expectedResult: '201' },
         ],
@@ -143,7 +143,7 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
             checklist: [{ id: 'DR-01', item: '任务拆分完整性', status: 'fail', evidence: '缺少测试任务说明' }],
             blockingFindings: [{ id: 'DRF-01', title: '补充测试任务边界', detail: '请为 TASK-002 明确测试覆盖范围', target: 'TASK-002' }],
             testPlan: {
-              testStrategy: { unit: 'node --test', api: 'GET / 200', e2e: 'Edge 1280/390' },
+              testStrategy: { unit: 'node --test', api: 'GET / 200', e2e: 'Edge 1280' },
               testMatrix: [
                 { id: 'TM-SHIFT-001', reqId: 'REQ-001', dimension: '首页可用性', scenario: 'GET / 返回 200 HTML', inputType: 'positive', viewport: 'api', expectedResult: 'HTTP 200' },
               ],
@@ -236,7 +236,7 @@ test('C2/C-4/D5-handoff: DR-02 fails when persistence lacks dataModel, DR-05 use
 
   const byId = new Map(dr.checklist.map(c => [c.id, c]));
   assert.equal(byId.get('DR-02').status, 'fail', 'C-4: persistenceRequired without dataModel must fail DR-02');
-  assert.equal(byId.get('DR-04').status, 'warn', 'DR-04 must warn when narrow/mobile UI flow is missing');
+  assert.equal(byId.get('DR-04').status, 'pass', 'DR-04 accepts desktop UI flows without a second device');
   assert.equal(byId.get('DR-05').status, 'fail', 'DR-05 must fail when protected server.mjs is in writePaths');
   assert.equal(byId.get('DR-06').status, 'deferred', 'DR-06 must always be deferred to code review');
   assert.equal(dr.risks.length, 0, 'D5 handoff: empty risks must NOT be backfilled with 3 default risks');

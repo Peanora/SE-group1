@@ -67,7 +67,10 @@ test('E2E checkpoint binds API evidence to the exact source and both scripts; no
 test('Playwright result verification rejects missing or skipped cases on resume', async () => {
   const { checkHealedCases } = await import('../lib/agentic/acceptance/e2e-resume.mjs');
   const before = example().resumeE2E.e2e_test.testSuite.cases;
-  assert.throws(() => checkHealedCases(before, { ok: true, cases: before.slice(0, 1) }), /mobile/u);
+  const desktop = [{ name: 'Button (desktop)', title: 'Button', project: 'desktop', passed: true }];
+  assert.doesNotThrow(() => checkHealedCases(before, { ok: true, cases: desktop }));
+  assert.throws(() => checkHealedCases(before, { ok: true, cases: [] }), /Button/u);
+  assert.throws(() => checkHealedCases(before, { ok: true, cases: [before[1]] }), /Button/u);
   assert.throws(() => checkHealedCases(before, { ok: true, cases: [...before, { name: 'x', skipped: true }] }), /skip/iu);
 });
 
@@ -112,7 +115,7 @@ function scriptedModel(calls) {
       ].join('\n') });
     }
     assert.equal(purpose, 'independent_review');
-    return { content: JSON.stringify({ verdict: 'pass', summary: 'Verified both viewports.', issues: [],
+    return { content: JSON.stringify({ verdict: 'pass', summary: 'Verified desktop.', issues: [],
       checklist: buildValidReviewChecklist('Checked the successful browser cases.') }) };
   } };
 }
@@ -130,7 +133,7 @@ test('E2E resume treats legacy scripts as evidence only, preserves API and perfo
   assert.equal(result.rounds.length, 1);
   assert.equal(result.execution.http.reused, true);
   assert.equal(result.execution.http.cases[0].durationMs, 42);
-  assert.equal(result.execution.browserSuite.passed, 2);
+  assert.equal(result.execution.browserSuite.passed, 1);
   assert.equal(result.execution.sourceUnchanged, true);
   assert.equal(result.execution.terminationConfirmed, true);
   assert.equal(result.scripts.httpHash, hash(httpTestCode));
