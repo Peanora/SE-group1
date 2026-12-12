@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { runDeclarativeBrowserProbe } from '../lib/agentic/coder/browser-probe.mjs';
+import { sessionEvidence } from '../lib/agentic/coder/session-probe.mjs';
+import { observeSessionReads } from '../lib/agentic/session-observer.mjs';
+
+const context = {
+  browserSmoke: true,
+  requirements: '多角色登录，预置两类演示账号。可保存项目并切换账号。',
+  spec: { apiRoutes: ['POST /api/auth/login', 'POST /api/auth/logout', 'POST /api/items'] },
+};
+
+test('an authenticated multi-role mutation needs a successful switch on this source revision', () => {
+  assert.equal(sessionEvidence({ ...context, requirements: '公开留言' }, 'a'), null);
+  assert.equal(sessionEvidence({ ...context, spec: { apiRoutes: [] } }, 'a'), null);
+  assert.equal(sessionEvidence({ ...context, browserSmoke: false }, 'a'), null);
+  assert.match(sessionEvidence(context, 'a').error, /saveAndLogout/u);
+  const ctx = { ...context, switchCheck: { sourceHash: 'a', ok: true, delayedReads: 3 } };
+  assert.equal(sessionEvidence(ctx, 'a').delayedReads, 3);
+  assert.equal(sessionEvidence(ctx, 'b').ok, false);
+});
+
+test('a protected read crossing logout cannot silently turn into 401, anonymous probes and rejected logins remain valid', () => {
+  const errors = [];
+  const listeners = {};
+  observeSessionReads({ on: (name, fn) => { listeners[name] = fn; } }, 'http://localhost', errors);
+  const request = (method, pathname) => {
+    const req = { url: () => 'http://localhost' + pathname, method: () => method, resourceType: () => 'fetch' };
+    listeners.request(req);
+    return status => listeners.response({ request: () => req, status: () => status, url: req.url });
+  };
+  request('GET', '/api/auth/me')(401);
+  request('POST', '/api/auth/login')(401);
+  request('POST', '/api/auth/login')(200);
+  request('GET', '/api/items')(200);
+  const late = request('GET', '/api/items?filter=example');
+  request('POST', '/api/auth/logout')(200);
+  request('GET', '/api/auth/session')(401);
+  request('POST', '/api/auth/login')(200);
+  assert.deepEqual(errors, []);
+  late(401);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /401.*\/api\/items/u);
+  assert.doesNotMatch(errors[0], /example/u);
+});
+
+const steps = [
+  { action: 'click', testId: 'first' }, { action: 'assertText', testId: 'identity', value: 'owner' },
+  { action: 'saveAndLogout', testId: 'save', logoutTestId: 'logout' },
+  { action: 'click', testId: 'second' }, { action: 'assertText', testId: 'identity', value: 'reader' },
+  { action: 'assertHidden', testId: 'save' },
+];
+
+function demo(initial) {
+  return `<!doctype html><meta charset="utf-8">
+    <button data-testid="first" onclick="login('owner')">Owner</button>
+    <button data-testid="second" onclick="login('reader')" hidden>Reader</button>
+    <span data-testid="identity"></span><div role="status" data-testid="message"></div>
+    <button data-testid="save" onclick="save()" hidden>Save</button>
+    <button data-testid="logout" onclick="logout()" hidden>Logout</button>
+    <script>
+    const get=id=>document.querySelector('[data-testid="'+id+'"]');
+    const post=path=>fetch('/api/'+path,{method:'POST'}).then(r=>r.text());
+    let version=0;
+    async function login(id) {
+      await post('auth/login'); version++;
+      get('identity').textContent=id; get('message').textContent='';
+      get('save').hidden=id!=='owner'; get('logout').hidden=false;
+    }
+    async function save() {
+      const started=version;
+      await post('items');
+      await fetch('/api/items').then(r=>r.text());
+      if (${initial === 'fixed'} && started!==version) return;
+      get('message').textContent='条目已保存';
+    }
+    async function logout() {
+      version++; await post('auth/logout');
+      get('identity').textContent=''; get('message').textContent='';
+      get('save').hidden=true; get('second').hidden=false;
+    }
+    </script>`;
+}
+
+async function serve(mode) {
+  const server = http.createServer((req, res) => {
+    if (req.url === '/') {
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      return res.end(demo(mode));
+    }
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/api/items' && req.method === 'GET' && mode === 'unauthorized') res.statusCode = 401;
+    res.end('{}');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return { url: 'http://127.0.0.1:' + server.address().port,
+    stop: async () => {
+      await new Promise(resolve => server.close(resolve));
+      return { terminationConfirmed: true };
+    } };
+}
+
+test('Edge slow reads expose a stale completion banner or a swallowed HTTP error after an account switch', async t => {
+  const workspace = await mkdtemp(path.join(tmpdir(), 'session-switch-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  for (const mode of ['stale', 'unauthorized', 'fixed']) {
+    const report = await runDeclarativeBrowserProbe({ workspace, startRuntime: () => serve(mode), steps });
+    assert.equal(report.sessionSwitch.delayedReads, 1, JSON.stringify(report));
+    assert.equal(report.ok, mode === 'fixed', JSON.stringify(report));
+    if (mode === 'stale') assert.match(report.error, /条目已保存/u);
+    if (mode === 'unauthorized') assert.match(report.error, /401/u);
+    if (mode === 'fixed') assert.equal(report.sessionSwitch.ok, true);
+  }
+});

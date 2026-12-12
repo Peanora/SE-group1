@@ -86,6 +86,10 @@ async function verifyDesktopWorkbenchFlow(page, startBtn) {
   assert.match(await page.locator('.artifact-content').textContent(), /设计规格：Demo/u);
 
   // Verify Homework 3: Observability & Retrospective Trace panel renders RTM Matrix, PSP Metrics, Formal Reports & Timeline
+  await verifyCoverageFilters(page);
+}
+
+async function verifyCoverageFilters(page) {
   await page.locator('[data-workspace-view="trace"]').click();
   await page.locator('#studio-trace-host').waitFor({ state: 'visible' });
   assert.match(await page.locator('#studio-trace-host').textContent(), /PM 任务拆解与编排完成|交付完成/u);
