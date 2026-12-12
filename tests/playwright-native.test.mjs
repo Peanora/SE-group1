@@ -783,3 +783,42 @@ test('fail-fast repair continues when a different frozen scenario fails after th
   assert.equal(result.scripts.httpHash, previousScripts.httpHash);
   assert.equal(result.execution.browserSuite.repairNotes.length, 2);
 });
+
+test('healer applies exact local edits to the failed module and replays the whole case through the official writer', async () => {
+  const { verifyAndHeal } = await import('../lib/agentic/acceptance/playwright-agents.mjs');
+  const initial = read.replace('Press me', 'Push me');
+  const replacement = { find: '"Push me"', replace: '"Press me"' };
+  const writes = [], drafts = [], rejections = [];
+  const session = {
+    tools() { return [{ function: { name: 'generator_write_test', parameters: { properties: { code: { type: 'string' } } } } }]; },
+    async write(file, code) { writes.push([file, code]); },
+    async runCase() {
+      return writes.length === 1 ? { project: 'desktop', snapshot: 'button Press me', completed: { test_run: 'Error: button label failed' } } : null;
+    },
+  };
+  let step = 0;
+  const invalid = [
+    [{ find: 'not in the script', replace: 'x' }],
+    [replacement, replacement],
+    [{ find: 'await expect(page.getByRole("button")).toHaveText("Push me");', replace: '' }],
+    [{ find: '"Push me"', replace: 'process.env.name' }],
+  ];
+  const result = await verifyAndHeal(session, {
+    applicationFailures: [], repairNotes: [],
+    async chat({ messages, tools }) {
+      const schema = tools.find(t => t.function.name === 'generator_write_test').function.parameters;
+      assert.ok(schema.properties.edits?.items?.properties?.find);
+      assert.equal(schema.properties.fileName, undefined);
+      if (step) rejections.push(messages.at(-1).content);
+      return tool('generator_write_test', { edits: invalid[step++] ?? [replacement] });
+    },
+  }, { name: 'label', file: 'tests/case-4.spec.mjs' }, initial, code => drafts.push(code));
+  assert.match(result, /Press me/u);
+  assert.deepEqual(writes, [['tests/case-4.spec.mjs', initial], ['tests/case-4.spec.mjs', read]]);
+  assert.deepEqual(drafts, [read]);
+  assert.equal(rejections.length, invalid.length);
+  assert.match(rejections.join(' '), /unique/iu);
+  assert.match(rejections.join(' '), /overlap/iu);
+  assert.match(rejections.join(' '), /assertion/iu);
+  assert.match(rejections.join(' '), /Forbidden/iu);
+});
