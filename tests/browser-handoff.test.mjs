@@ -1,0 +1,68 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
+import { createHash } from 'node:crypto';
+import { caseEvidence } from '../lib/agentic/acceptance/playwright-evidence.mjs';
+import { computeSourceHash } from '../lib/agentic/coder/workspace.mjs';
+import { rewindCheckpoint } from '../lib/agentic/delivery/checkpoint.mjs';
+
+test('healer sees dynamic button names and the furthest step reached before a regression', () => {
+  const files = [
+    { path: 'public/app.js', content: [
+      'function buttons(row) { return \x60<button data-testid="approve-\x24{row.id}">审批通过</button><button>确认归还</button>\x60; }',
+      'const note = "private-unrelated-value";',
+    ].join('\n') },
+    { path: 'src/app.mjs', content: 'const admin = "<button>hidden-server</button>";' },
+  ];
+  const msg = caseEvidence({ candidateFiles: files, requirements: '卡片操作' }, { name: '应用' },
+    ['Error | > 145 | await next.click()', 'Error | > 103 | await old.click()']);
+  assert.match(msg, /审批通过/u);
+  assert.match(msg, /确认归还/u);
+  assert.match(msg, /145.*103/u);
+  assert.doesNotMatch(msg, /private-unrelated|hidden-server|row\.id/u);
+});
+
+test('cancelling a long MCP session only sends cancellation to the live request', async () => {
+  const { withMcpSignal } = await import('../lib/agentic/acceptance/playwright-session.mjs');
+  const controller = new AbortController();
+  let cancellations = 0;
+  for (let i = 0; i < 50; i++) {
+    await withMcpSignal(controller.signal, async signal => {
+      signal.addEventListener('abort', () => cancellations++);
+    });
+  }
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+  const pending = withMcpSignal(controller.signal, signal => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => { cancellations++; reject(signal.reason); });
+  }));
+  controller.abort(new Error('paused'));
+  await assert.rejects(pending, /paused/u);
+  assert.equal(cancellations, 1);
+  await assert.rejects(withMcpSignal(controller.signal, () => assert.fail('already cancelled')), /paused/u);
+});
+
+test('a Dev correction during browser authoring reuses scripts and the partial plan, never prior results', () => {
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  const files = [{ path: 'src/app.mjs', content: 'export const createApp = () => ({});' }];
+  const sourceHash = computeSourceHash(files);
+  const candidateCommit = 'a'.repeat(40);
+  const httpTestCode = 'import test from "node:test";import assert from "node:assert";test("first",()=>assert.ok(1));';
+  const draft = { scenarios: [{ name: 'one' }, { name: 'two' }], nextCase: 1,
+    blocks: ['{first verified body}'], initial: 'second unfinished script', sourceHash: 'prior' };
+  const stage = { nodeId: 'api_test', candidateCommit, draft,
+    scripts: { httpTestCode, httpHash: hash(httpTestCode), browserTestCode: '' },
+    execution: { sourceHash, terminationConfirmed: true, sourceUnchanged: true, http: { passed: 2 } },
+  };
+  const data = { candidate: { status: 'completed', files, candidateCommit, sourceHash }, stage,
+    policyHash: hash('agentic-acceptance-playwright-v6') };
+  const cp = { priorNodeTraces: {}, priorArtifacts: [{ nodeId: 'e2e_test', name: 'playwright-plan-r1.md' }],
+    greenfieldSnapshot: { execution: { ...data, checksum: hash(JSON.stringify(data)) } } };
+  const restart = rewindCheckpoint(cp, 'coding');
+  const state = restart.greenfieldSnapshot;
+  assert.equal(state.execution, undefined);
+  assert.equal(state.codingDraft.scripts.httpTestCode, httpTestCode);
+  assert.deepEqual(state.codingDraft.scripts.browserDraft, draft);
+  assert.equal(restart.priorArtifacts[0].name, 'playwright-plan-r1.md');
+  cp.greenfieldSnapshot.execution.stage.draft.nextCase = 99;
+  assert.throws(() => rewindCheckpoint(cp, 'coding'), /校验|变化|版本/u);
+});
