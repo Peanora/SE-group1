@@ -1,6 +1,6 @@
 # 本地服务 HTTP 接口约定
 
-[增量验收](INCREMENTAL_ACCEPTANCE.md)沿用原有节点与路由。设计用例可含 `checks`。运行结果可含 `actualCodingMode`，尝试记录可含 `frozenChecks` 和 `suiteRounds`，失败项可含 `observations`。历史记录缺失这些字段时按未提供处理。
+[增量验收](INCREMENTAL_ACCEPTANCE.md)沿用原有节点与路由。详细规格的逐行输入仅用于模型和控制器之间，冻结后的 `design-TASK-*.json` 和接口契约保持原结构。局部纠正会在 `draft_correction` 日志中注明修正范围。设计用例可含 `checks`。运行结果可含 `actualCodingMode`，尝试记录可含 `frozenChecks` 和 `suiteRounds`，失败项可含 `observations`。历史记录缺失这些字段时按未提供处理。
 
 增量用例可含 `operations` 和 `waitFor`，分别记录受检操作和所需的业务编号。切片验证记录可含 `diagnosis` 和 `repair`。前者是失败归因及允许修复的路径，后者在复验时记录首次失败的版本、脚本摘要和证据。进度事件增加 `slice_design_repair`、`slice_diagnosis`、`slice_repair`，仍在当前编码节点中执行。
 

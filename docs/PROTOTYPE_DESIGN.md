@@ -43,6 +43,8 @@ flowchart TD
 
 ### 2.2 业务增量与兼容路径
 
+切片的[详细规格](../lib/agentic/slices/detail-form.mjs)按接口独立编译，再绑定已批准的路由、用例和上下游契约。未批准的[草稿](../lib/agentic/slices/draft.mjs)支持局部纠正。控制器保存其余记录，重建结果交回原校验器。关于普通模式和首错停止的差异，见[修复权限](INCREMENTAL_ACCEPTANCE.md#出错时的修复权限)。
+
 标准增量模式下，[原文登记](../lib/agentic/slices/intake.mjs)与[任务生成](../lib/agentic/slices/plan.mjs)由程序完成。人工 PRD 审批保留原会议。每项业务的详设和验收示例单独审核，测试文件归属和检查点绑定相应版本。部署时继续沿用同一套存储、受控执行和归档入口。下列多工作树和自动修订逻辑适用于旧分层策略。
 - **真实 DAG 门禁（[planning.mjs](../lib/agentic/planning.mjs)、[nodes/planning.mjs](../lib/agentic/nodes/planning.mjs)）**：禁止静默向任务硬塞漏测需求；`validateTaskDagStructure` 基于模型原始输出检测环、未覆盖需求与超范围任务，不通过时触发 1 轮结构化修订，仍不通过则终止流水线。`task.md` 完整输出 PERT/CPM、输入/输出、接口契约、DoD 及 `design_review` 回填的 `TC-xxx` / `RSK-xxx` 关联。
 - **测试左移（[design-review.mjs](../lib/agentic/design-review.mjs)）**：在编码之前冻结结构化 `test-cases.json`（含 `TC-xxx`、关联 `REQ-xxx`、前置条件、步骤、预期结果与层级）。

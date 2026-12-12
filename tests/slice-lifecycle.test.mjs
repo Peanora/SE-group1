@@ -213,6 +213,16 @@ async function fixture(t, options = {}) {
     onProgress: ev => { if (ev.phase === 'slice_acceptance') progress.push(ev); },
     llmForRole: () => ({ async chat(req) {
       calls.push(req.purpose);
+      if (options.basic && req.purpose.startsWith('slice_design_TASK-')) {
+        assert.equal(req.jsonMode, false);
+        const { ownedRoutes } = JSON.parse(req.messages[1].content);
+        const content = ['RULE|Only the approved states are allowed.', ...ownedRoutes.flatMap(({ id }) => [
+          'INPUT|' + id + '|GET with optional query',
+          'RESPONSE|' + id + '|200|text|-|readable',
+          'RESPONSE|' + id + '|400|text|-|invalid query',
+        ])].join('\n');
+        return { content, finishReason: 'stop' };
+      }
       if (options.basic && req.purpose === 'design_review_gate') {
         const input = JSON.parse(req.messages[1].content);
         assert.equal(input.journeys.length, 1);

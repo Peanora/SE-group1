@@ -24,6 +24,21 @@
 
 例如设备借用项目可以把“学生提交申请 → 管理员批准 → 学生看到已批准”选为唯一页面流程。开发审批功能时只单测审批主操作，登录和创建申请可用作准备步骤。最终回归才把选定的接口逐批再跑一遍。
 
+### 谁来整理详细规格
+
+每个切片只请求一次初稿。模型按行填写业务规则、使用的上游接口、各接口的输入和响应，说明中可以直接写引号。以下示例假设概要已经把 `EP-002` 分配给本片。
+
+```text
+RULE|设备详情显示当前可用数量
+USE|EP-001
+INPUT|EP-002|按设备编号查询，要求已登录
+RESPONSE|EP-002|200|json_object|id,name,available|设备存在
+RESPONSE|EP-002|401|json_object|code,message|未登录
+RESPONSE|EP-002|404|json_object|code,message|查无设备
+```
+
+[表单编译器](../lib/agentic/slices/detail-form.mjs)按接口分别校验。[设计阶段](../lib/agentic/slices/design.mjs)从已批准的概要绑定方法、路径、需求归属和验收示例，生成响应对象与媒体类型。假如只有 `EP-002` 无效，普通模式只请求该接口的输入和全部响应，保留已校验的其他记录。重新组装的规格仍须通过完整校验和独立设计评审。评审通过后才允许 Dev 编码。
+
 ## 兼容的完整验收流程
 
 以下逐片回归、多场景和分项评审说明适用于原有完整模式。恢复旧概要时保留原计划。通过程序入口新建时可传入 `acceptanceScope: 'full'` 选择该模式。评测命令的 `--ablation full` 仅表示保留全部流程节点，验收范围看概要里的字段。
@@ -88,6 +103,8 @@
 
 ## 出错时的修复权限
 
+普通模式下，[草稿读取器](../lib/agentic/slices/draft.mjs)对当前未批准的草稿提供一次纠正机会。概要、兼容的详细规格和测试草稿若含损坏的 JSON，程序在[可确定边界](../lib/agentic/slices/draft-fields.mjs)时只请求损坏字段，或按原位置替换受损的用例和步骤。保留的内容只参与重新组装，整份草稿仍要满足原有校验。边界不清时放弃局部合并，重新请求当前草稿。无法校验的修正会阻止下游。评审结论不参与拼接。
+
 普通模式按出错阶段派发。修复 Agent 和开发者共用受控工具，每次修复用单独的对话。只有原检查和独立评审能给出通过结论。
 
 | 出错位置 | 可以做的事 | 必须保留的依据 |
@@ -102,7 +119,7 @@
 
 真实评测输出目录中的 `runs/<基准>-<配置>/run-evidence.json` 记录实际调用回执、未知用量、规划策略和归档批次。`slice-results.json` 记录已产生的切片验证结果。基础模式下，`ok: null` 与 `skipped: true` 表示当前片没有独立接口用例，`pendingBrowser` 记录留给最终节点的页面用例。失败前未产生的证据保持缺失。
 
-离线证据见[原文、编排及错误处理](../tests/reliable-increments.test.mjs)、[切片全过程](../tests/slice-lifecycle.test.mjs)、[切片提交与恢复](../tests/p1-vertical-slice-loop.test.mjs)和[独立测试、首错与归档](../tests/slice-acceptance.test.mjs)。离线用例使用本地测试数据，无法证明真实模型端到端交付成功。
+离线证据见[草稿局部修正](../tests/incremental-drafts.test.mjs)、[原文、编排及错误处理](../tests/reliable-increments.test.mjs)、[切片全过程](../tests/slice-lifecycle.test.mjs)、[切片提交与恢复](../tests/p1-vertical-slice-loop.test.mjs)和[独立测试、首错与归档](../tests/slice-acceptance.test.mjs)。离线用例使用本地测试数据，无法证明真实模型端到端交付成功。
 
 ## 示例
 
@@ -144,7 +161,7 @@
 在仓库根目录执行离线测试，无需模型密钥。
 
 ```powershell
-node --test tests/acceptance-ownership.test.mjs tests/reliable-increments.test.mjs tests/slice-lifecycle.test.mjs tests/slice-acceptance.test.mjs tests/p1-vertical-slice-loop.test.mjs
+node --test tests/incremental-drafts.test.mjs tests/acceptance-ownership.test.mjs tests/reliable-increments.test.mjs tests/slice-lifecycle.test.mjs tests/slice-acceptance.test.mjs tests/p1-vertical-slice-loop.test.mjs
 npm run check
 npm run lint
 npm test
