@@ -565,3 +565,68 @@ test('model triage runs one bounded evidence alignment retry when quote has real
   assert.equal(triage.evidence.startLine, 3);
   assert.equal(triage.evidence.endLine, 3);
 });
+
+test('triage deterministically classifies setCookies map indexing as test_defect without invoking LLM', async () => {
+  const { triageSuiteFailure } = await import('../lib/agentic/acceptance/triage.mjs');
+  const files = [{ path: 'src/app.mjs', content: 'export const ok = true;\n' }];
+  const ctx = { lastCoding: { files }, attemptVerification: { files, receipts: [] } };
+  const scriptWithBracket = [
+    'import test from "node:test";',
+    'import assert from "node:assert/strict";',
+    'import { requestJson } from "./harness.mjs";',
+    'test("[TC-001][REQ-001] login cookie", async () => {',
+    '  const studentRes = await requestJson("/api/auth/login", { method: "POST" });',
+    '  assert.ok(studentRes.setCookies["app_session"]);',
+    '});',
+  ].join('\n');
+  const triage = await triageSuiteFailure(ctx, {
+    requirements: 'Login must set HttpOnly app_session cookie.',
+    candidateCommit: 'cand-cookie',
+    sourceHash: 'hash-cookie',
+    llm: { chat() { assert.fail('setCookies map indexing should be triaged deterministically'); } },
+  }, {
+    id: 'api_test',
+    scripts: { httpTestCode: scriptWithBracket, browserTestCode: '', httpHash: 'hhash' },
+    suite: {
+      failures: [{
+        name: '[TC-001][REQ-001] login cookie',
+        message: "The expression evaluated to a falsy value:\n\n  assert.ok(studentRes.setCookies['app_session'])\n",
+        stack: 'at TestContext.<anonymous> (http.test.mjs:6:10)',
+      }],
+    },
+  });
+  assert.equal(triage.method, 'deterministic');
+  assert.equal(triage.classification, 'test_defect');
+  assert.match(triage.summary, /string\[\] array/u);
+
+  let modelCalled = false;
+  const scriptWithArrayMethod = scriptWithBracket.replace('studentRes.setCookies["app_session"]', 'studentRes.setCookies.some(c => c.startsWith("app_session="))');
+  await triageSuiteFailure(ctx, {
+    requirements: 'Login must set HttpOnly app_session cookie.',
+    candidateCommit: 'cand-cookie',
+    sourceHash: 'hash-cookie',
+    llm: {
+      async chat() {
+        modelCalled = true;
+        return {
+          finishReason: 'stop',
+          content: JSON.stringify({
+            classification: 'test_defect', summary: 'model checked', rationale: 'model checked',
+            faultTarget: 'http.test.mjs', repairGuidance: 'keep checking', evidence: null,
+          }),
+        };
+      },
+    },
+  }, {
+    id: 'api_test',
+    scripts: { httpTestCode: scriptWithArrayMethod, browserTestCode: '', httpHash: 'hhash' },
+    suite: {
+      failures: [{
+        name: '[TC-001][REQ-001] login cookie',
+        message: 'The expression evaluated to a falsy value:\n\n  assert.ok(studentRes.setCookies.some(c => c.startsWith("app_session=")))\n',
+        stack: 'at TestContext.<anonymous> (http.test.mjs:6:10)',
+      }],
+    },
+  });
+  assert.equal(modelCalled, true);
+});

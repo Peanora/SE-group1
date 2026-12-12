@@ -324,3 +324,69 @@ test('attempt 2 rework on a vertical_slices plan runs a single targeted rework p
   assert.equal(purposes.length, 1);
   assert.doesNotMatch(purposes[0], /coding_slice_/u);
 });
+
+test('partial coding slice recovery preserves outer attemptNumber budget for acceptance', async t => {
+  const { runAgenticDelivery } = await import('../lib/agentic/delivery.mjs');
+  const { createDefaultWorkflowGraphDraft } = await import('../lib/core/contracts.mjs');
+  const { normalizeSpec } = await import('../lib/agentic/planning.mjs');
+  const rootDir = await tempDir(t);
+  const specObj = normalizeSpec({
+    title: 'Workflow',
+    requirements: [{ id: 'REQ-001', title: 'Open', description: 'Serve /open and UI.' }],
+  }, 'Serve /open and UI.');
+  const workflowGraph = createDefaultWorkflowGraphDraft({ projectId: 'slice-budget', executionMode: 'greenfield' });
+  for (const node of workflowGraph.nodes) {
+    node.enabled = !['meeting', 'design_review', 'e2e_test', 'review'].includes(node.id);
+  }
+  const httpTest = [
+    'import test from "node:test";',
+    'import assert from "node:assert/strict";',
+    'import { requestJson } from "./harness.mjs";',
+    'test("[REQ-001] open endpoint", async () => {',
+    '  const res = await requestJson("/open");',
+    '  assert.equal(res.status, 200);',
+    '  assert.equal(res.text, "open");',
+    '});',
+  ].join('\n');
+  let codingStarts = 0;
+  const result = await runAgenticDelivery({
+    requirements: 'Serve /open and UI.',
+    rootDir,
+    useSandbox: false,
+    runBrowser: false,
+    verifyArchive: false,
+    coldStartCheck: false,
+    startRuntime: localRuntime,
+    workflowGraph,
+    limits: { maxCodeAttempts: 1, maxTurns: 3, maxTotalCalls: 60, timeoutMs: 30_000 },
+    onProgress: event => {
+      if (event.phase === 'coding' && event.maxAttempts) codingStarts += 1;
+    },
+    resumeFrom: {
+      mode: 'resume_greenfield_gate',
+      greenfieldSnapshot: {
+        specResult: specObj,
+        taskPlan: plan,
+        designReview: { verdict: 'pass', testPlan: { testCases: [], testMatrix: [], exitCriteria: [] } },
+      },
+    },
+    llmForRole: () => ({
+      async chat(request) {
+        const task = request.purpose?.match(/TASK-\d+/u)?.[0];
+        if (task) {
+          if (task === 'TASK-003' && codingStarts <= 2) {
+            return reply(request.purpose, [['run_self_check', {}]]);
+          }
+          return writeAndFinish(request.purpose, changes[task]);
+        }
+        return { finishReason: 'stop', content: JSON.stringify({ coverageSummary: 'REQ-001', httpTestCode: httpTest, browserTestCode: '' }) };
+      },
+    }),
+  });
+  assert.equal(result.status, 'completed', result.error);
+  const recoveries = result.attempts.filter(item => item.status === 'coding_partial_recovery');
+  assert.equal(recoveries.length, 2);
+  assert.deepEqual(recoveries.map(item => item.attemptId), ['attempt-1-recovery-1', 'attempt-1-recovery-2']);
+  assert.equal(result.attempts.at(-1).attemptId, 'attempt-1');
+  assert.equal(result.attempts.at(-1).status, 'passed');
+});
