@@ -102,12 +102,13 @@ function demo(initial) {
       if (${initial === 'busy-save'}) get('save').disabled=true;
       await post('items');
       await fetch('/api/items').then(r=>r.text());
-      if (${['fixed', 'cold-stale', 'cold-safe', 'busy-save', 'filter-abort', 'filter-safe'].includes(initial)} && started!==version) return;
+      if (${['fixed', 'cold-stale', 'cold-safe', 'busy-save', 'filter-abort', 'filter-leak', 'filter-safe'].includes(initial)} && started!==version) return;
       get('message').textContent='条目已保存';
     }
     async function logout() {
       version++;
       reader?.abort();
+      if (${['filter-abort', 'filter-safe'].includes(initial)}) get('filter-status').value='';
       await post('auth/logout');
       get('identity').textContent=''; get('message').textContent='';
       get('save').hidden=true; get('second').hidden=false;
@@ -188,9 +189,10 @@ test('delayed initial anonymous response cannot clear a fresh login', async t =>
 test('account round trip exercises pending filters and detects a permanently busy save button on return', async t => {
   const workspace = await mkdtemp(path.join(tmpdir(), 'session-return-'));
   t.after(() => rm(workspace, { recursive: true, force: true }));
-  for (const mode of ['busy-save', 'filter-abort', 'filter-safe']) {
+  for (const mode of ['filter-leak', 'busy-save', 'filter-abort', 'filter-safe']) {
     const report = await runDeclarativeBrowserProbe({ workspace, startRuntime: () => serve(mode), steps });
     assert.equal(report.ok, mode === 'filter-safe', JSON.stringify(report));
+    if (mode === 'filter-leak') assert.match(report.error, /filter.*account/iu);
     if (mode === 'busy-save') assert.match(report.error, /disabled.*return/iu);
     if (mode === 'filter-abort') assert.match(report.error, /abort/iu);
     if (mode === 'filter-safe') {
