@@ -212,6 +212,9 @@ export function StartDeliveryModal({
   if (!open) return null;
 
   const budget = health?.agenticDelivery?.budget;
+  const standard = template === 'standard';
+  const locked = lockedVersions.find(v => v.id === selectedVersionId);
+  const humanMeeting = locked ? locked.graph.nodes.some(n => n.id === 'meeting' && n.enabled !== false && n.requireHumanApproval) : requirePrdApproval;
 
   const handleInspect = async () => {
     if (!targetRepoPath.trim()) {
@@ -239,7 +242,7 @@ export function StartDeliveryModal({
     await onStart({
       engine: useAgentic ? 'agentic' : 'legacy',
       workflowTemplate: template,
-      requirePrdApproval: useAgentic ? requirePrdApproval : false,
+      requirePrdApproval: useAgentic && humanMeeting,
       ...(useAgentic && selectedVersionId ? { workflowVersionId: selectedVersionId } : {}),
       executionMode: useAgentic ? executionMode : 'greenfield',
       ...(useAgentic && executionMode === 'brownfield' && !selectedVersionId
@@ -254,7 +257,7 @@ export function StartDeliveryModal({
         <div className="st-modal-head">
           <div className="st-modal-title">
             <Play size={17} />
-            <h2 id="automatic-delivery-title">启动自动交付</h2>
+            <h2 id="automatic-delivery-title">启动工作流</h2>
           </div>
           <button type="button" className="st-icon-btn" onClick={onClose} aria-label="关闭" disabled={busy}><X size={16} /></button>
         </div>
@@ -336,8 +339,8 @@ export function StartDeliveryModal({
                       setRequirePrdApproval(next === 'standard');
                     }}
                   >
-                    <option value="standard">完整 SE 工作流（多角色需求会议 → 设计规格 → PM 任务图 → 编码单测 → 接口/Edge E2E → 独立代码审查 → ZIP 复验）</option>
-                    <option value="fast">轻量快速工作流（跳过需求会议与 PM 模型调用，保留独立测试、独立代码审查与白盒追踪）</option>
+                    <option value="standard">标准流程　先讨论需求，再分步开发</option>
+                    <option value="fast">快速流程　直接设计与开发</option>
                   </select>
                 </div>
 
@@ -345,15 +348,16 @@ export function StartDeliveryModal({
                   <input
                     id="automatic-require-prd-approval"
                     type="checkbox"
-                    checked={requirePrdApproval}
+                    checked={humanMeeting}
+                    disabled={!!locked || !standard}
                     onChange={e => setRequirePrdApproval(e.target.checked)}
                   />
                   <span>
-                    需求讨论会后暂停，等待人工确认 PRD（标准模板默认开启；可批准进入规格或提出修订意见重开讨论会）
+                    {locked ? '按已锁定的会议设置执行' : standard ? '会议结束后暂停，等我确认需求文档（PRD）' : '快速流程跳过需求会议。如需讨论，请选择标准流程。'}
                   </span>
                 </label>
 
-                {template === 'standard' && !requirePrdApproval && (
+                {standard && !humanMeeting && (
                   <div
                     id="automatic-prd-gate-warning"
                     data-testid="prd-gate-disabled-warning"
@@ -361,14 +365,22 @@ export function StartDeliveryModal({
                     role="alert"
                     style={{ borderColor: '#f59e0b', background: 'rgba(245, 158, 11, 0.12)', color: '#b45309' }}
                   >
-                    ⚠ 警告：当前已关闭标准模板下的 PRD 人工确认门禁，需求会议收敛后将跳过人工审阅直接进入设计与编码，可能放大需求理解偏差与返工风险。
+                    警告　未开启人工确认。会议无阻塞时会自动进入设计，有反对票或缺少需求条款时仍会暂停。
                   </div>
                 )}
               </>
             )}
 
             <div id="automatic-budget" className="st-callout">
-              {`Agentic 白盒 SE 引擎最多 ${budget?.maxTotalCalls ?? 80} 次模型调用（每轮编码最多 ${budget?.maxCoderTurnsPerAttempt ?? 26} 步，最多 ${budget?.maxCodeAttempts ?? 3} 轮，含独立代码审查），按真实回执计费，未知用量不补零。`}
+              {useAgentic ? <>
+                <strong>Agentic 引擎</strong>
+                <p>{executionMode === 'brownfield' ? '将在独立工作副本中修改已有仓库。' : standard
+                  ? '一个开发 Agent 按任务逐项提交。接口与浏览器分开测试，独立审查后再解包复验。'
+                  : '保留开发自测、独立接口测试、浏览器验收、代码审查和解包复验。'}</p>
+                <small>{standard && executionMode !== 'brownfield'
+                  ? '用量随任务数量变化。多任务开发每项最多 ' + (budget?.maxCoderTurnsPerTask ?? 48) + ' 步，验收与返工另计。'
+                  : '用量随实际调用和返工次数变化。'}按模型服务的实际回执统计。</small>
+              </> : '旧版流程按已配置的模型服务和预算执行。'}
             </div>
 
             {agenticReady && (
@@ -377,9 +389,10 @@ export function StartDeliveryModal({
                   id="automatic-agentic-engine"
                   type="checkbox"
                   checked={useAgentic}
+                  disabled={!legacyReady}
                   onChange={e => setUseAgenticOverride(e.target.checked)}
                 />
-                <span>使用 Agentic 工具循环执行引擎（默认推荐，取消可切回旧流程）</span>
+                <span>使用 Agentic 引擎{legacyReady ? '（取消后使用旧版流程）' : ''}</span>
               </label>
             )}
 
@@ -391,7 +404,7 @@ export function StartDeliveryModal({
                 onChange={e => setConsented(e.target.checked)}
                 required
               />
-              <span>我确认将当前需求发送至已配置的模型服务并按所示上限产生用量。</span>
+              <span>我同意将本次需求及相关项目内容发送给已配置的模型服务，并授权本次运行产生的用量。</span>
             </label>
           </div>
           <div className="st-modal-foot">

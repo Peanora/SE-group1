@@ -225,6 +225,7 @@ export interface HumanDecisionRequest {
 
 export interface RetryNodeRequest {
   nodeId: string;
+  modelUsageConfirmed: boolean;
   feedback?: string;
 }
 

@@ -96,14 +96,30 @@ async function verifyDesktopWorkbenchFlow(page, startBtn) {
   // Verify the inspector, independent review, online preview, manifest and iteration.
   await page.locator('[data-delivery-step="delivery"]').click();
   await page.getByTestId('whitebox-node-inspector').waitFor({ state: 'visible', timeout: 10_000 });
+  await page.getByTestId('release-evidence').waitFor({ timeout: 5_000 });
+  assert.equal(await page.getByTestId('retry-node-open').count(), 0);
+  await page.locator('[data-delivery-step="meeting"]').click({ timeout: 5_000 });
+  await page.getByTestId('meeting-room').waitFor({ timeout: 5_000 });
   await page.getByTestId('pipeline-node-meeting').click();
   await page.getByTestId('inspector-tab-context').click();
   await page.getByTestId('inspector-context-pane').waitFor({ state: 'visible', timeout: 5_000 });
+  assert.match(await page.getByTestId('inspector-context-pane').textContent(), /实际调用的提示词/u);
+  assert.ok(await page.getByLabel('选择模型调用').locator('option').count() > 0);
   await page.getByTestId('pipeline-node-design_review').click();
   await page.getByTestId('inspector-artifacts-pane').waitFor({ state: 'visible', timeout: 5_000 });
   assert.match(await page.getByTestId('inspector-artifacts-pane').textContent(), /design-review-report\.md/u);
   await page.getByTestId('pipeline-node-api_test').click();
   await page.getByTestId('inspector-evidence-pane').waitFor({ state: 'visible', timeout: 5_000 });
+  for (const [id, label] of [['api_test', /HTTP/u], ['e2e_test', /Playwright|浏览器/u]]) {
+    await page.getByTestId('pipeline-node-' + id).click();
+    const tests = page.getByTestId('test-results');
+    assert.match(await tests.textContent({ timeout: 5000 }), label);
+    await tests.getByText('测试脚本').click();
+    assert.match(await page.getByLabel('选择节点文件').inputValue(), /test|spec/iu);
+    await page.getByTestId('inspector-tab-evidence').click();
+    await tests.getByText('原始日志').click();
+    assert.match(await page.getByLabel('选择节点文件').inputValue(), /log|result/iu);
+  }
   await page.getByTestId('pipeline-node-review').click();
   await page.getByTestId('inspector-evidence-pane').waitFor({ state: 'visible', timeout: 5_000 });
   assert.match(await page.getByTestId('inspector-evidence-pane').textContent(), /单 Agent 独立审查/u);
@@ -111,6 +127,9 @@ async function verifyDesktopWorkbenchFlow(page, startBtn) {
   await page.getByTestId('review-metrics-strip').waitFor({ state: 'visible', timeout: 5_000 });
   assert.match(await page.getByTestId('review-metrics-strip').textContent(), /缺陷密度 DD/u);
 
+  await page.getByText('查看审查报告').click();
+  assert.match(await page.getByLabel('选择节点文件').inputValue(), /review.*\.md$/u);
+  await page.locator('[data-delivery-step="delivery"]').click();
   await page.getByTestId('agentic-preview-start').waitFor({ state: 'visible', timeout: 10_000 });
   await page.getByTestId('agentic-preview-start').click();
   await page.getByTestId('agentic-preview-banner').waitFor({ state: 'visible', timeout: 10_000 });
@@ -247,11 +266,22 @@ test('workbench UI supports PRD human-in-the-loop approval gate (revise + approv
     await page.locator('#automatic-consent').check();
     await page.locator('#confirm-automatic').click();
 
-    // Pauses cleanly at PRD approval gate and auto-opens prd.md
+    // On arrival the user can inspect the actual PRD, discussion and original records.
     const gate = page.getByTestId('prd-approval-gate');
     await gate.waitFor({ state: 'visible', timeout: 90_000 });
     assert.match(await gate.textContent(), /第 1 轮/u);
     assert.match(await page.getByTestId('inspector-artifacts-pane').textContent(), /NABCD/u);
+
+    const full = page.getByTestId('inspector-artifacts-pane');
+    await full.locator('summary').first().click({ timeout: 3000 });
+    assert.match(await full.locator('article').innerText({ timeout: 3000 }), /NABCD/u);
+    assert.equal(await page.getByTestId('meeting-room').locator('.tf-seat').count(), 3);
+    await page.getByTestId('prd-approval-feedback').fill('待确认的文字');
+    await page.getByText('完整需求文档（PRD）').click();
+    assert.equal(await page.getByLabel('选择节点文件').inputValue(), 'prd.md');
+    await page.getByTestId('inspector-tab-discussion').click();
+    assert.equal(await page.getByTestId('prd-approval-feedback').inputValue(), '待确认的文字');
+    await page.getByTestId('prd-approval-feedback').fill('');
 
     // Submitting revise without feedback shows inline validation error
     await page.getByTestId('prd-revise-btn').click();
@@ -270,6 +300,9 @@ test('workbench UI supports PRD human-in-the-loop approval gate (revise + approv
     // Also check narrow 390px layout while paused at PRD gate has zero horizontal overflow
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(150);
+    await page.getByRole('button', { name: '去确认' }).click({ timeout: 3000 });
+    const decisionBounds = await page.getByTestId('prd-approve-btn').boundingBox();
+    assert.ok(decisionBounds.y > 0 && decisionBounds.y + decisionBounds.height < 844);
     const narrowDims = await page.evaluate(() => ({
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Cable,
-  Check,
   ChevronRight,
   Command,
   Download,
@@ -10,17 +9,19 @@ import {
   FileText,
   GitBranch,
   History,
-  Loader2,
   Menu,
   Play,
   Plus,
   RefreshCw,
   Search,
   Settings2,
-  ShieldCheck,
   Square,
   Trash2,
   Workflow,
+  MessagesSquare,
+  NotebookTabs,
+  PackageCheck,
+  TestTube2,
   X,
 } from 'lucide-react';
 import { formatTime, studioApi } from './api';
@@ -39,68 +40,26 @@ import type {
   WorkflowVersionRecord,
 } from './types';
 
-type StepState = 'done' | 'working' | 'failed' | 'idle';
+function Mark() {
+  return <svg className="tf-mark" width="32" height="32" viewBox="0 0 36 36" aria-hidden="true">
+    <rect x="1" y="1" width="34" height="34" rx="10" fill="currentColor" />
+    <g stroke="white" strokeWidth="2.6" strokeLinecap="round" fill="none">
+      <path d="M9 10h2c7 0 6 8 13 8h2M9 26h2c5 0 5-4 9-7" />
+      <path d="M9 18h4" opacity=".65" />
+    </g>
+    <circle cx="26" cy="18" r="3" fill="white" />
+  </svg>;
+}
 
-function computeCompactSteps(run: RunRecord | null, automatic: AutomaticDeliveryStatus | null): {
-  id: string;
-  label: string;
-  state: StepState;
-  targetView: StudioViewId;
-}[] {
-  const ad = automatic ?? run?.automaticDelivery ?? null;
-  const status = ad?.status ?? run?.status ?? 'idle';
-  const stage = ad?.stage ?? '';
-  const failed = ['failed', 'stopped', 'interrupted'].includes(status);
-  const completed = status === 'completed' || status === 'succeeded';
-  const hasSpec = Boolean(run?.specRevision || run?.spec || ad?.specRevision);
-  const hasPlan = Boolean(run?.planRevision || (run?.tasks?.length ?? 0) > 0 || ad?.planRevision);
-  const attempts = ad?.attempts ?? [];
-  const accepted = attempts.some(a => a.routing === 'accepted' && a.status === 'passed');
-
-  const rankMap: Record<string, number> = {
-    source: 0,
-    intake: 0,
-    meeting: 1,
-    spec: 2,
-    plan: 3,
-    planning: 3,
-    design_review: 3,
-    coding: 4,
-    verification: 5,
-    testing: 5,
-    api_test: 5,
-    e2e_test: 5,
-    review: 5,
-    delivery: 6,
-    release: 6,
-  };
-  const rank = completed ? 7 : (rankMap[stage] ?? (run ? 2 : 0));
-
-  const s = (condDone: boolean, condCurrent: boolean): StepState => {
-    if (condDone) return 'done';
-    if (condCurrent) return failed ? 'failed' : 'working';
-    return 'idle';
-  };
-
-  const meetingStatus = ad?.nodeTraces?.meeting?.status;
-  const hasMeeting = meetingStatus === 'passed' || meetingStatus === 'skipped';
-  const awaitingPrd = status === 'awaiting_prd_approval' || meetingStatus === 'awaiting_approval';
-
-  return [
-    { id: 'source', label: '需求', state: 'done', targetView: 'requirements' },
-    { id: 'meeting', label: '讨论', state: awaitingPrd ? 'working' : s(hasMeeting || hasSpec || rank > 1, stage === 'meeting'), targetView: 'execution' },
-    { id: 'spec', label: '规格', state: s(hasSpec || rank > 2, Boolean(run) && stage === 'spec'), targetView: 'requirements' },
-    { id: 'plan', label: '编排', state: s(hasPlan || rank > 3, stage === 'plan' || stage === 'planning'), targetView: 'tasks' },
-    { id: 'coding', label: '编码', state: s(completed || accepted || rank > 4, stage === 'coding'), targetView: 'execution' },
-    { id: 'testing', label: '验收', state: s(completed || accepted || rank > 5, ['verification', 'testing', 'api_test', 'e2e_test', 'review'].includes(stage)), targetView: 'execution' },
-    { id: 'delivery', label: '交付', state: s(completed, stage === 'delivery' || stage === 'release'), targetView: 'execution' },
-  ];
+function runView(run: RunRecord | null): StudioViewId {
+  if (!run) return 'requirements';
+  return run.automaticDelivery?.status === 'awaiting_prd_approval' ? 'meeting' : 'execution';
 }
 
 function runStatusText(run: RunRecord, automatic?: AutomaticDeliveryStatus | null): string {
   const st = automatic?.status ?? run.automaticDelivery?.status ?? run.status;
   const map: Record<string, string> = {
-    completed: '已通过验收',
+    completed: (automatic ?? run.automaticDelivery)?.downloadReady ? '已通过验收' : '运行已结束',
     succeeded: '已完成',
     running: '运行中',
     queued: '准备中',
@@ -125,7 +84,9 @@ export function StudioApp() {
   const [project, setProject] = useState<ProjectDetail | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string>('');
   const [automatic, setAutomatic] = useState<AutomaticDeliveryStatus | null>(null);
-  const [view, setView] = useState<StudioViewId>('tasks');
+  const [view, setView] = useState<StudioViewId>('requirements');
+  const selection = useRef(0);
+  const [loadedSelection, setLoadedSelection] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [toastMsg, setToastMsg] = useState('');
@@ -168,25 +129,21 @@ export function StudioApp() {
   ), [sortedRuns, selectedRunId]);
 
   const loadProject = useCallback(async (projectId: string, preferredRunId?: string) => {
+    const request = ++selection.current;
     const { project: full } = await studioApi.getProject(projectId);
-    setProject(full);
+    if (selection.current !== request) return;
     const runs = [...(full.runs ?? [])].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     const targetRun = runs.find(r => r.id === preferredRunId) ?? runs[0] ?? null;
+    const status = targetRun?.automaticDelivery
+      ? await studioApi.getAutomaticStatus(full.id, targetRun.id).catch(() => targetRun.automaticDelivery)
+      : null;
+    if (selection.current !== request) return;
+    setLoadedSelection(request);
+    setProject(full);
     setSelectedRunId(targetRun?.id ?? '');
-    if (targetRun?.automaticDelivery) {
-      try {
-        const auto = await studioApi.getAutomaticStatus(full.id, targetRun.id);
-        setAutomatic(auto);
-      } catch {
-        setAutomatic(targetRun.automaticDelivery);
-      }
-    } else {
-      setAutomatic(null);
-    }
-    // Smart initial view: if tasks exist show DAG, otherwise requirements/spec
-    if (!preferredRunId) {
-      setView((targetRun?.tasks?.length ?? 0) > 0 ? 'tasks' : 'requirements');
-    }
+    setAutomatic(status ?? null);
+    setSseEvents([]);
+    if (!preferredRunId) setView(runView(targetRun));
     const url = new URL(window.location.href);
     url.searchParams.set('project', full.id);
     window.history.replaceState(null, '', url);
@@ -218,7 +175,12 @@ export function StudioApp() {
 
   // Live SSE EventSource stream + fallback polling while run is active
   const activeRunStatus = automatic?.status ?? currentRun?.automaticDelivery?.status ?? currentRun?.status ?? '';
-  const isRunActive = Boolean(project && currentRun && ['queued', 'running', 'stop_requested'].includes(activeRunStatus));
+  const isRunActive = Boolean(project && currentRun && ['queued', 'running', 'stopping', 'pausing', 'stop_requested'].includes(activeRunStatus));
+  const awaiting = ['awaiting_prd_approval', 'awaiting_human'].includes(activeRunStatus);
+  useEffect(() => {
+    if (activeRunStatus === 'awaiting_prd_approval') setView('meeting');
+    if (activeRunStatus === 'awaiting_human') setView('execution');
+  }, [currentRun?.id, activeRunStatus]);
 
   useEffect(() => {
     if (!project || !currentRun) {
@@ -227,20 +189,26 @@ export function StudioApp() {
       return;
     }
     let cancelled = false;
+    let inFlight = false;
+    let nextRefresh: number | undefined;
     const refreshRun = async () => {
+      if (cancelled || inFlight || document.hidden) return;
+      const snapshot = selection.current;
+      inFlight = true;
       try {
-        const [{ run }, auto] = await Promise.all([
-          studioApi.getRun(project.id, currentRun.id),
-          currentRun.automaticDelivery ? studioApi.getAutomaticStatus(project.id, currentRun.id).catch(() => null) : Promise.resolve(null),
-        ]);
-        if (cancelled) return;
+        const auto = currentRun.automaticDelivery
+          ? await studioApi.getAutomaticStatus(project.id, currentRun.id).catch(() => null) : null;
+        if (awaiting && auto?.status === activeRunStatus && auto?.prdApproval?.round === automatic?.prdApproval?.round) return;
+        const { run } = await studioApi.getRun(project.id, currentRun.id);
+        if (cancelled || snapshot !== selection.current) return;
         setProject(prev => {
           if (!prev || prev.id !== project.id) return prev;
           const nextRuns = prev.runs.map(r => (r.id === run.id ? run : r));
           return { ...prev, runs: nextRuns };
         });
-        if (auto) setAutomatic(auto);
-      } catch { /* ignore transient hiccup */ }
+        setAutomatic(auto ?? run.automaticDelivery ?? null);
+      } catch { /* Fallback polling retries transient errors. */ }
+      finally { inFlight = false; }
     };
 
     let es: EventSource | null = null;
@@ -254,7 +222,10 @@ export function StudioApp() {
           if (frame.eventType !== 'heartbeat') {
             setSseEvents(prev => [...prev.slice(-39), frame]);
             if (['run.status', 'node.status', 'checkpoint.created'].includes(frame.eventType)) {
-              void refreshRun();
+              if (nextRefresh === undefined) nextRefresh = window.setTimeout(() => {
+                nextRefresh = undefined;
+                void refreshRun();
+              }, 220);
             }
           }
         } catch { /* ignore malformed frame */ }
@@ -268,28 +239,35 @@ export function StudioApp() {
       setSseConnected(false);
     }
 
-    const timer = isRunActive ? window.setInterval(() => { void refreshRun(); }, 1500) : null;
+    const watch = isRunActive || awaiting;
+    const onVisible = () => { if (!document.hidden) void refreshRun(); };
+    if (watch) document.addEventListener('visibilitychange', onVisible);
+    const timer = watch ? window.setInterval(() => { void refreshRun(); }, awaiting ? 8000 : 3000) : null;
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', onVisible);
       if (es) es.close();
       if (timer) window.clearInterval(timer);
+      window.clearTimeout(nextRefresh);
       setSseConnected(false);
     };
-  }, [isRunActive, project?.id, currentRun?.id]);
+  }, [isRunActive, awaiting, activeRunStatus, project?.id, currentRun?.id, selectedRunId, loadedSelection, automatic?.prdApproval?.round]);
+  useEffect(() => setSseEvents([]), [project?.id, currentRun?.id]);
 
   const handleSelectRun = async (runId: string) => {
     if (!project) return;
-    setSelectedRunId(runId);
     setMobileNavOpen(false);
     try {
+      const request = ++selection.current;
       const { run } = await studioApi.getRun(project.id, runId);
-      setProject(prev => (prev ? { ...prev, runs: prev.runs.map(r => (r.id === run.id ? run : r)) } : prev));
-      if (run.automaticDelivery) {
-        const auto = await studioApi.getAutomaticStatus(project.id, runId).catch(() => run.automaticDelivery ?? null);
-        setAutomatic(auto);
-      } else {
-        setAutomatic(null);
-      }
+      const auto = run.automaticDelivery ? await studioApi.getAutomaticStatus(project.id, runId).catch(() => run.automaticDelivery) : null;
+      if (request !== selection.current) return;
+      setProject(prev => prev?.id === project.id ? { ...prev, runs: prev.runs.map(r => (r.id === run.id ? run : r)) } : prev);
+      setLoadedSelection(request);
+      setSelectedRunId(runId);
+      setAutomatic(auto ?? null);
+      setSseEvents([]);
+      setView(runView(run));
     } catch (err) {
       setError(err instanceof Error ? err.message : '读取运行记录失败');
     }
@@ -411,7 +389,8 @@ export function StudioApp() {
     try {
       const { run } = await studioApi.pauseRun(project.id, currentRun.id);
       setProject(prev => (prev ? { ...prev, runs: prev.runs.map(r => (r.id === run.id ? run : r)) } : prev));
-      showToast('已暂停运行（将在安全检查点停止派发）');
+      setAutomatic(run.automaticDelivery ?? null);
+      showToast('已请求暂停，将在安全检查点停止');
     } catch (err) {
       setError(err instanceof Error ? err.message : '暂停失败');
     } finally {
@@ -425,6 +404,7 @@ export function StudioApp() {
     try {
       const { run } = await studioApi.resumeRun(project.id, currentRun.id);
       setProject(prev => (prev ? { ...prev, runs: prev.runs.map(r => (r.id === run.id ? run : r)) } : prev));
+      setAutomatic(run.automaticDelivery ?? null);
       showToast('已从检查点恢复执行');
     } catch (err) {
       setError(err instanceof Error ? err.message : '恢复失败');
@@ -444,6 +424,24 @@ export function StudioApp() {
       showToast(action === 'approve' ? `已批准节点 ${nodeId} 继续执行` : action === 'revise' ? `已提交修订意见并重跑 ${nodeId}` : `已驳回并终止运行`);
     } catch (err) {
       setError(err instanceof Error ? err.message : '人工决策提交失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRetryNode = async (nodeId: string, feedback: string) => {
+    if (!project || !currentRun) return;
+    setBusy(true);
+    setError('');
+    try {
+      const { run } = await studioApi.retryNode(project.id, currentRun.id, { nodeId, feedback, modelUsageConfirmed: true });
+      setProject(prev => prev?.id === project.id ? { ...prev, runs: prev.runs.map(r => r.id === run.id ? run : r) } : prev);
+      setAutomatic(run.automaticDelivery ?? null);
+      setView('execution');
+      showToast('已从所选节点继续，后续结果将重新计算');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '重试失败');
+      throw err;
     } finally {
       setBusy(false);
     }
@@ -492,6 +490,7 @@ export function StudioApp() {
       });
       setProject(prev => (prev ? { ...prev, runs: prev.runs.map(r => (r.id === res.run.id ? res.run : r)) } : prev));
       setAutomatic(res.automaticDelivery);
+      if (action === 'approve') setView('execution');
       showToast(action === 'approve' ? '已批准 PRD 基线，正在进入设计规格阶段' : '已提交修订意见，正在重开多角色需求讨论会');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'PRD 审批操作失败';
@@ -574,23 +573,26 @@ export function StudioApp() {
     }
   };
 
-  const steps = useMemo(() => computeCompactSteps(currentRun, automatic), [currentRun, automatic]);
   const ad = automatic ?? currentRun?.automaticDelivery ?? null;
-  const downloadReady = Boolean(ad?.downloadReady || (ad?.status === 'completed' && ad?.delivery?.sha256));
+  const downloadReady = Boolean(ad?.status === 'completed' && (ad?.downloadReady ?? (ad?.engine !== 'agentic' && ad?.downloadAvailable)));
   const downloadUrl = downloadReady && project && currentRun
     ? `/api/projects/${encodeURIComponent(project.id)}/runs/${encodeURIComponent(currentRun.id)}/automatic-delivery/download`
     : null;
   const canStartAutomatic = Boolean(
     project
-    && !isRunActive
+    && !isRunActive && !awaiting
     && (health?.agenticDelivery?.ready === true || (health?.automaticDelivery?.ready === true && health?.automaticDelivery?.available === true)),
   );
 
-  const navItems: { id: StudioViewId; label: string; icon: typeof FileText; badge?: number }[] = [
-    { id: 'requirements', label: '需求与规格', icon: FileText },
-    { id: 'tasks', label: '任务编排图', icon: GitBranch, badge: currentRun?.tasks?.length || undefined },
-    { id: 'execution', label: '执行与验收', icon: ShieldCheck },
-    { id: 'trace', label: '观测与复盘', icon: Activity },
+  const navItems: { id: StudioViewId; step?: string; label: string; icon: typeof FileText; badge?: string | number }[] = [
+    { id: 'execution', step: 'coding', label: '运行总览', icon: Workflow },
+    { id: 'requirements', step: 'source', label: '需求原文', icon: FileText },
+    { id: 'meeting', step: 'meeting', label: '需求会议', icon: MessagesSquare, badge: activeRunStatus === 'awaiting_prd_approval' ? '待确认' : undefined },
+    { id: 'spec', step: 'spec', label: '设计规格', icon: NotebookTabs },
+    { id: 'tasks', step: 'plan', label: '任务编排图', icon: GitBranch, badge: currentRun?.tasks?.length || undefined },
+    { id: 'testing', step: 'testing', label: '测试与审查', icon: TestTube2 },
+    { id: 'delivery', step: 'delivery', label: '版本交付', icon: PackageCheck },
+    { id: 'trace', label: '运行复盘', icon: Activity },
   ];
 
   const paletteCommands = useMemo(() => {
@@ -630,7 +632,7 @@ export function StudioApp() {
       <aside className={`st-sidebar${mobileNavOpen ? ' is-open' : ''}`} aria-label="主导航">
         <div className="st-sidebar-brand">
           <a href="/" className="st-brand-link">
-            <span className="st-brand-dot"><Workflow size={15} /></span>
+            <Mark />
             <strong>Taskflow</strong>
           </a>
           <button type="button" className="st-icon-btn st-mobile-only" onClick={() => setMobileNavOpen(false)} aria-label="关闭菜单">
@@ -645,7 +647,7 @@ export function StudioApp() {
               <Plus size={13} /> 新建
             </button>
           </div>
-          <div className="st-project-list">
+          <div className="st-project-list" aria-label="选择项目">
             {projects.map(p => (
               <div key={p.id} className={`st-project-item${p.id === project?.id ? ' is-active' : ''}`}>
                 <button
@@ -674,15 +676,17 @@ export function StudioApp() {
           <nav className="st-sidebar-section" aria-label="工作区视图">
             <div className="st-sec-head"><span>工作区</span></div>
             <div className="st-nav-list">
-              {navItems.map(({ id, label, icon: Icon, badge }) => (
+              {navItems.map(({ id, step, label, icon: Icon, badge }) => (
                 <button
                   key={id}
                   type="button"
                   data-workspace-view={id === 'requirements' ? 'source' : id}
+                  data-delivery-step={step}
+                  aria-current={view === id ? 'page' : undefined}
                   className={`st-nav-item${view === id ? ' is-active' : ''}`}
                   onClick={() => { setView(id); setMobileNavOpen(false); }}
                 >
-                  <Icon size={15} />
+                  <Icon size={17} strokeWidth={1.75} />
                   <span>{label}</span>
                   {badge ? <em className="st-nav-badge">{badge}</em> : null}
                 </button>
@@ -705,8 +709,8 @@ export function StudioApp() {
               aria-label="切换运行记录"
             >
               {sortedRuns.map((r, i) => (
-                <option key={r.id} value={r.id}>
-                  #{sortedRuns.length - i} · {formatTime(r.createdAt, true)} · {runStatusText(r, r.id === currentRun?.id ? automatic : null)}
+                <option key={r.id} value={r.id} title={formatTime(r.createdAt, true)}>
+                  #{sortedRuns.length - i} · {runStatusText(r, r.id === currentRun?.id ? automatic : null)}
                 </option>
               ))}
             </select>
@@ -730,36 +734,11 @@ export function StudioApp() {
             <button type="button" className="st-icon-btn st-mobile-only" onClick={() => setMobileNavOpen(true)} aria-label="打开导航">
               <Menu size={17} />
             </button>
-            <h1 className="st-topbar-title">{project ? project.name : 'Taskflow 工作台'}</h1>
+            <h1 className="st-topbar-title">{project?.name || '项目工作台'}</h1>
+            {project && <span className="tf-crumb"><ChevronRight size={15} />{navItems.find(n => n.id === view)?.label}</span>}
           </div>
 
-          {project && (
-            <ol className="st-stepper" aria-label="流程进度">
-              {steps.map((step, idx) => (
-                <li key={step.id} className="st-step-wrap">
-                  <button
-                    type="button"
-                    data-delivery-step={step.id}
-                    className={`st-step-pill st-step-${step.state}`}
-                    onClick={() => setView(step.targetView)}
-                  >
-                    <span className="st-step-ind">
-                      {step.state === 'done' && <Check size={9} strokeWidth={3} />}
-                      {step.state === 'working' && <Loader2 size={9} className="st-spin" />}
-                    </span>
-                    {step.label}
-                  </button>
-                  {idx < steps.length - 1 && <ChevronRight size={12} className="st-step-arrow" aria-hidden="true" />}
-                </li>
-              ))}
-            </ol>
-          )}
-
           <div className="st-topbar-right">
-            <span className={`st-live-pill ${isRunActive ? 'is-live' : 'is-ready'}`}>
-              <i />
-              {isRunActive ? '执行中' : (health?.agenticDelivery?.ready ? '引擎就绪' : '本地服务')}
-            </span>
             <button
               type="button"
               id="open-command-palette"
@@ -784,15 +763,15 @@ export function StudioApp() {
                 <Download size={13} /> 下载源码
               </a>
             )}
-            <button
+            {project && !isRunActive && !awaiting && <button
               type="button"
               id="start-automatic"
-              className="st-btn st-btn-primary st-btn-sm"
+              className={'st-btn st-btn-sm ' + (currentRun ? 'st-btn-ghost' : 'st-btn-primary')}
               disabled={!canStartAutomatic || busy}
               onClick={() => setDeliveryModalOpen(true)}
             >
-              <Play size={13} /> 自动开发并交付
-            </button>
+              <Play size={13} />{currentRun ? '新运行' : '启动工作流'}
+            </button>}
           </div>
         </header>
 
@@ -823,15 +802,18 @@ export function StudioApp() {
         <main className="st-workspace">
           {!project ? (
             <div className="st-empty">
-              <Workflow size={32} strokeWidth={1.5} />
-              <h3>欢迎使用 Taskflow</h3>
-              <p>创建一个新项目并粘贴或导入需求文档，单次确认即可自动完成设计规格、任务编排图、编码与独立验收。</p>
+              <Mark />
+              <h3>从一份需求开始</h3>
+              <p>粘贴想法或导入文档。标准流程会先组织产品、架构与测试三方讨论，等你确认范围后再进入设计和开发。</p>
               <button type="button" className="st-btn st-btn-primary" onClick={() => setNewProjectOpen(true)}>
                 <Plus size={15} /> 新建第一个项目
               </button>
             </div>
-          ) : view === 'requirements' ? (
+          ) : view === 'requirements' || view === 'spec' ? (
             <RequirementsSpecView
+              key={project.id}
+              showSpec={view === 'spec'}
+              onMeeting={() => setView('meeting')}
               project={project}
               run={currentRun}
               busy={busy || isRunActive}
@@ -849,8 +831,11 @@ export function StudioApp() {
               onLaunchVersion={handleLaunchWorkflowVersion}
               onToast={showToast}
             />
-          ) : view === 'execution' ? (
+          ) : view !== 'trace' ? (
             <ExecutionView
+              key={(currentRun?.id ?? project.id) + view}
+              view={view}
+              onRetryNode={handleRetryNode}
               project={project}
               run={currentRun}
               automatic={automatic}
@@ -858,7 +843,6 @@ export function StudioApp() {
               sseConnected={sseConnected}
               sseEvents={sseEvents}
               onStartDelivery={() => setDeliveryModalOpen(true)}
-              onStopDelivery={() => void handleStopDelivery()}
               onPauseRun={() => void handlePauseRun()}
               onResumeRun={() => void handleResumeRun()}
               onHumanDecision={handleHumanDecision}

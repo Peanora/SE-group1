@@ -26,8 +26,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import { formatDuration, formatTime, renderMarkdownHtml, studioApi } from './api';
-import { ExecutionFlowChart } from './ExecutionFlowChart';
-import type { ArchiveManifest, AutomaticDeliveryStatus, CheckpointRecord, ProjectDetail, RunRecord, SseEventFrame } from './types';
+import { currentStage, stageName } from './ExecutionFlowChart';
+import { NodeInspector } from './NodeInspector';
+import type { ArchiveManifest, AutomaticDeliveryStatus, CheckpointRecord, ProjectDetail, RunRecord, SseEventFrame, StudioViewId } from './types';
 
 const ROLE_LABELS: Record<string, string> = {
   spec: '需求规格 Agent',
@@ -101,6 +102,8 @@ function parseSourceBlocks(text: string): { heading: string; lines: string[] }[]
 }
 
 export function RequirementsSpecView({
+  showSpec,
+  onMeeting,
   project,
   run,
   busy,
@@ -110,6 +113,8 @@ export function RequirementsSpecView({
   project: ProjectDetail;
   run: RunRecord | null;
   busy: boolean;
+  showSpec: boolean;
+  onMeeting: () => void;
   onSaveSource: (content: string) => Promise<void>;
   onStartDelivery: () => void;
 }) {
@@ -177,8 +182,8 @@ export function RequirementsSpecView({
   };
 
   return (
-    <div className="st-split-view">
-      <section className="st-pane">
+    <div className="st-split-view tf-reading">
+      {!showSpec && <section className="st-pane">
         <header className="st-pane-head">
           <div className="st-pane-title">
             <FileText size={15} />
@@ -241,6 +246,15 @@ export function RequirementsSpecView({
             </form>
           )}
 
+          <div className="tf-source-info">
+            <div><strong>{run?.nodeTraces?.meeting?.meetingAudit ? '本轮需求讨论' : '从原始需求到设计规格'}</strong>
+              <p>{run?.sourceRevision && run.sourceRevision !== (project.sourceVersion?.revision ?? project.currentSourceRevision)
+                ? '需求已有新版本，当前运行仍对应以前的原文。'
+                : run?.workflowTemplate === 'fast' ? '本轮选择了快速流程，未开启需求讨论。'
+                : '标准流程先由产品、架构和测试三方讨论，确认范围后生成设计规格。'}</p>
+            </div>
+            {run && <button type="button" className="st-btn st-btn-ghost" onClick={onMeeting}>查看会议</button>}
+          </div>
           {sourceBlocks.length > 0 ? (
             <div className="st-req-sections">
               {sourceBlocks.map((block, idx) => (
@@ -256,13 +270,14 @@ export function RequirementsSpecView({
             <div className="st-empty-pane"><p>暂无需求正文。</p></div>
           )}
         </div>
-      </section>
+      </section>}
 
-      <section className="st-pane">
+      {showSpec && <section className="st-pane">
         <header className="st-pane-head">
           <div className="st-pane-title">
             <ShieldCheck size={15} />
             <h2>设计规格</h2>
+            {run?.nodeTraces?.meeting?.meetingAudit && <button type="button" className="tf-link" onClick={onMeeting}>追溯需求会议</button>}
             {clauses.length > 0 && <span className="st-meta-pill">{clauses.length} 条需求</span>}
           </div>
           <div className="st-btn-row">
@@ -288,9 +303,9 @@ export function RequirementsSpecView({
           {!specArtifact && !clauses.length ? (
             <div className="st-empty-pane">
               <p>当前运行还没有设计规格。</p>
-              <button type="button" className="st-btn st-btn-primary" onClick={onStartDelivery} disabled={busy}>
-                生成规格并启动交付
-              </button>
+              {run && run.automaticDelivery?.status === 'awaiting_prd_approval' ?
+                <button type="button" className="st-btn st-btn-primary" onClick={onMeeting}>先确认需求范围</button> :
+                <button type="button" className="st-btn st-btn-primary" onClick={onStartDelivery} disabled={busy}>启动工作流</button>}
             </div>
           ) : specTab === 'clauses' && clauses.length > 0 ? (
             <div className="st-clause-list">
@@ -311,7 +326,7 @@ export function RequirementsSpecView({
             />
           )}
         </div>
-      </section>
+      </section>}
 
       {/* Side-by-side Revision & Live Diff Modal */}
       {diffModalOpen && (
@@ -383,6 +398,8 @@ export function RequirementsSpecView({
 }
 
 export function ExecutionView({
+  view,
+  onRetryNode,
   project,
   run,
   automatic,
@@ -390,7 +407,6 @@ export function ExecutionView({
   sseConnected = false,
   sseEvents = [],
   onStartDelivery,
-  onStopDelivery,
   onPauseRun,
   onResumeRun,
   onHumanDecision,
@@ -409,7 +425,8 @@ export function ExecutionView({
   sseConnected?: boolean;
   sseEvents?: SseEventFrame[];
   onStartDelivery: () => void;
-  onStopDelivery: () => void;
+  view: StudioViewId;
+  onRetryNode: (nodeId: string, feedback: string) => Promise<void>;
   onPauseRun?: () => void;
   onResumeRun?: () => void;
   onHumanDecision?: (nodeId: string, action: 'approve' | 'revise' | 'reject', feedback?: string) => Promise<void>;
@@ -426,11 +443,7 @@ export function ExecutionView({
   const attempts = ad?.attempts ?? [];
   const lastAttempt = attempts.at(-1);
   const usage = ad?.usage;
-  const downloadReady = Boolean(ad?.downloadReady || (status === 'completed' && ad?.delivery?.sha256));
-  const downloadUrl = downloadReady && run
-    ? `/api/projects/${encodeURIComponent(project.id)}/runs/${encodeURIComponent(run.id)}/automatic-delivery/download`
-    : null;
-  const canStop = Boolean(ad?.canRequestStop);
+  const downloadReady = Boolean(ad?.status === 'completed' && (ad?.downloadReady ?? (ad?.engine !== 'agentic' && ad?.downloadAvailable)));
   const canRetryZip = Boolean(ad?.canRetryArchiveVerification);
   const previewAvailable = Boolean(downloadReady && run && ad?.engine === 'agentic' && ad?.previewAvailable !== false);
   const previewActive = Boolean(ad?.preview?.active && ad?.preview?.url);
@@ -505,53 +518,52 @@ export function ExecutionView({
   const isAwaitingPrd = status === 'awaiting_prd_approval';
   const isPassed = status === 'completed' || status === 'succeeded';
   const isFailed = ['failed', 'stopped', 'interrupted'].includes(status);
-  const reviewInfo = lastAttempt?.review;
+  const [checkpointId, setCheckpointId] = useState('');
+  useEffect(() => setHumanFeedback(''), [run?.pendingHumanNodeId, run?.id]);
 
   const copyText = (val: string) => {
-    void navigator.clipboard?.writeText(val);
-    onToast('已复制到剪贴板');
+    if (!navigator.clipboard) return onToast('浏览器不支持剪贴板，请手动复制');
+    void navigator.clipboard.writeText(val).then(() => onToast('已复制到剪贴板'), () => onToast('复制失败，请检查浏览器权限'));
   };
 
   if (!run) {
     return (
       <div className="st-empty">
         <PackageCheck size={28} strokeWidth={1.5} />
-        <h3>尚未开始交付运行</h3>
-        <p>确认一次模型用量后，系统将自动完成设计规格、PM 任务编排、编码自检、独立验收与源码 ZIP 复验。</p>
-        <button type="button" className="st-btn st-btn-primary" onClick={onStartDelivery}>启动自动交付</button>
+        <h3>{view === 'meeting' ? '还没有需求会议' : '准备开始第一轮交付'}</h3>
+        <p>选择标准流程，产品、架构和测试三方会按需求提出建议。你可以确认范围，也可以带着修改意见重新讨论。</p>
+        <button type="button" className="st-btn st-btn-primary" onClick={onStartDelivery}>启动工作流</button>
       </div>
     );
   }
 
+  const here = stageName(currentStage(run, ad));
+  const canRelease = isPassed && downloadReady;
+  const failed = Object.values(ad?.nodeTraces ?? run.nodeTraces ?? {}).filter(n => n.status === 'failed');
+  const failureLabel = failed.length > 1 ? failed.map(n => stageName(n.nodeId)).join('、') + '未通过' : here + '未通过';
+  const headline = canRelease ? '验收通过，可以交付' : isAwaitingPrd ? '请确认需求范围'
+    : isAwaitingHuman ? '请审核' + here : isPaused ? '已暂停在' + here
+      : isRunning ? here + '进行中' : isFailed ? failureLabel : isPassed ? '本轮已结束' : '等待执行';
+  const state = canRelease ? 'passed' : isFailed ? 'failed' : isAwaitingPrd || isAwaitingHuman ? 'waiting' : isRunning ? 'running' : 'idle';
+  const StatusIcon = canRelease ? CheckCircle2 : isFailed ? XCircle : isAwaitingHuman || isAwaitingPrd ? AlertCircle : isRunning ? Loader2 : Clock;
+  const info = run.executionMode === 'brownfield' ? '已有仓库' : ad?.workflowTemplate === 'fast' ? '快速流程' : '标准流程';
+  const activeTasks = Object.values(ad?.taskStatuses ?? run.taskStatuses ?? {});
+  const doneTasks = activeTasks.filter(t => t.status === 'passed').length;
+  const selectedCheckpoint = checkpoints.find(c => c.id === checkpointId) ?? checkpoints[0];
   return (
-    <div className="st-scroll-pane">
-      <section className={`st-hero-banner st-hero-${isPassed ? 'passed' : isFailed ? 'failed' : isAwaitingPrd ? 'waiting' : isRunning ? 'running' : 'idle'}`}>
-        <div className="st-hero-left">
-          <div className="st-hero-icon">
-            {isPassed && <CheckCircle2 size={22} />}
-            {isFailed && <XCircle size={22} />}
-            {isAwaitingPrd && <AlertCircle size={22} />}
-            {isRunning && <Loader2 size={22} className="st-spin" />}
-            {!isPassed && !isFailed && !isAwaitingPrd && !isRunning && <Clock size={22} />}
-          </div>
+    <div className="st-scroll-pane tf-execution">
+      <section className={'tf-run-head is-' + state}>
+        <div className="tf-run-main">
+          <StatusIcon size={25} className={isRunning ? 'st-spin' : ''} strokeWidth={1.8} />
           <div>
-            <div className="st-hero-kicker">
-              <span>{run.executionMode === 'brownfield' ? '1→N 存量仓库 Worktree 增量' : ad?.workflowTemplate === 'fast' ? '轻量快速工作流' : '完整 SE 工作流'}</span>
-              {run.workflowVersionTag && <span>· 版本 {run.workflowVersionTag}</span>}
-              {sseConnected && <span className="st-sse-pill" data-testid="sse-live-pill">● SSE 实时流</span>}
-              {ad?.durationMs ? <span>· 耗时 {formatDuration(ad.durationMs)}</span> : null}
-              {usage?.calls ? <span>· 模型调用 {usage.calls} 次</span> : null}
+            <h2>{headline}</h2>
+            <div className="tf-meta">
+              <span>{info} {run.workflowVersionTag}</span>
+              {activeTasks.length > 0 && <span>任务 {doneTasks} / {activeTasks.length}</span>}
+              {ad?.durationMs ? <span>{formatDuration(ad.durationMs)}</span> : null}
+              {usage?.calls ? <span>{usage.calls} 次调用</span> : null}
+              {sseConnected && <span className="tf-live" data-testid="sse-live-pill">实时更新</span>}
             </div>
-            <h3>
-              {isPassed ? '全部独立验收与冷启复验已通过'
-                : isAwaitingPrd ? `第 ${ad?.prdApproval?.round ?? 1} 轮需求会议已完成，等待人工确认 PRD`
-                  : isRunning ? (ad?.message || '正在推进自动交付…')
-                    : isFailed ? (ad?.phase === 'verifying_archive' ? '干净目录 ZIP 复验未通过' : '自动交付未通过')
-                      : '等待执行'}
-            </h3>
-            {(ad?.error || (!isRunning && ad?.message)) && (
-              <p className="st-hero-desc">{ad?.error || ad?.message}</p>
-            )}
           </div>
         </div>
         <div className="st-hero-actions">
@@ -565,22 +577,18 @@ export function ExecutionView({
               <Play size={13} /> 从断点恢复
             </button>
           )}
-          {checkpoints.length > 0 && run.worktreePath && onRollbackCheckpoint && !isRunning && (
-            <button
-              type="button"
-              className="st-btn st-btn-ghost"
-              data-testid="run-rollback-btn"
-              onClick={() => void onRollbackCheckpoint(checkpoints[0].id)}
-              disabled={busy}
-              title={`安全回滚至检查点 ${checkpoints[0].gitTag}（自动保留 Rescue Ref）`}
-            >
-              <RotateCcw size={13} /> 回滚检查点
-            </button>
-          )}
-          {canStop && (
-            <button type="button" className="st-btn st-btn-danger-ghost" onClick={onStopDelivery} disabled={busy}>
-              <Square size={13} /> 停止运行
-            </button>
+          {selectedCheckpoint && run.worktreePath && onRollbackCheckpoint && !isRunning && (
+            <>
+              <select className="tf-checkpoint" aria-label="选择要回滚的检查点" value={selectedCheckpoint.id} onChange={e => setCheckpointId(e.target.value)}>
+                {checkpoints.map(c => <option key={c.id} value={c.id}>{c.gitTag}</option>)}
+              </select>
+              <button type="button" className="st-btn st-btn-ghost" data-testid="run-rollback-btn"
+                onClick={() => {
+                  if (window.confirm('将工作副本回滚至 ' + selectedCheckpoint.gitTag + '？当前内容会保留恢复引用。')) void onRollbackCheckpoint(selectedCheckpoint.id);
+                }} disabled={busy}>
+                <RotateCcw size={13} /> 回滚
+              </button>
+            </>
           )}
           {canRetryZip && (
             <button type="button" className="st-btn st-btn-primary" onClick={onRetryArchive} disabled={busy}>
@@ -620,18 +628,17 @@ export function ExecutionView({
               </button>
             </>
           )}
-          {downloadUrl && (
-            <a className="st-btn st-btn-emerald" href={downloadUrl}>
-              <Download size={14} /> 下载正式源码 ZIP
-            </a>
-          )}
         </div>
+        {ad?.error ? <details className="tf-run-error" data-testid="run-error-detail">
+          <summary>查看中断原因</summary>
+          <p>{ad.error}</p>
+        </details> : isRunning && ad?.message && <p role="status" className="tf-run-message">{ad.message}</p>}
       </section>
 
       {isAwaitingHuman && run.pendingHumanNodeId && onHumanDecision && (
         <section className="st-card st-human-gate-card" data-testid="generic-human-gate">
           <header className="st-card-head">
-            <h3>人工审批门禁：节点 <code>{run.pendingHumanNodeId}</code> 已完成，等待拍板</h3>
+            <h3>确认{stageName(run.pendingHumanNodeId)}结果</h3>
           </header>
           <p className="st-hero-desc">你可以批准进入下一节点，或输入修订意见退回重跑该节点，也可驳回终止。</p>
           <textarea
@@ -655,23 +662,7 @@ export function ExecutionView({
         </section>
       )}
 
-      {sseEvents.length > 0 && (
-        <section className="st-card st-sse-feed" data-testid="sse-event-feed">
-          <header className="st-card-head">
-            <h3>实时 SSE 事件流（最近 {sseEvents.length} 条）</h3>
-          </header>
-          <div className="st-sse-list">
-            {sseEvents.slice(-8).reverse().map(ev => (
-              <div key={`${ev.seq}-${ev.timestamp}`} className="st-sse-row">
-                <code>#{ev.seq}</code>
-                <span className="st-sse-type">{ev.eventType}</span>
-                {ev.nodeId && <code>{ev.nodeId}</code>}
-                <span>{ev.message || ev.status || '事件已同步'}</span>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+      <NodeInspector run={run} automatic={ad} view={view} busy={busy} onPrdDecision={onPrdDecision} onRetryNode={onRetryNode} />
 
       {run.brownfieldDiff && (
         <section className="st-card" data-testid="brownfield-diff-card">
@@ -752,103 +743,40 @@ export function ExecutionView({
         </section>
       )}
 
-      {/* Visual Closed-Loop Execution & Gate Pipeline Flowchart */}
-      <ExecutionFlowChart
-        run={run}
-        automatic={automatic}
-        downloadUrl={downloadUrl}
-        busy={busy}
-        onRetryArchive={onRetryArchive}
-        onPrdDecision={onPrdDecision}
-      />
-
-      <div className="st-two-col">
-        <section className="st-card">
-          <header className="st-card-head">
-            <h3>模型用量与版本追溯</h3>
-          </header>
-          <div className="st-kv-list">
-            {[
-              ['需求快照', run.sourceRevision],
-              ['设计规格', run.specRevision ?? ad?.specRevision],
-              ['任务编排', run.planRevision ?? ad?.planRevision],
-              ['候选提交', ad?.delivery?.candidateCommit ?? lastAttempt?.candidateCommit],
-              ['交付 ZIP SHA-256', ad?.delivery?.sha256],
-            ].filter(([, v]) => Boolean(v)).map(([label, value]) => (
-              <div key={String(label)} className="st-kv-row">
-                <span>{label}</span>
-                <button type="button" className="st-hash-btn" onClick={() => copyText(String(value))} title={String(value)}>
-                  <code>{String(value).slice(0, 12)}</code>
-                  <Copy size={12} />
-                </button>
-              </div>
-            ))}
+      <details className="tf-run-archive">
+        <summary>模型用量和版本记录<span>{usage?.calls ?? 0} 次调用</span></summary>
+        <div className="tf-usage">
+          <div><h3>用量明细</h3>
+            <p>已记录输入 {usage?.inputTokens?.toLocaleString() ?? '—'}、输出 {usage?.outputTokens?.toLocaleString() ?? '—'} tokens，{usage?.unknownUsageCalls ?? 0} 次用量未知。</p>
+            {Object.entries(usage?.byRole || {}).map(([id, row]) => <div key={id} className="st-kv-row">
+              <span>{ROLE_LABELS[id] || id}</span><span>{row.calls} 次　{row.durationMs ? formatDuration(row.durationMs) : ''}</span>
+            </div>)}
           </div>
-
-          {usage?.byRole && Object.keys(usage.byRole).length > 0 && (
-            <div className="st-role-table">
-              <h4>按角色调用统计（总计 {usage.calls} 次，未知用量 {usage.unknownUsageCalls ?? 0} 次）</h4>
-              {Object.entries(usage.byRole).map(([role, info]) => (
-                <div key={role} className="st-kv-row">
-                  <span>{ROLE_LABELS[role] || role}</span>
-                  <span className="st-mono-muted">
-                    {info.calls} 次{info.durationMs ? ` · ${formatDuration(info.durationMs)}` : ''}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section className="st-card">
-          <header className="st-card-head">
-            <h3>交付产物与迭代轮次</h3>
-          </header>
-          {reviewInfo?.summary && (
-            <p className="st-review-summary">{reviewInfo.summary}</p>
-          )}
-          {(run.artifacts ?? []).length > 0 && (
-            <div className="st-artifact-chips">
-              {(run.artifacts ?? []).map(art => (
-                <a
-                  key={art.name}
-                  className="st-artifact-link"
-                  href={`/api/projects/${encodeURIComponent(project.id)}/runs/${encodeURIComponent(run.id)}/artifacts/${encodeURIComponent(art.name)}?download=1`}
-                  download={art.name}
-                >
-                  <FileText size={13} />
-                  <span>{art.name}</span>
-                  <Download size={12} />
-                </a>
-              ))}
-            </div>
-          )}
-          {attempts.length > 0 && (
-            <div className="st-attempt-list">
-              <h4>迭代轮次记录</h4>
-              {attempts.map((att, idx) => (
-                <div key={att.attemptId} className="st-attempt-row">
-                  <div className="st-attempt-head">
-                    <strong>第 {idx + 1} 轮</strong>
-                    {att.candidateCommit && <code>{att.candidateCommit.slice(0, 8)}</code>}
-                    <span className={`dag-pill dag-pill-${att.routing === 'accepted' ? 'passed' : 'failed'}`}>
-                      {att.routing === 'accepted' ? '验收通过' : (att.routing || att.status)}
-                    </span>
-                  </div>
-                  <div className="st-attempt-meta">
-                    编码 {att.turns ?? 0} 步 · HTTP {att.http?.passed ?? 0}/{(att.http?.passed ?? 0) + (att.http?.failed ?? 0)} · Edge {att.browser?.passed ?? 0}/{(att.browser?.passed ?? 0) + (att.browser?.failed ?? 0)}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      </div>
+          <div><h3>版本指纹</h3>
+            {[
+              ['需求快照', run.sourceRevision], ['设计规格', run.specRevision ?? ad?.specRevision],
+              ['任务编排', run.planRevision ?? ad?.planRevision], ['候选提交', ad?.delivery?.candidateCommit ?? lastAttempt?.candidateCommit],
+              ['交付 ZIP', ad?.delivery?.sha256],
+            ].map(([label, value]) => value && <div key={label} className="st-kv-row">
+              <span>{label}</span><button type="button" className="tf-link" title={value} onClick={() => copyText(value)}>
+                {String(value).slice(0, 12)}<Copy size={13} />
+              </button></div>)}
+          </div>
+        </div>
+        {attempts.map((att, i) => <p key={att.attemptId}>第 {i + 1} 轮　{att.candidateCommit?.slice(0, 9)}　{att.routing === 'accepted' ? '通过' : att.routing || att.status}
+          {att.http && '　接口通过 ' + att.http.passed + ' 条'}{att.browser && '　浏览器通过 ' + att.browser.passed + ' 条'}</p>)}
+      </details>
+      {sseEvents.length > 0 && <details className="tf-run-archive" data-testid="sse-event-feed">
+        <summary>实时事件<span>最近 {sseEvents.length} 条</span></summary>
+        {[...sseEvents].reverse().map((ev, i) => <div key={i} className="st-sse-row">
+          <span>{formatTime(ev.timestamp, true)}</span><span>{ev.eventType}</span><span>{ev.nodeId && stageName(ev.nodeId)}</span>
+        </div>)}
+      </details>}
 
       {canIterate && (
         <section className="st-card st-iterate-card" data-testid="agentic-iterate-section" aria-label="基于当前版本继续修改">
           <header className="st-card-head">
-            <h3><Sparkles size={15} /> 基于当前版本继续修改与美化</h3>
+            <h3><Sparkles size={15} /> 从当前版本继续开发</h3>
             <span className="st-mono-muted">保留原版本与 ZIP，基于已有源码定点增量修改并重新验收</span>
           </header>
           <form
@@ -899,7 +827,7 @@ export function ExecutionView({
       {downloadReady && ad?.engine === 'agentic' && (
         <section className="st-card st-manifest-card" aria-label="交付源码清单与在线看码">
           <header className="st-card-head">
-            <h3><FileArchive size={15} /> 交付源码清单、在线看码与 SHA-256 验签</h3>
+            <h3><FileArchive size={15} /> 交付文件</h3>
             <button
               type="button"
               className="st-btn st-btn-ghost"
@@ -975,7 +903,7 @@ export function ExecutionView({
               )}
             </div>
           ) : (
-            <p className="st-mono-muted">点击右上角按钮在线核验交付包 SHA-256 并直接查看生成的业务源码与独立测试脚本。</p>
+            <p className="st-mono-muted">加载清单会先核对 ZIP 指纹，再显示源码与独立测试脚本。</p>
           )}
         </section>
       )}
@@ -991,12 +919,16 @@ export function TraceView({
   automatic: AutomaticDeliveryStatus | null;
 }) {
   const [onlyIssues, setOnlyIssues] = useState(false);
+  const [showAllEvents, setShowAllEvents] = useState(false);
+  const [showReport, setShowReport] = useState(false);
+  const [unverified, setUnverified] = useState(false);
   const [activeReportName, setActiveReportName] = useState<'rtm-matrix.md' | 'integration-test-report.md' | 'psp-postmortem.md'>('rtm-matrix.md');
   const events = run?.events ?? [];
   const ad = automatic ?? run?.automaticDelivery ?? null;
   const attempts = ad?.attempts ?? [];
   const rtm = run?.rtm ?? ad?.rtm ?? null;
   const psp = run?.psp ?? ad?.psp ?? null;
+  const gaps = rtm?.rows.filter(row => row.status !== 'verified') ?? [];
   const reportArtifacts = useMemo(() => {
     const names = ['rtm-matrix.md', 'integration-test-report.md', 'psp-postmortem.md'] as const;
     return names
@@ -1008,6 +940,7 @@ export function TraceView({
   const filteredEvents = useMemo(() => (
     onlyIssues ? events.filter(e => e.level === 'error' || e.level === 'warn') : events
   ), [events, onlyIssues]);
+  const recentEvents = showAllEvents ? filteredEvents : filteredEvents.slice(-12);
 
   if (!run) {
     return (
@@ -1020,7 +953,12 @@ export function TraceView({
   }
 
   return (
-    <div id="studio-trace-host" className="st-scroll-pane">
+    <div id="studio-trace-host" className="st-scroll-pane tf-history-pane">
+      <div className="tf-heading-line"><h2>运行复盘</h2>
+        {rtm && <span className={'tf-state is-' + (gaps.length ? 'awaiting_approval' : 'passed')}>
+          {gaps.length ? gaps.length + ' 条需求待验证' : rtm.rows.length ? rtm.rows.length + ' 条需求已验证' : '暂无需求'}
+        </span>}
+      </div>
       <div className="st-metrics-grid">
         <div className="st-metric-card">
           <div className="st-metric-label">总耗时</div>
@@ -1035,7 +973,7 @@ export function TraceView({
           <div className="st-metric-value">{attempts.length} 轮</div>
         </div>
         <div className="st-metric-card">
-          <div className="st-metric-label">产出产物</div>
+          <div className="st-metric-label">交付记录</div>
           <div className="st-metric-value">{run.artifacts?.length ?? 0} 份</div>
         </div>
       </div>
@@ -1043,20 +981,20 @@ export function TraceView({
       {psp && (
         <section className="st-card" data-testid="psp-metrics-card" aria-label="PSP 过程度量摘要">
           <header className="st-card-head">
-            <h3>PSP 过程度量摘要（Size / Effort / Quality / Schedule）</h3>
+            <h3>各阶段用时与质量</h3>
             <span className="st-mono-muted">
               {psp.size.totalSloc} SLOC · 测试比 {psp.size.testToCodeRatio} · 缺陷 {psp.quality.closedDefects}/{psp.quality.totalDefects} 关闭 · DD {psp.quality.defectDensity}/KLOC
             </span>
           </header>
           <div className="st-psp-effort-wrap">
             <div className="st-psp-bar" aria-label="阶段耗时占比条">
-              <div className="st-psp-seg is-design" style={{ width: `${Math.max(4, psp.effort.analysisDesignPct)}%` }}>
+              <div className="st-psp-seg is-design" style={{ width: `${psp.effort.analysisDesignPct}%` }}>
                 {psp.effort.analysisDesignPct >= 14 ? `分析设计 ${psp.effort.analysisDesignPct}%` : ''}
               </div>
-              <div className="st-psp-seg is-coding" style={{ width: `${Math.max(4, psp.effort.codingPct)}%` }}>
+              <div className="st-psp-seg is-coding" style={{ width: `${psp.effort.codingPct}%` }}>
                 {psp.effort.codingPct >= 14 ? `编码 ${psp.effort.codingPct}%` : ''}
               </div>
-              <div className="st-psp-seg is-verify" style={{ width: `${Math.max(4, psp.effort.verificationReviewPct)}%` }}>
+              <div className="st-psp-seg is-verify" style={{ width: `${psp.effort.verificationReviewPct}%` }}>
                 {psp.effort.verificationReviewPct >= 14 ? `测试审查 ${psp.effort.verificationReviewPct}%` : ''}
               </div>
             </div>
@@ -1077,7 +1015,10 @@ export function TraceView({
       {rtm && rtm.rows.length > 0 && (
         <section className="st-card" data-testid="rtm-matrix-card" aria-label="RTM 全链路需求追踪矩阵">
           <header className="st-card-head">
-            <h3>RTM 全链路需求追踪矩阵（PRD → REQ → TASK → 源码 → 测试）</h3>
+            <h3>需求追踪</h3>
+            {!!gaps.length && <button type="button" className="tf-link" aria-pressed={unverified} onClick={() => setUnverified(!unverified)}>
+              {unverified ? '查看全部需求' : '只看未通过项'}
+            </button>}
             <div className="st-flow-badges">
               <span className="st-flow-pill">设计覆盖 {rtm.summary.designCoveragePct}%</span>
               <span className="st-flow-pill">实现覆盖 {rtm.summary.implCoveragePct}%</span>
@@ -1087,30 +1028,28 @@ export function TraceView({
             </div>
           </header>
           <div className="st-manifest-table-wrap">
-            <table className="st-manifest-table" data-testid="rtm-matrix-table">
+            <table className="st-manifest-table tf-trace-table" data-testid="rtm-matrix-table">
               <thead>
                 <tr>
-                  <th>PRD</th>
-                  <th>REQ</th>
+                  <th>需求与实现</th>
                   <th>优先级</th>
-                  <th>需求标题</th>
-                  <th>关联任务</th>
-                  <th>落盘源码</th>
-                  <th>测试矩阵</th>
                   <th>实测结果</th>
                   <th>状态</th>
                 </tr>
               </thead>
               <tbody>
-                {rtm.rows.map(row => (
+                {(unverified && gaps.length ? gaps : rtm.rows).map(row => (
                   <tr key={row.reqId}>
-                    <td><code>{row.prdId}</code></td>
-                    <td><code>{row.reqId}</code></td>
-                    <td><code>{row.priority}</code></td>
-                    <td>{row.reqTitle}</td>
-                    <td><code>{row.taskIds.join(', ') || '—'}</code></td>
-                    <td><code>{row.sourceFiles.join(', ') || '—'}</code></td>
-                    <td><code>{row.testMatrixIds.join(', ') || '—'}</code></td>
+                    <td><details>
+                      <summary><strong>{row.reqTitle}</strong> <small>{row.reqId}</small></summary>
+                      <dl>
+                        <dt>需求文档</dt><dd>{row.prdId || '尚未关联'}</dd>
+                        <dt>关联任务</dt><dd>{row.taskIds.join('、') || '尚未关联'}</dd>
+                        <dt>对应源码</dt><dd>{row.sourceFiles.join('、') || '尚未关联'}</dd>
+                        <dt>测试矩阵</dt><dd>{row.testMatrixIds.join('、') || '尚未关联'}</dd>
+                      </dl>
+                    </details></td>
+                    <td>{row.priority}</td>
                     <td>{row.executionSummary}</td>
                     <td>
                       <span className={`st-ni-badge st-st-${row.status === 'verified' ? 'passed' : 'failed'}`}>
@@ -1128,37 +1067,44 @@ export function TraceView({
       {reportArtifacts.length > 0 && selectedReport && (
         <section className="st-card" data-testid="se-formal-reports-card" aria-label="正式软件工程交付报告">
           <header className="st-card-head">
-            <div className="st-segmented st-segmented-sm" role="tablist">
+            <h3>正式报告</h3>
+            <div className="st-segmented st-segmented-sm" role="tablist" aria-label="选择报告">
               {reportArtifacts.map(art => (
                 <button
                   key={art.name}
                   type="button"
                   role="tab"
                   aria-selected={selectedReport.name === art.name}
-                  onClick={() => setActiveReportName(art.name as typeof activeReportName)}
+                  onClick={() => { setActiveReportName(art.name as typeof activeReportName); setShowReport(true); }}
                 >
-                  {art.name === 'rtm-matrix.md' ? 'RTM 追踪矩阵' : art.name === 'integration-test-report.md' ? '集成测试报告' : 'PSP & 复盘报告'}
+                  {art.name === 'rtm-matrix.md' ? '需求追踪' : art.name === 'integration-test-report.md' ? '集成测试' : '过程复盘'}
                 </button>
               ))}
             </div>
+            <button className="tf-link" type="button" aria-expanded={showReport} onClick={() => setShowReport(!showReport)}>
+              {showReport ? '收起正文' : '查看正文'}
+            </button>
             <a
               className="st-btn st-btn-sm st-btn-ghost"
               href={`/api/projects/${encodeURIComponent(run.projectId)}/runs/${encodeURIComponent(run.id)}/artifacts/${encodeURIComponent(selectedReport.name)}?download=1`}
               download={selectedReport.name}
             >
-              <Download size={13} /> {selectedReport.name}
+              <Download size={13} /> 下载报告
             </a>
           </header>
-          <article
+          {showReport && <article
             className="st-md st-ni-md"
             dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(selectedReport.content) }}
-          />
+          />}
         </section>
       )}
 
       <section className="st-card">
         <header className="st-card-head">
-          <h3>全流程观测时间线（{filteredEvents.length} 条）</h3>
+          <h3>运行记录（{filteredEvents.length}）</h3>
+          {filteredEvents.length > 12 && <button className="tf-link" type="button" onClick={() => setShowAllEvents(!showAllEvents)}>
+            {showAllEvents ? '只看最近 12 条' : '展开全部记录'}
+          </button>}
           <label className="st-inline-check">
             <input type="checkbox" checked={onlyIssues} onChange={e => setOnlyIssues(e.target.checked)} />
             <span>仅看异常与警告</span>
@@ -1169,7 +1115,7 @@ export function TraceView({
           <p className="st-muted-empty">暂无匹配的观测事件。</p>
         ) : (
           <ol className="st-timeline">
-            {filteredEvents.map((ev, idx) => (
+            {recentEvents.map((ev, idx) => (
               <li key={`${ev.sequence ?? idx}-${ev.time}`} className={`st-timeline-item st-lvl-${ev.level || 'info'}`}>
                 <span className="st-tl-dot" aria-hidden="true">
                   {ev.level === 'error' ? <AlertCircle size={12} /> : null}

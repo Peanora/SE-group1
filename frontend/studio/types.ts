@@ -33,6 +33,7 @@ export interface HealthInfo {
       maxSpecCalls: number;
       maxCodeAttempts: number;
       maxCoderTurnsPerAttempt: number;
+      maxCoderTurnsPerTask?: number;
       maxTestRoundsPerCandidate: number;
       maxTotalCalls: number;
       timeoutMs: number;
@@ -139,6 +140,8 @@ export interface RunStage {
 }
 
 export interface RunArtifact {
+  versionOf?: string;
+  revision?: number;
   name: string;
   title?: string;
   stageId?: string;
@@ -159,6 +162,11 @@ export interface NodeTraceLog {
 
 export interface NodePromptEntry {
   callIndex: number;
+  messageCount?: number;
+  totalChars?: number;
+  truncated?: boolean;
+  tools?: string[];
+  exchanges?: { role: string; name?: string; preview: string; chars: number }[];
   time: string;
   role: string;
   purpose: string;
@@ -184,6 +192,9 @@ export interface NodeHandoffContract {
 }
 
 export interface NodeTestSuite {
+  skipped?: boolean;
+  notRun?: number;
+  latencyStats?: { count?: number; p95Ms?: number; maxMs?: number } | null;
   kind: string;
   scriptArtifact?: string | null;
   logArtifact?: string | null;
@@ -253,13 +264,44 @@ export interface NodeReviewSeats {
   seats: ReviewSeatResult[];
 }
 
+export interface SeatProposal {
+  seatId: string;
+  title: string;
+  stanceSummary: string;
+  proposals: { topic: string; detail: string; sourceBasis?: string; sourceIds?: string[] }[];
+  risksAndQuestions?: { issue: string; recommendation?: string; severity: string }[];
+  nonGoals?: string[];
+}
+
+export interface ConsensusVote {
+  prdId: string;
+  votes: Record<string, string>;
+  reasons: Record<string, string>;
+  hasOpposition: boolean;
+  agreeCount: number;
+  reserveCount: number;
+  notProvidedCount: number;
+  opposeCount: number;
+}
+
 export interface MeetingAuditInfo {
+  round?: number;
+  mode?: string;
+  prd?: MeetingPrd | null;
+  proposals?: SeatProposal[];
+  sourceSegments?: { id: string; text: string }[];
+  blockers?: string[];
+  consensusVotes?: ConsensusVote[];
   enableCrossCritique?: boolean;
   critiques?: {
-    fromSeat: string;
-    targetSeat: string;
-    topic: string;
-    challenge: string;
+    fromRole?: string;
+    targetRole?: string;
+    issue?: string;
+    sourceIds?: string[];
+    fromSeat?: string;
+    targetSeat?: string;
+    topic?: string;
+    challenge?: string;
     severity?: string;
     resolution?: string;
   }[];
@@ -289,6 +331,7 @@ export interface NodeTrace {
   durationMs?: number | null;
   summary?: string;
   inputContext?: Record<string, unknown> | null;
+  promptCount?: number;
   promptsSent?: NodePromptEntry[];
   handoffToNext?: NodeHandoffContract | null;
   logs?: NodeTraceLog[];
@@ -307,6 +350,11 @@ export interface RunEvent {
 }
 
 export interface AttemptCase {
+  status?: string;
+  skipped?: boolean;
+  notRun?: boolean;
+  reqIds?: string[];
+  requestDurationsMs?: number[];
   name: string;
   passed: boolean;
   durationMs?: number;
@@ -361,6 +409,7 @@ export interface UsageSummary {
 }
 
 export interface ReleaseVerification {
+  archiveHash?: string;
   status: string;
   coldStart?: {
     passed?: boolean;
@@ -401,6 +450,7 @@ export interface PrdApprovalState {
 }
 
 export interface MeetingPrd {
+  openIssues?: { id: string; title: string; detail: string }[];
   projectTitle?: string;
   executiveSummary?: string;
   roles?: string[];
@@ -435,6 +485,8 @@ export interface MeetingPrd {
     personaIds?: string[];
     requirement: string;
     sourceBasis?: string;
+    sourceIds?: string[];
+    evidenceVerified?: boolean;
   }[];
   nonFunctionalRequirements?: {
     id: string;
@@ -667,6 +719,7 @@ export interface RunRecord {
   layerCommits?: LayerCommitRecord[];
   artifacts?: RunArtifact[];
   events?: RunEvent[];
+  integrationReport?: { overallPassed?: boolean; exitCriteria?: Record<string, boolean>; exitEvaluations?: { criterion: string; passed: boolean }[] };
   review?: { passed?: boolean; summary?: string };
   automaticDelivery?: AutomaticDeliveryStatus | null;
 }
@@ -688,4 +741,4 @@ export interface ProjectDetail extends ProjectSummary {
   runs: RunRecord[];
 }
 
-export type StudioViewId = 'requirements' | 'tasks' | 'execution' | 'trace';
+export type StudioViewId = 'requirements' | 'meeting' | 'spec' | 'tasks' | 'execution' | 'testing' | 'delivery' | 'trace';
