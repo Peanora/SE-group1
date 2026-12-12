@@ -6,6 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runAgenticCoder } from '../lib/agentic/coder.mjs';
+import { codingNode } from '../lib/agentic/nodes/coding.mjs';
+import { AGENTIC_BUDGET, cleanupDeliveryContext, createDeliveryContext } from '../lib/agentic/nodes/context.mjs';
 import { createAgenticLlm } from '../lib/agentic/llm.mjs';
 import { verifyWebShell } from '../lib/runtime/web-delivery.mjs';
 import { buildValidCodingChecklist } from './helpers/b-review-fixtures.mjs';
@@ -305,6 +307,88 @@ test('coding increment visits a shared file again instead of inferring completio
   assert.equal(result.files.find(f => f.path === 'src/db.mjs').content, updated);
   assert.deepEqual(Object.values(result.taskStatuses).map(s => s.codingRounds), [1, 1, 1]);
   assert.equal(new Set(result.layerCommits.map(c => c.commitSha)).size, 3);
+});
+
+function taskTurns(file, content, count) {
+  const edits = Array.from({ length: count - 1 }, (_, i) => ({
+    toolCalls: [{ name: 'write_file', arguments: { path: file, content: '/* draft ' + i + ' */' } }],
+  }));
+  return [...edits, writeAndFinish(file, content)];
+}
+
+async function runBudgetedCodingNode(t, { budget, priorCalls = 0, turns }) {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'coding-budget-'));
+  const llm = scriptedLlm(turns);
+  const progress = [];
+  const ctx = await createDeliveryContext({
+    rootDir, requirements: 'Incremental delivery', budget, llmForRole: () => llm,
+    startRuntime: createLocalMockRuntime(), useSandbox: false, runBrowser: false,
+    resumeFrom: { priorReceipts: Array.from({ length: priorCalls }, () => ({ role: 'coding', usageKnown: false })) },
+    onProgress(event) { if (event.phase === 'coding_turn') progress.push(event); },
+  });
+  t.after(async () => {
+    await cleanupDeliveryContext(ctx);
+    await rm(rootDir, { recursive: true, force: true });
+  });
+  const tasks = ['src/db.mjs', 'src/service.mjs', 'public/styles.css', 'src/app.mjs'].map((file, index) => ({
+    id: 'TASK-00' + (index + 1), title: file, writePaths: [file], acceptance: ['Check ' + file],
+  }));
+  const layers = [[0], [1, 2], [3]].map((indexes, layer) => ({ layer, taskIds: indexes.map(i => tasks[i].id) }));
+  Object.assign(ctx, {
+    attemptNumber: 1, attemptId: 'attempt-1', specResult: { spec: {} },
+    taskPlan: { tasks, planRevision: 'test' }, planSchedule: { layers },
+  });
+  await codingNode.run(ctx);
+  return { ctx, progress };
+}
+
+test('incremental budget keeps frontend and integration turns after 6 database and 14 backend calls', async t => {
+  const { ctx, progress } = await runBudgetedCodingNode(t, {
+    budget: AGENTIC_BUDGET, priorCalls: 54,
+    turns: [
+      ...taskTurns('src/db.mjs', 'export const stock = 1;', 6),
+      ...taskTurns('src/service.mjs', 'export const list = () => [];', 14),
+      ...taskTurns('public/styles.css', 'body { color: black; }', 7),
+      ...taskTurns('src/app.mjs', incrementalApp, 2),
+    ],
+  });
+  assert.equal(ctx.lastCoding.status, 'completed', ctx.lastCoding.error);
+  assert.deepEqual(Object.values(ctx.latestTaskStatuses).map(s => s.modelCalls), [6, 14, 7, 2]);
+  assert.equal(ctx.totalCalls, 83);
+  assert.equal(ctx.allLayerCommits.length, 4);
+  assert.equal(ctx.lastSelf.ok, true);
+  assert.equal(ctx.lastSelf.sourceHash, ctx.lastCoding.sourceHash);
+  assert.equal(progress.at(-1).maxTurns, 4 * 48);
+  assert.deepEqual(progress.filter(p => p.taskTurn === 1).map(p => p.turn), [1, 7, 21, 28]);
+  assert.ok(ctx.limits.maxTotalCalls >= 54 + 4 * 48);
+  assert.ok(ctx.limits.timeoutMs >= 4 * 600_000);
+  assert.equal(ctx.limits.maxCoderTurnsPerAttempt, 26);
+});
+
+test('incremental budget stops a task at its own limit even when other tasks have spare turns', async t => {
+  const result = await runIncrement(t, [['src/db.mjs'], ['src/app.mjs']], [
+    ...taskTurns('src/db.mjs', 'export const stock = 1;', 3),
+    writeAndFinish('src/app.mjs', incrementalApp),
+  ], { maxTurnsPerTask: 2 });
+  assert.equal(result.status, 'failed');
+  assert.match(result.error, /TASK-001 .* in 2 turns/u);
+  assert.equal(result.turns, 2);
+  assert.equal(result.layerCommits.length, 0);
+  assert.equal(result.taskStatuses['TASK-002'].status, 'pending');
+});
+
+test('incremental budget honors explicit delivery and attempt caps including prior calls', async t => {
+  const budget = { maxTotalCalls: 5, maxCoderTurnsPerAttempt: 3, maxCoderTurnsPerTask: 2, timeoutMs: 55_000 };
+  const { ctx, progress } = await runBudgetedCodingNode(t, {
+    budget, priorCalls: 4,
+    turns: [writeAndFinish('src/db.mjs', 'export const stock = 1;')],
+  });
+  assert.equal(ctx.lastCoding.status, 'failed');
+  assert.match(ctx.lastCoding.error, /delivery call budget \(5\)/u);
+  assert.equal(ctx.totalCalls, 5);
+  assert.equal(ctx.limits.timeoutMs, 55_000);
+  assert.equal(progress[0].maxTurns, 3);
+  assert.equal(progress[0].maxTaskTurns, 2);
 });
 
 test('coding increment cannot claim completion when the next task never got a turn', async t => {
