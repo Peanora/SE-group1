@@ -522,3 +522,29 @@ test('a planner that asks to continue stays in the same MCP session and complete
   assert.deepEqual(calls.slice(count), ['independent_review']);
   assert.equal(result.execution.browserSuite.passed, 2);
 });
+
+test('MCP malformed snapshot options stay out of Playwright and can be corrected on the same page', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-snapshot-arguments-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true, maxRetries: 5 }));
+  const tracer = createPipelineTracer();
+  const base = model([]);
+  let i = 0;
+  const llm = { async chat(input) {
+    if (input.purpose !== 'playwright_generator') return base.chat(input);
+    i++;
+    if (i === 1) return tool('browser_snapshot', { extraOption: true });
+    if (i === 2) {
+      assert.match(input.messages.at(-1).content, /not executed.*browser_snapshot.*extraOption/iu);
+      return tool('browser_snapshot', {});
+    }
+    assert.match(input.messages.at(-1).content, /Press me/u);
+    throw new Error('done after corrected snapshot');
+  } };
+  await assert.rejects(runAgenticAcceptance({
+    rootDir, candidateCommit, candidateFiles: files, requirements: 'Show Press me. Clicking it should change the button label to 123.',
+    llm, tracer, startRuntime: fixtureRuntime([]), runBrowser: true, maxTestRounds: 1,
+  }), /done after corrected snapshot/u);
+  const logs = tracer.snapshot().e2e_test.logs;
+  assert.equal(logs.filter(l => l.message === 'browser_snapshot').length, 1);
+  assert.equal(logs.filter(l => l.message === 'generator_setup_page').length, 1);
+});
