@@ -54,9 +54,9 @@ flowchart TD
 
 ### 2.3 一等验收节点、三级精准回退与 AST 校验
 - **拆解验收黑盒**：`api_test`（[api-test.mjs](../lib/agentic/nodes/api-test.mjs)）、`e2e_test`（[e2e-test.mjs](../lib/agentic/nodes/e2e-test.mjs)）、`review`（[review.mjs](../lib/agentic/nodes/review.mjs)）为三个独立一等 `DeliveryNodeHandler`：
-  - **L1 接口验收** 在各片提交前独立检查可执行场景。最终候选在[分批执行器](../lib/agentic/acceptance/batches.mjs)中按片重放冻结的接口测试，结果绑定源码与测试摘要。
-  - **L2 页面验收** 增量模式下，独立 QA 提供可见业务结果和动作，平台[按场景编译浏览器脚本](../lib/agentic/acceptance/browser-steps.mjs)、隔离执行并采集双视口证据。跨功能流程单独核验。最终评审按[业务与受影响文件](../lib/agentic/slices/review.mjs)拆分。普通流程保留原有[归因逻辑](../lib/agentic/acceptance/triage.mjs)。
-  - **L3 评审与返工** 增量策略按受影响的文件和跨片流程逐项评审。保留的四席并行策略结合 Acorn AST 静态安全审计（[static-audit.mjs](../lib/agentic/static-audit.mjs)）与 ESLint 规则执行 4 席并发审查，阻塞缺陷按文件路径映射受影响任务定向返工，并跨轮追踪 Bug 生命周期。
+  - **L1 接口验收** 默认由[控制器](../lib/agentic/acceptance/basic.mjs)为每条有业务接口的需求选择一个主操作。各片提交前只独立检查新增操作。最终候选在[分批执行器](../lib/agentic/acceptance/batches.mjs)中按片重放冻结的接口测试，结果绑定源码与测试摘要。
+  - **L2 页面验收** 增量模式下，独立 QA 提供可见业务结果和动作，平台[按场景编译浏览器脚本](../lib/agentic/acceptance/browser-steps.mjs)、隔离执行并采集双视口证据。默认仅在功能集成后执行一条核心流程。普通流程保留原有[归因逻辑](../lib/agentic/acceptance/triage.mjs)。
+  - **L3 评审与返工** 默认逐片静态检查，最终一次独立代码评审。完整增量模式保留[按业务与受影响文件逐项评审](../lib/agentic/slices/review.mjs)。保留的四席并行策略结合 Acorn AST 静态安全审计（[static-audit.mjs](../lib/agentic/static-audit.mjs)）与 ESLint 规则执行 4 席并发审查，阻塞缺陷按文件路径映射受影响任务定向返工，并跨轮追踪 Bug 生命周期。
 - **反放宽与完整证据**：[validation.mjs](../lib/agentic/acceptance/validation.mjs) 使用 `acorn` AST 拦截空测试与永真断言（如 `assert.ok(true)`）、强制 `[REQ-xxx]` / `[TC-xxx]` 标签与覆盖基线保护；日志/报告按 `a{attempt}-r{round}` 防覆盖留存；E2E 失败自动抓图保存 PNG；零 LLM 生成标准 JUnit XML（[junit.mjs](../lib/agentic/acceptance/junit.mjs)）。
 
 ### 2.4 机器交接契约、报告治理与发布准出

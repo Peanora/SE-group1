@@ -535,10 +535,23 @@ function releaseBatchEvidence(verification) {
   };
 }
 
+function sliceVerdict(ev) {
+  if (ev.phase !== 'slice_acceptance') return '';
+  if (ev.skipped) return ' skipped=no_new_api';
+  return ' ok=' + ev.ok + ' added=' + ev.added.length + ' regression=' + ev.regressed.length;
+}
+
+function outlineEvidence(outline) {
+  return {
+    outlineVersion: outline?.version ?? null,
+    acceptanceScope: outline ? outline.acceptanceScope ?? 'full' : null,
+  };
+}
+
 function planningEvidence({ taskPlan, spec, specHash, outlineHash, actualCodingMode = null, meeting }) {
   const outline = spec?.sliceOutline;
   return {
-    planningPolicy: taskPlan?.planningPolicy ?? null, outlineVersion: outline?.version ?? null,
+    planningPolicy: taskPlan?.planningPolicy ?? null, ...outlineEvidence(outline),
     meetingMode: meeting?.mode ?? (meeting ? 'discussion' : null), actualCodingMode,
     outlineHash: outlineHash ?? (outline ? specHash : null),
     assembledSpecHash: outlineHash ? specHash : null,
@@ -619,7 +632,7 @@ async function executeSingleEvaluation({ benchmark, preset, mode, localRuntime, 
       ...(mode === 'live' && { onProgress: ev => {
         if (!ev?.phase || ev.phase === 'trace_update') return;
         const task = ev.taskId ? ' task=' + ev.taskId : '';
-        const verdict = ev.phase === 'slice_acceptance' ? ' ok=' + ev.ok + ' added=' + ev.added.length + ' regression=' + ev.regressed.length : '';
+        const verdict = sliceVerdict(ev);
         console.log(`[live ${benchmark.id}/${preset.name}] phase=${ev.phase}` + task + verdict);
       } }),
     });

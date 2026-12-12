@@ -3,7 +3,7 @@ import test from 'node:test';
 import { normalizeOutline } from '../lib/agentic/slices/outline.mjs';
 import { compileIncrementalPlan } from '../lib/agentic/planning.mjs';
 import { appendNfrRowsToRtm, runDesignReviewGate } from '../lib/agentic/design-review.mjs';
-import { sliceCases } from '../lib/agentic/acceptance/slice-cases.mjs';
+import { prepareSliceApi, sliceCases } from '../lib/agentic/acceptance/slice-cases.mjs';
 import { detailInput } from '../lib/agentic/slices/design.mjs';
 
 const source = [
@@ -32,6 +32,54 @@ const raw = {
 const json = data => ({ content: JSON.stringify(data), finishReason: 'stop' });
 const row = (scenario, inputType = 'positive', viewport = 'api') => ({
   inputType, scenario, viewport, expectedResult: scenario + ' expected outcome',
+});
+
+test('basic acceptance preserves the specification but schedules one primary action per owner and one journey', async () => {
+  const extra = { method: 'POST', path: '/logout', owner: 'REQ-001', intent: 'Sign out' };
+  const { spec, specHash } = normalizeOutline({
+    ...raw, apiIndex: [raw.apiIndex[0], extra, raw.apiIndex[1]],
+    journeys: [...raw.journeys, { ...raw.journeys[0], title: 'Another flow' }],
+  }, source, 'basic');
+  const taskPlan = compileIncrementalPlan(spec);
+  const calls = [];
+  const llm = { stopOnFirstFailure: true, async chat({ purpose }) {
+    calls.push(purpose);
+    assert.equal(purpose, 'design_review_gate');
+    return json({ verdict: 'pass', summary: 'checked', blockingFindings: [] });
+  } };
+  const review = await runDesignReviewGate({ llm, spec, specHash, requirements: source, taskPlan, schedule: taskPlan.schedule });
+  assert.deepEqual(calls, ['design_review_gate']);
+  assert.equal(review.verdict, 'pass');
+  assert.equal(spec.requirements.length, 4);
+  assert.equal(spec.sliceOutline.routes.length, 3);
+  assert.equal(spec.nonFunctionalRequirements.length, 2);
+  assert.deepEqual(review.testPlanReview.nfrCoverage.map(item => item.covered), [false, false]);
+  const { testCases } = review.testPlan;
+  assert.deepEqual(testCases.map(item => item.layer), ['api', 'api', 'e2e']);
+  assert.deepEqual(testCases.slice(0, 2).map(item => item.operations), [['POST /login'], ['POST /approve']]);
+  const { tasks } = taskPlan;
+  const assigned = layer => tasks.map(task => sliceCases(tasks, testCases, task, layer, spec).length);
+  assert.deepEqual(assigned('api'), [1, 0, 1, 0]);
+  assert.deepEqual(assigned('e2e'), [0, 0, 0, 1]);
+});
+
+test('basic acceptance cannot substitute a successful setup or an error for the target outcome', async () => {
+  const endpoints = ['/setup', '/target'].map(path => ({
+    method: 'GET', path, responses: [{ status: 200 }, { status: 403 }],
+  }));
+  const spec = { sliceRules: ['rule'], apiContract: { version: 1, endpoints } };
+  const setup = { path: '/setup', status: 200, equals: { ready: true } };
+  const target = { path: '/target', status: 200 };
+  const compile = checks => prepareSliceApi({
+    ctx: { specResult: { spec }, basicAcceptance: true, stopOnFirstFailure: true },
+    cases: [{ id: 'TC-001', reqIds: ['REQ-001'], layer: 'api', operations: ['GET /target'], checks }],
+    saved: {},
+  });
+  await assert.rejects(compile([setup, target]), /observable outcome on the target/u);
+  await assert.rejects(compile([setup, { ...target, status: 403 }]), /successful operation/u);
+  await assert.rejects(compile([setup]), /omits approved operations/u);
+  const { api } = await compile([setup, { ...target, equals: { state: 'approved' } }]);
+  assert.equal(api[0].checks.at(-1).equals.state, 'approved');
 });
 
 test('cross-feature access checks keep their original owner and wait for the protected route', async () => {

@@ -31,7 +31,7 @@ async function planningTrial(t, strict) {
     design_review_gate: { verdict: 'revise' },
   };
   const result = await runAgenticDelivery({
-    rootDir, requirements: source, complexityTrack: 'complex', stopOnFirstFailure: strict,
+    rootDir, requirements: source, complexityTrack: 'complex', stopOnFirstFailure: strict, acceptanceScope: 'full',
     useSandbox: false, runBrowser: false, executable: null,
     llmForRole: provider => ({ async chat({ purpose, messages, role }) {
       if (purpose.endsWith('_correct')) {

@@ -4,7 +4,9 @@
 
 增量用例可含 `operations` 和 `waitFor`，分别记录受检操作和所需的业务编号。切片验证记录可含 `diagnosis` 和 `repair`。前者是失败归因及允许修复的路径，后者在复验时记录首次失败的版本、脚本摘要和证据。进度事件增加 `slice_design_repair`、`slice_diagnosis`、`slice_repair`，仍在当前编码节点中执行。
 
-标准增量流程先在 `spec.sliceOutline` 保存概要。`spec.nonFunctionalRequirements[*].owner` 可指向首次验证该要求的功能编号。对应 `testCases[*].reqIds` 保留功能与非功能编号，`owner` 用于路由，测试层仍由 `layer` 决定。第 2 版含 `outcomes` 业务分组与 `sourceNotes` 原文补充约束。控制器生成的 `taskPlan.source` 为 `compiled`。自动登记原文时 `meeting.mode` 为 `source`，`sourceHash` 对应原文，`prdHash` 对应结构化基线，`seats` 为空。显式人工确认保留原会议和审批契约。`codingMode` 可表示选定的增量策略，只有实际进入编码时才记录 `actualCodingMode`。全部切片通过后，返回的 `spec` 含 `sliceDesigns` 与已合并的接口契约，`outlineHash` 标识原始概要，`specHash` 标识完整规格。执行套件中的 `batches` 给出每批的 `taskId`、`ids`、`sourceHash`、`scriptHash` 和通过数。
+新建标准增量流程默认写入 `spec.sliceOutline.acceptanceScope = "basic"`。原有概要缺少该字段时仍按原计划执行。评测的 `run-evidence.json` 记录 `acceptanceScope`。基础模式下，`slice_acceptance` 进度事件可能带有 `skipped: true` 和 `ok: null`，表示没有新增接口用例，不能记为通过。对应切片报告包含 `staticCheck`、累计脚本摘要 `frozen` 和留待最终执行的 `pendingBrowser`。
+
+标准增量流程先在 `spec.sliceOutline` 保存概要。`spec.nonFunctionalRequirements[*].owner` 可指向首次验证该要求的功能编号。已有对应测试时，`testCases[*].reqIds` 保留被测的功能或非功能编号，`owner` 用于路由，测试层仍由 `layer` 决定。第 2 版含 `outcomes` 业务分组与 `sourceNotes` 原文补充约束。控制器生成的 `taskPlan.source` 为 `compiled`。自动登记原文时 `meeting.mode` 为 `source`，`sourceHash` 对应原文，`prdHash` 对应结构化基线，`seats` 为空。显式人工确认保留原会议和审批契约。`codingMode` 可表示选定的增量策略，只有实际进入编码时才记录 `actualCodingMode`。全部切片通过后，返回的 `spec` 含 `sliceDesigns` 与已合并的接口契约，`outlineHash` 标识原始概要，`specHash` 标识完整规格。执行套件中的 `batches` 给出每批的 `taskId`、`ids`、`sourceHash`、`scriptHash` 和通过数。
 
 ## 1. Agentic SE 10 节点白盒交付与工作流引擎（默认引擎）
 
@@ -19,10 +21,10 @@
   4. `planning` 由[控制器](../lib/agentic/slices/plan.mjs)按业务结果生成任务，执行依赖、归属和覆盖检查及[排期](../lib/agentic/schedule.mjs)。旧策略保留 PM 拆分。
   5. `design_review`（[design-review.mjs](../lib/agentic/design-review.mjs)：前置设计评审 Checklist、测试左移冻结结构化 `test-cases.json` / `test-plan.md` 与 RMMM `risk-register.md`，并回填 `TC-xxx` / `RSK-xxx` 至 `task.md`）
   6. `change_impact`（迭代模式激活：变更影响分析与上一版回归基线锁定）
-  7. `coding` 由[编码执行器](../lib/agentic/coder.mjs)按计划工作。增量模式下，每片依次经过详细规格、独立设计评审、实现与自检、独立验证和代码评审。
+  7. `coding` 由[编码执行器](../lib/agentic/coder.mjs)按计划工作。默认每片依次经过详细规格、独立设计评审、实现与自检、新增接口验证和静态检查。
   8. `api_test` 在[接口测试节点](../lib/agentic/nodes/api-test.mjs)按片重放冻结脚本。
   9. `e2e_test` 在[端到端测试节点](../lib/agentic/nodes/e2e-test.mjs)按场景验证双视口。两个节点均核对版本和实际覆盖。
-  10. `review` 汇总静态审计和[逐项复核](../lib/agentic/slices/review.mjs)的证据。其他流程可使用原有四席评审。
+  10. `review` 默认独立核对一次候选版本、静态审计和测试证据。完整增量模式保留[逐项复核](../lib/agentic/slices/review.mjs)。其他流程可使用原有四席评审。
   11. `release`（[release.mjs](../lib/agentic/nodes/release.mjs) + [reports.mjs](../lib/agentic/reports.mjs) + [archive.mjs](../lib/agentic/delivery/archive.mjs)：零 LLM 生成一页决策摘要 `executive-summary.md`、`rtm-matrix.md`、`integration-test-report.md`、`psp-postmortem.md` → 封存 SHA-256 ZIP → 干净目录冷启与冻结脚本复验 → 输出诚实 `releaseGate`）
 - **`fast`（轻量快速工作流）**：跳过重型前置会议与设计评审，保留编码、独立验收、正式报告与 ZIP 复验，并显式标注 `degradedFallback`。
 

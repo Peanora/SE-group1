@@ -205,6 +205,7 @@ async function fixture(t, options = {}) {
   const calls = [], progress = [], snapshots = [];
   const result = await runAgenticDelivery({
     rootDir, requirements, enableRequirementsMeeting: false, complexityTrack: 'complex',
+    ...(options.basic ? {} : { acceptanceScope: 'full' }),
     ...(options.resume && { resumeFrom: { ...options.resume, mode: 'resume_greenfield_gate' } }),
     useSandbox: false, executable: null, verifyArchive: true, coldStartCheck: false,
     runBrowser: options.browser ?? false, startRuntime, stopOnFirstFailure: options.strict ?? true,
@@ -212,6 +213,16 @@ async function fixture(t, options = {}) {
     onProgress: ev => { if (ev.phase === 'slice_acceptance') progress.push(ev); },
     llmForRole: () => ({ async chat(req) {
       calls.push(req.purpose);
+      if (options.basic && req.purpose === 'design_review_gate') {
+        const input = JSON.parse(req.messages[1].content);
+        assert.equal(input.journeys.length, 1);
+        assert.deepEqual(input.testMatrix.map(item => item.operations), [['GET /api/0'], ['GET /api/1']]);
+        return json({ verdict: 'pass', summary: 'Basic actions approved', blockingFindings: [] });
+      }
+      if (options.basic && req.purpose === 'independent_review') {
+        assert.match(req.messages[0].content, /selected test scope is a normal API operation/u);
+        return json(approval);
+      }
       if (req.purpose === 'repair_design_TASK-002') {
         const input = JSON.parse(req.messages[1].content);
         assert.equal(req.role, 'repair');
@@ -224,6 +235,39 @@ async function fixture(t, options = {}) {
   });
   return { result, calls, snapshots, progress };
 }
+
+test('basic delivery checks only new actions, one browser flow and one final review, then verifies the ZIP', async t => {
+  const { result, calls, progress } = await fixture(t, { basic: true, browser: true });
+  assert.ok(['completed', 'conditional_passed'].includes(result.status), JSON.stringify({ error: result.error, calls }));
+  assert.equal(result.spec.sliceOutline.acceptanceScope, 'basic');
+  assert.equal(result.spec.requirements.length, 2);
+  assert.equal(result.spec.sliceDesigns.length, 3);
+  assert.deepEqual(calls.slice(0, 2), ['design_outline', 'design_review_gate']);
+  assert.deepEqual(calls.filter(p => p.startsWith('slice_api_')), ['slice_api_TASK-001', 'slice_api_TASK-003']);
+  assert.deepEqual(calls.filter(p => p.startsWith('slice_browser_')), ['slice_browser_TASK-003']);
+  assert.deepEqual(calls.filter(p => /^(review_seat|independent_review)/u.test(p)), ['independent_review']);
+  assert.deepEqual(progress.map(e => [e.ok, e.added.length, e.regressed.length]), [[true, 1, 0], [null, 0, 0], [true, 1, 0]]);
+  assert.equal(progress[1].skipped, true);
+  const reports = result.artifacts.filter(a => a.name.startsWith('independent-TASK-')).map(a => JSON.parse(a.content));
+  assert.equal(reports.length, 3);
+  assert.deepEqual(reports[2].pendingBrowser, ['TC-003']);
+  assert.equal(reports[2].browser, 0);
+  assert.ok(reports.every(row => row.staticCheck.lint === 'completed' && row.staticCheck.errors === 0));
+  assert.equal(result.releaseVerification.http.passed, 2);
+  assert.equal(result.releaseVerification.browserSuite.passed, 1);
+  assert.deepEqual(result.releaseVerification.browserSuite.viewports, ['desktop', 'mobile']);
+  assert.match(result.delivery.manifest.batchHash, /^[a-f0-9]{64}$/u);
+});
+
+test('basic delivery stops at the first broken business assertion without repair or the next increment', async t => {
+  const { result, calls, progress } = await fixture(t, { basic: true, repair: 'repeat', strict: true });
+  assert.equal(result.status, 'failed');
+  assert.match(result.error, /independent test failed.*Response text differs/u);
+  assert.deepEqual(progress.map(row => row.ok), [false]);
+  assert.equal(calls.at(-1), 'slice_api_TASK-001');
+  assert.equal(calls.some(p => p.startsWith('repair_')), false);
+  assert.ok(!result.zipBytes);
+});
 
 test('scoped repair replays the same independent tests and commits only after fresh checks and review', async t => {
   const { result, calls, progress } = await fixture(t, { repair: 'fix', strict: false, browser: true });
