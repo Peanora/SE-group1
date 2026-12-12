@@ -196,3 +196,26 @@ test('compact old failing tool batches without losing failure location or last f
   for (const term of ['src/app.mjs', 'bad statement', 'new user', 'wrong identity', 'Not HTML']) assert.ok(result[5].content.includes(term));
   for (const item of result) if (item.tool_calls) JSON.parse(item.tool_calls[0].function.arguments);
 });
+
+test('Dev retry restores only successful browser actions, keeps the latest direction by the task and drops resolved errors', async () => {
+  const { priorSwitchSteps, draftFeedback } = await import('../lib/agentic/nodes/coding.mjs');
+  const { buildCoderUserPrompt } = await import('../lib/agentic/prompts/coder.mjs');
+  const record = (ok, target) => ({ category: 'tool:probe_browser', detail: JSON.stringify({
+    steps: [{ ok: true, action: 'fill', target: 'account', value: 'private' },
+      { ok: true, action: 'fill', target: '[name="private"]' },
+      { ok, action: 'saveAndLogout', target, value: 'private' }],
+    sessionSwitch: { ok },
+  }) });
+  const actions = priorSwitchSteps([record(true, 'create-item'), record(false, 'new-request'), { category: 'tool:probe_browser', detail: 'cut' }]);
+  assert.deepEqual(actions, ['fill account', 'saveAndLogout create-item']);
+  const ctx = { codingDraft: { feedback: { probeError: 'obsolete failure' } } };
+  const feedback = draftFeedback(ctx, { error: 'budget', probeError: null }, null);
+  assert.equal(feedback.probeError, null);
+  const prompt = buildCoderUserPrompt({
+    requirements: 'Create an item', feedback, retryNote: 'Correct the display label',
+    priorSteps: actions, existingFiles: [{ path: 'public/ui.js', content: 'visible form' }],
+  });
+  assert.match(prompt, /saveAndLogout create-item/u);
+  assert.ok(prompt.indexOf('Correct the display label') > prompt.indexOf('visible form'));
+  assert.doesNotMatch(prompt, /private|obsolete failure|new-request/u);
+});
