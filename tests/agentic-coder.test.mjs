@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runAgenticCoder } from '../lib/agentic/coder.mjs';
+import { createAgenticLlm } from '../lib/agentic/llm.mjs';
 import { verifyWebShell } from '../lib/runtime/web-delivery.mjs';
 import { buildValidCodingChecklist } from './helpers/b-review-fixtures.mjs';
 
@@ -213,6 +214,54 @@ async function runIncrement(t, pathsByLayer, turns, options = {}) {
     startRuntime: createLocalMockRuntime(), maxTurns: 12, ...options,
   });
 }
+
+function mockChatWithTools(replies, requests, apiKey = '') {
+  return createAgenticLlm({
+    config: { model: 'mock', baseUrl: 'https://example.invalid/v1', apiKey },
+    fetchImpl: async (_url, { body }) => {
+      const message = replies[requests.length];
+      assert.ok(message, 'Unexpected model request');
+      requests.push(JSON.parse(body));
+      return Response.json({ choices: [{ finish_reason: 'tool_calls', message }] });
+    },
+  });
+}
+
+test('Gemini tool metadata survives the real coder loop and stays in the task that received it', async t => {
+  const requests = [];
+  const extra = tag => ({ google: { thought_signature: 'opaque-fixture-' + tag } });
+  const call = (id, { name, arguments: args = {} }) => ({
+    id, type: 'function', function: { name, arguments: JSON.stringify(args) },
+  });
+  const [write, finish] = writeAndFinish('src/db.mjs', 'export const stock = 1;').toolCalls;
+  const replies = [
+    { role: 'assistant', content: null, extra_content: extra('message'),
+      tool_calls: [{ ...call('list', { name: 'list_files' }), extra_content: extra('list') }] },
+    { role: 'assistant', content: null, tool_calls: [
+      { ...call('write', write), extra_content: extra('write') },
+      call('inspect', { name: 'list_files' }),
+    ] },
+    { role: 'assistant', content: null, tool_calls: [call('finish', finish)] },
+    { role: 'assistant', content: null, tool_calls: writeAndFinish('src/app.mjs', incrementalApp).toolCalls.map((item, i) => call('app-' + i, item)) },
+  ];
+  const llm = mockChatWithTools(replies, requests);
+  const result = await runIncrement(t, [['src/db.mjs'], ['src/app.mjs']], [], { llm });
+  assert.equal(result.status, 'completed', result.error);
+  assert.equal(requests.length, 4);
+  assert.deepEqual(requests[1].messages[2], replies[0]);
+  assert.deepEqual(requests[2].messages.filter(m => m.role === 'assistant'), replies.slice(0, 2));
+  assert.deepEqual(requests[2].messages.filter(m => m.role === 'tool').map(m => m.tool_call_id), ['list', 'write', 'inspect']);
+  assert.doesNotMatch(JSON.stringify([requests[3], result.receipts, result.toolCalls]), /opaque-fixture/u);
+});
+
+test('Gemini tool metadata with a credential is rejected before it can be replayed', async () => {
+  const apiKey = 'offline-fixture-not-a-key';
+  const extra = { google: { thought_signature: apiKey } };
+  for (const message of [{ extra_content: extra }, { tool_calls: [{ extra_content: extra }] }]) {
+    const llm = mockChatWithTools([message], [], apiKey);
+    await assert.rejects(llm.chat({ messages: [] }), { code: 'credential_response' });
+  }
+});
 
 test('coding increment dispatches siblings separately, resets context and reads earlier source on demand', async t => {
   const snapshots = [];
