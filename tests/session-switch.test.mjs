@@ -56,6 +56,18 @@ const steps = [
 ];
 
 function demo(initial) {
+  if (initial === 'caught') return `<!doctype html><input data-testid="input">
+  <button data-testid="first" onclick="login()">Log in</button><div role="alert" data-testid="error" hidden></div>
+  <script>
+  async function login(){
+    await fetch('/api/auth/login?token=hidden-query',{method:'POST'}).then(r=>r.text());
+    try { missingSessionHandler(); } catch (error) {
+      const box=document.querySelector('[role="alert"]');
+      box.textContent=error.message+' '+document.querySelector('input').value;
+      box.hidden=false;
+    }
+  }
+  </script>`;
   return `<!doctype html><meta charset="utf-8">
     <button data-testid="first" onclick="login('owner')">Owner</button>
     <button data-testid="second" onclick="login('reader')" hidden>Reader</button>
@@ -115,4 +127,31 @@ test('Edge slow reads expose a stale completion banner or a swallowed HTTP error
     if (mode === 'unauthorized') assert.match(report.error, /401/u);
     if (mode === 'fixed') assert.equal(report.sessionSwitch.ok, true);
   }
+});
+
+test('a failed probe reports the real UI error and sanitized HTTP status without form values', async t => {
+  const workspace = await mkdtemp(path.join(tmpdir(), 'probe-feedback-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const report = await runDeclarativeBrowserProbe({
+    workspace, startRuntime: () => serve('caught'),
+    steps: [
+      { action: 'fill', testId: 'input', value: 'sensitive-entered-value' },
+      { action: 'click', testId: 'first' },
+      { action: 'waitFor', testId: 'error' },
+      { action: 'assertHidden', testId: 'error' },
+    ],
+  });
+  assert.equal(report.ok, false);
+  assert.match(report.error, /missingSessionHandler is not defined/u);
+  assert.match(report.error, /POST \/api\/auth\/login 200/u);
+  assert.doesNotMatch(JSON.stringify(report), /sensitive-entered-value|hidden-query/u);
+});
+
+test('failed probes give unresolved function call sites without treating browser APIs as missing', async () => {
+  const { missingBrowserCalls } = await import('../lib/agentic/coder/probe-diagnostics.mjs');
+  const findings = await missingBrowserCalls([
+    { path: 'public/app.js', content: 'async function runAuthTask() {}\ntry { await serializeAuth(); } catch (e) { alert(e); }\nawait fetch("/");\nsetSessionIdentity();' },
+    { path: 'src/app.mjs', content: 'serverOnly();' },
+  ]);
+  assert.deepEqual(findings, ['public/app.js:2 serializeAuth', 'public/app.js:4 setSessionIdentity']);
 });
