@@ -111,12 +111,15 @@ async function verifyCoverageFilters(page) {
   }, null, { timeout: 3000 });
   assert.match(await delivery.textContent(), /\d+\s*\/\s*\d+ 项/u);
   await delivery.getByRole('button', { name: '查看接口测试用例' }).click({ timeout: 4000 });
+  assert.equal(await page.locator('[data-delivery-step="testing"]').getAttribute('aria-current'), 'page');
+  assert.equal(await page.locator('.st-mobile-tabs [aria-current="page"]').innerText(), '测试与审查');
   const find = page.getByLabel('搜索测试用例');
   await find.fill('case-that-does-not-exist', { timeout: 4000 });
   await page.getByText('没有匹配的用例').waitFor({ timeout: 4000 });
   await find.clear();
   assert.ok(await page.getByTestId('test-results').locator('.tf-samples > li').count() > 0);
   await page.getByTestId('pipeline-node-release').click();
+  assert.equal(await page.locator('[data-delivery-step="delivery"]').getAttribute('aria-current'), 'page');
   await page.setViewportSize(viewport);
   assert.equal(await page.getByTestId('retry-node-open').count(), 0);
   await page.locator('[data-delivery-step="meeting"]').click({ timeout: 5_000 });
@@ -335,6 +338,10 @@ test('workbench UI supports PRD human-in-the-loop approval gate (revise + approv
     await room.getByRole('button', { name: /回到会议结论/u }).click({ timeout: 3000 });
     assert.ok(await room.getByText('会议结论', { exact: true }).isVisible());
     await page.getByTestId('prd-approval-feedback').fill('待确认的文字');
+    await page.getByTestId('pipeline-node-api_test').click();
+    assert.equal(await page.locator('[data-delivery-step="testing"]').getAttribute('aria-current'), 'page');
+    await page.locator('[data-delivery-step="meeting"]').click();
+    assert.equal(await page.getByTestId('prd-approval-feedback').inputValue(), '待确认的文字');
     await page.getByText('完整需求文档（PRD）').click();
     assert.equal(await page.getByLabel('选择节点文件').inputValue(), 'prd.md');
     await page.getByTestId('inspector-tab-discussion').click();

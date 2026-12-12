@@ -13,6 +13,8 @@ type Props = {
   run: RunRecord;
   automatic: AutomaticDeliveryStatus | null;
   view: StudioViewId;
+  pinnedStage: string;
+  onStageSelect: (id: string) => void;
   busy: boolean;
   onRetryNode: (nodeId: string, feedback: string) => Promise<void>;
   onPrdDecision?: (action: 'approve' | 'revise', text?: string) => Promise<void>;
@@ -68,7 +70,7 @@ function filesForNode(node: NodeTrace, run: RunRecord) {
   return files.filter(f => refs.has(f.name) || f.nodeId === node.nodeId || (!f.nodeId && f.stageId === node.nodeId));
 }
 
-export function NodeInspector({ run, automatic, busy, onPrdDecision, view, onRetryNode }: Props) {
+export function NodeInspector({ run, automatic, busy, onPrdDecision, view, pinnedStage, onStageSelect, onRetryNode }: Props) {
   const ad = automatic ?? run.automaticDelivery ?? null;
   const traces = ad?.nodeTraces ?? run.nodeTraces ?? {};
   const status = ad?.status ?? run.status;
@@ -77,11 +79,10 @@ export function NodeInspector({ run, automatic, busy, onPrdDecision, view, onRet
   const current = currentStage(run, ad);
   const [comment, setComment] = useState('');
   useEffect(() => setComment(''), [run.id, approval?.round, approval?.prdHash]);
-  const [pinned, pin] = useState('');
   const [tab, setTab] = useState<Tab | null>(null);
   const [chosen, chooseFile] = useState('');
   const preferred = preferredStage(view, current, traces);
-  const selected = pinned || preferred;
+  const selected = pinnedStage || preferred;
   const node: NodeTrace = traces[selected] ?? { nodeId: selected, title: stageName(selected), agentRole: '', mode: '', attempt: 0, status: 'pending' };
   const files = filesForNode(node, run);
   const tabs = makeTabs(node, files);
@@ -90,17 +91,14 @@ export function NodeInspector({ run, automatic, busy, onPrdDecision, view, onRet
     && (ad?.engine === 'agentic' || run.executionMode === 'brownfield') && node.status !== 'pending' && node.status !== 'skipped';
   const select = (id: string) => {
     if (!stages.some(s => s.id === id)) return;
-    pin(id);
+    onStageSelect(id);
     chooseFile('');
     setTab(null);
   };
   useEffect(() => {
-    if (waiting || status === 'awaiting_human') {
-      pin('');
-      setTab(null);
-      chooseFile('');
-    }
-  }, [current, status, waiting, approval?.round]);
+    setTab(null);
+    chooseFile('');
+  }, [selected, view, approval?.round]);
   const openDocument = (name: string) => {
     chooseFile(name);
     setTab('artifacts');
@@ -115,7 +113,7 @@ export function NodeInspector({ run, automatic, busy, onPrdDecision, view, onRet
           {selected !== 'meeting' && node.attempt > 1 && <small>第 {node.attempt} 轮</small>}
           {node.durationMs != null && <small>{formatDuration(node.durationMs)}</small>}
         </div>
-        {selected !== current && <button type="button" className="tf-link" onClick={() => select(current)}>回到{stageName(current)}<ArrowRight size={13} /></button>}
+        {selected !== current && <button type="button" className="tf-link" onClick={() => onStageSelect('')}>回到{stageName(current)}<ArrowRight size={13} /></button>}
       </div>
       {node.summary && (selected !== 'meeting' || !node.meetingAudit) && node.status !== 'pending' &&
         <p className="tf-node-summary">{safeTrace(node.summary)}</p>}

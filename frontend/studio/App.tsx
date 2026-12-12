@@ -93,7 +93,13 @@ export function StudioApp() {
   const [project, setProject] = useState<ProjectDetail | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string>('');
   const [automatic, setAutomatic] = useState<AutomaticDeliveryStatus | null>(null);
-  const [view, setView] = useState<StudioViewId>('requirements');
+  const [{ view, pinnedStage }, locate] = useState<{ view: StudioViewId; pinnedStage: string }>({ view: 'requirements', pinnedStage: '' });
+  const setView = useCallback((view: StudioViewId) => locate({ view, pinnedStage: '' }), []);
+  const selectStage = useCallback((id: string) => {
+    const target = id === 'meeting' ? 'meeting' : id === 'release' ? 'delivery' :
+      ['api_test', 'e2e_test', 'review'].includes(id) ? 'testing' : 'execution';
+    locate({ view: target, pinnedStage: id });
+  }, []);
   const mobileTabs = useActiveRail(view, Boolean(project));
   const selection = useRef(0);
   const [loadedSelection, setLoadedSelection] = useState(0);
@@ -851,8 +857,8 @@ export function StudioApp() {
             />
           ) : view !== 'trace' ? (
             <ExecutionView
-              key={(currentRun?.id ?? project.id) + view}
-              view={view}
+              key={currentRun?.id ?? project.id}
+              view={view} pinnedStage={pinnedStage} onStageSelect={selectStage}
               onRetryNode={handleRetryNode}
               project={project}
               run={currentRun}

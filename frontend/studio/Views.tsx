@@ -401,7 +401,7 @@ export function RequirementsSpecView({
 }
 
 export function ExecutionView({
-  view,
+  view, pinnedStage, onStageSelect,
   onRetryNode,
   project,
   run,
@@ -429,6 +429,8 @@ export function ExecutionView({
   sseEvents?: SseEventFrame[];
   onStartDelivery: () => void;
   view: StudioViewId;
+  pinnedStage: string;
+  onStageSelect: (id: string) => void;
   onRetryNode: (nodeId: string, feedback: string) => Promise<void>;
   onPauseRun?: () => void;
   onResumeRun?: () => void;
@@ -665,7 +667,7 @@ export function ExecutionView({
         </section>
       )}
 
-      <NodeInspector run={run} automatic={ad} view={view} busy={busy} onPrdDecision={onPrdDecision} onRetryNode={onRetryNode} />
+      <NodeInspector run={run} automatic={ad} view={view} pinnedStage={pinnedStage} onStageSelect={onStageSelect} busy={busy} onPrdDecision={onPrdDecision} onRetryNode={onRetryNode} />
 
       {run.brownfieldDiff && (
         <section className="st-card" data-testid="brownfield-diff-card">
