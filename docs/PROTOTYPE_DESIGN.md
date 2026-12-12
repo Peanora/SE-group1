@@ -45,6 +45,8 @@ flowchart TD
 
 切片的[详细规格](../lib/agentic/slices/detail-form.mjs)按接口独立编译，再绑定已批准的路由、用例和上下游契约。未批准的[草稿](../lib/agentic/slices/draft.mjs)支持局部纠正。控制器保存其余记录，重建结果交回原校验器。关于普通模式和首错停止的差异，见[修复权限](INCREMENTAL_ACCEPTANCE.md#出错时的修复权限)。
 
+[局部修正](../lib/agentic/slices/draft-projection.mjs)以控制器明确指定的字段、编号或位置为准。规格记录、结构化草稿和评审补证沿用各自的校验，原有的独立评审与交付门禁不变。已验收的增量由[检查点](../lib/agentic/coder/task-recovery.mjs)校验后复用。
+
 [测试准备步骤](../lib/agentic/acceptance/fixtures.mjs)使用程序分配的编号跨片复用。模型给出的局部名称先解析为目录引用。参数按用例绑定，展开的独立请求再由[场景编译器](../lib/agentic/acceptance/scenarios.mjs)核对身份、记录编号和响应契约，冻结脚本继续按原批次执行。
 
 标准增量模式下，[原文登记](../lib/agentic/slices/intake.mjs)与[任务生成](../lib/agentic/slices/plan.mjs)由程序完成。人工 PRD 审批保留原会议。每项业务的详设和验收示例单独审核，测试文件归属和检查点绑定相应版本。部署时继续沿用同一套存储、受控执行和归档入口。下列多工作树和自动修订逻辑适用于旧分层策略。

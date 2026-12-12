@@ -49,6 +49,21 @@ RESPONSE|EP-002|404|json_object|code,message|查无设备
 
 [表单编译器](../lib/agentic/slices/detail-form.mjs)按接口分别校验。[设计阶段](../lib/agentic/slices/design.mjs)从已批准的概要绑定方法、路径、需求归属和验收示例，生成响应对象与媒体类型。假如只有 `EP-002` 无效，普通模式只请求该接口的输入和全部响应，保留已校验的其他记录。重新组装的规格仍须通过完整校验和独立设计评审。评审通过后才允许 Dev 编码。
 
+### 修正时怎样保留已经正确的内容
+
+控制器从原草稿确定需要修改的范围。[接收逻辑](../lib/agentic/slices/draft.mjs)先检查阻塞信息，再按[待修范围](../lib/agentic/slices/draft-projection.mjs)提取修改。合并后重新执行原有校验。普通模式沿用原有的局部纠错机会，严格模式不发纠错请求。
+
+| 场景 | 程序如何处理 |
+| --- | --- |
+| 只有一个接口的定义不合法 | 从答复提取该接口。即使答复重复了规则、上游依赖或其他已验证接口，也保留初稿中的正确内容。初稿完全缺失的部分需要单独补齐。 |
+| 概要、验收矩阵或测试草稿局部损坏 | 结构边界清楚时保留可独立读取的字段。API 用例和接口按已分配的编号匹配。矩阵和页面动作只能按指定位置替换，整列回传时其余行必须和原稿一致。 |
+| 评审需要补充证据 | [补证](../lib/agentic/review/seats.mjs)只允许更新待补问题对应的源码引用。问题编号、原结论和清单保持不变，必须重新核对实际文件。未解决的阻塞证据不能放行。 |
+| 答复含明确否决、重复编号、未分配的操作或无法区分的修改 | 不采用有歧义的内容。明确否决由对应的评审流程处理。修正后仍无效则停止本片，之前已通过的检查点继续保留。 |
+
+模型给出的说明文字可被识别为附注。日志中的 `draft_projection` 只记录被排除的字段名、编号或下标。已确认的请求、校验要求和测试结果不能通过附注改写。恢复时仍然检查已提交代码、测试及规格是否匹配。
+
+离线证据见[草稿修正测试](../tests/draft-projection.test.mjs)、[评审补证测试](../tests/review-projection.test.mjs)和[检查点到交付包测试](../tests/slice-lifecycle.test.mjs)。
+
 ## 兼容的完整验收流程
 
 以下逐片回归、多场景和分项评审说明适用于原有完整模式。恢复旧概要时保留原计划。通过程序入口新建时可传入 `acceptanceScope: 'full'` 选择该模式。评测命令的 `--ablation full` 仅表示保留全部流程节点，验收范围看概要里的字段。
@@ -171,7 +186,7 @@ RESPONSE|EP-002|404|json_object|code,message|查无设备
 在仓库根目录执行离线测试，无需模型密钥。
 
 ```powershell
-node --test tests/fixture-catalog.test.mjs tests/incremental-drafts.test.mjs tests/acceptance-ownership.test.mjs tests/reliable-increments.test.mjs tests/slice-lifecycle.test.mjs tests/slice-acceptance.test.mjs tests/p1-vertical-slice-loop.test.mjs
+node --test tests/draft-projection.test.mjs tests/review-projection.test.mjs tests/fixture-catalog.test.mjs tests/incremental-drafts.test.mjs tests/acceptance-ownership.test.mjs tests/reliable-increments.test.mjs tests/slice-lifecycle.test.mjs tests/slice-acceptance.test.mjs tests/p1-vertical-slice-loop.test.mjs
 npm run check
 npm run lint
 npm test

@@ -221,6 +221,13 @@ async function fixture(t, options = {}) {
           'RESPONSE|' + id + '|200|text|-|readable',
           'RESPONSE|' + id + '|400|text|-|invalid query',
         ])].join('\n');
+        if (options.draftFault && req.purpose.startsWith('slice_design_TASK-003')) {
+          const correcting = req.purpose.endsWith('_correct');
+          const valid = correcting && options.draftFault === 'echo';
+          const reply = valid ? content.replace('Only the approved states are allowed.', 'Do not keep this edit.')
+            : content.replace('|200|text|', '|204|text|');
+          return { content: reply, finishReason: 'stop' };
+        }
         return { content, finishReason: 'stop' };
       }
       if (options.basic && req.purpose === 'design_review_gate') {
@@ -245,6 +252,24 @@ async function fixture(t, options = {}) {
   });
   return { result, calls, snapshots, progress };
 }
+
+test('basic checkpoint survives a bad detail correction and resumes with only the unfinished slice and real final gates', async t => {
+  const config = { basic: true, strict: false, browser: true };
+  const first = await fixture(t, { ...config, draftFault: 'invalid' });
+  assert.equal(first.result.status, 'failed');
+  assert.equal(first.calls.at(-1), 'slice_design_TASK-003_correct');
+  const checkpoint = first.snapshots.find(([stage, data]) => stage === 'coding'
+    && data.greenfieldSnapshot.codingRecoveryState?.sliceTests.length === 2);
+  assert.ok(checkpoint, first.result.error);
+  const { result, calls } = await fixture(t, { ...config, resume: checkpoint[1], draftFault: 'echo' });
+  assert.deepEqual(calls.slice(0, 3), ['slice_design_TASK-003', 'slice_design_TASK-003_correct', 'slice_design_review_TASK-003']);
+  assert.ok(!calls.some(purpose => /TASK-00[12]/u.test(purpose)));
+  assert.ok(['completed', 'conditional_passed'].includes(result.status), result.error);
+  assert.deepEqual(result.spec.sliceDesigns.at(-1).rules, ['Only the approved states are allowed.']);
+  assert.equal(result.releaseVerification.http.passed, 2);
+  assert.equal(result.releaseVerification.browserSuite.passed, 1);
+  assert.equal(calls.filter(purpose => purpose === 'independent_review').length, 1);
+});
 
 test('basic delivery checks only new actions, one browser flow and one final review, then verifies the ZIP', async t => {
   const { result, calls, progress } = await fixture(t, { basic: true, browser: true });

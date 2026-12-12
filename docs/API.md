@@ -1,6 +1,6 @@
 # 本地服务 HTTP 接口约定
 
-[增量验收](INCREMENTAL_ACCEPTANCE.md)沿用原有节点与路由。详细规格的逐行输入仅用于模型和控制器之间，冻结后的 `design-TASK-*.json` 和接口契约保持原结构。局部纠正会在 `draft_correction` 日志中注明修正范围。设计用例可含 `checks`。运行结果可含 `actualCodingMode`，尝试记录可含 `frozenChecks` 和 `suiteRounds`，失败项可含 `observations`。历史记录缺失这些字段时按未提供处理。
+[增量验收](INCREMENTAL_ACCEPTANCE.md)沿用原有节点与路由。详细规格的逐行输入仅用于模型和控制器之间，冻结后的 `design-TASK-*.json` 和接口契约保持原结构。局部纠正会在 `draft_correction` 日志中注明修正范围。标准增量流程过滤已保留的重复内容或附注时可记录 `draft_projection` 事件，详情仅含对应字段名、编号或下标。该事件不代表验收通过。设计用例可含 `checks`。运行结果可含 `actualCodingMode`，尝试记录可含 `frozenChecks` 和 `suiteRounds`，失败项可含 `observations`。历史记录缺失这些字段时按未提供处理。
 
 标准增量流程的内部 QA 输入 `savedFixtures` 列出准备操作的编号、动作和可调整的参数。模型用 `use` 引用，`params` 只提供当次用例的数据。独立执行前，控制器把引用展开成完整的 `checks`。冻结后的执行脚本不需要另行查询目录。
 
