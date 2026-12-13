@@ -244,3 +244,20 @@ test('the incremental Dev sees implemented route and return keys even when a dep
   assert.doesNotMatch(prompt, /private demo value|paddingpadding/u);
   assert.ok(prompt.length < 5200);
 });
+
+test('source compaction can keep complementary current ranges beyond the latest three reads', () => {
+  const path = 'public/app.js';
+  const messages = [{ role: 'system', content: 'tools' }, { role: 'user', content: 'Switch user' },
+    ...turn('old', 'read_file', { path }, { ok: true, path, content: 'stale'.repeat(16000) }),
+    ...turn('change', 'edit_file', { path }, { ok: true, path })];
+  for (let i = 0; i < 7; i++) {
+    messages.push(...turn('recent-' + i, 'read_file', { path, startLine: i * 50 + 1 },
+      { ok: true, path, startLine: i * 50 + 1, endLine: (i + 1) * 50, totalLines: 700, content: ('fragment-' + i).repeat(230) }));
+  }
+  const result = compactCoderMessages(messages);
+  const source = JSON.stringify(result);
+  assert.doesNotMatch(source, /stalestale/u);
+  assert.ok(source.length < 24000);
+  for (let i = 0; i < 7; i++) assert.ok(source.includes('fragment-' + i));
+  assert.deepEqual(result.map(r => r.tool_call_id), messages.map(r => r.tool_call_id));
+});

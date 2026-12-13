@@ -874,3 +874,15 @@ test('surgical repairs cannot reverse a required control state while keeping the
   assert.doesNotThrow(() => change('.not.toBeDisabled()'));
   assert.doesNotThrow(() => applyPlaywrightEdits(source, [{ find: 'getByTestId("logout")', replace: 'getByTestId("logout-button")' }]));
 });
+
+test('native case evidence keeps the approved counting rule even when the previous UI message used a different unit', async () => {
+  const { caseEvidence } = await import('../lib/agentic/acceptance/playwright-evidence.mjs');
+  const rule = '待审批数按 pending 行的 quantity 求和，申请条数另计';
+  const input = { requirements: '展示借出数和待审批数', spec: { dataModel: ['entity', rule],
+    sliceOutline: { sharedRules: ['借出数包含所有未归还数量'] } }, candidateFiles: [] };
+  const evidence = caseEvidence(input, { name: '学生申请' });
+  assert.ok(evidence.includes(rule));
+  assert.match(evidence, /借出数包含所有未归还数量/u);
+  assert.match(evidence, /count.*sum/iu);
+  assert.doesNotMatch(evidence, /sliceOutline|apiIndex/u);
+});
