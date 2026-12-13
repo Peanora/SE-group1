@@ -153,8 +153,8 @@ function createReworkFlowLlm() {
             },
             tasks: [
               { id: 'TASK-001', title: 'SQLite 存储与表结构', description: 'Init notes table', phase: '数据层', owner: '后端工程师', dependsOn: [], requirementIds: ['REQ-001'], acceptance: ['重启保留笔记'], writePaths: ['src/app.mjs'] },
-              { id: 'TASK-002', title: '笔记接口与空值校验', description: 'GET/POST /api/notes', phase: '接口层', owner: '后端工程师', dependsOn: ['TASK-001'], requirementIds: ['REQ-001'], acceptance: ['空文本返回 400'], writePaths: ['src/app.mjs'] },
-              { id: 'TASK-003', title: '页面渲染与联调验证', description: 'Render homepage & test', phase: '集成层', owner: '全栈工程师', dependsOn: ['TASK-002'], requirementIds: ['REQ-001'], acceptance: ['首页返回 200'], writePaths: ['src/app.mjs', 'tests/app.test.mjs'] },
+              { id: 'TASK-002', title: '笔记接口与空值校验', description: 'GET/POST /api/notes', phase: '接口层', owner: '后端工程师', dependsOn: ['TASK-001'], requirementIds: ['REQ-001', 'REQ-002', 'REQ-003'], acceptance: ['空文本返回 400'], writePaths: ['src/app.mjs'] },
+              { id: 'TASK-003', title: '页面渲染与联调验证', description: 'Render homepage & test', phase: '集成层', owner: '全栈工程师', dependsOn: ['TASK-002'], requirementIds: ['REQ-001', 'REQ-002'], acceptance: ['首页返回 200'], writePaths: ['src/app.mjs', 'tests/app.test.mjs'] },
             ],
           }),
           toolCalls: [], finishReason: 'stop', usage: { inputTokens: 120, outputTokens: 80, usageKnown: true }, receipt,
@@ -385,6 +385,7 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
 
 test('agentic delivery stops after 2 consecutive attempts with identical blocking defects', async () => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-stall-http-'));
+  let stubSource = 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>stub</main>" }; }, close(){} }; }';
   const llmForRole = role => ({
     async chat({ purpose }) {
       const receipt = { role, purpose, model: 'mock-stall', finishReason: 'stop', inputTokens: 50, outputTokens: 30, usageKnown: true, durationMs: 5, error: null };
@@ -396,7 +397,11 @@ test('agentic delivery stops after 2 consecutive attempts with identical blockin
         return { content: JSON.stringify({ verdict: 'pass', summary: 'API route planned.', checklist: [], blockingFindings: [] }), toolCalls: [], finishReason: 'stop', receipt };
       }
       if (role === 'coding') {
-        const stubSource = 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>stub</main>" }; }, close(){} }; }';
+        // The second implementation adds an API fallback but still fails the
+        // same contract. A byte-identical rework is rejected before Review.
+        if (purpose.startsWith('coding_turn_')) {
+          stubSource = stubSource.replace('handle(){', 'handle(req){ if (req.path.startsWith("/api/")) return { status: 404, body: "{}" };');
+        }
         return writeFallbackPage(receipt, stubSource, '<main>stub</main>');
       }
       if (role === 'verification') {
@@ -423,7 +428,7 @@ test('agentic delivery stops after 2 consecutive attempts with identical blockin
               path: 'src/app.mjs',
               startLine: 1,
               endLine: 1,
-              quote: 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>stub</main>" }; }, close(){} }; }',
+              quote: stubSource,
             },
           }],
         }),
@@ -867,8 +872,8 @@ function createPrdGateLlm(state) {
           content: JSON.stringify({
             architecture: { overview: 'SQLite backed Notes API.', layers: [{ name: '数据与接口层', responsibility: 'SQLite CRUD', files: ['src/app.mjs'] }], dataFlow: 'UI -> /api/notes -> SQLite', persistence: 'node:sqlite', verificationStrategy: 'HTTP restart test' },
             tasks: [
-              { id: 'TASK-001', title: '数据与接口', description: 'Notes CRUD', phase: '接口层', owner: '后端工程师', dependsOn: [], requirementIds: ['REQ-001'], acceptance: ['通过单测'], writePaths: ['src/app.mjs'] },
-              { id: 'TASK-002', title: '集成验收', description: 'Verify notes', phase: '集成层', owner: '测试工程师', dependsOn: ['TASK-001'], requirementIds: ['REQ-001'], acceptance: ['通过验收'], writePaths: ['tests/app.test.mjs'] },
+              { id: 'TASK-001', title: '数据与接口', description: 'Notes CRUD', phase: '接口层', owner: '后端工程师', dependsOn: [], requirementIds: ['REQ-001', 'REQ-002', 'REQ-003'], acceptance: ['通过单测'], writePaths: ['src/app.mjs'] },
+              { id: 'TASK-002', title: '集成验收', description: 'Verify notes', phase: '集成层', owner: '测试工程师', dependsOn: ['TASK-001'], requirementIds: ['REQ-001', 'REQ-002', 'REQ-003'], acceptance: ['通过验收'], writePaths: ['tests/app.test.mjs'] },
             ],
           }),
           toolCalls: [], finishReason: 'stop', receipt,
