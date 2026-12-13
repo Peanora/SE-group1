@@ -56,6 +56,11 @@ const steps = [
 ];
 
 function demo(initial) {
+  if (initial === 'empty-select') return `<!doctype html><meta charset="utf-8">
+    <form novalidate onsubmit="this.reportValidity();return false">
+      <select data-testid="asset-select" required><option value="">请选择</option></select>
+      <button data-testid="save">保存</button>
+    </form><button data-testid="logout">退出</button>`;
   if (initial === 'invalid-save') return `<!doctype html><meta charset="utf-8">
     <form><input required data-testid="asset-name">
       <input type="number" min="1" value="0" data-testid="quantity">
@@ -70,7 +75,8 @@ function demo(initial) {
       <button data-testid="first">登录</button>
     </form><span data-testid="identity"></span>
     <script>async function login(){
-      await fetch('/api/login',{method:'POST'});
+      const result=await fetch('/api/login',{method:'POST'});
+      if(!result.ok) return;
       document.querySelector('span').textContent='owner';
     }</script>`;
   if (initial === 'caught') return `<!doctype html><input data-testid="input">
@@ -86,6 +92,7 @@ function demo(initial) {
   }
   </script>`;
   return `<!doctype html><meta charset="utf-8">
+    ${initial.startsWith('logout-') ? '<input data-testid="user" name="username">' : ''}
     <button data-testid="first" onclick="login('owner')">Owner</button>
     <button data-testid="second" onclick="login('reader')" hidden>Reader</button>
     <span data-testid="identity"></span><div role="status" data-testid="message"></div>
@@ -111,6 +118,7 @@ function demo(initial) {
     }
     if (${initial === 'restored-user'} && sessionStorage.getItem('signed-in')) get('identity').textContent=sessionStorage.getItem('signed-in');
     async function login(id) {
+      if(get('user')) get('user').hidden=true;
       sessionStorage.setItem('signed-in', id);
       await post('auth/login'); version++;
       get('identity').textContent=id; get('message').textContent='';
@@ -125,14 +133,16 @@ function demo(initial) {
       if (${initial === 'busy-save'}) get('save').disabled=true;
       await post('items');
       await fetch('/api/items').then(r=>r.text());
-      if (${['fixed', 'restored-user', 'failed-load', 'cold-stale', 'cold-safe', 'busy-save', 'filter-abort', 'filter-leak', 'filter-safe'].includes(initial)} && started!==version) return;
+      if (${['fixed', 'logout-reset', 'logout-safe', 'restored-user', 'failed-load', 'cold-stale', 'cold-safe', 'busy-save', 'filter-abort', 'filter-leak', 'filter-safe'].includes(initial)} && started!==version) return;
       get('message').textContent='条目已保存';
     }
     async function logout() {
       version++;
       reader?.abort();
       if (${['filter-abort', 'filter-safe'].includes(initial)}) get('filter-status').value='';
+      if(get('user')) { get('user').value=''; get('user').hidden=false; }
       await post('auth/logout');
+      if(${initial === 'logout-reset'}) get('user').value='';
       get('identity').textContent=''; get('message').textContent='';
       get('save').hidden=true; get('second').hidden=false;
     }
@@ -146,6 +156,7 @@ async function serve(mode) {
       return res.end(demo(mode));
     }
     res.setHeader('content-type', 'application/json');
+    if (mode === 'hint-denied' && req.url === '/api/login') res.statusCode = 401;
     if (req.url === '/api/auth/session') res.statusCode = 401;
     if (req.url === '/api/items' && req.method === 'GET' && mode === 'unauthorized') res.statusCode = 401;
     res.end('{}');
@@ -306,4 +317,44 @@ test('failed browser cases identify the last interaction before the assertion, w
   annotateBrowserFailure(failure, code.split('\n'));
   assert.match(failure.message, /reload.+4.*7/u);
   assert.doesNotMatch(failure.message, /private/u);
+});
+
+test('empty required select on a custom validated form explains fresh data dependencies', async t => {
+  const workspace = await mkdtemp(path.join(tmpdir(), 'empty-select-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const report = await runDeclarativeBrowserProbe({
+    workspace, startRuntime: () => serve('empty-select'),
+    steps: [{ action: 'saveAndLogout', testId: 'save', logoutTestId: 'logout' }],
+  });
+  assert.equal(report.ok, false);
+  assert.match(report.error, /asset-select.*no selectable records.*fresh database/iu);
+});
+
+test('a failed login with a mismatch points to the visible demo hint without storing values', async t => {
+  const workspace = await mkdtemp(path.join(tmpdir(), 'bad-demo-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const report = await runDeclarativeBrowserProbe({
+    workspace, startRuntime: () => serve('hint-denied'),
+    steps: [
+      { action: 'fill', testId: 'user', value: 'owner' }, { action: 'fill', testId: 'pw', value: 'mistaken-99' },
+      { action: 'click', testId: 'first' }, { action: 'assertText', testId: 'identity', value: 'owner' },
+    ],
+  });
+  assert.equal(report.ok, false);
+  assert.match(report.error, /visible demo hint.*seed/iu);
+  assert.doesNotMatch(JSON.stringify(report), /valid-04|mistaken-99/u);
+});
+
+test('a logout reply must not erase an already editable username during a quick switch', async t => {
+  const workspace = await mkdtemp(path.join(tmpdir(), 'late-logout-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  for (const mode of ['logout-reset', 'logout-safe']) {
+    const report = await runDeclarativeBrowserProbe({
+      workspace, startRuntime: () => serve(mode),
+      steps: [{ action: 'fill', testId: 'user', value: 'owner' }, ...steps],
+    });
+    assert.equal(report.ok, mode === 'logout-safe', JSON.stringify(report));
+    if (!report.ok) assert.match(report.error, /logout.*cleared.*input/iu);
+    assert.equal(report.sessionSwitch.editableDuringLogout, true);
+  }
 });
