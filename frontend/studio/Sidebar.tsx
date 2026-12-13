@@ -208,17 +208,19 @@ export function Sidebar({
           </div>
 
           <div className="st-sidebar-section">
-            <div className="st-sec-head"><span>流程编排</span></div>
+            <div className="st-sec-head"><span>项目流程模板</span></div>
             <div className="st-nav-list">
               <button
                 type="button"
                 data-workspace="workflow"
                 aria-current={view === 'workflow' ? 'page' : undefined}
                 className={`st-nav-item${view === 'workflow' ? ' is-active' : ''}`}
+                title="编辑项目工作流草稿并锁定新版本（不影响历史运行快照）"
                 onClick={() => { onOpenWorkflowConfig(); onCloseMobile(); }}
               >
                 <SlidersHorizontal size={16} strokeWidth={1.85} />
                 <span>工作流配置</span>
+                <em className="st-nav-badge">草稿</em>
               </button>
             </div>
           </div>

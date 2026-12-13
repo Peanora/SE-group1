@@ -8,11 +8,11 @@ import { CommandPalette, type PaletteCommand } from './CommandPalette';
 import { BrandMark, Sidebar, runStatusText } from './Sidebar';
 import { RunProvider, useRunContext, type RunContextValue } from './RunContext';
 import { useRunMutation } from './useRunMutation';
-import { useStudioActions } from './useStudioActions';
+import { resolvePrdDraftToken, useStudioActions } from './useStudioActions';
 import { TaskDagView } from './TaskDagView';
 import { WorkflowEditorPanel } from './WorkflowEditorPanel';
 import { ExecutionView, RequirementsSpecView, TraceView } from './Views';
-import { ALL_VIEW_LABELS, WORKSPACES, WORKSPACE_SUBTABS, viewForStage, workspaceForView } from './workspace-nav';
+import { ALL_VIEW_LABELS, WORKSPACES, subTabsForView, viewForStage, workspaceForView } from './workspace-nav';
 import type { ConfirmOptions } from './ConfirmModal';
 import type { RunRecord, StudioViewId, WorkspaceId, WorkflowVersionRecord } from './types';
 
@@ -107,7 +107,12 @@ function WorkspaceMain({
   if (view === 'workflow') {
     return (
       <div className="wf-editor-host">
-        <WorkflowEditorPanel projectId={ctx.project.id} onLaunchVersion={launchVersionModal} onToast={showToast} />
+        <WorkflowEditorPanel
+          projectId={ctx.project.id}
+          currentRun={ctx.currentRun}
+          onLaunchVersion={launchVersionModal}
+          onToast={showToast}
+        />
       </div>
     );
   }
@@ -122,8 +127,7 @@ function WorkspaceMain({
         focusTaskId={focusTaskId}
         onFocusConsumed={onFocusConsumed}
         onStartDelivery={openDeliveryModal}
-        onLaunchVersion={launchVersionModal}
-        onToast={showToast}
+        onOpenWorkflowConfig={() => setView('workflow')}
       />
     );
   }
@@ -148,11 +152,7 @@ function WorkspaceMain({
       onStartDelivery={openDeliveryModal}
       onPauseRun={() => void actions.handleRunControl(() => studioApi.pauseRun(ctx.project!.id, ctx.currentRun!.id), '已发送暂停请求', '暂停失败')}
       onResumeRun={() => void actions.handleRunControl(() => studioApi.resumeRun(ctx.project!.id, ctx.currentRun!.id), '已从断点恢复运行', '恢复运行失败')}
-      onHumanDecision={(nodeId, action, feedback) => actions.handleRunControl(
-        () => studioApi.humanDecision(ctx.project!.id, ctx.currentRun!.id, { nodeId, action, feedback }),
-        action === 'approve' ? '已批准继续执行' : action === 'revise' ? '已提交意见并重跑' : '已驳回并停止',
-        '人工决策提交失败',
-      )}
+      onHumanDecision={actions.handleHumanDecision}
       onRollbackCheckpoint={checkpointId => actions.handleRunControl(
         () => studioApi.rollbackCheckpoint(ctx.project!.id, ctx.currentRun!.id, { checkpointId }),
         '已回滚到选定检查点',
@@ -222,8 +222,19 @@ function StudioShell({
   }, [ctx.currentRun?.id, ctx.activeRunStatus, setView]);
 
   const activeWorkspace = workspaceForView(view);
-  const subTabs = WORKSPACE_SUBTABS[activeWorkspace];
+  const subTabs = subTabsForView(view);
   const ad = ctx.automatic ?? ctx.currentRun?.automaticDelivery ?? null;
+  const lastPrdTokenBySlotRef = useRef<Record<string, string>>({});
+  const { slot: prdDraftSlot, token: prdDraftToken } = resolvePrdDraftToken(ctx.currentRun, ad);
+
+  useEffect(() => {
+    if (!ctx.currentRun?.id || !prdDraftToken) return;
+    const prevToken = lastPrdTokenBySlotRef.current[prdDraftSlot];
+    if (prevToken && prevToken !== prdDraftToken) {
+      ctx.setPrdDraft('');
+    }
+    lastPrdTokenBySlotRef.current[prdDraftSlot] = prdDraftToken;
+  }, [ctx.currentRun?.id, ctx.setPrdDraft, prdDraftSlot, prdDraftToken]);
   const downloadReady = canDownload(ad);
   const downloadUrl = ctx.project && ctx.currentRun && downloadReady
     ? `/api/projects/${encodeURIComponent(ctx.project.id)}/runs/${encodeURIComponent(ctx.currentRun.id)}/automatic-delivery/download`

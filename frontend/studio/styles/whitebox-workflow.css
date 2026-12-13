@@ -1072,6 +1072,21 @@
 .st-sse-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 5px 8px; border-radius: 6px; background: var(--tf-rail); }
 .st-sse-type { font-weight: 600; color: var(--tf-accent); }
 .st-human-gate-card { border-left: 3px solid var(--tf-accent); }
+.st-human-gate-card .st-textarea {
+  width: 100%;
+  min-height: 68px;
+  padding: 10px 12px;
+  font: inherit;
+  line-height: 1.5;
+  color: var(--tf-ink);
+  background: white;
+  border: 1px solid var(--tf-border, #d9e0eb);
+  border-radius: 8px;
+  resize: vertical;
+}
+.st-human-gate-card .st-textarea:focus { outline: 2px solid var(--tf-accent); outline-offset: 1px; }
+.st-human-gate-card .st-sse-row { overflow-wrap: anywhere; }
+.st-human-gate-card .tf-inline-row { flex-wrap: wrap; }
 .st-diff-meta { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--tf-ink-muted); margin-bottom: 8px; }
 .st-diff-pre {
   margin: 0;

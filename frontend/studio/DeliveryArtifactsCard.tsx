@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { Copy, FileArchive, GitBranch, Sparkles, Square } from 'lucide-react';
 import { formatDuration, formatTime, studioApi } from './api';
 import { stageName } from './ExecutionFlowChart';
+import { summarizeRunRounds } from './failure-diagnosis';
+import './failure-diagnosis.css';
 import type { ArchiveManifest, AutomaticDeliveryStatus, RunRecord, SseEventFrame } from './types';
 
 const ROLE_LABELS: Record<string, string> = {
@@ -298,6 +300,7 @@ export function RunUsageArchive({
 }) {
   const usage = ad?.usage;
   const attempts = ad?.attempts ?? [];
+  const rounds = summarizeRunRounds(run, ad);
   const lastAttempt = attempts.at(-1);
   const copyText = (val: string) => {
     if (!navigator.clipboard) return onToast('浏览器不支持剪贴板，请手动复制');
@@ -338,6 +341,11 @@ export function RunUsageArchive({
             ))}
           </div>
         </div>
+        {attempts.length === 0 && rounds.observedVerificationRound > 0 && (
+          <p className="tfd-round-note" data-testid="unarchived-rounds-note">
+            已执行到第 <span className="tfd-mono-num">{rounds.observedVerificationRound}</span> 轮，尚未归档。用例、脚本和日志可在对应节点查看。
+          </p>
+        )}
         {attempts.map((att, i) => (
           <p key={att.attemptId}>
             第 {i + 1} 轮　{att.candidateCommit?.slice(0, 9)}　{att.routing === 'accepted' ? '通过' : att.routing || att.status}

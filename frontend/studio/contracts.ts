@@ -221,6 +221,7 @@ export interface HumanDecisionRequest {
   nodeId: string;
   action: HumanDecisionAction;
   feedback?: string;
+  challengeId?: string | null;
 }
 
 export interface RetryNodeRequest {

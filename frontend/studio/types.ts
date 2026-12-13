@@ -317,11 +317,85 @@ export interface SeatProposal {
   nonGoals?: string[];
 }
 
+export type EvidenceStatus =
+  | 'verified'
+  | 'conflicted'
+  | 'unsupported'
+  | 'needs_review'
+  | 'unverified'
+  | 'inferred'
+  | string;
+
+export type EvidenceReasonKind =
+  | 'polarity_conflict'
+  | 'permission_conflict'
+  | 'actor_conflict'
+  | 'quantity_conflict'
+  | 'scope_conflict'
+  | 'order_conflict'
+  | 'extraneous_addition'
+  | 'unsupported_intent'
+  | 'partial_support'
+  | 'missing_citation'
+  | string;
+
+export interface EvidenceCheckReason {
+  kind: EvidenceReasonKind;
+  message: string;
+  claimClause?: string;
+  sourceClause?: string;
+  details?: Record<string, unknown>;
+}
+
+export interface EvidenceCheckClause {
+  text: string;
+  status: 'supported' | 'conflicted' | 'unsupported' | 'uncertain' | string;
+  matchedBy?: 'source' | 'revision' | 'source_and_revision' | 'none' | string;
+  supportScore?: number;
+  conflictKinds?: EvidenceReasonKind[];
+}
+
+export interface EvidenceCheckResult {
+  status: EvidenceStatus;
+  verified: boolean;
+  basis?: 'source' | 'revision' | 'source_and_revision' | 'none' | string;
+  citedSourceIds?: string[];
+  usedSourceBasisForVerification?: boolean;
+  reasons?: EvidenceCheckReason[];
+  clauses?: EvidenceCheckClause[];
+}
+
+export interface EvidenceAuditItemResult {
+  prdId: string;
+  status: EvidenceStatus;
+  verified: boolean;
+  basis?: string;
+  citedSourceIds?: string[];
+  reasonKinds?: EvidenceReasonKind[];
+}
+
+export interface MeetingEvidenceAudit {
+  totalSegments: number;
+  validCitations: number;
+  invalidCitationsRemoved: number;
+  unverifiedItems?: number;
+  verifiedItems?: number;
+  conflictedItems?: number;
+  unsupportedItems?: number;
+  needsReviewItems?: number;
+  missingCitationItems?: number;
+  itemResults?: EvidenceAuditItemResult[];
+  warnings?: string[];
+}
+
 export interface ConsensusVote {
   prdId: string;
+  title?: string;
   votes: Record<string, string>;
   reasons: Record<string, string>;
   hasOpposition: boolean;
+  opposedSeats?: string[];
+  outcome?: 'agreed' | 'reserved' | 'opposed' | 'incomplete' | string;
   agreeCount: number;
   reserveCount: number;
   notProvidedCount: number;
@@ -349,16 +423,12 @@ export interface MeetingAuditInfo {
     severity?: string;
     resolution?: string;
   }[];
-  evidenceAudit?: {
-    totalSegments: number;
-    validCitations: number;
-    invalidCitationsRemoved: number;
-    warnings?: string[];
-  } | null;
+  evidenceAudit?: MeetingEvidenceAudit | null;
   baseline?: {
     baselineId: string;
-    round: number;
+    round?: number;
     sha256: string;
+    sourceHash?: string;
     parentBaselineId?: string | null;
   } | null;
 }
@@ -382,6 +452,8 @@ export interface NodeTrace {
   logs?: NodeTraceLog[];
   artifacts?: { name: string; title?: string; kind?: string; sha256?: string; bytes?: number }[];
   testSuite?: NodeTestSuite | null;
+  testSuiteCurrent?: boolean;
+  testSuiteAttempt?: number;
   reviewSeats?: NodeReviewSeats | null;
   meetingAudit?: MeetingAuditInfo | null;
 }
@@ -500,14 +572,41 @@ export interface PrdApprovalState {
   revisionCount: number;
   maxRevisions: number;
   prdHash?: string | null;
+  challengeId?: string | null;
+  workflowGraphHash?: string | null;
+  workflowVersionId?: string | null;
   approvedAt?: string | null;
   approvedBy?: string | null;
   note?: string | null;
   history?: PrdApprovalHistoryEntry[];
 }
 
+export interface PendingGateChallenge {
+  challengeId: string;
+  nodeId: string;
+  workflowGraphHash?: string | null;
+  workflowVersionId?: string | null;
+  workflowVersionTag?: string | null;
+  attemptNumber?: number;
+  createdAt?: string;
+}
+
+export interface MeetingPrdItem {
+  id: string;
+  title: string;
+  priority?: 'P0' | 'P1' | 'P2' | string;
+  personaIds?: string[];
+  requirement: string;
+  originalReqId?: string;
+  sourceBasis?: string;
+  sourceIds?: string[];
+  evidenceVerified?: boolean;
+  evidenceStatus?: EvidenceStatus;
+  evidenceCheck?: EvidenceCheckResult | null;
+}
+
 export interface MeetingPrd {
-  openIssues?: { id: string; title: string; detail: string }[];
+  openIssues?: { id: string; source?: string; field?: string; title: string; detail: string }[];
   projectTitle?: string;
   executiveSummary?: string;
   roles?: string[];
@@ -535,25 +634,18 @@ export interface MeetingPrd {
     expectedOutcome: string;
     relatedPrdIds: string[];
   }[];
-  inScope?: {
-    id: string;
-    title: string;
-    priority?: 'P0' | 'P1' | 'P2' | string;
-    personaIds?: string[];
-    requirement: string;
-    sourceBasis?: string;
-    sourceIds?: string[];
-    evidenceVerified?: boolean;
-  }[];
+  inScope?: MeetingPrdItem[];
   nonFunctionalRequirements?: {
     id: string;
     category: string;
     requirement: string;
     metric: string;
+    testableClause?: string;
+    relatedPrdIds?: string[];
   }[];
   outOfScope?: string[];
   decisions?: { topic: string; resolution: string; rationale?: string }[];
-  acceptanceCriteria?: { id: string; given: string; when: string; then: string }[];
+  acceptanceCriteria?: { id: string; given: string; when: string; then: string; relatedPrdIds?: string[] }[];
 }
 
 export interface RtmRow {
@@ -823,6 +915,7 @@ export interface RunRecord {
   requirePrdApproval?: boolean;
   prdApproval?: PrdApprovalState | null;
   pendingHumanNodeId?: string | null;
+  pendingGateChallenge?: PendingGateChallenge | null;
   currentNodeId?: string | null;
   targetRepoPath?: string | null;
   worktreePath?: string | null;

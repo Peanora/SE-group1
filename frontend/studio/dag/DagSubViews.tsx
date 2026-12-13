@@ -1,5 +1,7 @@
+import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   ArrowDownUp,
   ArrowLeftRight,
   Clock,
@@ -8,6 +10,7 @@ import {
   Focus,
   Layers,
   RotateCcw,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { formatDuration, renderMarkdownHtml } from '../api';
 import type { RunArtifact, RunRecord } from '../types';
@@ -33,6 +36,10 @@ export function DagGraphControls({
   onResetLayout,
   focusLineage,
   onToggleFocusLineage,
+  hasSchedule,
+  showScheduleEstimates,
+  onToggleScheduleEstimates,
+  onOpenWorkflowConfig,
 }: {
   stageNodeCount: number;
   taskNodeCount: number;
@@ -53,17 +60,48 @@ export function DagGraphControls({
   onResetLayout: () => void;
   focusLineage: boolean;
   onToggleFocusLineage: () => void;
+  hasSchedule?: boolean;
+  showScheduleEstimates?: boolean;
+  onToggleScheduleEstimates?: () => void;
+  onOpenWorkflowConfig?: () => void;
 }) {
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!optionsOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+        setOptionsOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOptionsOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [optionsOpen]);
+
+  const activeSecondaryCount = Number(perspective !== 'execution')
+    + Number(filterMode !== 'all')
+    + Number(layoutMode === 'horizontal')
+    + Number(focusLineage)
+    + Number(Boolean(showScheduleEstimates));
+
   return (
-    <div className="dag-topbar-right dag-graph-controls">
+    <div className="dag-toolbar-controls">
       <span className="dag-count-meta" data-testid="dag-count-meta">
         {stageNodeCount} 主阶段{taskNodeCount > 0 ? ` · ${taskNodeCount} 开发任务` : ''} · {edgeCount} 连线
       </span>
-      <span className={`dag-exec-mode-pill${isParallelExecution ? ' is-parallel' : ''}`}>
-        {executionModeBadge}
-      </span>
-
-      <div className="dag-controls-spacer" />
 
       {hasTasks && (
         <button
@@ -73,57 +111,141 @@ export function DagGraphControls({
           onClick={onToggleExpandTasks}
           title="在全流程 DAG 中展开或收起开发子任务"
         >
-          <Layers size={12} /> {expandTasks ? `展开开发任务 (${taskNodeCount})` : `收起开发任务`}
+          <Layers size={12} /> {expandTasks ? `收起任务 (${taskNodeCount})` : `展开任务 (${taskNodeCount})`}
         </button>
       )}
 
-      {hasTasks && (
-        <div className="st-segmented st-segmented-sm" role="group" aria-label="信息视角">
-          <button type="button" aria-selected={perspective === 'execution'} onClick={() => onPerspectiveChange('execution')}>
-            <Activity size={12} /> 实际执行
-          </button>
-          <button type="button" aria-selected={perspective === 'schedule'} onClick={() => onPerspectiveChange('schedule')}>
-            <Flame size={12} /> 关键路径
-          </button>
-        </div>
-      )}
-
-      {hasTasks && (
-        <div className="st-segmented st-segmented-sm" role="group" aria-label="节点筛选">
-          <button type="button" aria-selected={filterMode === 'all'} onClick={() => onFilterModeChange('all')}>全部</button>
-          <button type="button" aria-selected={filterMode === 'tasks'} onClick={() => onFilterModeChange('tasks')}>仅开发</button>
-          <button type="button" aria-selected={filterMode === 'critical'} onClick={() => onFilterModeChange('critical')}>CP</button>
-          {failedCount > 0 && (
-            <button type="button" aria-selected={filterMode === 'failed'} onClick={() => onFilterModeChange('failed')}>
-              异常 ({failedCount})
-            </button>
-          )}
-        </div>
-      )}
-
-      <div className="st-segmented st-segmented-sm" role="group" aria-label="编排方向">
-        <button type="button" aria-selected={layoutMode !== 'horizontal'} onClick={() => onLayoutModeChange('vertical')} title="纵向阶段泳道">
-          <ArrowDownUp size={12} /> 纵向
+      {failedCount > 0 && (
+        <button
+          type="button"
+          className={`st-btn st-btn-sm ${filterMode === 'failed' ? 'st-btn-danger' : 'st-btn-danger-ghost'}`}
+          data-testid="dag-quick-failed-filter"
+          onClick={() => onFilterModeChange(filterMode === 'failed' ? 'all' : 'failed')}
+          title="筛选当前阻塞或失败节点"
+        >
+          <AlertTriangle size={12} /> 阻塞 ({failedCount})
         </button>
-        <button type="button" aria-selected={layoutMode === 'horizontal'} onClick={() => onLayoutModeChange('horizontal')} title="横向全景展开">
-          <ArrowLeftRight size={12} /> 横向
-        </button>
-      </div>
+      )}
 
       {hasCustomPos && (
-        <button type="button" className="st-btn st-btn-sm st-btn-ghost" onClick={onResetLayout} title="恢复自动排版位置与展开状态">
+        <button
+          type="button"
+          className="st-btn st-btn-sm st-btn-ghost"
+          onClick={onResetLayout}
+          title="恢复自动排版位置与展开状态"
+        >
           <RotateCcw size={12} /> 自动整理
         </button>
       )}
 
-      <button
-        type="button"
-        className={`st-btn st-btn-sm ${focusLineage ? 'st-btn-active' : 'st-btn-ghost'}`}
-        onClick={onToggleFocusLineage}
-        title="选中节点时淡化无关节点和连线"
-      >
-        <Focus size={13} /> 聚焦链路
-      </button>
+      <div className="dag-options-anchor" ref={popoverRef}>
+        <button
+          ref={triggerRef}
+          type="button"
+          className={`st-btn st-btn-sm dag-options-trigger ${optionsOpen || activeSecondaryCount > 0 ? 'st-btn-active' : 'st-btn-ghost'}`}
+          data-testid="dag-more-options"
+          aria-expanded={optionsOpen}
+          aria-haspopup="dialog"
+          onClick={() => setOptionsOpen(v => !v)}
+          title="视角、筛选、编排方向与聚焦选项"
+        >
+          <SlidersHorizontal size={12} /> 视图选项
+          {activeSecondaryCount > 0 && <span className="dag-options-dot">{activeSecondaryCount}</span>}
+        </button>
+
+        {optionsOpen && (
+          <div className="dag-options-popover" role="dialog" aria-label="编排图视图选项">
+            {hasTasks && (
+              <div className="dag-opt-group">
+                <span className="dag-opt-label">信息视角</span>
+                <div className="st-segmented st-segmented-sm" role="group" aria-label="信息视角">
+                  <button type="button" aria-selected={perspective === 'execution'} onClick={() => onPerspectiveChange('execution')}>
+                    <Activity size={12} /> 实际执行
+                  </button>
+                  <button type="button" aria-selected={perspective === 'schedule'} onClick={() => onPerspectiveChange('schedule')}>
+                    <Flame size={12} /> 关键路径
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {hasTasks && (
+              <div className="dag-opt-group">
+                <span className="dag-opt-label">节点筛选</span>
+                <div className="st-segmented st-segmented-sm" role="group" aria-label="节点筛选">
+                  <button type="button" aria-selected={filterMode === 'all'} onClick={() => onFilterModeChange('all')}>全部</button>
+                  <button type="button" aria-selected={filterMode === 'tasks'} onClick={() => onFilterModeChange('tasks')}>仅开发</button>
+                  <button type="button" aria-selected={filterMode === 'critical'} onClick={() => onFilterModeChange('critical')}>CP</button>
+                  {failedCount > 0 && (
+                    <button type="button" aria-selected={filterMode === 'failed'} onClick={() => onFilterModeChange('failed')}>
+                      异常 ({failedCount})
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="dag-opt-group">
+              <span className="dag-opt-label">编排方向与聚焦</span>
+              <div className="dag-opt-row">
+                <div className="st-segmented st-segmented-sm" role="group" aria-label="编排方向">
+                  <button type="button" aria-selected={layoutMode !== 'horizontal'} onClick={() => onLayoutModeChange('vertical')} title="纵向阶段泳道">
+                    <ArrowDownUp size={12} /> 纵向
+                  </button>
+                  <button type="button" aria-selected={layoutMode === 'horizontal'} onClick={() => onLayoutModeChange('horizontal')} title="横向全景展开">
+                    <ArrowLeftRight size={12} /> 横向
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  className={`st-btn st-btn-sm ${focusLineage ? 'st-btn-active' : 'st-btn-ghost'}`}
+                  onClick={onToggleFocusLineage}
+                  title="选中节点时淡化无关节点和连线"
+                >
+                  <Focus size={13} /> 聚焦链路
+                </button>
+              </div>
+            </div>
+
+            {hasSchedule && onToggleScheduleEstimates && (
+              <div className="dag-opt-group">
+                <span className="dag-opt-label">排期与估算指标</span>
+                <div className="dag-opt-row">
+                  <button
+                    type="button"
+                    className={`st-btn st-btn-sm ${showScheduleEstimates ? 'st-btn-active' : 'st-btn-ghost'}`}
+                    data-testid="dag-opt-toggle-estimates"
+                    aria-pressed={Boolean(showScheduleEstimates)}
+                    onClick={onToggleScheduleEstimates}
+                    title="在摘要条展开或收起关键路径 (CP)、PERT 工期与故事点参考估算"
+                  >
+                    <Flame size={12} /> {showScheduleEstimates ? '隐藏关键路径与估算' : '显示关键路径与估算'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="dag-opt-divider" />
+
+            <div className="dag-opt-footer">
+              <span className={`dag-exec-mode-pill${isParallelExecution ? ' is-parallel' : ''}`}>
+                {executionModeBadge}
+              </span>
+              {onOpenWorkflowConfig && (
+                <button
+                  type="button"
+                  className="st-link-btn"
+                  data-testid="dag-goto-workflow-config"
+                  onClick={() => { setOptionsOpen(false); onOpenWorkflowConfig(); }}
+                >
+                  编辑流程草稿 →
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

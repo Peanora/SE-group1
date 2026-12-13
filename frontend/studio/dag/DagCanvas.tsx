@@ -9,11 +9,9 @@ import {
   type OnNodesChange,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { Crosshair, Maximize2, Minus, Move, Plus } from 'lucide-react';
+import { Columns2, Crosshair, Maximize2, Minus, Move, Plus } from 'lucide-react';
 import type { RunRecord } from '../types';
 import {
-  NODE_HEIGHT,
-  NODE_WIDTH,
   type AnyDagNode,
   type DagFilterMode,
   type DagNodeData,
@@ -24,7 +22,16 @@ import {
 } from './types';
 import { collectLineage, loadSavedPositions } from './layout';
 import { edgeTypes, nodeTypes } from './DagNodeCards';
-import { buildDagEdges, buildDagNodes, buildVisibleGraph, computeInitialFocusIds } from './canvas-helpers';
+import {
+  buildDagEdges,
+  buildDagNodes,
+  buildVisibleGraph,
+  computeInitialViewport,
+  computeWidthFitViewport,
+  findPriorityFocusAnchor,
+  type DagViewportTarget,
+  type InitialViewportMode,
+} from './canvas-helpers';
 
 const COMPACT_ZOOM_THRESHOLD = 70;
 
@@ -45,6 +52,7 @@ export function DagCanvas({
   run,
   layout,
   codingExpanded,
+  maxCols,
   perspective,
   filterMode,
   selectedId,
@@ -52,6 +60,7 @@ export function DagCanvas({
   resetTick,
   onSelect,
   onHasCustomChange,
+  onContainerWidthChange,
 }: {
   items: GraphItem[];
   returnEdges: DagReturnEdgeSpec[];
@@ -59,6 +68,7 @@ export function DagCanvas({
   run: RunRecord | null;
   layout: LayoutResult;
   codingExpanded: boolean;
+  maxCols: number;
   perspective: DagPerspective;
   filterMode: DagFilterMode;
   selectedId: string | null;
@@ -66,17 +76,20 @@ export function DagCanvas({
   resetTick: number;
   onSelect: (id: string | null) => void;
   onHasCustomChange: (hasCustom: boolean) => void;
+  onContainerWidthChange?: (width: number) => void;
 }) {
   const rf = useReactFlow();
   const rfRef = useRef(rf);
   rfRef.current = rf;
+  const shellRef = useRef<HTMLDivElement>(null);
 
-  const [zoomPct, setZoomPct] = useState(92);
+  const [zoomPct, setZoomPct] = useState(90);
   const [compactZoom, setCompactZoom] = useState(false);
+  const [viewportMode, setViewportMode] = useState<InitialViewportMode>('fit-width');
   const [collapsedBands, setCollapsedBands] = useState<Record<string, boolean>>({});
   const itemById = useMemo(() => new Map(items.map(i => [i.id, i])), [items]);
 
-  const storageKey = `taskflow:dag-full-v3:${run?.id || 'preview'}:${layout.resolvedMode}:${codingExpanded ? 'exp' : 'col'}`;
+  const storageKey = `taskflow:dag-full-v4:${run?.id || 'preview'}:${layout.resolvedMode}:${codingExpanded ? 'exp' : 'col'}:${maxCols}`;
   const [customPositions, setCustomPositions] = useState<Record<string, { x: number; y: number }>>(() => loadSavedPositions(storageKey));
 
   useEffect(() => {
@@ -85,15 +98,17 @@ export function DagCanvas({
   }, [storageKey]);
 
   useEffect(() => {
-    if (resetTick === 0) return;
-    setCustomPositions({});
-    setCollapsedBands({});
-    try { window.localStorage.removeItem(storageKey); } catch { /* ignore */ }
-    const t = setTimeout(() => {
-      rfRef.current.fitView({ padding: 0.1, minZoom: 0.52, maxZoom: 0.96, duration: 240 });
-    }, 50);
-    return () => clearTimeout(t);
-  }, [resetTick, storageKey]);
+    const el = shellRef.current;
+    if (!el || !onContainerWidthChange) return;
+    const report = () => {
+      if (el.clientWidth > 0) onContainerWidthChange(el.clientWidth);
+    };
+    report();
+    if (typeof ResizeObserver === 'undefined') return;
+    const obs = new ResizeObserver(report);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [onContainerWidthChange]);
 
   useEffect(() => {
     onHasCustomChange(Object.keys(customPositions).length > 0 || Object.values(collapsedBands).some(Boolean));
@@ -112,6 +127,55 @@ export function DagCanvas({
   );
   const visibleItemsRef = useRef(visibleItems);
   visibleItemsRef.current = visibleItems;
+  const visiblePositionsRef = useRef(visiblePositions);
+  visiblePositionsRef.current = visiblePositions;
+  const resolvedModeRef = useRef(layout.resolvedMode);
+  resolvedModeRef.current = layout.resolvedMode;
+
+  const readCanvasSize = useCallback(() => {
+    const el = shellRef.current;
+    return {
+      width: el?.clientWidth || 1160,
+      height: el?.clientHeight || 640,
+    };
+  }, []);
+
+  const syncZoomState = useCallback((zoom: number) => {
+    const pct = Math.round(zoom * 100);
+    setZoomPct(pct);
+    setCompactZoom(pct < COMPACT_ZOOM_THRESHOLD);
+  }, []);
+
+  const applyViewportTarget = useCallback((target: DagViewportTarget | null, duration = 220) => {
+    if (!target) return;
+    rfRef.current.setViewport({ x: target.x, y: target.y, zoom: target.zoom }, { duration });
+    syncZoomState(target.zoom);
+    setViewportMode(target.mode);
+  }, [syncZoomState]);
+
+  const applyInitialReadableView = useCallback((duration = 200, explicitFocusId?: string | null) => {
+    const { width, height } = readCanvasSize();
+    const target = computeInitialViewport({
+      visibleItems: visibleItemsRef.current,
+      visiblePositions: visiblePositionsRef.current,
+      viewportWidth: width,
+      viewportHeight: height,
+      resolvedMode: resolvedModeRef.current,
+      focusNodeId: explicitFocusId ?? null,
+    });
+    applyViewportTarget(target, duration);
+  }, [readCanvasSize, applyViewportTarget]);
+
+  useEffect(() => {
+    if (resetTick === 0) return;
+    setCustomPositions({});
+    setCollapsedBands({});
+    try { window.localStorage.removeItem(storageKey); } catch { /* ignore */ }
+    const t = setTimeout(() => {
+      applyInitialReadableView(220);
+    }, 50);
+    return () => clearTimeout(t);
+  }, [resetTick, storageKey, applyInitialReadableView]);
 
   const lineage = useMemo(() => (selectedId ? collectLineage(visibleItems, selectedId) : null), [visibleItems, selectedId]);
   const matchesFilter = useCallback((item: GraphItem) => {
@@ -167,53 +231,55 @@ export function DagCanvas({
     });
   }, [storageKey]);
 
-  // Initial focus ONLY when run, layout mode, or coding task expansion changes — NEVER on SSE updates!
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      const focusIds = computeInitialFocusIds(visibleItemsRef.current);
-      if (focusIds && focusIds.length > 0) {
-        rfRef.current.fitView({
-          nodes: focusIds.map(id => ({ id })),
-          padding: 0.24,
-          minZoom: 0.82,
-          maxZoom: 0.98,
-          duration: 240,
-        });
-      } else {
-        rfRef.current.fitView({ padding: 0.08, minZoom: 0.56, maxZoom: 0.96, duration: 220 });
-      }
-    }, 60);
-    return () => clearTimeout(timer);
-  }, [run?.id, layout.resolvedMode, codingExpanded]);
+  const itemCountKey = visibleItems.length;
 
-  const handleFit = useCallback(() => {
-    rfRef.current.fitView({ padding: 0.08, minZoom: 0.3, maxZoom: 0.96, duration: 220 });
+  // Initial readable viewport ONLY when run, layout mode, task expansion, responsive columns, or node count changes — NEVER on SSE log ticks!
+  useEffect(() => {
+    if (itemCountKey === 0) return;
+    const timer = setTimeout(() => {
+      applyInitialReadableView(180);
+    }, 40);
+    return () => clearTimeout(timer);
+  }, [run?.id, layout.resolvedMode, codingExpanded, maxCols, itemCountKey, applyInitialReadableView]);
+
+  const handleFitAll = useCallback(() => {
+    rfRef.current.fitView({ padding: 0.08, minZoom: 0.25, maxZoom: 0.96, duration: 220 });
+    setViewportMode('full');
   }, []);
 
-  const activeTarget = useMemo(
-    () => visibleItems.find(i => i.status === 'failed')
-      ?? visibleItems.find(i => i.status === 'running')
-      ?? visibleItems.find(i => i.status === 'waiting')
-      ?? null,
-    [visibleItems],
-  );
+  const handleFitWidth = useCallback(() => {
+    const { width, height } = readCanvasSize();
+    const target = computeWidthFitViewport({
+      visibleItems: visibleItemsRef.current,
+      visiblePositions: visiblePositionsRef.current,
+      viewportWidth: width,
+      viewportHeight: height,
+      resolvedMode: resolvedModeRef.current,
+    });
+    applyViewportTarget(target, 220);
+  }, [readCanvasSize, applyViewportTarget]);
+
+  const activeTarget = useMemo(() => findPriorityFocusAnchor(visibleItems), [visibleItems]);
 
   const handleLocateActive = useCallback(() => {
     if (!activeTarget) return;
-    const pos = visiblePositions.get(activeTarget.id);
-    if (!pos) return;
-    rfRef.current.setCenter(pos.x + NODE_WIDTH / 2, pos.y + NODE_HEIGHT / 2, { zoom: 0.95, duration: 260 });
+    applyInitialReadableView(240, activeTarget.id);
     onSelect(activeTarget.id);
-  }, [activeTarget, visiblePositions, onSelect]);
+  }, [activeTarget, applyInitialReadableView, onSelect]);
 
   const handleMoveEnd = useCallback((_e: unknown, vp: { zoom: number }) => {
-    const pct = Math.round(vp.zoom * 100);
-    setZoomPct(pct);
-    setCompactZoom(pct < COMPACT_ZOOM_THRESHOLD);
-  }, []);
+    syncZoomState(vp.zoom);
+  }, [syncZoomState]);
 
   return (
-    <div className="dag-canvas-shell" data-testid="lifecycle-dag-canvas">
+    <div
+      ref={shellRef}
+      className={`dag-canvas-shell${compactZoom ? ' is-compact-zoom' : ''}`}
+      data-testid="lifecycle-dag-canvas"
+      data-viewport-mode={viewportMode}
+      data-zoom-pct={zoomPct}
+      data-compact-cards={compactZoom ? 'true' : 'false'}
+    >
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -221,13 +287,13 @@ export function DagCanvas({
         edgeTypes={edgeTypes}
         nodesDraggable
         nodesConnectable={false}
+        panOnScroll={maxCols <= 2}
         snapToGrid
         snapGrid={[12, 12]}
-        fitView
-        fitViewOptions={{ padding: 0.08, minZoom: 0.56, maxZoom: 0.96 }}
-        minZoom={0.28}
+        minZoom={0.25}
         maxZoom={1.75}
         proOptions={{ hideAttribution: true }}
+        onInit={() => { applyInitialReadableView(0); }}
         onNodesChange={handleNodesChange}
         onNodeDragStop={handleNodeDragStop}
         onNodeClick={(_e, node) => { if (node.type === 'dagTask') onSelect(node.id); }}
@@ -238,17 +304,40 @@ export function DagCanvas({
         <MiniMap pannable zoomable className="dag-minimap" nodeStrokeWidth={2} nodeColor={minimapNodeColor} />
       </ReactFlow>
 
-      <div className="dag-zoom-bar" aria-label="画布缩放控制">
-        <button type="button" onClick={() => rfRef.current.zoomOut({ duration: 140 })} title="缩小"><Minus size={14} /></button>
-        <span title={compactZoom ? '语义精简模式（缩放 < 70%）' : '详细卡片模式'}>{zoomPct}%</span>
-        <button type="button" onClick={() => rfRef.current.zoomIn({ duration: 140 })} title="放大"><Plus size={14} /></button>
+      <div className="dag-zoom-bar" aria-label="画布缩放与视图定位">
+        <button type="button" onClick={() => rfRef.current.zoomOut({ duration: 140 })} title="缩小" aria-label="缩小"><Minus size={14} /></button>
+        <span data-testid="dag-zoom-pct" title={compactZoom ? '紧凑卡片模式（缩放 < 70%）' : '清晰可读卡片模式'}>{zoomPct}%</span>
+        <button type="button" onClick={() => rfRef.current.zoomIn({ duration: 140 })} title="放大" aria-label="放大"><Plus size={14} /></button>
         <div className="dag-zoom-sep" />
-        <button type="button" onClick={handleFit} title="居中适配全图"><Maximize2 size={14} /></button>
+        <button
+          type="button"
+          data-testid="dag-fit-width"
+          className={viewportMode === 'fit-width' ? 'is-active' : undefined}
+          onClick={handleFitWidth}
+          title="适配宽度（左对齐清晰阅读）"
+        >
+          <Columns2 size={13} /> 适宽
+        </button>
+        <button
+          type="button"
+          data-testid="dag-fit-all"
+          className={viewportMode === 'full' ? 'is-active' : undefined}
+          onClick={handleFitAll}
+          title="一键全览整张编排图"
+        >
+          <Maximize2 size={13} /> 全览
+        </button>
         {activeTarget && (
           <>
             <div className="dag-zoom-sep" />
-            <button type="button" className="dag-locate-btn" onClick={handleLocateActive} title={`定位 ${activeTarget.title}`}>
-              <Crosshair size={13} /> 定位{activeTarget.status === 'failed' ? '异常' : activeTarget.status === 'waiting' ? '待确认' : '当前'}
+            <button
+              type="button"
+              data-testid="dag-locate-active"
+              className="dag-locate-btn"
+              onClick={handleLocateActive}
+              title={`聚焦 ${activeTarget.title} 及其直接上下游依赖`}
+            >
+              <Crosshair size={13} /> 定位{activeTarget.status === 'failed' ? '阻塞' : activeTarget.status === 'waiting' ? '待确认' : '当前'}
             </button>
           </>
         )}

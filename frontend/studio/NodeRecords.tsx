@@ -99,7 +99,13 @@ export function ContextPane({ run, node, traces, select }: { run: RunRecord; nod
 
 export function NodeLogs({ node }: { node: NodeTrace }) {
   return <div data-testid="inspector-logs-pane" className="tf-log">
-    {!node.logs?.length && <p className="tf-note">此节点还没有日志。</p>}
+    {!node.logs?.length && (
+      <p className="tf-note">
+        {node.status === 'failed'
+          ? '此节点未记录过程日志；请展开上方失败诊断中的原始报错，或查看「交接与提示词」排查。'
+          : '此节点还没有日志。'}
+      </p>
+    )}
     {[...(node.logs ?? [])].reverse().map((entry, i) => <div key={i}>
       <time>{formatTime(entry.time, true)}</time><span className={'is-' + entry.level}>{entry.category}</span>
       <div>{safeTrace(entry.message)}{entry.detail && <details><summary>详情</summary><pre className="tf-code">{safeTrace(entry.detail)}</pre></details>}</div>

@@ -122,10 +122,10 @@ export type LayoutResult = {
 };
 
 export const NODE_WIDTH = 276;
-export const NODE_HEIGHT = 152;
-export const BAND_PAD_X = 18;
-export const BAND_HEAD_H = 42;
-export const BAND_PAD_BOTTOM = 16;
+export const NODE_HEIGHT = 148;
+export const BAND_PAD_X = 16;
+export const BAND_HEAD_H = 38;
+export const BAND_PAD_BOTTOM = 12;
 
 export const STAGE_LABELS: Record<string, string> = {
   intake: '原始需求',

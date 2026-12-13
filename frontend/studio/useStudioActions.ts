@@ -2,7 +2,52 @@ import { useCallback } from 'react';
 import { studioApi } from './api';
 import type { ConfirmOptions } from './ConfirmModal';
 import type { RunContextValue } from './RunContext';
-import type { ExecutionMode, ProjectSummary, StudioViewId } from './types';
+import type {
+  AutomaticDeliveryStatus,
+  ExecutionMode,
+  HumanDecisionAction,
+  HumanDecisionRequest,
+  ProjectSummary,
+  RunRecord,
+  StudioViewId,
+} from './types';
+
+export function resolvePrdDraftToken(
+  run: Pick<RunRecord, 'id' | 'prdApproval'> | null | undefined,
+  ad: Pick<AutomaticDeliveryStatus, 'prdApproval' | 'meeting'> | null | undefined,
+): { slot: string; token: string } {
+  const runId = run?.id ?? '';
+  const approval = ad?.prdApproval ?? run?.prdApproval;
+  const round = approval?.round ?? ad?.meeting?.round ?? 1;
+  const token = approval?.challengeId?.trim() || approval?.prdHash?.trim() || ad?.meeting?.prdHash?.trim() || '';
+  return { slot: `${runId}:${round}`, token };
+}
+
+export function resolveActiveGateChallengeId(
+  run: Pick<RunRecord, 'pendingGateChallenge'> | null | undefined,
+  nodeId: string,
+): string | undefined {
+  const challenge = run?.pendingGateChallenge;
+  const challengeId = typeof challenge?.challengeId === 'string' ? challenge.challengeId.trim() : '';
+  if (!challengeId) return undefined;
+  if (challenge?.nodeId && challenge.nodeId !== nodeId) return undefined;
+  return challengeId;
+}
+
+export function buildHumanDecisionPayload(
+  nodeId: string,
+  action: HumanDecisionAction,
+  feedback?: string,
+  challengeId?: string | null,
+): HumanDecisionRequest {
+  const trimmedChallenge = typeof challengeId === 'string' ? challengeId.trim() : '';
+  return {
+    nodeId,
+    action,
+    ...(feedback !== undefined ? { feedback } : {}),
+    ...(trimmedChallenge ? { challengeId: trimmedChallenge } : {}),
+  };
+}
 
 export function useStudioActions({
   ctx,
@@ -137,13 +182,39 @@ export function useStudioActions({
     }, { successToast: '已基于当前交付源码启动新一轮增量修改', fallbackError: '启动增量修改失败' });
   }, [ctx, runMutation, setView]);
 
+  const handleHumanDecision = useCallback(async (
+    nodeId: string,
+    action: HumanDecisionAction,
+    feedback?: string,
+    challengeId?: string | null,
+  ) => {
+    if (!ctx.project || !ctx.currentRun) return;
+    const resolvedChallengeId = challengeId !== undefined
+      ? challengeId
+      : resolveActiveGateChallengeId(ctx.currentRun, nodeId);
+    const payload = buildHumanDecisionPayload(nodeId, action, feedback, resolvedChallengeId);
+    await runMutation(async () => {
+      await studioApi.humanDecision(ctx.project!.id, ctx.currentRun!.id, payload);
+      await ctx.refreshCurrentRun();
+    }, {
+      successToast: action === 'approve' ? '已批准继续执行' : action === 'revise' ? '已提交意见并重跑' : '已驳回并停止',
+      fallbackError: '人工决策提交失败',
+      rethrow: true,
+    });
+  }, [ctx, runMutation]);
+
   const handlePrdDecision = useCallback(async (action: 'approve' | 'revise', text?: string) => {
     if (!ctx.project || !ctx.currentRun) return;
-    const expectedPrdHash = ad?.prdApproval?.prdHash ?? ctx.currentRun.prdApproval?.prdHash ?? undefined;
+    const challengeId = ad?.prdApproval?.challengeId ?? ctx.currentRun.prdApproval?.challengeId;
+    const expectedPrdHash = ad?.prdApproval?.prdHash
+      ?? ctx.currentRun.prdApproval?.prdHash
+      ?? ad?.meeting?.prdHash
+      ?? undefined;
     await runMutation(async () => {
       await studioApi.approvePrd(ctx.project!.id, ctx.currentRun!.id, {
         action,
         expectedPrdHash,
+        ...(challengeId ? { challengeId } : {}),
         ...(action === 'approve' ? { note: text } : { feedback: text }),
       });
       ctx.setPrdDraft('');
@@ -177,6 +248,7 @@ export function useStudioActions({
     handleStopDelivery,
     handleMergeBranch,
     handleRunControl,
+    handleHumanDecision,
     handleIterate,
     handlePrdDecision,
     handleRetryNode,

@@ -1,7 +1,15 @@
 import { useState } from 'react';
-import { AlertOctagon, ChevronDown, ChevronRight, RefreshCw, ShieldAlert } from 'lucide-react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  RefreshCw,
+} from 'lucide-react';
 import { safeTrace } from '../../lib/agentic/diagnostics.mjs';
 import { stageName } from './ExecutionFlowChart';
+import { analyzeRunDiagnosis } from './failure-diagnosis';
+import './failure-diagnosis.css';
 import type { AutomaticDeliveryStatus, DiagnosticItem, RunRecord } from './types';
 
 export function deriveDiagnostics(run: RunRecord, ad: AutomaticDeliveryStatus | null): DiagnosticItem[] {
@@ -11,8 +19,7 @@ export function deriveDiagnostics(run: RunRecord, ad: AutomaticDeliveryStatus | 
   const status = ad?.status ?? run.automaticDelivery?.status ?? run.status;
   if (!['failed', 'stopped', 'interrupted'].includes(status)) return [];
 
-  const traces = Object.values(ad?.nodeTraces ?? run.nodeTraces ?? {});
-  const failedTraces = traces.filter(t => t.status === 'failed');
+  const failedTraces = Object.values(ad?.nodeTraces ?? run.nodeTraces ?? {}).filter(t => t.status === 'failed');
   if (failedTraces.length > 0) {
     return failedTraces.map((trace, i) => ({
       id: `DIAG-${String(i + 1).padStart(2, '0')}`,
@@ -41,110 +48,13 @@ export function deriveDiagnostics(run: RunRecord, ad: AutomaticDeliveryStatus | 
   }];
 }
 
-function DiagnosticRow({
-  item,
-  canRetry,
-  busy,
-  onRetryNode,
-  onInspectStage,
-}: {
-  item: DiagnosticItem;
-  canRetry: boolean;
-  busy: boolean;
-  onRetryNode?: (nodeId: string, feedback: string) => Promise<void>;
-  onInspectStage?: (stageId: string) => void;
-}) {
-  const [retryOpen, setRetryOpen] = useState(false);
-  const [feedback, setFeedback] = useState('');
-  const isWarning = item.severity === 'warning';
-  const retryLabel = stageName(item.recommendedRetryNode);
-  const archiveOnly = item.recommendedRetryNode === 'release';
-
+function FoldSummary({ label }: { label: string }) {
   return (
-    <article className={`tf-diag-item${isWarning ? ' is-warn' : ''}`} data-testid={`diagnostic-item-${item.id}`}>
-      <div className="tf-diag-item-head">
-        <span className={`tf-diag-sev${isWarning ? ' is-warn' : ''}`}>
-          {isWarning ? '提示' : '阻塞'}
-        </span>
-        <code className="tf-diag-id">{item.id}</code>
-        <span className="tf-diag-stage">{stageName(item.stageId)}</span>
-        <strong className="tf-diag-title">{safeTrace(item.title)}</strong>
-        <div className="tf-diag-actions">
-          {onInspectStage && (
-            <button type="button" className="tf-link" onClick={() => onInspectStage(item.stageId)}>
-              定位节点
-            </button>
-          )}
-          {canRetry && onRetryNode && (
-            <button
-              type="button"
-              className="st-btn st-btn-sm st-btn-ghost"
-              disabled={busy}
-              onClick={() => setRetryOpen(v => !v)}
-            >
-              <RefreshCw size={13} /> 从「{retryLabel}」重试
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div className="tf-diag-compare">
-        <div className="tf-diag-cell">
-          <span>预期结果</span>
-          <p>{safeTrace(item.expected)}</p>
-        </div>
-        <div className="tf-diag-cell is-actual">
-          <span>实际观测</span>
-          <p>{safeTrace(item.actual)}</p>
-        </div>
-      </div>
-
-      {item.evidenceSnippet && (
-        <details className="tf-diag-evidence">
-          <summary>
-            <ChevronRight size={13} className="tf-diag-chev-closed" />
-            <ChevronDown size={13} className="tf-diag-chev-open" />
-            查看原始失败片段
-          </summary>
-          <pre>{safeTrace(item.evidenceSnippet)}</pre>
-        </details>
-      )}
-
-      {retryOpen && onRetryNode && (
-        <form
-          className="tf-diag-retry-box"
-          onSubmit={e => {
-            e.preventDefault();
-            void onRetryNode(item.recommendedRetryNode, feedback.trim()).then(() => {
-              setRetryOpen(false);
-              setFeedback('');
-            }).catch(() => {});
-          }}
-        >
-          <div className="tf-diag-blast">
-            <span>重跑起点：<strong>{retryLabel}</strong></span>
-            {item.blastRadius.length > 0 && (
-              <span>影响下游：{item.blastRadius.map(stageName).join(' → ')}</span>
-            )}
-          </div>
-          {!archiveOnly && (
-            <textarea
-              rows={2}
-              maxLength={4000}
-              value={feedback}
-              onChange={e => setFeedback(e.target.value)}
-              placeholder={`补充给「${retryLabel}」的修复说明（可选）`}
-            />
-          )}
-          <div className="st-btn-row">
-            <button type="button" className="st-btn st-btn-sm st-btn-ghost" onClick={() => setRetryOpen(false)}>取消</button>
-            <button type="submit" className="st-btn st-btn-sm st-btn-primary" disabled={busy}>
-              {archiveOnly ? '重新打包并复验' : '确认重跑并授权用量'}
-            </button>
-          </div>
-        </form>
-      )}
-    </article>
+    <summary>
+      <ChevronRight size={13} className="tfd-chev-closed" aria-hidden="true" />
+      <ChevronDown size={13} className="tfd-chev-open" aria-hidden="true" />
+      {label}
+    </summary>
   );
 }
 
@@ -153,50 +63,319 @@ export function DiagnosticActionCard({
   automatic,
   busy,
   onRetryNode,
+  onRetryArchive,
   onInspectStage,
 }: {
   run: RunRecord;
   automatic: AutomaticDeliveryStatus | null;
   busy: boolean;
   onRetryNode?: (nodeId: string, feedback: string) => Promise<void>;
+  onRetryArchive?: () => void;
   onInspectStage?: (stageId: string) => void;
 }) {
+  const [retryOpen, setRetryOpen] = useState(false);
+  const [feedback, setFeedback] = useState('');
+
   const ad = automatic ?? run.automaticDelivery ?? null;
   const diagnostics = deriveDiagnostics(run, ad);
-  if (!diagnostics.length) return null;
+  const diagnosis = analyzeRunDiagnosis(run, ad, diagnostics);
 
-  const status = ad?.status ?? run.status;
-  const isStopped = status === 'stopped';
-  const canRetry = ['failed', 'paused', 'interrupted', 'interrupted_recoverable', 'stopped'].includes(status)
-    && (ad?.engine === 'agentic' || run.executionMode === 'brownfield');
+  if (!diagnosis.isTerminalIssue) return null;
+
+  const { reason, passedEvidence, reviewStep, missingEvidence, extraDiagnostics, primaryAction } = diagnosis;
+  const primaryTrace = (ad?.nodeTraces ?? run.nodeTraces ?? {})[diagnosis.primaryStageId];
+  const primarySnippet = safeTrace(
+    diagnostics.find(d => d.stageId === diagnosis.primaryStageId)?.evidenceSnippet
+    || primaryTrace?.logs?.filter(l => l.level === 'error').slice(-2).map(l => l.message).join('\n')
+    || '',
+  ).trim();
+  const showSnippet = Boolean(primarySnippet && primarySnippet !== reason.rawError);
+  const unknownUsageCalls = ad?.usage?.unknownUsageCalls ?? 0;
+  const currentStepTitle = reason.kind === 'operator_cancelled'
+    ? '停止说明'
+    : reason.tone === 'halt'
+      ? '中断说明'
+      : '未通过原因';
+  const hasDisclosures = Boolean(
+    (reason.hasExpandableRaw && reason.rawError)
+    || showSnippet
+    || missingEvidence.length > 0
+    || extraDiagnostics.length > 0,
+  );
 
   return (
     <section
-      className={`tf-diag-card${isStopped ? ' is-warn' : ''}`}
+      className="tfd-panel"
       data-testid="diagnostic-action-card"
-      aria-label="阻塞诊断与修复建议"
+      aria-label="失败诊断与处理路径"
     >
-      <header className="tf-diag-head">
-        <div className="tf-diag-head-left">
-          {isStopped ? <ShieldAlert size={18} /> : <AlertOctagon size={18} />}
-          <div>
-            <h3>{isStopped ? '运行已停止 · 可从检查点恢复或重试' : `阻塞诊断（${diagnostics.length} 项）`}</h3>
-            <p>{safeTrace(run.deliverySummary?.headline || ad?.error || '请查看下方预期与实测差异，定位问题并选择语义重跑起点。')}</p>
+      <header className="tfd-hero">
+        <div className="tfd-hero-main">
+          <div className="tfd-eyebrow">
+            <span className={`tfd-badge is-${reason.tone}`}>{reason.badge}</span>
+            <span className="tfd-stage-tag">
+              {diagnosis.primaryStageLabel}
+              {diagnosis.primaryRound && diagnosis.primaryRound > 1 ? ` · 第 ${diagnosis.primaryRound} 轮` : ''}
+            </span>
           </div>
+          <h3 className="tfd-title">{reason.headline}</h3>
+          {primaryAction.caution ? (
+            <p className="tfd-caution" data-testid="primary-action-caution" role="note">
+              {primaryAction.caution}
+            </p>
+          ) : primaryAction.disabledReason ? (
+            <p className="tfd-caution" role="note">{primaryAction.disabledReason}</p>
+          ) : null}
+        </div>
+
+        <div className="tfd-hero-actions" data-testid="primary-next-action">
+          {primaryAction.kind === 'retry_archive' && onRetryArchive && (
+            <button
+              type="button"
+              className="st-btn st-btn-primary"
+              data-testid="primary-retry-archive"
+              disabled={busy}
+              onClick={onRetryArchive}
+            >
+              <RefreshCw size={14} aria-hidden="true" /> {primaryAction.label}
+            </button>
+          )}
+          {primaryAction.kind === 'retry_node' && primaryAction.nodeId && onRetryNode && (
+            <button
+              type="button"
+              className="st-btn st-btn-primary"
+              data-testid="primary-retry-open"
+              aria-expanded={retryOpen}
+              aria-controls="tfd-primary-retry-form"
+              disabled={busy}
+              onClick={() => setRetryOpen(v => !v)}
+            >
+              <RefreshCw size={14} aria-hidden="true" /> {primaryAction.label}
+            </button>
+          )}
+          {onInspectStage && (
+            <button
+              type="button"
+              className="tf-link tfd-jump"
+              onClick={() => onInspectStage(diagnosis.primaryStageId)}
+            >
+              定位到「{diagnosis.primaryStageLabel}」 <ArrowRight size={13} aria-hidden="true" />
+            </button>
+          )}
         </div>
       </header>
-      <div className="tf-diag-list">
-        {diagnostics.map(item => (
-          <DiagnosticRow
-            key={item.id}
-            item={item}
-            canRetry={canRetry}
-            busy={busy}
-            onRetryNode={onRetryNode}
-            onInspectStage={onInspectStage}
-          />
-        ))}
-      </div>
+
+      {retryOpen && primaryAction.kind === 'retry_node' && primaryAction.nodeId && onRetryNode && (
+        <form
+          id="tfd-primary-retry-form"
+          className="tfd-retry-form"
+          data-testid="primary-retry-form"
+          onKeyDown={e => { if (e.key === 'Escape') setRetryOpen(false); }}
+          onSubmit={e => {
+            e.preventDefault();
+            if (!primaryAction.nodeId) return;
+            void onRetryNode(primaryAction.nodeId, feedback.trim()).then(() => {
+              setRetryOpen(false);
+              setFeedback('');
+            }).catch(() => {});
+          }}
+        >
+          <div className="tfd-retry-scope">
+            <span>{primaryAction.scopeHint}</span>
+            {primaryAction.blastRadius.length > 0 && (
+              <span>后续重算：{primaryAction.blastRadius.map(stageName).join(' → ')}</span>
+            )}
+          </div>
+          {!primaryAction.archiveOnly && (
+            <textarea
+              rows={2}
+              maxLength={4000}
+              aria-label={`给「${stageName(primaryAction.nodeId)}」的补充说明`}
+              value={feedback}
+              onChange={e => setFeedback(e.target.value)}
+              placeholder={`可选：补充给「${stageName(primaryAction.nodeId)}」的说明或修复要求`}
+            />
+          )}
+          <div className="st-btn-row">
+            <button type="button" className="st-btn st-btn-sm st-btn-ghost" onClick={() => setRetryOpen(false)}>
+              取消
+            </button>
+            <button
+              type="submit"
+              className="st-btn st-btn-sm st-btn-primary"
+              data-testid="primary-retry-confirm"
+              disabled={busy}
+            >
+              {primaryAction.archiveOnly ? '重新打包并复验' : '确认重跑并授权用量'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      <ol className="tfd-timeline" aria-label="本轮失败时间线">
+        {passedEvidence.length > 0 && (
+          <li className="tfd-step is-passed is-compact" data-testid="timeline-passed-evidence">
+            <span className="tfd-dot" aria-hidden="true" />
+            <div className="tfd-passed-row">
+              <span className="tfd-step-label">已通过</span>
+              <ul className="tfd-evidence-list">
+                {passedEvidence.map(item => (
+                  <li key={item.stageId}>
+                    {onInspectStage ? (
+                      <button
+                        type="button"
+                        className="tfd-evidence-chip"
+                        onClick={() => onInspectStage(item.stageId)}
+                      >
+                        <CheckCircle2 size={13} aria-hidden="true" />
+                        <span>
+                          <strong>{item.label}</strong>
+                          {item.isHistoricalRound ? '（上轮）' : ''}
+                          {' '}
+                          <span className="tfd-mono-num">{item.summary}</span>
+                        </span>
+                      </button>
+                    ) : (
+                      <span className="tfd-evidence-chip">
+                        <CheckCircle2 size={13} aria-hidden="true" />
+                        <span>
+                          <strong>{item.label}</strong>
+                          {item.isHistoricalRound ? '（上轮）' : ''}
+                          {' '}
+                          <span className="tfd-mono-num">{item.summary}</span>
+                        </span>
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </li>
+        )}
+
+        {reviewStep && (
+          <li className="tfd-step is-review" data-testid="timeline-review-opinion">
+            <span className="tfd-dot" aria-hidden="true" />
+            <div className="tfd-step-head">
+              <span className="tfd-step-label">审查结论</span>
+              <span className="tfd-step-sub">
+                {reviewStep.isPriorRound ? `上轮 · ${reviewStep.routingLabel}` : reviewStep.routingLabel}
+              </span>
+              {onInspectStage && (
+                <button type="button" className="tf-link" onClick={() => onInspectStage('review')}>
+                  查看审查记录
+                </button>
+              )}
+            </div>
+            <div className="tfd-step-body">
+              <p>{reviewStep.summary}</p>
+              {reviewStep.topIssues.length > 0 && (
+                <ul className="tfd-issue-list" data-testid="review-blocking-issues">
+                  {reviewStep.topIssues.map((issue, idx) => (
+                    <li key={idx}>{issue}</li>
+                  ))}
+                </ul>
+              )}
+              {reviewStep.advisoryIssues.length > 0 && (
+                <details className="tfd-fold" data-testid="review-advisory-details">
+                  <FoldSummary label={`非阻塞建议（${reviewStep.advisoryIssues.length}）`} />
+                  <ul className="tfd-issue-list tfd-fold-list">
+                    {reviewStep.advisoryIssues.map((issue, idx) => (
+                      <li key={idx}>{issue}</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </div>
+          </li>
+        )}
+
+        <li
+          className={`tfd-step is-current-${reason.tone}`}
+          data-testid="timeline-current-interruption"
+        >
+          <span className="tfd-dot" aria-hidden="true" />
+          <div className="tfd-step-head">
+            <span className="tfd-step-label">{currentStepTitle}</span>
+            <span className="tfd-step-sub">
+              {diagnosis.primaryStageLabel}
+              {reviewStep?.isPriorRound ? ' · 补测' : diagnosis.primaryRound ? ` · 第 ${diagnosis.primaryRound} 轮` : ''}
+            </span>
+          </div>
+          <div className="tfd-step-body">
+            <p>{reason.detail}</p>
+
+            {reason.budgetMetrics && (
+              <div className="tfd-budget-strip" data-testid="diagnosis-budget-metrics">
+                {reason.budgetMetrics.unit === 'tokens' ? (
+                  <>
+                    <span>触发校验 <strong>{reason.budgetMetrics.used.toLocaleString()}</strong> / 上限 <strong>{reason.budgetMetrics.limit.toLocaleString()}</strong> tokens</span>
+                    <span>超出 <strong>{reason.budgetMetrics.overage.toLocaleString()}</strong></span>
+                    {unknownUsageCalls > 0 && (
+                      <span>另有 <strong>{unknownUsageCalls}</strong> 次未知用量</span>
+                    )}
+                  </>
+                ) : (
+                  <span>模型调用上限 <strong>{reason.budgetMetrics.limit.toLocaleString()}</strong> 次</span>
+                )}
+              </div>
+            )}
+
+            {hasDisclosures && (
+              <div className="tfd-disclosures">
+                {reason.hasExpandableRaw && reason.rawError && (
+                  <details className="tfd-fold" data-testid="raw-error-details">
+                    <FoldSummary label="原始报错" />
+                    <pre>{reason.rawError}</pre>
+                  </details>
+                )}
+
+                {showSnippet && (
+                  <details className="tfd-fold" data-testid="raw-snippet-details">
+                    <FoldSummary label="失败日志片段" />
+                    <pre>{primarySnippet}</pre>
+                  </details>
+                )}
+
+                {missingEvidence.length > 0 && (
+                  <details className="tfd-fold" data-testid="missing-evidence-summary">
+                    <FoldSummary label={`缺失证据（${missingEvidence.length}）`} />
+                    <ul className="tfd-issue-list tfd-fold-list">
+                      {missingEvidence.map(item => (
+                        <li key={item.id}>{item.label}</li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+
+                {extraDiagnostics.length > 0 && (
+                  <details className="tfd-fold" data-testid="extra-diagnostics-details">
+                    <FoldSummary label={`诊断细节（${extraDiagnostics.length}）`} />
+                    <ul className="tfd-extra-list">
+                      {extraDiagnostics.map(item => (
+                        <li key={item.id} className="tfd-extra-item" data-testid={`diagnostic-item-${item.id}`}>
+                          <div className="tfd-extra-item-head">
+                            <code className="tfd-mono-num">{item.id}</code>
+                            <span className="tfd-stage-tag">{stageName(item.stageId)}</span>
+                            <strong>{safeTrace(item.title)}</strong>
+                            {onInspectStage && (
+                              <button type="button" className="tf-link" onClick={() => onInspectStage(item.stageId)}>
+                                定位节点
+                              </button>
+                            )}
+                          </div>
+                          <p>预期：{safeTrace(item.expected)}</p>
+                          <p>实际：{safeTrace(item.actual)}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+              </div>
+            )}
+          </div>
+        </li>
+      </ol>
     </section>
   );
 }

@@ -3,6 +3,8 @@ import { useState } from 'react';
 import { matchesCase, TestCases } from './TestCases';
 import { CheckCircle2, CircleDashed, FileCode2, FileText, Search, ChevronRight, XCircle } from 'lucide-react';
 import { executionDetail, resultLabel, summarizeCoverage, verifiedCount } from './coverage';
+import { routingLabel } from './failure-diagnosis';
+import './failure-diagnosis.css';
 import type { AutomaticDeliveryStatus, NodeReviewSeats, NodeTestSuite, RunRecord, SessionSwitchEvidence } from './types';
 
 type ShowDocument = { openDocument: (name: string) => void };
@@ -45,7 +47,8 @@ function verifiedArchiveTests(ad: AutomaticDeliveryStatus | null, kind: string) 
   return { key: zip.sha256.slice(0, 12), data: { ...result, kind } };
 }
 
-type EvidenceProps = { suite: NodeTestSuite; script?: string } & ShowDocument;
+type HistoricalNotice = { sourceRound?: number; running?: boolean };
+type EvidenceProps = { suite: NodeTestSuite; script?: string; historicalNotice?: HistoricalNotice | null } & ShowDocument;
 
 export function TestEvidence({ ad, archive, chooseArchive, ...props }: EvidenceProps & {
   ad: AutomaticDeliveryStatus | null; archive: boolean; chooseArchive: (value: boolean) => void;
@@ -64,7 +67,7 @@ export function TestEvidence({ ad, archive, chooseArchive, ...props }: EvidenceP
   </>;
 }
 
-function TestRun({ suite, openDocument, script }: EvidenceProps) {
+function TestRun({ suite, openDocument, script, historicalNotice = null }: EvidenceProps) {
   const [filter, setFilter] = useState<'all' | 'attention'>('all');
   const [query, setQuery] = useState('');
   const samples = suite.cases || [];
@@ -73,22 +76,45 @@ function TestRun({ suite, openDocument, script }: EvidenceProps) {
   const durations = samples.flatMap(c => c.requestDurationsMs || []).sort((a, b) => a - b);
   const shown = samples.filter(c => (filter === 'all' || !c.passed || c.skipped || c.notRun)
     && matchesCase(c, target));
+  const isHistorical = Boolean(historicalNotice);
   return <section className="tf-test" data-testid="test-results">
     <div className="tf-heading-line">
-      <h3>{suite.kind === 'api_http_sqlite' ? 'HTTP 接口用例' : suite.kind === 'e2e_browser_edge' ? 'Playwright 浏览器用例' : '开发自测'}</h3>
-      <div className="st-btn-row">{suite.scriptArtifact && <button className="st-btn st-btn-sm st-btn-ghost" onClick={() => openDocument(suite.scriptArtifact!)}>
+      <h3>
+        {suite.kind === 'api_http_sqlite' ? 'HTTP 接口用例' : suite.kind === 'e2e_browser_edge' ? 'Playwright 浏览器用例' : '开发自测'}
+        {isHistorical ? '（上轮历史记录）' : ''}
+      </h3>
+      <div className="st-btn-row">{suite.scriptArtifact && <button type="button" className="st-btn st-btn-sm st-btn-ghost" onClick={() => openDocument(suite.scriptArtifact!)}>
         <FileCode2 size={15} />测试脚本
       </button>}
-      {suite.logArtifact && <button className="st-btn st-btn-sm st-btn-ghost" onClick={() => openDocument(suite.logArtifact!)}>
+      {suite.logArtifact && <button type="button" className="st-btn st-btn-sm st-btn-ghost" onClick={() => openDocument(suite.logArtifact!)}>
         <FileText size={14} />原始日志
       </button>}</div>
     </div>
-    <div className="tf-test-stats">
-      <span><CheckCircle2 size={16} />{suite.passed} 通过</span>
-      <span className={suite.failed ? 'is-bad' : ''}><XCircle size={16} />{suite.failed} 失败</span>
-      <span><CircleDashed size={16} />{suite.skipped ? '已跳过' : omitted + ' 未执行'}</span>
+    {historicalNotice && (
+      <div className="tfd-stale-banner" data-testid="stale-test-evidence-notice" role="note">
+        <strong>{historicalNotice.sourceRound ? `第 ${historicalNotice.sourceRound} 轮的测试记录` : '此前的测试记录'}</strong>
+        <p>
+          {historicalNotice.running ? '本轮正在执行，尚无新结果。' : '本轮在产出新测试结果前中断。'}
+          以下用例和日志来自此前的执行。
+        </p>
+      </div>
+    )}
+    <div className={`tf-test-stats${isHistorical ? ' tfd-test-stats-historical' : ''}`}>
+      <span><CheckCircle2 size={16} />{isHistorical ? `上轮 ${suite.passed} 通过` : `${suite.passed} 通过`}</span>
+      {isHistorical ? (
+        <>
+          {!!suite.failed && <span>上轮 {suite.failed} 失败</span>}
+          {!!omitted && <span>上轮 {omitted} 未执行</span>}
+          <span><CircleDashed size={16} />{historicalNotice?.running ? '等待本轮结果' : '本轮中断无新结果'}</span>
+        </>
+      ) : (
+        <>
+          <span className={suite.failed ? 'is-bad' : ''}><XCircle size={16} />{suite.failed} 失败</span>
+          <span><CircleDashed size={16} />{suite.skipped ? '已跳过' : omitted + ' 未执行'}</span>
+        </>
+      )}
       {!!durations.length && <span>{durations.length} 次请求　P95 {durations[Math.ceil(durations.length * .95) - 1].toFixed(1)} ms</span>}
-      {!!(suite.failed || omitted) && samples.length > 0 && <button className="tf-link" onClick={() => setFilter(filter === 'all' ? 'attention' : 'all')}>{filter === 'all' ? '只看异常' : '全部用例'}</button>}
+      {!!(suite.failed || omitted) && samples.length > 0 && <button type="button" className="tf-link" onClick={() => setFilter(filter === 'all' ? 'attention' : 'all')}>{filter === 'all' ? '只看异常' : '全部用例'}</button>}
     </div>
     {suite.sessionSwitch && <SessionSwitchCheck check={suite.sessionSwitch} />}
     {suite.failures?.map((f, i) => <div key={i} className="tf-failure">
@@ -100,13 +126,20 @@ function TestRun({ suite, openDocument, script }: EvidenceProps) {
       </label>
       <span role="status">{shown.length ? shown.length + ' / ' + samples.length + ' 条' : '没有匹配的用例'}</span>
     </div>}
-    <TestCases cases={shown} script={script} />
+    <TestCases cases={shown} script={script} isHistorical={isHistorical} running={historicalNotice?.running} />
     {!samples.length && !suite.skipped && <p className="tf-note">本轮没有逐条用例记录，请查看执行日志。</p>}
     {suite.rawLog && <details className="tf-fold"><summary>执行日志</summary><pre className="tf-code">{safeTrace(suite.rawLog)}</pre></details>}
   </section>;
 }
 
-export function ReviewEvidence({ review, openDocument }: { review: NodeReviewSeats } & ShowDocument) {
+export function ReviewEvidence({
+  review,
+  openDocument,
+  isHistoricalPriorRound = false,
+}: {
+  review: NodeReviewSeats;
+  isHistoricalPriorRound?: boolean;
+} & ShowDocument) {
   const { metrics } = review;
   return <section className="tf-review" data-testid="review-results">
     <div className="tf-heading-line">
@@ -115,6 +148,20 @@ export function ReviewEvidence({ review, openDocument }: { review: NodeReviewSea
         <FileText size={15} />查看审查报告
       </button>}
     </div>
+    {review.routing && (
+      <div className="tfd-review-context" data-testid="review-routing-context">
+        <strong>{routingLabel(review.routing)}</strong>
+        <span>
+          {isHistoricalPriorRound
+            ? '此为上一轮审查意见，已触发同候选补测；后续补测在下游中断。'
+            : review.routing === 'reverify_same_candidate'
+              ? '保留当前候选代码，仅需补充验证用例后重新复验。'
+              : review.routing === 'rework_code'
+                ? '存在需修改代码解决的阻塞缺陷。'
+                : '审查已确认放行条件。'}
+        </span>
+      </div>
+    )}
     {metrics && <dl className="tf-review-metrics" data-testid="review-metrics-strip">
       <div><dt>源代码行数</dt><dd>{metrics.sloc}</dd></div>
       <div><dt>问题总数</dt><dd>{metrics.errTotal}</dd></div>
@@ -163,18 +210,35 @@ export function ReleaseEvidence({ run, ad, openDocument, select }: {
   const attempt = ad?.attempts?.at(-1);
   const unit = attempt?.selfCheck;
   const review = attempt?.review;
+  const traces = ad?.nodeTraces ?? run.nodeTraces ?? {};
+  const runStatus = ad?.status ?? run.status ?? 'idle';
+  const haltedBeforeRelease = ['failed', 'stopped', 'interrupted'].includes(runStatus) && !v;
   const { functional: requirements, gaps } = summarizeCoverage(run.rtm ?? ad?.rtm);
   const p0 = requirements.filter(row => row.priority === 'P0');
   const core = p0.length ? p0 : requirements;
   const coverage = verifiedCount(core);
-  const missing = '等待记录';
+  const missing = haltedBeforeRelease ? '未到达封包' : '等待记录';
+  const traceCodingSuite = traces.coding?.testSuite;
+  const traceReviewSeats = traces.review?.reviewSeats;
+  const unitDetail = unit
+    ? `${unit.testsPassed} 条通过，${unit.testsFailed} 条失败`
+    : traceCodingSuite
+      ? `节点自测 ${traceCodingSuite.passed} 条通过（未归档）`
+      : traces.coding?.status === 'passed'
+        ? '开发节点已通过（未归档）'
+        : missing;
+  const reviewDetail = review
+    ? `${review.openBlockingIssues} 项阻塞，${review.advisoryCount} 项建议`
+    : traceReviewSeats
+      ? `上轮审查 ${traceReviewSeats.openBlockingIssues} 项阻塞（${routingLabel(traceReviewSeats.routing)}）`
+      : missing;
   const rows: [string, boolean | undefined, string][] = [
-    ['开发自测', report?.exitCriteria?.unit_passed, unit ? unit.testsPassed + ' 条通过，' + unit.testsFailed + ' 条失败' : missing],
+    ['开发自测', report?.exitCriteria?.unit_passed, unitDetail],
     ['核心需求', report?.exitCriteria?.p0_verified, core.length ? (p0.length ? 'P0　' : '') + coverage + ' / ' + core.length + ' 项' : missing],
-    ['独立审查', report?.exitCriteria?.no_blocking_review, review ? review.openBlockingIssues + ' 项阻塞，' + review.advisoryCount + ' 项建议' : missing],
-    ['冷启动', v?.coldStart?.passed, v?.coldStart?.httpStatus ? 'HTTP ' + v.coldStart.httpStatus : '等待记录'],
-    ['接口复验', v?.http?.ok, v?.http ? v.http.passed + ' 条通过，' + v.http.failed + ' 条失败' : '等待记录'],
-    ['端到端复验', v?.browserSuite?.ok, v?.browserSuite ? v.browserSuite.passed + ' 条通过，' + v.browserSuite.failed + ' 条失败' : '等待记录'],
+    ['独立审查', report?.exitCriteria?.no_blocking_review, reviewDetail],
+    ['冷启动', v?.coldStart?.passed, v?.coldStart?.httpStatus ? 'HTTP ' + v.coldStart.httpStatus : missing],
+    ['接口复验', v?.http?.ok, v?.http ? v.http.passed + ' 条通过，' + v.http.failed + ' 条失败' : missing],
+    ['端到端复验', v?.browserSuite?.ok, v?.browserSuite ? v.browserSuite.passed + ' 条通过，' + v.browserSuite.failed + ' 条失败' : missing],
     ['源码完整', v?.sourceUnchanged, v?.sourceUnchanged == null ? missing : v.sourceUnchanged ? '复验前后一致' : '内容变化'],
     ['环境清理', v?.terminationConfirmed, v?.terminationConfirmed == null ? missing : v.terminationConfirmed ? '进程已退出' : '退出未确认'],
   ];

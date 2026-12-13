@@ -1,6 +1,13 @@
 import { useMemo, useState } from 'react';
 import { Download, Edit3, FileDiff, FileText, Plus, ShieldCheck, X } from 'lucide-react';
 import { renderMarkdownHtml } from './api';
+import { EvidenceStatusBadge } from './EvidenceComparison';
+import {
+  formatEvidenceSummaryParts,
+  mapSegmentsToPrdItems,
+  resolveItemEvidence,
+  summarizeEvidenceAudit,
+} from './meeting-evidence';
 import type { ProjectDetail, RunRecord } from './types';
 
 function computeLineDiff(beforeText: string, afterText: string): { kind: 'same' | 'add' | 'del'; text: string }[] {
@@ -167,6 +174,11 @@ function SpecPane({
   const [specTab, setSpecTab] = useState<'doc' | 'clauses'>('doc');
   const specArtifact = run?.artifacts?.find(a => a.name === 'spec.md');
   const clauses = run?.spec?.requirements ?? [];
+  const meetingAudit = run?.nodeTraces?.meeting?.meetingAudit ?? null;
+  const prdById = useMemo(
+    () => new Map((meetingAudit?.prd?.inScope ?? []).map(item => [item.id, item])),
+    [meetingAudit],
+  );
 
   return (
     <section className="st-pane">
@@ -207,12 +219,21 @@ function SpecPane({
           </div>
         ) : specTab === 'clauses' && clauses.length > 0 ? (
           <div className="st-clause-list">
-            {clauses.map(req => (
-              <div key={req.id} className="st-clause-card">
-                <div className="st-clause-head"><code>{req.id}</code><strong>{req.title}</strong></div>
-                <p>{req.description}</p>
-              </div>
-            ))}
+            {clauses.map(req => {
+              const prdItem = req.prdId ? prdById.get(req.prdId) : undefined;
+              const evidence = prdItem ? resolveItemEvidence(prdItem, meetingAudit) : null;
+              return (
+                <div key={req.id} className="st-clause-card">
+                  <div className="st-clause-head">
+                    <code>{req.id}</code>
+                    <strong>{req.title}</strong>
+                    {evidence && <EvidenceStatusBadge evidence={evidence} compact />}
+                  </div>
+                  <p>{req.description}</p>
+                  {req.sourceQuote && <p className="tf-ev-legacy-note">引用原文摘录：{req.sourceQuote}</p>}
+                </div>
+              );
+            })}
           </div>
         ) : (
           <article className="st-md artifact-content" dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(specArtifact?.content || '') }} />
@@ -250,7 +271,16 @@ export function RequirementsSpecView({
   const [diffModalOpen, setDiffModalOpen] = useState(false);
   const [draft, setDraft] = useState(sourceText);
   const [saving, setSaving] = useState(false);
+  const [readMode, setReadMode] = useState<'doc' | 'segments'>('doc');
   const sourceBlocks = useMemo(() => parseSourceBlocks(sourceText), [sourceText]);
+  const meetingAudit = run?.nodeTraces?.meeting?.meetingAudit ?? null;
+  const evidenceSummary = useMemo(
+    () => (meetingAudit?.prd?.inScope?.length ? summarizeEvidenceAudit(meetingAudit.prd.inScope, meetingAudit) : null),
+    [meetingAudit],
+  );
+  const segmentUsages = useMemo(() => mapSegmentsToPrdItems(meetingAudit), [meetingAudit]);
+  const activeReadMode = readMode === 'segments' && segmentUsages.length > 0 ? 'segments' : 'doc';
+  const waitingApproval = (run?.automaticDelivery?.status ?? run?.status) === 'awaiting_prd_approval';
 
   const handleQuickAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -333,12 +363,54 @@ export function RequirementsSpecView({
             )}
             <div className="tf-source-info">
               <div>
-                <strong>{run?.nodeTraces?.meeting?.meetingAudit ? '本轮需求讨论' : '从原始需求到设计规格'}</strong>
+                <strong>{meetingAudit ? (meetingAudit.mode === 'source' ? '本轮原文基线' : '本轮需求讨论') : '从原始需求到设计规格'}</strong>
                 <p>{sourceHint}</p>
+                {evidenceSummary && evidenceSummary.issueTotal > 0 && (
+                  <p data-testid="workspace-evidence-summary">
+                    证据核验：{formatEvidenceSummaryParts(evidenceSummary).join(' · ')}（算法核验，需在会议页对照原文裁决）
+                  </p>
+                )}
               </div>
-              {run && <button type="button" className="st-btn st-btn-ghost" onClick={onMeeting}>查看会议</button>}
+              {run && (
+                <button type="button" className="st-btn st-btn-ghost" onClick={onMeeting}>
+                  {waitingApproval && evidenceSummary && evidenceSummary.issueTotal > 0 ? '查看会议并裁决' : '查看会议'}
+                </button>
+              )}
             </div>
-            {sourceBlocks.length > 0 ? (
+            {segmentUsages.length > 0 && (
+              <div className="tf-seg-bar">
+                <div className="st-segmented st-segmented-sm tf-seg-toggle" role="tablist" aria-label="原文查看方式">
+                  <button type="button" role="tab" aria-selected={activeReadMode === 'doc'} onClick={() => setReadMode('doc')}>
+                    原文段落
+                  </button>
+                  <button type="button" role="tab" aria-selected={activeReadMode === 'segments'} onClick={() => setReadMode('segments')}>
+                    按证据段核对（{segmentUsages.length}）
+                  </button>
+                </div>
+                {activeReadMode === 'segments' && (
+                  <small>每段对应会议核验中的 SRC 编号，冲突条目已标出</small>
+                )}
+              </div>
+            )}
+            {activeReadMode === 'segments' ? (
+              <div className="tf-seg-list" data-testid="workspace-source-segments">
+                {segmentUsages.map(seg => (
+                  <article key={seg.id} className={`tf-seg-item${seg.hasConflict ? ' is-conflict' : ''}`}>
+                    <div className="tf-seg-head">
+                      <code>{seg.id}</code>
+                      {seg.items.map(({ item, evidence }) => (
+                        <span key={item.id} className="tf-spec-meta">
+                          <small>{item.id}</small>
+                          <EvidenceStatusBadge evidence={evidence} compact />
+                        </span>
+                      ))}
+                    </div>
+                    <p className="tf-seg-text">{seg.text}</p>
+                    {seg.items.length === 0 && <div className="tf-seg-refs">本轮 PRD 未直接引用该段</div>}
+                  </article>
+                ))}
+              </div>
+            ) : sourceBlocks.length > 0 ? (
               <div className="st-req-sections">
                 {sourceBlocks.map((block, idx) => (
                   <div key={idx} className="st-req-block">

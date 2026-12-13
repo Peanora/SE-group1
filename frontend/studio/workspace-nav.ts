@@ -68,7 +68,6 @@ export const WORKSPACE_SUBTABS: Record<WorkspaceId, SubTabDef[]> = {
   orchestration: [
     { id: 'execution', label: '执行进度', deliveryStep: 'coding' },
     { id: 'tasks', label: '任务编排图', deliveryStep: 'plan' },
-    { id: 'workflow', label: '工作流配置', deliveryStep: 'workflow' },
   ],
   verification: [
     { id: 'testing', label: '接口 · E2E · 代码审查', deliveryStep: 'testing' },
@@ -94,6 +93,12 @@ export const ALL_VIEW_LABELS: Record<StudioViewId, string> = {
 
 export function workspaceForView(view: StudioViewId): WorkspaceId {
   return WORKSPACES.find(ws => ws.views.includes(view))?.id ?? 'design';
+}
+
+export function subTabsForView(view: StudioViewId): SubTabDef[] {
+  // 工作流配置是侧栏顶层独立入口，不重复显示执行编排子标签
+  if (view === 'workflow') return [];
+  return WORKSPACE_SUBTABS[workspaceForView(view)];
 }
 
 export function viewForStage(stageId: string): StudioViewId {

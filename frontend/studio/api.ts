@@ -137,7 +137,7 @@ export const studioApi = {
   approvePrd: (
     projectId: string,
     runId: string,
-    payload: { action: 'approve' | 'revise'; note?: string; feedback?: string; expectedPrdHash?: string },
+    payload: { action: 'approve' | 'revise'; note?: string; feedback?: string; expectedPrdHash?: string; challengeId?: string },
   ) =>
     requestJson<{ run: RunRecord; automaticDelivery: AutomaticDeliveryStatus }>(
       `/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/automatic/approve-prd`,

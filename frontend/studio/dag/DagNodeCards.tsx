@@ -71,6 +71,7 @@ export const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode
   const RoleIcon = roleMeta.icon;
   const showCritical = Boolean(item.isCritical && (perspective === 'schedule' || item.kind === 'task'));
   const fileCount = item.writtenFiles?.length || item.writePaths?.length || 0;
+  const pillIconSize = compact ? 15 : 11;
 
   return (
     <div
@@ -111,12 +112,12 @@ export const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode
           <span className="dag-node-phase">{phase}</span>
         </div>
         <span className={`dag-pill dag-pill-${item.status}`}>
-          {item.status === 'passed' && <CheckCircle2 size={11} />}
-          {item.status === 'running' && <Loader2 size={11} className="st-spin" />}
-          {item.status === 'failed' && <XCircle size={11} />}
-          {item.status === 'waiting' && <Clock size={11} />}
-          {item.status === 'skipped' && <SkipForward size={10} />}
-          {item.status === 'planned' && <Circle size={9} />}
+          {item.status === 'passed' && <CheckCircle2 size={pillIconSize} />}
+          {item.status === 'running' && <Loader2 size={pillIconSize} className="st-spin" />}
+          {item.status === 'failed' && <XCircle size={pillIconSize} />}
+          {item.status === 'waiting' && <Clock size={pillIconSize} />}
+          {item.status === 'skipped' && <SkipForward size={Math.max(10, pillIconSize - 1)} />}
+          {item.status === 'planned' && <Circle size={Math.max(9, pillIconSize - 2)} />}
           {item.statusLabel}
         </span>
       </div>
@@ -150,16 +151,13 @@ export const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode
             </div>
           ) : (
             <div className="dag-cpm-row">
-              <span>{item.durationMs != null ? `耗时 ${formatDuration(item.durationMs)}` : (item.cpm ? `预计 ${item.cpm.expectedHours}h` : '待执行')}</span>
+              <span>{item.durationMs != null ? `耗时 ${formatDuration(item.durationMs)}` : '待执行'}</span>
               <span>
                 {item.changedLoc != null
                   ? `改动 ${item.changedLoc} 行`
                   : item.modelCalls
                     ? `${item.modelCalls} 次调用`
-                    : (item.cpm ? `ES ${item.cpm.es}–${item.cpm.ef}h` : '—')}
-              </span>
-              <span className={item.isCritical ? 'dag-tf-crit' : 'dag-tf-ok'}>
-                {item.isCritical ? 'CP' : (item.cpm ? `TF ${item.cpm.totalFloat}h` : (item.owner || '全栈'))}
+                    : (item.owner || '全栈')}
               </span>
             </div>
           )

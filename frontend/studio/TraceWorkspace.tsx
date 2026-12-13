@@ -3,8 +3,11 @@ import { Activity, AlertCircle } from 'lucide-react';
 import { safeTrace } from '../../lib/agentic/diagnostics.mjs';
 import { formatDuration, formatTime } from './api';
 import { executionDetail, resultLabel, summarizeCoverage, verifiedCount } from './coverage';
+import { deriveDiagnostics } from './DiagnosticActionCard';
 import { ContextGovernanceCard, DeliverySummaryPanel } from './DeliverySummaryPanel';
-import type { AutomaticDeliveryStatus, PspMetricsReport, RtmReport, RtmRow, RunEvent, RunRecord } from './types';
+import { analyzeRunDiagnosis, stagePhrase } from './failure-diagnosis';
+import './failure-diagnosis.css';
+import type { AutomaticDeliveryStatus, PspMetricsReport, RtmReport, RtmRow, RunArtifact, RunEvent, RunRecord } from './types';
 
 const STAGE_LABELS: Record<string, string> = {
   intake: '需求录入',
@@ -190,6 +193,38 @@ function RunEventsCard({ events }: { events: RunEvent[] }) {
   );
 }
 
+function countArtifactsByTier(records: RunArtifact[]) {
+  let summaryCount = 0;
+  let appendixCount = 0;
+  let evidenceCount = 0;
+  for (const item of records) {
+    if (item.tier === 'summary' || item.name === 'DELIVERY-SUMMARY.md') summaryCount += 1;
+    else if (item.tier === 'appendix' || item.name.startsWith('appendix-')) appendixCount += 1;
+    else evidenceCount += 1;
+  }
+  return { summaryCount, appendixCount, evidenceCount };
+}
+
+function traceStatusSummary(
+  status: string,
+  stageText: string,
+  reasonBadge: string,
+  tone: 'halt' | 'blocking',
+): { value: string; sub: string } {
+  if (status === 'completed' || status === 'succeeded') return { value: '验收通过', sub: '全部门禁与复验已结束' };
+  if (status === 'paused' || status === 'interrupted_recoverable') return { value: '已暂停', sub: `停留在${stageText}检查点` };
+  if (status === 'awaiting_prd_approval' || status === 'awaiting_human') return { value: '等待确认', sub: `当前门禁：${stageText}` };
+  if (['running', 'queued', 'stop_requested'].includes(status)) return { value: '执行中', sub: `当前阶段：${stageText}` };
+  if (status === 'stopped') return { value: '已停止', sub: `${stageText}已由人工停止` };
+  if (status === 'failed' || status === 'interrupted') {
+    return {
+      value: tone === 'halt' ? `${stageText}已中断` : `${stageText}未通过`,
+      sub: reasonBadge || (tone === 'halt' ? '运行受限中止' : '存在未达标门禁项'),
+    };
+  }
+  return { value: '待执行', sub: '尚未开始运行' };
+}
+
 export function TraceView({
   run,
   automatic,
@@ -198,7 +233,6 @@ export function TraceView({
   automatic: AutomaticDeliveryStatus | null;
 }) {
   const ad = automatic ?? run?.automaticDelivery ?? null;
-  const attempts = ad?.attempts ?? [];
   const rtm = run?.rtm ?? ad?.rtm ?? null;
   const psp = run?.psp ?? ad?.psp ?? null;
   const coverage = summarizeCoverage(rtm);
@@ -214,6 +248,16 @@ export function TraceView({
     );
   }
 
+  const diagnostics = deriveDiagnostics(run, ad);
+  const diagnosis = analyzeRunDiagnosis(run, ad, diagnostics);
+  const { rounds } = diagnosis;
+  const statusInfo = traceStatusSummary(
+    diagnosis.status,
+    stagePhrase(diagnosis.primaryStageId),
+    diagnosis.reason.badge,
+    diagnosis.reason.tone,
+  );
+  const { summaryCount, appendixCount, evidenceCount } = countArtifactsByTier(records);
   const summaryBadge = [
     coverage.functional.length && `功能 ${verifiedCount(coverage.functional)}/${coverage.functional.length}`,
     coverage.nfr.length && `非功能 ${verifiedCount(coverage.nfr)}/${coverage.nfr.length}`,
@@ -230,22 +274,32 @@ export function TraceView({
         )}
       </div>
 
-      <div className="st-metrics-grid">
+      <div className="st-metrics-grid" data-testid="trace-overview-metrics">
         <div className="st-metric-card">
-          <div className="st-metric-label">运行总历时（含重试）</div>
-          <div className="st-metric-value">{formatDuration(ad?.durationMs)}</div>
+          <div className="st-metric-label">运行状态</div>
+          <div className="st-metric-value tfd-metric-value-sm">{statusInfo.value}</div>
+          <div className="st-metric-sub">{statusInfo.sub}</div>
+        </div>
+        <div className="st-metric-card" data-testid="trace-rounds-metric">
+          <div className="st-metric-label">验收轮次</div>
+          <div className="st-metric-value tfd-metric-value-sm">{rounds.headline}</div>
+          <div className="st-metric-sub">{rounds.detail}</div>
         </div>
         <div className="st-metric-card">
-          <div className="st-metric-label">本轮节点净耗时</div>
-          <div className="st-metric-value">{formatDuration(psp?.effort?.tracedTotalMs)}</div>
+          <div className="st-metric-label">需求验证覆盖</div>
+          <div className="st-metric-value tfd-metric-value-sm">
+            {rtm ? `${verifiedCount(coverage.functional)} / ${coverage.functional.length}` : '未生成 RTM'}
+          </div>
+          <div className="st-metric-sub">
+            {rtm
+              ? (coverage.gaps.length ? `仍有 ${coverage.gaps.length} 条待核对` : '功能需求全部通过验证')
+              : '流程尚未生成 RTM 汇总'}
+          </div>
         </div>
-        <div className="st-metric-card">
-          <div className="st-metric-label">模型调用 / 验收轮次</div>
-          <div className="st-metric-value">{ad?.usage?.calls ?? 0} 次 / {attempts.length} 轮</div>
-        </div>
-        <div className="st-metric-card">
-          <div className="st-metric-label">总产物数（1+3+证据）</div>
-          <div className="st-metric-value">{records.length} 份</div>
+        <div className="st-metric-card" data-testid="trace-artifacts-metric">
+          <div className="st-metric-label">过程产物</div>
+          <div className="st-metric-value tfd-metric-value-sm">{records.length} 份</div>
+          <div className="st-metric-sub">总览 {summaryCount} · 附录 {appendixCount} · 证据 {evidenceCount}</div>
         </div>
       </div>
 

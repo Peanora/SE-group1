@@ -2,12 +2,14 @@ import { safeTrace } from '../../lib/agentic/diagnostics.mjs';
 import { useEffect, useState } from 'react';
 import { ArrowRight, ChevronRight, FileText, History, MessagesSquare, Network, NotebookTabs, RefreshCw, TestTube2 } from 'lucide-react';
 import { formatDuration } from './api';
-import { currentStage, ExecutionFlowChart, stepsForRun, preferredStage, stageName, stateName } from './ExecutionFlowChart';
+import { currentStage, ExecutionFlowChart, stepsForRun, preferredStage, stageNameForRun, stateName } from './ExecutionFlowChart';
+import { normalizeTrackStateClass } from './execution-track';
 import { RequirementsBaseline } from './RequirementsBaseline';
 import { baselineState } from './dag/flow-model';
 import { MeetingRoom } from './MeetingRoom';
 import { ReleaseEvidence, ReviewEvidence, TestEvidence } from './NodeEvidence';
 import { ContextPane, Documents, NodeLogs } from './NodeRecords';
+import { isRetryableNodeForRun, isStaleTestSuite } from './failure-diagnosis';
 import type { AutomaticDeliveryStatus, NodeTrace, RunArtifact, RunRecord, StudioViewId } from './types';
 
 type Tab = 'logs' | 'artifacts' | 'context' | 'evidence' | 'discussion';
@@ -22,16 +24,27 @@ type Props = {
   onPrdDraftChange?: (value: string) => void;
   onRetryNode: (nodeId: string, feedback: string) => Promise<void>;
   onPrdDecision?: (action: 'approve' | 'revise', text?: string) => Promise<void>;
+  suppressPrimaryRetryNodeId?: string | null;
+  suppressDuplicateErrorSummary?: boolean;
 };
 
-function makeTabs(node: NodeTrace, files: RunArtifact[], repository: boolean) {
+function makeTabs(node: NodeTrace, files: RunArtifact[], repository: boolean, staleTestSuite: boolean) {
   const items: { id: Tab; icon: typeof FileText; label: string }[] = [];
   if (node.nodeId === 'meeting' && node.meetingAudit) items.push({ id: 'discussion', icon: MessagesSquare, label: '讨论与结论' });
+  const preferLogsFirst = staleTestSuite && Boolean(node.logs?.length);
+  if (preferLogsFirst) items.push({ id: 'logs', icon: History, label: '执行日志' });
   if (node.testSuite || node.reviewSeats || (node.nodeId === 'release' && !repository)) {
-    items.push({ id: 'evidence', icon: TestTube2, label: node.reviewSeats ? '审查结论' : node.testSuite ? '测试用例' : '交付凭据' });
+    const evidenceLabel = node.reviewSeats
+      ? '审查结论'
+      : node.testSuite
+        ? (staleTestSuite ? '上轮用例（历史）' : '测试用例')
+        : '交付凭据';
+    items.push({ id: 'evidence', icon: TestTube2, label: evidenceLabel });
   }
   if (files.length) items.push({ id: 'artifacts', icon: NotebookTabs, label: '节点文件' });
-  if (node.status === 'running' || node.status === 'failed' || !items.length) items.push({ id: 'logs', icon: History, label: '执行日志' });
+  if (!preferLogsFirst && (node.status === 'running' || node.status === 'failed' || !items.length)) {
+    items.push({ id: 'logs', icon: History, label: '执行日志' });
+  }
   items.push({ id: 'context', icon: Network, label: '交接与提示词' });
   if (!items.some(i => i.id === 'logs')) items.push({ id: 'logs', icon: History, label: '执行日志' });
   return items;
@@ -47,11 +60,11 @@ function Retry({ node, busy, onRetryNode, run }: Pick<Props, 'onRetryNode' | 'bu
   return <div className="tf-retry">
     <button type="button" data-testid="retry-node-open" className="st-btn st-btn-ghost st-btn-sm"
       aria-expanded={open} disabled={busy} onClick={() => setOpen(!open)}><RefreshCw size={14} />从此节点重试</button>
-    {open && <form className="tf-retry-content" onSubmit={e => {
+    {open && <form className="tf-retry-content" onKeyDown={e => { if (e.key === 'Escape') setOpen(false); }} onSubmit={e => {
       e.preventDefault();
       void onRetryNode(node.nodeId, comment.trim()).then(() => setOpen(false)).catch(() => {});
     }}>
-      <h3>从“{steps[current]?.label || stageName(node.nodeId)}”继续</h3>
+      <h3>从“{steps[current]?.label || stageNameForRun(node.nodeId, run, run.automaticDelivery ?? null)}”继续</h3>
       {archiveOnly ? <p>保留已通过审查的候选与测试，重新执行打包和复验。此操作不调用模型。</p>
         : <p>保留此前通过的步骤，重新计算所选步骤{descendants.length ? '及后续结果' : ''}。历史日志保留，重试可能产生模型费用。</p>}
       {descendants.length > 0 && <small>影响范围　{descendants.map(s => s.label).join('、')}</small>}
@@ -73,6 +86,7 @@ function filesForNode(node: NodeTrace, run: RunRecord) {
 
 export function NodeInspector({
   run, automatic, busy, prdDraft, onPrdDraftChange, onPrdDecision, view, pinnedStage, onStageSelect, onRetryNode,
+  suppressPrimaryRetryNodeId = null, suppressDuplicateErrorSummary = false,
 }: Props) {
   const ad = automatic ?? run.automaticDelivery ?? null;
   const traces = ad?.nodeTraces ?? run.nodeTraces ?? {};
@@ -91,13 +105,47 @@ export function NodeInspector({
   const selected = pinnedStage || preferred;
   const steps = stepsForRun(run, ad);
   const activeStep = steps.find(s => s.id === selected);
-  const trace = traces[selected] ?? { nodeId: selected, title: stageName(selected), agentRole: '', mode: '', attempt: 0, status: 'pending' };
-  const node: NodeTrace = { ...trace, status: activeStep?.status || trace.status };
+  const resolvedTitle = activeStep?.label || stageNameForRun(selected, run, ad);
+  const currentLabel = steps.find(s => s.id === current)?.label || stageNameForRun(current, run, ad);
+  const trace = traces[selected] ?? {
+    nodeId: selected,
+    title: resolvedTitle,
+    agentRole: activeStep?.kind === 'human_gate' ? '人工审批门禁' : '',
+    mode: activeStep?.kind === 'human_gate' ? 'human_gate' : '',
+    attempt: 0,
+    status: 'pending',
+  };
+  const node: NodeTrace = {
+    ...trace,
+    title: trace.title?.trim() || resolvedTitle,
+    status: activeStep?.status || trace.status,
+  };
+  const statusClass = normalizeTrackStateClass(node.status);
+  const staleTestSuite = isStaleTestSuite(node);
   const files = filesForNode(node, run);
-  const tabs = makeTabs(node, files, (run.executionMode ?? run.workflowGraph?.executionMode) === 'brownfield');
+  const tabs = makeTabs(node, files, (run.executionMode ?? run.workflowGraph?.executionMode) === 'brownfield', staleTestSuite);
   const active = tabs.find(t => t.id === tab)?.id ?? tabs[0].id;
-  const allowRetry = ['failed', 'paused', 'interrupted', 'interrupted_recoverable', 'stopped'].includes(status)
-    && (ad?.engine === 'agentic' || run.executionMode === 'brownfield') && node.status !== 'pending' && node.status !== 'skipped';
+  const callBudgetExhausted = Boolean(suppressDuplicateErrorSummary && /Exceeded delivery call budget/iu.test(ad?.error ?? ''));
+  const suppressInspectorRetry = Boolean(
+    suppressDuplicateErrorSummary && (!pinnedStage || selected === suppressPrimaryRetryNodeId),
+  );
+  const allowRetry = !callBudgetExhausted
+    && !suppressInspectorRetry
+    && isRetryableNodeForRun(selected, run, ad);
+  const rawRunError = safeTrace(ad?.error ?? '').trim();
+  const nodeSummaryText = safeTrace(node.summary ?? '').trim();
+  const isDuplicateErrorSummary = Boolean(
+    suppressDuplicateErrorSummary
+    && node.status === 'failed'
+    && rawRunError
+    && nodeSummaryText
+    && (nodeSummaryText === rawRunError || rawRunError.includes(nodeSummaryText) || nodeSummaryText.includes(rawRunError)),
+  );
+  const isHistoricalPriorReview = Boolean(
+    selected === 'review'
+    && node.reviewSeats?.routing === 'reverify_same_candidate'
+    && (traces.e2e_test?.status === 'failed' || traces.api_test?.status === 'failed'),
+  );
   const select = (id: string) => {
     if (id !== 'prd' && !steps.some(s => s.id === id)) return;
     selectArchive('');
@@ -119,16 +167,25 @@ export function NodeInspector({
     {selected === 'prd' ? <RequirementsBaseline key={baseline.hash || baseline.round} run={run} ad={ad} baseline={baseline} select={select} /> :
     <div className="tf-inspector-body" key={selected}>
       <div className="tf-heading-line tf-node-title">
-        <div><h2>{activeStep?.label || stageName(selected)}</h2>
-          <span className={'tf-state is-' + node.status}>{stateName[node.status] || node.status}</span>
+        <div><h2>{resolvedTitle}</h2>
+          <span className={'tf-state is-' + statusClass}>{stateName[node.status] || node.status}</span>
+          {activeStep?.kind === 'human_gate' && <small>人工审批门禁</small>}
           {selected === 'meeting' && node.meetingAudit && <small>第 {approval?.round ?? node.meetingAudit.round ?? 1} 轮</small>}
           {selected !== 'meeting' && node.attempt > 1 && <small>第 {node.attempt} 轮</small>}
           {node.durationMs != null && <small>{archiveStep === selected && active === 'evidence' ? '初验用时 ' : ''}{formatDuration(node.durationMs)}</small>}
         </div>
-        {selected !== current && <button type="button" className="tf-link" onClick={() => onStageSelect('')}>回到{steps.find(s => s.id === current)?.label || stageName(current)}<ArrowRight size={13} /></button>}
+        {selected !== current && <button type="button" className="tf-link" onClick={() => onStageSelect('')}>回到{currentLabel}<ArrowRight size={13} /></button>}
       </div>
-      {node.summary && !(active === 'evidence' && (node.testSuite || node.reviewSeats) && node.status === 'passed') && (selected !== 'meeting' || !node.meetingAudit) && node.status !== 'pending' &&
-        <p className="tf-node-summary">{safeTrace(node.summary)}</p>}
+      {isDuplicateErrorSummary ? (
+        staleTestSuite && (
+          <p className="tf-node-summary">
+            本轮尚无新测试结果。上方可查看处理建议，下方保留此前的用例和日志。
+          </p>
+        )
+      ) : (
+        node.summary && !(active === 'evidence' && (node.testSuite || node.reviewSeats) && node.status === 'passed') && (selected !== 'meeting' || !node.meetingAudit) && node.status !== 'pending' &&
+          <p className="tf-node-summary">{safeTrace(node.summary)}</p>
+      )}
       {allowRetry && <Retry key={run.id + selected} run={run} node={node} busy={busy} onRetryNode={onRetryNode} />}
       <div className="tf-tabs" aria-label="节点资料">
         {tabs.map(({ id, label, icon: Icon }) => <button type="button" key={id}
@@ -145,8 +202,10 @@ export function NodeInspector({
         {active === 'artifacts' && <Documents run={run} files={files} chosen={chosen} onChoose={chooseFile} />}
         {active === 'evidence' && <div data-testid="inspector-evidence-pane">
           {node.testSuite && <TestEvidence key={selected} ad={ad} archive={archiveStep === selected} chooseArchive={value => selectArchive(value ? selected : '')}
-            suite={node.testSuite} script={files.find(f => f.name === node.testSuite?.scriptArtifact)?.content ?? undefined} openDocument={openDocument} />}
-          {node.reviewSeats && <ReviewEvidence review={node.reviewSeats} openDocument={openDocument} />}
+            suite={node.testSuite} script={files.find(f => f.name === node.testSuite?.scriptArtifact)?.content ?? undefined}
+            historicalNotice={staleTestSuite ? { sourceRound: node.testSuiteAttempt, running: node.status === 'running' } : null}
+            openDocument={openDocument} />}
+          {node.reviewSeats && <ReviewEvidence review={node.reviewSeats} isHistoricalPriorRound={isHistoricalPriorReview} openDocument={openDocument} />}
           {selected === 'release' && <ReleaseEvidence run={run} ad={ad} openDocument={openDocument} select={id => {
             select(id);
             if (id === 'api_test' || id === 'e2e_test') selectArchive(id);

@@ -37,22 +37,24 @@ function caseLabel(item: AttemptCase) {
   return { title: safeTrace(name || item.name), meta, ids };
 }
 
-function CaseRow({ item, source }: { item: AttemptCase; source: string[] }) {
+type CaseHistory = { isHistorical?: boolean; running?: boolean };
+
+function CaseRow({ item, source, isHistorical = false, running }: { item: AttemptCase; source: string[] } & CaseHistory) {
   const skip = item.skipped || item.notRun;
   const Icon = skip ? CircleDashed : item.passed ? CheckCircle2 : XCircle;
   const { title, meta, ids } = caseLabel(item);
   const line = item.line ?? 0;
   const excerpt = line > 0 && source.length >= line && !skip ? source.slice(line - 1, line + 9).join('\n').slice(0, 1800) : '';
-  return <li className={skip ? 'is-idle' : item.passed ? 'is-ok' : 'is-bad'}>
+  return <li className={skip ? 'is-idle' : item.passed ? (isHistorical ? 'is-idle' : 'is-ok') : 'is-bad'}>
     <details>
       <summary>
-        <Icon size={16} aria-label={skip ? '未执行' : item.passed ? '通过' : '失败'} />
+        <Icon size={16} aria-label={skip ? '未执行' : item.passed ? (isHistorical ? '上轮通过' : '通过') : '失败'} />
         <span className="tf-case-name">{title}{!!meta.length && <small>{meta.join('　')}</small>}</span>
         <span className="tf-case-time">{!skip && item.durationMs != null && Math.round(item.durationMs) + ' ms'}</span>
         <ChevronRight className="tf-chevron" size={15} aria-hidden="true" />
       </summary>
       <div className="tf-case-info">
-        <div>{skip ? '本轮未执行' : item.passed ? '验证通过' : '验证失败'}
+        <div>{caseResultLabel(skip, item.passed, isHistorical, running)}
           {item.caseId && '　' + item.caseId}{item.pageChecked && '　已检查页面'}
           {!!ids.length && '　' + ids.join(' · ')}
         </div>
@@ -64,9 +66,16 @@ function CaseRow({ item, source }: { item: AttemptCase; source: string[] }) {
   </li>;
 }
 
-export function TestCases({ cases, script }: { cases: AttemptCase[]; script?: string }) {
+function caseResultLabel(skip: boolean | undefined, passed: boolean, historical: boolean, running?: boolean) {
+  if (skip) return historical ? '上轮未执行' : '本轮未执行';
+  if (!passed) return historical ? '上轮验证失败' : '验证失败';
+  if (!historical) return '验证通过';
+  return running ? '上轮验证通过（等待本轮结果）' : '上轮验证通过（本轮中断未重测）';
+}
+
+export function TestCases({ cases, script, ...history }: { cases: AttemptCase[]; script?: string } & CaseHistory) {
   const source = useMemo(() => script?.split('\n') ?? [], [script]);
   return <ul className="tf-samples">
-    {cases.map((item, i) => <CaseRow key={item.caseId || item.name + i} item={item} source={source} />)}
+    {cases.map((item, i) => <CaseRow key={item.caseId || item.name + i} item={item} source={source} {...history} />)}
   </ul>;
 }

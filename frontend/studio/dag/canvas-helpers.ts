@@ -346,18 +346,201 @@ export function buildDagNodes(params: {
   return [...bandNodes, ...itemNodes];
 }
 
-export function computeInitialFocusIds(items: GraphItem[]): string[] | null {
-  const priority = items.find(i => i.status === 'failed')
+export function computeResponsiveMaxCols(containerWidth: number): number {
+  if (!Number.isFinite(containerWidth) || containerWidth <= 0) return 4;
+  if (containerWidth < 640) return 2;
+  if (containerWidth < 900) return 3;
+  return 4;
+}
+
+export function findPriorityFocusAnchor(items: GraphItem[]): GraphItem | null {
+  return items.find(i => i.status === 'failed')
     ?? items.find(i => i.status === 'running')
     ?? items.find(i => i.status === 'waiting')
     ?? null;
-  const anchor = priority ?? (items.length > 14 ? (items.find(i => i.kind === 'task') ?? items[0] ?? null) : null);
-  if (!anchor) return null;
+}
 
+export function collectDirectNeighborhoodIds(items: GraphItem[], anchorId: string): string[] {
+  const valid = new Set(items.map(i => i.id));
+  if (!valid.has(anchorId)) return [];
+  const anchor = items.find(i => i.id === anchorId)!;
   const ids = new Set<string>([anchor.id]);
-  for (const dep of anchor.dependsOn) ids.add(dep);
+  for (const dep of anchor.dependsOn) {
+    if (valid.has(dep)) ids.add(dep);
+  }
   for (const item of items) {
     if (item.dependsOn.includes(anchor.id)) ids.add(item.id);
   }
   return [...ids];
+}
+
+export function computeInitialFocusIds(items: GraphItem[]): string[] | null {
+  const priority = findPriorityFocusAnchor(items);
+  if (!priority) return null;
+  return collectDirectNeighborhoodIds(items, priority.id);
+}
+
+export interface GraphBounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  width: number;
+  height: number;
+}
+
+export function computeGraphBounds(
+  ids: string[],
+  positions: Map<string, { x: number; y: number }>,
+  includeBandChrome = true,
+): GraphBounds | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const id of ids) {
+    const p = positions.get(id);
+    if (!p) continue;
+    minX = Math.min(minX, p.x);
+    minY = Math.min(minY, p.y);
+    maxX = Math.max(maxX, p.x + NODE_WIDTH);
+    maxY = Math.max(maxY, p.y + NODE_HEIGHT);
+  }
+  if (!Number.isFinite(minX)) return null;
+  if (includeBandChrome) {
+    minX -= BAND_PAD_X;
+    minY -= BAND_HEAD_H;
+    maxX += BAND_PAD_X;
+    maxY += BAND_PAD_BOTTOM;
+  }
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    width: Math.max(1, maxX - minX),
+    height: Math.max(1, maxY - minY),
+  };
+}
+
+export type InitialViewportMode = 'focus' | 'fit-width' | 'full';
+
+export interface DagViewportTarget {
+  x: number;
+  y: number;
+  zoom: number;
+  mode: InitialViewportMode;
+  focusIds: string[] | null;
+  anchorId: string | null;
+}
+
+function clampNum(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function computeReadableLimits(viewportWidth: number) {
+  const isNarrow = viewportWidth > 0 && viewportWidth < 640;
+  return {
+    isNarrow,
+    padX: isNarrow ? 12 : 22,
+    padY: isNarrow ? 12 : 18,
+    readableMin: isNarrow ? 0.60 : 0.80,
+    readableMax: isNarrow ? 0.88 : 0.96,
+    fullFitThreshold: isNarrow ? 0.60 : 0.74,
+  };
+}
+
+export function computeWidthFitViewport(params: {
+  visibleItems: GraphItem[];
+  visiblePositions: Map<string, { x: number; y: number }>;
+  viewportWidth: number;
+  viewportHeight: number;
+  resolvedMode: 'tb' | 'lr';
+}): DagViewportTarget | null {
+  const { visibleItems, visiblePositions, viewportWidth, viewportHeight, resolvedMode } = params;
+  const allIds = visibleItems.map(i => i.id);
+  const fullBox = computeGraphBounds(allIds, visiblePositions, true);
+  if (!fullBox) return null;
+
+  const vw = Math.max(320, viewportWidth || 1160);
+  const vh = Math.max(300, viewportHeight || 640);
+  const { padX, padY, readableMin, readableMax } = computeReadableLimits(vw);
+  const availW = Math.max(160, vw - padX * 2);
+  const availH = Math.max(160, vh - padY * 2);
+
+  const rawZoom = resolvedMode === 'lr'
+    ? Math.min(availH / fullBox.height, readableMax)
+    : availW / fullBox.width;
+  const zoom = Number(clampNum(rawZoom, readableMin, readableMax).toFixed(3));
+  return {
+    x: Math.round(padX - fullBox.minX * zoom),
+    y: Math.round(padY - fullBox.minY * zoom),
+    zoom,
+    mode: 'fit-width',
+    focusIds: null,
+    anchorId: null,
+  };
+}
+
+export function computeInitialViewport(params: {
+  visibleItems: GraphItem[];
+  visiblePositions: Map<string, { x: number; y: number }>;
+  viewportWidth: number;
+  viewportHeight: number;
+  resolvedMode: 'tb' | 'lr';
+  focusNodeId?: string | null;
+}): DagViewportTarget | null {
+  const { visibleItems, visiblePositions, viewportWidth, viewportHeight, resolvedMode, focusNodeId } = params;
+  if (!visibleItems.length) return null;
+
+  const vw = Math.max(320, viewportWidth || 1160);
+  const vh = Math.max(300, viewportHeight || 640);
+  const { padX, padY, readableMin, readableMax, fullFitThreshold } = computeReadableLimits(vw);
+  const availW = Math.max(160, vw - padX * 2);
+  const availH = Math.max(160, vh - padY * 2);
+
+  const explicitAnchor = focusNodeId && visiblePositions.has(focusNodeId) ? focusNodeId : null;
+  const priorityAnchor = explicitAnchor ?? findPriorityFocusAnchor(visibleItems)?.id ?? null;
+
+  if (priorityAnchor) {
+    const focusIds = collectDirectNeighborhoodIds(visibleItems, priorityAnchor);
+    const focusBox = computeGraphBounds(focusIds, visiblePositions, false);
+    const anchorPos = visiblePositions.get(priorityAnchor);
+    if (focusBox && anchorPos) {
+      const rawZoom = Math.min(availW / focusBox.width, availH / focusBox.height);
+      const zoom = Number(clampNum(rawZoom, readableMin, readableMax).toFixed(3));
+      let x = Math.round(vw / 2 - (focusBox.minX + focusBox.width / 2) * zoom);
+      let y = Math.round(vh / 2 - (focusBox.minY + focusBox.height / 2) * zoom);
+
+      // Guarantee the priority anchor card itself remains fully inside the visible canvas.
+      const anchorLeft = anchorPos.x * zoom + x;
+      const anchorRight = (anchorPos.x + NODE_WIDTH) * zoom + x;
+      const anchorTop = anchorPos.y * zoom + y;
+      const anchorBottom = (anchorPos.y + NODE_HEIGHT) * zoom + y;
+      if (anchorLeft < padX) x += Math.round(padX - anchorLeft);
+      else if (anchorRight > vw - padX) x -= Math.round(anchorRight - (vw - padX));
+      if (anchorTop < padY) y += Math.round(padY - anchorTop);
+      else if (anchorBottom > vh - padY) y -= Math.round(anchorBottom - (vh - padY));
+
+      return { x, y, zoom, mode: 'focus', focusIds, anchorId: priorityAnchor };
+    }
+  }
+
+  const fullBox = computeGraphBounds(visibleItems.map(i => i.id), visiblePositions, true);
+  if (!fullBox) return null;
+  const fullFitZoom = Math.min(availW / fullBox.width, availH / fullBox.height);
+
+  if (fullFitZoom >= fullFitThreshold) {
+    const zoom = Number(clampNum(fullFitZoom, fullFitThreshold, readableMax).toFixed(3));
+    return {
+      x: Math.round(padX - fullBox.minX * zoom),
+      y: Math.round(padY - fullBox.minY * zoom),
+      zoom,
+      mode: 'full',
+      focusIds: null,
+      anchorId: null,
+    };
+  }
+
+  return computeWidthFitViewport({ visibleItems, visiblePositions, viewportWidth: vw, viewportHeight: vh, resolvedMode });
 }

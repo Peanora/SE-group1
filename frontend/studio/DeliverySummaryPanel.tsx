@@ -1,6 +1,9 @@
 import { useMemo, useState } from 'react';
 import { CheckCircle2, Clock, Cpu, Download, FileStack, FileText, FolderArchive, Layers, ShieldCheck, XCircle } from 'lucide-react';
 import { formatDuration, renderMarkdownHtml } from './api';
+import { deriveDiagnostics } from './DiagnosticActionCard';
+import { analyzeRunDiagnosis } from './failure-diagnosis';
+import './failure-diagnosis.css';
 import type { AutomaticDeliveryStatus, ContextTelemetry, DeliverySummary, RunArtifact, RunRecord } from './types';
 
 const APPENDIX_ORDER = [
@@ -101,8 +104,11 @@ export function DeliverySummaryPanel({
   showGovernance?: boolean;
 }) {
   const ad = automatic ?? run.automaticDelivery ?? null;
+  const status = ad?.status ?? run.status ?? 'idle';
   const summary = run.deliverySummary ?? ad?.deliverySummary ?? null;
   const telemetry = run.contextTelemetry ?? ad?.contextTelemetry ?? null;
+  const diagnostics = useMemo(() => deriveDiagnostics(run, ad), [run, ad]);
+  const diagnosis = useMemo(() => analyzeRunDiagnosis(run, ad, diagnostics), [run, ad, diagnostics]);
   const artifacts = useMemo(() => (run.artifacts ?? []).filter(a => !a.versionOf), [run.artifacts]);
 
   const summaryDoc = useMemo(() => artifacts.find(a => a.name === 'DELIVERY-SUMMARY.md') ?? null, [artifacts]);
@@ -142,6 +148,20 @@ export function DeliverySummaryPanel({
   const artifactHref = (name: string) =>
     `/api/projects/${encodeURIComponent(run.projectId)}/runs/${encodeURIComponent(run.id)}/artifacts/${encodeURIComponent(name)}?download=1`;
 
+  const isTerminalIssue = ['failed', 'stopped', 'interrupted'].includes(status);
+  const summaryVerdictLabel = summary?.verdict === 'passed'
+    ? 'PASS'
+    : summary?.verdict === 'stopped'
+      ? 'STOPPED'
+      : summary?.verdict === 'failed'
+        ? (diagnosis.reason.tone === 'halt' ? 'HALTED' : 'FAIL')
+        : (summary?.verdict?.toUpperCase() ?? '');
+  const summaryHeadlineText = summary
+    ? (summary.verdict === 'failed' && diagnosis.reason.rawError && summary.headline.includes(diagnosis.reason.rawError)
+      ? diagnosis.reason.headline
+      : summary.headline)
+    : '';
+
   return (
     <div className="tf-pyramid-stack" data-testid="delivery-pyramid">
       {showSummary && summary && (
@@ -150,8 +170,8 @@ export function DeliverySummaryPanel({
             <div className="tf-summary-head-left">
               <ShieldCheck size={16} />
               <h3>交付总览（DELIVERY SUMMARY）</h3>
-              <span className={`tf-state is-${summary.verdict === 'passed' ? 'passed' : summary.verdict === 'failed' ? 'failed' : 'waiting'}`}>
-                {summary.verdict.toUpperCase()}
+              <span className={`tf-state is-${summary.verdict === 'passed' ? 'passed' : summary.verdict === 'failed' && diagnosis.reason.tone === 'blocking' ? 'failed' : 'waiting'}`}>
+                {summaryVerdictLabel}
               </span>
             </div>
             <div className="st-btn-row">
@@ -168,7 +188,7 @@ export function DeliverySummaryPanel({
             </div>
           </header>
 
-          <p className="tf-summary-headline">{summary.headline}</p>
+          <p className="tf-summary-headline">{summaryHeadlineText}</p>
 
           {summary.gates.length > 0 && (
             <div className="st-manifest-table-wrap">
@@ -216,7 +236,7 @@ export function DeliverySummaryPanel({
         />
       )}
 
-      {appendixTabs.length > 0 && selectedAppendix && (
+      {appendixTabs.length > 0 && selectedAppendix ? (
         <section className="st-card" data-testid="se-formal-reports-card" aria-label="专题附录报告">
           <header className="st-card-head">
             <h3><Layers size={15} /> 三份专题附录</h3>
@@ -258,7 +278,28 @@ export function DeliverySummaryPanel({
             />
           )}
         </section>
-      )}
+      ) : isTerminalIssue ? (
+        <section className="tfd-missing-appendices" data-testid="missing-appendices-notice" aria-label="专题附录未生成说明">
+          <div className="tfd-missing-appendices-head">
+            <Layers size={15} aria-hidden="true" />
+            <span>三份专题附录未生成（本轮在封包前中止）</span>
+          </div>
+          <p>
+            运行在「{diagnosis.primaryStageLabel}」阶段结束，尚未进入最终封包汇总，因此附录 A（需求与设计）、附录 B（测试与追踪）、附录 C（审查与复盘）缺失。
+            {evidenceFiles.length > 0
+              ? `已保留 ${evidenceFiles.length} 份原始过程证据（含测试脚本与日志），可在下方展开查看或下载。`
+              : '请查看上方各节点的执行日志与节点文件。'}
+          </p>
+        </section>
+      ) : status !== 'completed' && status !== 'succeeded' ? (
+        <section className="tfd-missing-appendices" data-testid="pending-appendices-notice" aria-label="专题附录生成说明">
+          <div className="tfd-missing-appendices-head">
+            <Layers size={15} aria-hidden="true" />
+            <span>专题附录尚未汇总</span>
+          </div>
+          <p>三份专题附录将在验收通过并进入交付封包阶段后自动生成。</p>
+        </section>
+      ) : null}
 
       {evidenceFiles.length > 0 && (
         <details className="tf-run-archive tf-evidence-drawer" data-testid="raw-evidence-drawer">

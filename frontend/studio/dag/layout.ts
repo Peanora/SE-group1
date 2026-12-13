@@ -525,6 +525,7 @@ export function computeLifecycleLayout({
   codingExpanded,
   isParallelExecution,
   isBatchedRun,
+  maxCols = 4,
 }: {
   items: GraphItem[];
   taskItems: GraphItem[];
@@ -533,9 +534,11 @@ export function computeLifecycleLayout({
   codingExpanded: boolean;
   isParallelExecution: boolean;
   isBatchedRun: boolean;
+  maxCols?: number;
 }): LayoutResult {
   const groups = buildSwimlaneGroups({ items, taskItems, scheduleLayers, codingExpanded, isParallelExecution, isBatchedRun });
   const resolvedMode: ResolvedLayout = mode === 'horizontal' ? 'lr' : 'tb';
+  const effectiveMaxCols = Math.max(1, Math.floor(maxCols || 4));
 
   const positions = new Map<string, { x: number; y: number }>();
   const gridCoord = new Map<string, { row: number; col: number }>();
@@ -543,21 +546,32 @@ export function computeLifecycleLayout({
   const bandSpecs: BandSpec[] = [];
 
   if (resolvedMode === 'tb') {
-    const colGap = 48;
-    const rowGap = 62;
-    const maxCols = Math.max(1, ...groups.map(g => g.items.length));
-    const maxRowW = maxCols * NODE_WIDTH + (maxCols - 1) * colGap;
-    const rowPitch = BAND_HEAD_H + NODE_HEIGHT + BAND_PAD_BOTTOM + rowGap;
+    const colGap = 32;
+    const subRowGap = 20;
+    const rowGap = 40;
+    let cursorY = 0;
+    let visualRowCursor = 0;
 
     groups.forEach((group, rowIdx) => {
-      const rowW = group.items.length * NODE_WIDTH + (group.items.length - 1) * colGap;
-      const startX = BAND_PAD_X + Math.round((maxRowW - rowW) / 2);
-      const y = rowIdx * rowPitch + BAND_HEAD_H;
-      group.items.forEach((item, colIdx) => {
-        positions.set(item.id, { x: startX + colIdx * (NODE_WIDTH + colGap), y });
-        gridCoord.set(item.id, { row: rowIdx, col: colIdx });
+      const cols = Math.max(1, Math.min(effectiveMaxCols, group.items.length));
+      const subRows = Math.max(1, Math.ceil(group.items.length / cols));
+      const bandTopY = cursorY;
+
+      group.items.forEach((item, idx) => {
+        const subRow = Math.floor(idx / cols);
+        const subCol = idx % cols;
+        positions.set(item.id, {
+          x: BAND_PAD_X + subCol * (NODE_WIDTH + colGap),
+          y: bandTopY + BAND_HEAD_H + subRow * (NODE_HEIGHT + subRowGap),
+        });
+        gridCoord.set(item.id, { row: visualRowCursor + subRow, col: subCol });
         ranks.set(item.id, rowIdx);
       });
+
+      const innerH = subRows * NODE_HEIGHT + (subRows - 1) * subRowGap;
+      cursorY += BAND_HEAD_H + innerH + BAND_PAD_BOTTOM + rowGap;
+      visualRowCursor += subRows;
+
       bandSpecs.push({
         id: group.id,
         index: rowIdx + 1,
@@ -569,18 +583,14 @@ export function computeLifecycleLayout({
       });
     });
   } else {
-    const colGap = 68;
-    const rowGap = 26;
-    const maxRows = Math.max(1, ...groups.map(g => g.items.length));
-    const maxInnerH = maxRows * NODE_HEIGHT + (maxRows - 1) * rowGap;
+    const colGap = 56;
+    const rowGap = 22;
     const colPitch = NODE_WIDTH + BAND_PAD_X * 2 + colGap;
 
     groups.forEach((group, colIdx) => {
-      const colInnerH = group.items.length * NODE_HEIGHT + (group.items.length - 1) * rowGap;
-      const startY = BAND_HEAD_H + Math.round((maxInnerH - colInnerH) / 2);
       const x = colIdx * colPitch + BAND_PAD_X;
       group.items.forEach((item, rowIdx) => {
-        positions.set(item.id, { x, y: startY + rowIdx * (NODE_HEIGHT + rowGap) });
+        positions.set(item.id, { x, y: BAND_HEAD_H + rowIdx * (NODE_HEIGHT + rowGap) });
         gridCoord.set(item.id, { row: rowIdx, col: colIdx });
         ranks.set(item.id, colIdx);
       });

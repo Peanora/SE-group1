@@ -1,20 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
-import { BarChart3, FileText, GitBranch, List, Play, SlidersHorizontal } from 'lucide-react';
-import { WorkflowEditorPanel } from './WorkflowEditorPanel';
+import { BarChart3, FileText, GitBranch, List, Play } from 'lucide-react';
+import { describeRunWorkflowVersion } from './workflow-editor-helpers';
 import type {
   AutomaticDeliveryStatus,
   PlanSchedule,
   RunArtifact,
   RunRecord,
-  WorkflowVersionRecord,
 } from './types';
 import type { DagFilterMode, DagPerspective, LayoutMode } from './dag/types';
 import { buildFullLifecycleGraph, computeLifecycleLayout, deriveClientSchedule } from './dag/layout';
+import { computeResponsiveMaxCols } from './dag/canvas-helpers';
 import { DagCanvas } from './dag/DagCanvas';
 import { DagInspectorDrawer } from './dag/DagInspectorDrawer';
 import { CpmSummaryBar, GanttView } from './dag/GanttView';
 import { DagDocsGrid, DagGraphControls, DagTaskListTable } from './dag/DagSubViews';
+import './dag/dag-studio.css';
 
 function resolveExecutionModeBadge(run: RunRecord | null, isParallel: boolean, isBatched: boolean, taskCount: number) {
   if (!run) return '标准 10 节点流程预览';
@@ -31,8 +32,7 @@ export function TaskDagView({
   onFocusConsumed,
   onStartDelivery,
   onStageSelect,
-  onLaunchVersion,
-  onToast,
+  onOpenWorkflowConfig,
 }: {
   projectId: string;
   run: RunRecord | null;
@@ -41,11 +41,11 @@ export function TaskDagView({
   onFocusConsumed?: () => void;
   onStartDelivery: () => void;
   onStageSelect: (nodeId: string) => void;
-  onLaunchVersion?: (version: WorkflowVersionRecord) => Promise<void>;
-  onToast?: (msg: string) => void;
+  onOpenWorkflowConfig?: () => void;
 }) {
-  const [subMode, setSubMode] = useState<'graph' | 'gantt' | 'list' | 'docs' | 'editor'>('graph');
+  const [subMode, setSubMode] = useState<'graph' | 'gantt' | 'list' | 'docs'>('graph');
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('vertical');
+  const [maxCols, setMaxCols] = useState<number>(4);
   const [perspective, setPerspective] = useState<DagPerspective>('execution');
   const [filterMode, setFilterMode] = useState<DagFilterMode>('all');
   const [expandTasks, setExpandTasks] = useState(true);
@@ -53,8 +53,19 @@ export function TaskDagView({
   const [inspectorTab, setInspectorTab] = useState<'detail' | 'logs'>('detail');
   const [onlyIssueLogs, setOnlyIssueLogs] = useState(false);
   const [focusLineage, setFocusLineage] = useState(false);
+  const [showScheduleEstimates, setShowScheduleEstimates] = useState(false);
   const [hasCustomPos, setHasCustomPos] = useState(false);
   const [resetTick, setResetTick] = useState(0);
+
+  const handlePerspectiveChange = useCallback((next: DagPerspective) => {
+    setPerspective(next);
+    if (next === 'schedule') setShowScheduleEstimates(true);
+  }, []);
+
+  const handleContainerWidthChange = useCallback((width: number) => {
+    const nextCols = computeResponsiveMaxCols(width);
+    setMaxCols(prev => (prev === nextCols ? prev : nextCols));
+  }, []);
 
   const tasks = run?.tasks ?? [];
   const schedule = useMemo<PlanSchedule | null>(
@@ -64,6 +75,7 @@ export function TaskDagView({
   const criticalEdgeSet = useMemo(() => new Set(schedule?.criticalEdges ?? []), [schedule]);
   const taskStatusMap = useMemo(() => (automatic?.taskStatuses ?? run?.taskStatuses ?? {}), [automatic?.taskStatuses, run?.taskStatuses]);
   const layerCommits = useMemo(() => (automatic?.layerCommits ?? run?.layerCommits ?? []), [automatic?.layerCommits, run?.layerCommits]);
+  const runVersion = useMemo(() => describeRunWorkflowVersion(run), [run]);
 
   const isParallelExecution = Boolean(run?.parallelIntegration?.workers && run.parallelIntegration.workers.length > 1);
   const isBatchedRun = layerCommits.length === 1 && (layerCommits[0]?.taskIds?.length ?? 0) > 1;
@@ -74,8 +86,8 @@ export function TaskDagView({
 
   const layout = useMemo(() => computeLifecycleLayout({
     items: graph.items, taskItems: graph.taskItems, mode: layoutMode, scheduleLayers: schedule?.layers,
-    codingExpanded: graph.codingExpanded, isParallelExecution, isBatchedRun,
-  }), [graph.items, graph.taskItems, graph.codingExpanded, layoutMode, schedule?.layers, isParallelExecution, isBatchedRun]);
+    codingExpanded: graph.codingExpanded, isParallelExecution, isBatchedRun, maxCols,
+  }), [graph.items, graph.taskItems, graph.codingExpanded, layoutMode, schedule?.layers, isParallelExecution, isBatchedRun, maxCols]);
 
   const selectedItem = useMemo(() => graph.items.find(i => i.id === selectedId) ?? null, [graph.items, selectedId]);
 
@@ -123,55 +135,65 @@ export function TaskDagView({
 
   return (
     <div className="dag-view-root">
-      <div className="dag-topbar">
-        <div className="st-segmented" role="tablist" aria-label="任务编排视图模式">
-          <button type="button" role="tab" data-testid="dag-tab-graph" aria-selected={subMode === 'graph'} onClick={() => setSubMode('graph')}>
-            <GitBranch size={14} /> 全流程 DAG
-          </button>
-          <button type="button" role="tab" data-testid="dag-tab-gantt" aria-selected={subMode === 'gantt'} onClick={() => setSubMode('gantt')}>
-            <BarChart3 size={14} /> 甘特图
-          </button>
-          <button type="button" role="tab" data-testid="dag-tab-list" aria-selected={subMode === 'list'} onClick={() => setSubMode('list')}>
-            <List size={14} /> 任务清单
-          </button>
-          <button type="button" role="tab" data-testid="dag-tab-docs" aria-selected={subMode === 'docs'} onClick={() => setSubMode('docs')}>
-            <FileText size={14} /> 项目文档
-          </button>
-          <span className="dag-tab-sep" aria-hidden="true" />
-          <button type="button" role="tab" data-testid="dag-tab-editor" aria-selected={subMode === 'editor'} onClick={() => setSubMode('editor')}>
-            <SlidersHorizontal size={14} /> 流程设计器
-          </button>
+      <div className="dag-topbar dag-toolbar-unified">
+        <div className="dag-toolbar-left">
+          <div className="st-segmented" role="tablist" aria-label="任务编排视图模式">
+            <button type="button" role="tab" data-testid="dag-tab-graph" aria-selected={subMode === 'graph'} onClick={() => setSubMode('graph')}>
+              <GitBranch size={14} /> 全流程 DAG
+            </button>
+            <button type="button" role="tab" data-testid="dag-tab-gantt" aria-selected={subMode === 'gantt'} onClick={() => setSubMode('gantt')}>
+              <BarChart3 size={14} /> 甘特图
+            </button>
+            <button type="button" role="tab" data-testid="dag-tab-list" aria-selected={subMode === 'list'} onClick={() => setSubMode('list')}>
+              <List size={14} /> 任务清单
+            </button>
+            <button type="button" role="tab" data-testid="dag-tab-docs" aria-selected={subMode === 'docs'} onClick={() => setSubMode('docs')}>
+              <FileText size={14} /> 项目文档
+            </button>
+          </div>
+          <span
+            className={`dag-version-pill${runVersion.kind === 'preview' ? ' is-preview' : ''}`}
+            data-testid="dag-version-badge"
+            title={runVersion.summary}
+          >
+            {runVersion.tag}
+          </span>
         </div>
+
+        {subMode === 'graph' && (
+          <DagGraphControls
+            stageNodeCount={stageNodeCount}
+            taskNodeCount={taskNodeCount}
+            edgeCount={edgeCount}
+            isParallelExecution={isParallelExecution}
+            executionModeBadge={resolveExecutionModeBadge(run, isParallelExecution, isBatchedRun, tasks.length)}
+            hasTasks={tasks.length > 0}
+            expandTasks={expandTasks}
+            onToggleExpandTasks={() => setExpandTasks(v => !v)}
+            perspective={perspective}
+            onPerspectiveChange={handlePerspectiveChange}
+            filterMode={filterMode}
+            onFilterModeChange={setFilterMode}
+            failedCount={failedCount}
+            layoutMode={layoutMode}
+            onLayoutModeChange={setLayoutMode}
+            hasCustomPos={hasCustomPos}
+            onResetLayout={() => setResetTick(v => v + 1)}
+            focusLineage={focusLineage}
+            onToggleFocusLineage={() => setFocusLineage(v => !v)}
+            hasSchedule={Boolean(schedule)}
+            showScheduleEstimates={showScheduleEstimates}
+            onToggleScheduleEstimates={() => setShowScheduleEstimates(v => !v)}
+            onOpenWorkflowConfig={onOpenWorkflowConfig}
+          />
+        )}
+
         {!run && subMode === 'graph' && (
           <button type="button" className="st-btn st-btn-primary st-btn-sm" onClick={onStartDelivery}>
             <Play size={13} /> 启动工作流
           </button>
         )}
       </div>
-
-      {subMode === 'graph' && (
-        <DagGraphControls
-          stageNodeCount={stageNodeCount}
-          taskNodeCount={taskNodeCount}
-          edgeCount={edgeCount}
-          isParallelExecution={isParallelExecution}
-          executionModeBadge={resolveExecutionModeBadge(run, isParallelExecution, isBatchedRun, tasks.length)}
-          hasTasks={tasks.length > 0}
-          expandTasks={expandTasks}
-          onToggleExpandTasks={() => setExpandTasks(v => !v)}
-          perspective={perspective}
-          onPerspectiveChange={setPerspective}
-          filterMode={filterMode}
-          onFilterModeChange={setFilterMode}
-          failedCount={failedCount}
-          layoutMode={layoutMode}
-          onLayoutModeChange={setLayoutMode}
-          hasCustomPos={hasCustomPos}
-          onResetLayout={() => setResetTick(v => v + 1)}
-          focusLineage={focusLineage}
-          onToggleFocusLineage={() => setFocusLineage(v => !v)}
-        />
-      )}
 
       {schedule && (subMode === 'graph' || subMode === 'gantt') && (
         <CpmSummaryBar
@@ -180,6 +202,8 @@ export function TaskDagView({
           totalCount={graph.taskItems.length}
           commitCount={layerCommits.length}
           actualDurationMs={codingDurationMs}
+          showEstimates={showScheduleEstimates}
+          onToggleEstimates={() => setShowScheduleEstimates(v => !v)}
         />
       )}
 
@@ -193,6 +217,7 @@ export function TaskDagView({
               run={run}
               layout={layout}
               codingExpanded={graph.codingExpanded}
+              maxCols={maxCols}
               perspective={perspective}
               filterMode={filterMode}
               selectedId={selectedId}
@@ -200,6 +225,7 @@ export function TaskDagView({
               resetTick={resetTick}
               onSelect={setSelectedId}
               onHasCustomChange={setHasCustomPos}
+              onContainerWidthChange={handleContainerWidthChange}
             />
           </ReactFlowProvider>
           {selectedItem && (
@@ -243,12 +269,6 @@ export function TaskDagView({
 
       {subMode === 'list' && tasks.length > 0 && (
         <DagTaskListTable items={graph.taskItems} onSelectTask={id => { setSelectedId(id); setSubMode('graph'); }} />
-      )}
-
-      {subMode === 'editor' && (
-        <div className="wf-editor-host">
-          <WorkflowEditorPanel projectId={projectId} onLaunchVersion={onLaunchVersion} onToast={onToast} />
-        </div>
       )}
 
       {subMode === 'docs' && <DagDocsGrid projectId={projectId} run={run} artifacts={docArtifacts} />}

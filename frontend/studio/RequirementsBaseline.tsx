@@ -2,7 +2,9 @@ import { useState } from 'react';
 import { ArrowRight, BookOpenCheck, ChevronRight, Download, GitCompareArrows } from 'lucide-react';
 import { specJson, toRequirementsSpec } from '../../lib/agentic/spec/requirements.mjs';
 import { DesignPreview, download } from './DesignPreview';
+import { EvidenceComparison, EvidenceStatusBadge } from './EvidenceComparison';
 import { baselineState } from './dag/flow-model';
+import { formatEvidenceSummaryParts, sortScopeForReview, summarizeEvidenceAudit } from './meeting-evidence';
 import type { AutomaticDeliveryStatus, MeetingPrd, RunRecord } from './types';
 
 type Props = {
@@ -49,6 +51,7 @@ function QualityAndScope({ prd }: { prd: MeetingPrd }) {
 export function RequirementsBaseline({ run, ad, baseline, select }: Props) {
   const [preview, showPreview] = useState(false);
   const [unmapped, setUnmapped] = useState(false);
+  const [onlyEvidenceIssues, setOnlyEvidenceIssues] = useState(false);
   const { status, label, file, hash, round, audit } = baseline;
   const source = readSource(baseline);
   const prd: MeetingPrd | null = baseline.prd ?? (source && {
@@ -63,10 +66,20 @@ export function RequirementsBaseline({ run, ad, baseline, select }: Props) {
   const sameRevision = (!file?.sha256 || !designInput?.srsHash || file.sha256 === designInput.srsHash)
     && (!hash || !designInput?.prdHash || designInput.prdHash === hash)
     && (!recorded?.sha256 || !spec?.designBasis?.sha256 || recorded.sha256 === spec.designBasis.sha256);
-  const entries = (prd?.inScope ?? []).map(item => ({
-    item, links: sameRevision ? spec?.requirements?.filter(r => r.prdId === item.id) ?? [] : [],
+  const fromSource = audit?.mode === 'source';
+  const scopeItems = prd?.inScope ?? [];
+  const summary = summarizeEvidenceAudit(scopeItems, audit);
+  const summaryParts = formatEvidenceSummaryParts(summary);
+  const entries = sortScopeForReview(scopeItems, audit, audit?.consensusVotes ?? []).map(({ item, evidence }) => ({
+    item,
+    evidence,
+    links: sameRevision ? spec?.requirements?.filter(r => r.prdId === item.id) ?? [] : [],
   }));
   const gaps = entries.filter(r => !r.links.length);
+  const visibleEntries = entries.filter(entry => (
+    (!unmapped || !entry.links.length)
+    && (!onlyEvidenceIssues || entry.evidence.isIssue)
+  ));
   const hasDesign = !!spec?.requirements?.length;
   const waiting = status === 'awaiting_approval';
   return <div className="tf-inspector-body tf-baseline" data-testid="requirements-baseline">
@@ -96,20 +109,45 @@ export function RequirementsBaseline({ run, ad, baseline, select }: Props) {
         {preview ? <DesignPreview source={source} recorded={recorded?.content} /> : <>
           <div className="tf-heading-line tf-srs-summary">
             <h3>功能需求（{entries.length}）</h3>
-            {hasDesign && <button type="button" className="tf-link" disabled={!unmapped && !gaps.length} aria-pressed={unmapped} onClick={() => setUnmapped(!unmapped)}>
-              {unmapped ? '查看全部' : gaps.length ? '仅看未关联设计的 ' + gaps.length + ' 项' : '全部已关联设计条款'}</button>}
+            <div className="tf-spec-filter-row">
+              {summary.issueTotal > 0 && (
+                <button type="button" className="tf-link" aria-pressed={onlyEvidenceIssues} onClick={() => setOnlyEvidenceIssues(v => !v)}>
+                  {onlyEvidenceIssues ? '查看全部证据状态' : `仅看证据待核对 ${summary.issueTotal} 项`}
+                </button>
+              )}
+              {hasDesign && <button type="button" className="tf-link" disabled={!unmapped && !gaps.length} aria-pressed={unmapped} onClick={() => setUnmapped(!unmapped)}>
+                {unmapped ? '查看全部' : gaps.length ? '仅看未关联设计的 ' + gaps.length + ' 项' : '全部已关联设计条款'}</button>}
+            </div>
           </div>
           {prd.executiveSummary && <p>{prd.executiveSummary}</p>}
+          {summary.issueTotal > 0 ? (
+            <div className={`tf-ev-banner${summary.conflicted > 0 ? ' is-conflict' : ''}`} data-testid="baseline-evidence-banner">
+              <strong>{summary.conflicted > 0 ? '存在原文冲突条款（已优先排前）' : '存在待人工核对的原文证据'}</strong>
+              <span>{summaryParts.join(' · ')}</span>
+              <small>核验仅依据实际引用原文，算法匹配不等于人工已确认。</small>
+            </div>
+          ) : entries.length > 0 && summary.legacyTotal === entries.length && !fromSource ? (
+            <div className="tf-ev-banner is-legacy" data-testid="baseline-evidence-banner">
+              <strong>历史基线未保存语义核验字段</strong>
+              <span>{summaryParts.join(' · ')}</span>
+              <small>缺少字段或旧版编号检查不表示人工已确认。</small>
+            </div>
+          ) : null}
           {!sameRevision && <p role="alert" className="tf-gap-note">设计使用了其他版本的需求，本页不展示跨版本关联。</p>}
-          <div className="tf-spec-list">{(unmapped ? gaps : entries).map(({ item, links }) =>
-            <details key={item.id} className="tf-spec-row">
+          <div className="tf-spec-list">{visibleEntries.map(({ item, evidence, links }) =>
+            <details key={item.id} open={evidence.isConflict || onlyEvidenceIssues || undefined} className="tf-spec-row" data-prd-id={item.id} data-evidence-status={evidence.bucket}>
               <summary><ChevronRight size={14} /><code>{item.id}</code><strong>{item.title}</strong>
-                {item.priority && <span className="tf-priority">{item.priority}</span>}
+                <span className="tf-spec-meta">
+                  {item.priority && <span className="tf-priority">{item.priority}</span>}
+                  <EvidenceStatusBadge evidence={evidence} compact />
+                </span>
                 <small>{links.length ? links.map(r => r.id).join('、') : hasDesign ? '待核对' : '待设计'}</small>
               </summary>
               <article><p>{item.requirement}</p>
-                {item.sourceIds?.map(id => <blockquote key={id}><b>{id}</b>　{audit?.sourceSegments?.find(s => s.id === id)?.text}</blockquote>)}
-                {!item.sourceIds?.length && item.sourceBasis && <small>来源　{item.sourceBasis}</small>}
+                <EvidenceComparison item={item} evidence={evidence} fromSource={fromSource} />
+                {evidence.isIssue && waiting && (
+                  <p><button type="button" className="tf-link" onClick={() => select('meeting')}>前往需求会议核对并裁决</button></p>
+                )}
                 {links.map(link => <p key={link.id}><b>{link.id}　{link.title}</b><br />{link.description}</p>)}
               </article>
             </details>)}</div>

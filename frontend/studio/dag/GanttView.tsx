@@ -1,4 +1,5 @@
-import { CheckCircle2, Clock, Download, Flame, Loader2, XCircle } from 'lucide-react';
+import { useState } from 'react';
+import { CheckCircle2, ChevronDown, ChevronUp, Clock, Download, Flame, Loader2, XCircle } from 'lucide-react';
 import { formatDuration } from '../api';
 import type { PlanSchedule, RunArtifact, RunRecord, TaskExecutionStatus } from '../types';
 
@@ -8,42 +9,91 @@ export function CpmSummaryBar({
   totalCount,
   commitCount,
   actualDurationMs,
+  showEstimates,
+  onToggleEstimates,
 }: {
   schedule: PlanSchedule;
   passedCount?: number;
   totalCount?: number;
   commitCount?: number;
   actualDurationMs?: number | null;
+  showEstimates?: boolean;
+  onToggleEstimates?: () => void;
 }) {
+  const [localExpanded, setLocalExpanded] = useState(false);
+  const expanded = showEstimates ?? localExpanded;
+  const handleToggle = onToggleEstimates ?? (() => setLocalExpanded(v => !v));
   const allFallback = schedule.tasks.length > 0 && schedule.tasks.every(t => t.estimate?.hoursSource === 'fallback');
+  const criticalChain = schedule.criticalPaths[0]?.join(' → ') || '—';
+  const panelId = 'dag-cpm-estimate-panel';
+
   return (
-    <div className="dag-cpm-summary" data-testid="cpm-summary-bar" aria-label="执行进度与 CPM 摘要">
-      {totalCount != null && totalCount > 0 && (
-        <div className="dag-cpm-stat is-progress">
-          <span>实际进度</span>
-          <strong>{passedCount ?? 0} / {totalCount} 已通过</strong>
-          {commitCount ? <em className="dag-cpm-sub">{commitCount} 次提交</em> : null}
+    <div
+      className={`dag-cpm-summary${expanded ? ' is-estimates-open' : ''}`}
+      data-testid="cpm-summary-bar"
+      aria-label="执行进度摘要"
+    >
+      <div className="dag-cpm-primary">
+        <div className="dag-cpm-real-group">
+          {totalCount != null && totalCount > 0 ? (
+            <div className="dag-cpm-stat is-progress" data-testid="dag-real-progress">
+              <span>实际进度</span>
+              <strong>{passedCount ?? 0} / {totalCount} 已通过</strong>
+              {commitCount ? <em className="dag-cpm-sub">{commitCount} 次提交</em> : null}
+            </div>
+          ) : (
+            <div className="dag-cpm-stat is-progress" data-testid="dag-real-progress">
+              <span>实际进度</span>
+              <strong>待拆解任务</strong>
+            </div>
+          )}
+          {actualDurationMs != null && actualDurationMs > 0 && (
+            <div className="dag-cpm-stat" data-testid="dag-actual-duration">
+              <span><Clock size={12} /> 编码实测</span>
+              <strong>{formatDuration(actualDurationMs)}</strong>
+            </div>
+          )}
         </div>
-      )}
-      {actualDurationMs != null && actualDurationMs > 0 && (
-        <div className="dag-cpm-stat">
-          <span><Clock size={12} /> 编码实测耗时</span>
-          <strong>{formatDuration(actualDurationMs)}</strong>
-        </div>
-      )}
-      <div className="dag-cpm-stat is-critical">
-        <span><Flame size={12} /> 关键路径 (CP)</span>
-        <strong>{schedule.criticalPaths[0]?.join(' → ') || '—'}</strong>
+
+        <button
+          type="button"
+          className={`dag-cpm-toggle${expanded ? ' is-open' : ''}`}
+          data-testid="cpm-estimate-toggle"
+          aria-expanded={expanded}
+          aria-controls={panelId}
+          onClick={handleToggle}
+          title={expanded ? '收起关键路径与 PERT 排期估算' : '展开关键路径与 PERT 排期估算（参考估算，非实测耗时）'}
+        >
+          <Flame size={12} />
+          <span>关键路径与估算</span>
+          {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+        </button>
       </div>
-      <div className="dag-cpm-stat">
-        <span>{allFallback ? '参考工期 (PERT E)' : '期望工期 (PERT E)'}</span>
-        <strong>{schedule.totalExpectedHours} h</strong>
-        <em className="dag-cpm-sub">±{schedule.criticalPathStdDev}h</em>
-      </div>
-      {schedule.totalStoryPoints > 0 && (
-        <div className="dag-cpm-stat">
-          <span>故事点</span>
-          <strong>{schedule.totalStoryPoints} SP</strong>
+
+      {expanded && (
+        <div
+          id={panelId}
+          className="dag-cpm-estimates"
+          data-testid="cpm-estimate-details"
+          role="region"
+          aria-label="排期估算与关键路径详情"
+        >
+          <span className="dag-cpm-est-tag">{allFallback ? '参考排期估算' : '排期估算'}</span>
+          <div className="dag-cpm-stat is-critical">
+            <span><Flame size={12} /> 关键路径 (CP)</span>
+            <strong>{criticalChain}</strong>
+          </div>
+          <div className="dag-cpm-stat">
+            <span>{allFallback ? '参考工期 (PERT E)' : '期望工期 (PERT E)'}</span>
+            <strong>{schedule.totalExpectedHours} h</strong>
+            <em className="dag-cpm-sub">±{schedule.criticalPathStdDev}h</em>
+          </div>
+          {schedule.totalStoryPoints > 0 && (
+            <div className="dag-cpm-stat">
+              <span>故事点</span>
+              <strong>{schedule.totalStoryPoints} SP</strong>
+            </div>
+          )}
         </div>
       )}
     </div>

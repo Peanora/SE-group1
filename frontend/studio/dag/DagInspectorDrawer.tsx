@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Activity, AlertCircle, ArrowUpRight, Clock, Cpu, FileCode2, FileText, GitCommitHorizontal, X } from 'lucide-react';
 import { linkedChecks } from './flow-model';
 import { formatDuration, formatTime } from '../api';
@@ -33,6 +33,14 @@ export function DagInspectorDrawer({
   onToggleOnlyIssueLogs: (checked: boolean) => void;
 }) {
   const [onlyThisNodeLogs, setOnlyThisNodeLogs] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
   const ad = automatic ?? run?.automaticDelivery ?? null;
   const checks = linkedChecks(selectedItem.requirementIds, ad?.nodeTraces ?? run?.nodeTraces ?? {});
 
