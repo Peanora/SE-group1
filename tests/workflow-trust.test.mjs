@@ -137,3 +137,39 @@ test('standard automatic mode runs actual meeting even for a long numbered input
   assert.equal(result.nodeTraces.meeting.status, 'passed');
   assert.ok(result.meeting.baseline?.baselineId);
 });
+
+test('the meeting treats a suggested P95 target as an open proposal until sourced, without losing real constraints', async () => {
+  const { normalizeModeratorOutput } = await import('../lib/agentic/meeting.mjs');
+  const { normalizeSpec } = await import('../lib/agentic/planning.mjs');
+  const raw = { nonFunctionalRequirements: [
+    { id: 'NFR-001', category: 'performance', requirement: '列表刷新', metric: 'P95 < 300ms',
+      testableClause: '列表接口的 P95 响应时间小于 300ms。' },
+    { id: 'NFR-002', category: 'reliability', requirement: '重启后记录不丢失', testableClause: '重启前后记录匹配' },
+  ] };
+  const unsupported = '变更后即时刷新。历史列表最多 300 件。重启后记录不丢失。';
+  const proposal = normalizeModeratorOutput(raw, unsupported);
+  assert.deepEqual(proposal.nonFunctionalRequirements.map(r => r.id), ['NFR-002']);
+  assert.match(proposal.openIssues.find(r => r.source === 'unsourced_metric')?.detail ?? '', /300ms/u);
+  assert.deepEqual(normalizeSpec(raw, unsupported).spec.nonFunctionalRequirements.map(r => r.id), ['NFR-002']);
+  const original = '列表接口在 100 次请求下 P95 < 0.3 秒。重启后记录不丢失。';
+  assert.equal(normalizeModeratorOutput(raw, original).nonFunctionalRequirements.length, 2);
+  const rule = normalizeSpec(raw, original).spec.nonFunctionalRequirements[0];
+  assert.match(rule.testableClause, /100 次请求/u);
+  assert.match(normalizeSpec(raw, '列表接口 P95 ≤ 200ms').spec.nonFunctionalRequirements[0].testableClause, /≤ 200ms/u);
+});
+
+test('a P95 clause with an explicit sample size cannot pass on a handful of timings or a duplicate matrix link', () => {
+  const check = (testableClause, requestDurationsMs) => appendNfrRowsToRtm({ rows: [] }, {
+    spec: { nonFunctionalRequirements: [{ id: 'NFR-001', category: 'performance', requirement: 'latency', testableClause }] },
+    testPlan: { testMatrix: ['TM-001', 'TM-002'].map(id => ({ id, reqId: 'NFR-001', viewport: 'api' })) },
+    attempts: [{ http: { cases: [{ passed: true, name: '[NFR-001] latency', requestDurationsMs }] } }],
+  }).nfrRows[0];
+  const clause = '列表接口至少 100 次请求，P95 响应时间小于 300ms';
+  const insufficient = check(clause, Array(60).fill(30));
+  assert.equal(insufficient.status, 'untested');
+  assert.match(insufficient.executionSummary, /60.*100/u);
+  assert.equal(check(clause, Array(100).fill(299)).status, 'verified');
+  assert.equal(check(clause, Array(100).fill(300)).status, 'failed');
+  assert.equal(check('100 requests, P95 <= 300 ms', Array(99).fill(100)).status, 'untested');
+  assert.match(check('所有修改在一个事务内完成', [30]).executionSummary, /事务.*证据/u);
+});
