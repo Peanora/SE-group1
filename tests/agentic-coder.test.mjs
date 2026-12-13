@@ -931,3 +931,24 @@ test('restoring directly at verification still allocates work for the planned br
   assert.equal(ctx.limits.maxTotalCalls, 57);
   assert.equal(ctx.limits.timeoutMs, 15_000);
 });
+
+test('failed increment retains actual test location and the checked source without claiming a full check', async t => {
+  const file = 'tests/asset.test.mjs';
+  const source = 'import test from "node:test";\nimport assert from "node:assert/strict";\ntest("approve", () => {\n  assert.equal(stock, 1);\n});';
+  const failure = { file, name: 'approve', message: '3 !== 1', stack: 'AssertionError at TestContext.<anonymous> (tests/asset.test.mjs:4:10)' };
+  const runTests = async () => ({ ok: false, passed: 0, failed: 1, failures: [failure], cases: [{ name: 'approve', passed: false }] });
+  const result = await runIncrement(t, [['src/app.mjs'], [file], ['public/ui.js']], [
+    writeAndFinish('src/app.mjs', incrementalApp),
+    writeAndFinish(file, source),
+  ], { maxTurns: 2, maxTurnsPerTask: 1, runTests });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.selfChecks.length, 0);
+  assert.equal(result.layerCommits.length, 1);
+  const report = result.lastIncrementalCheck;
+  assert.equal(report?.ok, false);
+  assert.equal(report.sourceHash, (await import('../lib/agentic/coder/workspace.mjs')).computeSourceHash(result.files));
+  assert.equal(report.tests.failed, 1);
+  assert.equal(report.tests.failures[0].name, 'approve');
+  assert.match(report.tests.failures[0].location, /asset\.test\.mjs:4.*assert.equal\(stock, 1\)/u);
+  assert.ok(!report.smoke);
+});
