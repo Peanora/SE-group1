@@ -1,0 +1,70 @@
+import { readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const TESTS_DIR = path.join(ROOT, 'tests');
+
+const E2E_TESTS = new Set([
+  'agentic-workbench-browser.test.mjs',
+  'final-integration-e2e.test.mjs',
+]);
+
+const INTEGRATION_TESTS = new Set([
+  'acceptance-batches.test.mjs',
+  'acceptance-lifecycle.test.mjs',
+  'agentic-acceptance.test.mjs',
+  'agentic-coder.test.mjs',
+  'agentic-delivery-http.test.mjs',
+  'agentic-risk-integration.test.mjs',
+  'browser-handoff.test.mjs',
+  'coder-self-check.test.mjs',
+  'git-worktree-brownfield.test.mjs',
+  'http-authoring.test.mjs',
+  'macos-sandbox.test.mjs',
+  'parallel-worktree-coder.test.mjs',
+  'playwright-adapter.test.mjs',
+  'playwright-agents.test.mjs',
+  'playwright-native.test.mjs',
+  'release-parent-delivery-handoff.test.mjs',
+  'release-rtm-handoff.test.mjs',
+  'session-switch.test.mjs',
+  'sqlite-store-and-sse.test.mjs',
+  'start-local.test.mjs',
+  'web-runtime.test.mjs',
+  'windows-sandbox.test.mjs',
+  'workflow-driven-delivery.test.mjs',
+  'workflow-engine.test.mjs',
+  'workflow-resume.test.mjs',
+]);
+
+function selectLayer(layer, allFiles) {
+  if (layer === 'all') return allFiles;
+  if (layer === 'e2e') return allFiles.filter(f => E2E_TESTS.has(f));
+  if (layer === 'integration') return allFiles.filter(f => INTEGRATION_TESTS.has(f));
+  if (layer === 'unit') return allFiles.filter(f => !E2E_TESTS.has(f) && !INTEGRATION_TESTS.has(f));
+  throw new Error(`Unknown test layer: ${layer}. Expected unit | integration | e2e | all.`);
+}
+
+const args = process.argv.slice(2);
+const layerIdx = args.indexOf('--layer');
+const layer = layerIdx >= 0 ? args[layerIdx + 1] : 'all';
+const reporter = args.includes('--dot') ? 'dot' : 'tap';
+const concurrency = layer === 'e2e' ? '2' : '4';
+
+const allFiles = readdirSync(TESTS_DIR).filter(f => f.endsWith('.test.mjs')).sort();
+const selected = selectLayer(layer, allFiles).map(f => path.join('tests', f));
+
+if (!selected.length) {
+  console.error(`No test files matched layer "${layer}".`);
+  process.exit(1);
+}
+
+console.error(`[run-tests] layer=${layer} files=${selected.length} concurrency=${concurrency}`);
+const res = spawnSync(
+  process.execPath,
+  ['--test', `--test-reporter=${reporter}`, `--test-concurrency=${concurrency}`, ...selected],
+  { cwd: ROOT, stdio: 'inherit' },
+);
+process.exit(res.status ?? 1);

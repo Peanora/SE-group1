@@ -32,7 +32,7 @@ e2e_test (Playwright Test Agents 逐场景生成和调试，Playwright Test 在 
 review (一名独立审查员对照需求、源码、测试脚本与执行结果，区分代码缺陷、测试缺口和文档建议)
   │
   ▼
-release (零 LLM 生成 RTM 矩阵 / 集成测试总报告 / PSP 度量复盘 → 封存 SHA-256 ZIP → 干净目录 npm start 冷启与冻结脚本复验)
+release (零 LLM 生成 1+3 交付金字塔：DELIVERY-SUMMARY.md + 3 份专题附录 + RTM/PSP/集成报告 → 封存 SHA-256 ZIP → 干净目录 npm start 冷启与冻结脚本复验)
 ```
 
 > 平台提供两种工作流模板：
@@ -84,10 +84,10 @@ npm start
 
 1. 点击「新建项目」，粘贴或上传 `.md` / `.txt` / `.docx` 需求文档并创建项目。
 2. 点击「启动工作流」，选择标准流程，确认模型用量。工作台默认要求人工确认 PRD。选择自动继续时，空范围或仍有反对票的讨论仍会暂停。
-3. 在「需求会议」查看提案、质疑、表决、原文出处与待定决定。批准后进入设计，填写具体意见可以重新讨论。工作台保留轮次和已批准的基线。
-4. 从「运行总览」选择任意节点，查看节点文件、执行日志和「交接与提示词」。上游交接展示了传递的约束和附件，实际调用按编号显示，长文本点开读取。工具交互和模型输出只保留摘要。
-5. 在「测试与审查」分别查看 HTTP 用例、请求耗时、Edge 场景、脚本和执行日志。支持按需求编号筛选。打开代码审查结论即可查看本轮报告。
-6. 四层检查、核心需求和独立审查都通过后，从「版本交付」预览应用、浏览源码或下载 ZIP。「运行复盘」集中展示需求追踪、阶段度量和历史报告。
+3. 在「需求与设计」工作区查看原始需求、三席需求会议（提案、质疑、表决、原文出处与待定决定）、需求规格（PRD）和设计规格。批准后进入设计，填写具体意见可以重新讨论，切换视图时草稿意见自动保留。
+4. 在「执行与编排」工作区切换「执行进度」（10 节点诚实进度条 + 失败诊断与语义重试卡）、「任务编排图」（语义缩放 DAG + 甘特排期）或顶层「工作流配置」（可视化拖拽编排与锁版）。
+5. 在「测试与审查」工作区分别查看 HTTP 用例（含 AST 空断言护栏）、请求耗时、Edge 场景、脚本、执行日志与独立代码审查结论。
+6. 四层检查、核心需求和独立审查都通过后，在「交付与复盘」工作区查看 `1+3` 交付金字塔（`DELIVERY-SUMMARY.md` 统一门禁 + 上下文治理指标 + 3 份专题附录 + 按需展开的原始过程证据）、预览应用、浏览源码、下载 ZIP 或核对 RTM/PSP 复盘度量。
 
 ### 从失败处继续
 
@@ -111,8 +111,12 @@ npm start
 | `npm run ui:build` | 使用 Vite 构建 `frontend/` 到 `public/ui/` |
 | `npm run ui:watch` | 监视模式构建前端资源 |
 | `npm run ui:typecheck` | 运行 `tsc --noEmit` 检查前端 TypeScript 类型 |
-| `npm run check` | 运行 TypeScript 类型检查 + 全部 `.mjs`/`.cjs` 脚本语法检查 |
-| `npm test` | 构建前端并运行全量自动化单测、HTTP 集成测试与真实 Edge 桌面 E2E 测试（零付费模型调用） |
+| `npm run check` | 运行 TypeScript 类型检查 + 全部 `.mjs`/`.cjs` 脚本语法检查 + 文档路径校验 |
+| `npm run lint` | 运行 ESLint 门禁检查（变更文件强制零警告） |
+| `npm run test:unit` | 运行快速纯单元测试层（上下文预算、1+3 报告金字塔、诚实性护栏、前端纯逻辑、排期/RTM/PSP 等） |
+| `npm run test:integration` | 运行 HTTP 服务、SQLite/SSE、Worktree、编码/验收循环与沙盒集成测试层 |
+| `npm run test:e2e` | 构建前端并运行真实 Microsoft Edge 桌面 + 390px 窄屏浏览器端到端测试 |
+| `npm test` | 构建前端并运行全量自动化测试（单元 + 集成 + Edge E2E，零付费模型调用） |
 | `npm run agentic:test` | 运行核心 Agentic 编码、验收、HTTP 与浏览器集成测试子集 |
 | `npm run model:check` | 使用本地 `.env` 发送一条简短真实模型连通性与结构检查（会产生正常 API 用量） |
 | `npm run factory:install` | 安装可选的本机 Factory 运行环境（详见 [FACTORY_WORKBENCH.md](docs/FACTORY_WORKBENCH.md)） |
@@ -123,8 +127,9 @@ npm start
 server.mjs                             HTTP 入口、静态资源与模块化路由装配
 lib/
   agentic/
-    context.mjs                        10 节点流水线定义（PIPELINE_NODES）、白盒追踪与交接契约
-    llm.mjs                            OpenAI 兼容 Chat Completions / 工具调用封装、真实用量记账与凭据防泄漏
+    context.mjs                        10 节点流水线定义（PIPELINE_NODES）、产物分层（summary/appendix/evidence）与白盒追踪
+    context-budget.mjs                 统一 Token 预算引擎、分片规划、头尾截断与上下文治理遥测
+    llm.mjs                            OpenAI 兼容 Chat Completions / 工具调用封装、单层受控重试、真实用量记账与凭据防泄漏
     meeting.mjs                        三席并发需求评审会议（产品/架构/测试）+ 主持人收敛 PRD（NABCD/Persona/Scenario/NFR）
     planning.mjs                       结构化设计规格、PM 任务 DAG 规划、覆盖核对与文档渲染
     schedule.mjs                       零 LLM 确定性 PERT 三点估算 + CPM 关键路径算法与 schedule-plan.md 渲染
@@ -139,11 +144,13 @@ lib/
     acceptance/
       harness-source.mjs               内置独立验收测试运行时（HTTP/Cookie/SQLite 隔离与延迟采集）
       runner.mjs                       独立 HTTP + 桌面 Microsoft Edge 测试执行器
-      validation.mjs                   HTTP 脚本校验与修订检查
+      validation.mjs                   HTTP 脚本校验、AST 空断言拦截（http-ast-guard.mjs）与防弱化修订检查
+      http-ast-guard.mjs               基于 Acorn AST 的 HTTP 验收脚本静态护栏（拦截恒真断言、零断言与空壳请求）
       playwright-source.mjs            浏览器模块隔离与断点定位
       playwright-native.mjs            Playwright Test 运行环境与执行证据
-      review.mjs                       独立代码审查、缺陷分流与已核实问题的跨轮次追踪
-    reports.mjs                        零 LLM 聚合引擎：RTM 追踪矩阵、集成测试总报告与 PSP 过程度量复盘
+      review.mjs                       独立代码审查（支持单次有界与多片分片审查）、缺陷分流与跨轮次追踪
+    reports.mjs                        零 LLM 报告门面（按职责拆分为 reports/{shared,rtm,psp,summary}.mjs，输出 1+3 交付金字塔）
+    workflow/node-registry.mjs         绿地与存量模式单一节点注册表（阶段边界、校验与默认图唯一真源）
     delivery.mjs                       10 节点全流程编排器（含 PRD 门禁断点续跑、设计评审有界返工与三分类审查返工）
     delivery/
       service.mjs                      持久化状态机、PRD 审批接口服务、在线预览与基于成品增量迭代
@@ -155,12 +162,12 @@ lib/
   server/                              HTTP 工具与分域路由（routes-agentic.mjs、routes-projects.mjs、routes-settings-tools.mjs）
   integrations/                        MCP 客户端/配置存储与本机 Factory 交接集成
 frontend/
-  studio/                              React + TypeScript + Vite 主工作台（10 节点白盒检查器、PERT/CPM DAG 与甘特图、RTM/PSP 复盘面板）
+  studio/                              React + TypeScript + Vite 四工作区主工作台（SSE 优先状态流、失败诊断卡、语义缩放 DAG、1+3 交付面板与 RTM/PSP 复盘）
+  shared/                              跨工作台/设置/工具共享的 HTTP 请求封装（http.ts）
   settings/                            API 服务配置与 Agent 角色模型绑定页面（/api-settings.html、/agent-settings.html）
   tools/                               MCP 工具、Factory 集成与团队访问管理页面（/factory.html、/team.html）
-  components/                          基础共享 UI 组件
 public/                                HTML 入口页与 Vite 构建输出（public/ui/）
-scripts/                               本地启动器（start-local.mjs）、全脚本语法检查（check-syntax.mjs）、模型连通检查
+scripts/                               本地启动器（start-local.mjs）、分层测试入口（run-tests.mjs）、语法与门禁检查
 tests/                                 单元、HTTP 闭环与真实 Microsoft Edge 桌面 E2E 自动化测试
 examples/                              示例需求文档（工单协作系统、校园图书借阅系统）
 docs/                                  状态与验证记录、接口约定、设计与升级清单

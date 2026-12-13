@@ -19,16 +19,88 @@ import { createAgenticRouter } from './lib/server/routes-agentic.mjs';
 import { createSseBroker } from './lib/server/sse-broker.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const AGENTIC_OPTION_MAP = [
+  ['agenticLlmForRole', 'llmForRole'],
+  ['agenticExecutable', 'executable'],
+  ['agenticUseSandbox', 'useSandbox'],
+  ['agenticStartRuntime', 'startRuntime'],
+  ['agenticLaunchBrowser', 'launchBrowser'],
+  ['agenticRunTests', 'runTests'],
+  ['agenticRunBrowser', 'runBrowser'],
+  ['agenticVerifyArchive', 'verifyArchive'],
+  ['agenticColdStartCheck', 'coldStartCheck'],
+  ['agenticBudget', 'budget'],
+];
 
 export async function loadEnv(filename = path.join(ROOT, '.env')) {
   return loadEnvFile(filename);
 }
 
-export async function createApp(options = {}) {
+function buildAgenticServiceOptions(options, store, agentSettings, sseBroker) {
+  const config = { store, dataDir: store.directory, agentSettings, sseBroker };
+  for (const [optKey, targetKey] of AGENTIC_OPTION_MAP) {
+    if (options[optKey] !== undefined) config[targetKey] = options[optKey];
+  }
+  return config;
+}
+
+function parseApiSegments(pathname) {
+  try {
+    return pathname.split('/').filter(Boolean).map(decodeURIComponent);
+  } catch {
+    throw new HttpError(400, '接口路径编码无效。');
+  }
+}
+
+async function routeApiRequest(ctx, routers) {
+  const { request, response, url, method } = ctx;
+  const segments = parseApiSegments(url.pathname);
+  const reqCtx = { request, response, url, segments, method };
+  if (await routers.settingsTools.handleTeam(reqCtx)) return;
+  if (routers.settingsTools.handleHealth({ response, segments, method })) return;
+  routers.settingsTools.enforceTeamGuard({ request, response, url, method });
+  if (await routers.settingsTools.handleSettingsAndMcp(reqCtx)) return;
+  if (segments[1] === 'projects' && segments[2] && segments[3] === 'factory') {
+    if (await routers.settingsTools.handleFactory({ ...reqCtx, projectId: segments[2] })) return;
+  }
+  if (await routers.projects.handle({ request, response, segments, method })) return;
+  if (await routers.agentic.handle(reqCtx)) return;
+  throw new HttpError(404, '未找到该接口。');
+}
+
+function writeErrorResponse(response, error) {
+  if (response.headersSent) {
+    response.end();
+    return;
+  }
+  const status = Number.isInteger(error?.status) ? error.status : 500;
+  if (status >= 500) console.error('[server]', error?.message);
+  const body = { error: status >= 500 ? '服务处理失败，请查看服务端终端后重试。' : error.message };
+  if (error?.validation && status < 500) body.validation = error.validation;
+  respond(response, status, body);
+}
+
+function createRequestHandler({ publicDir, mcpStore, agentSettings, getRouters }) {
+  return async (request, response) => {
+    const method = request.method ?? 'GET';
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    responseRedactors.set(response, body => mcpStore.redact(agentSettings.redact(body)));
+    try {
+      if (url.pathname.startsWith('/api/')) {
+        await routeApiRequest({ request, response, url, method }, getRouters());
+        return;
+      }
+      await serveStatic({ request, response, url, publicDir });
+    } catch (error) {
+      writeErrorResponse(response, error);
+    }
+  };
+}
+
+async function initCoreServices(options) {
   const store = options.store ?? await new ProjectStore(options.dataDir ?? process.env.DATA_DIR ?? path.join(ROOT, 'data')).init();
   const host = options.host ?? process.env.HOST ?? '127.0.0.1';
   const teamEnabled = options.teamEnabled ?? process.env.TASKFLOW_TEAM_MODE === '1';
-
   const agentSettings = await createAgentSettings({
     directory: path.join(store.directory, 'agent-settings'),
     disableCodex: teamEnabled || !['127.0.0.1', 'localhost', '::1'].includes(host),
@@ -38,7 +110,6 @@ export async function createApp(options = {}) {
   const teamAccess = teamEnabled
     ? await createTeamAccess({ rootDir: path.resolve(options.teamRootDir ?? path.join(store.directory, 'team-access')) })
     : null;
-
   const sourceChangeService = options.sourceChangeService === null
     ? null
     : options.sourceChangeService ?? await createSourceChangeService({
@@ -46,32 +117,18 @@ export async function createApp(options = {}) {
       store,
       withCheckpoint: (_projectId, work) => work(),
     });
+  return { store, agentSettings, mcpStore, teamAccess, sourceChangeService };
+}
 
+export async function createApp(options = {}) {
+  const { store, agentSettings, mcpStore, teamAccess, sourceChangeService } = await initCoreServices(options);
   const sseBroker = createSseBroker({ store });
-
-  const agenticDelivery = createAgenticDeliveryService({
-    store,
-    dataDir: store.directory,
-    agentSettings,
-    sseBroker,
-    ...(options.agenticLlmForRole ? { llmForRole: options.agenticLlmForRole } : {}),
-    ...(options.agenticExecutable !== undefined ? { executable: options.agenticExecutable } : {}),
-    ...(options.agenticUseSandbox !== undefined ? { useSandbox: options.agenticUseSandbox } : {}),
-    ...(options.agenticStartRuntime ? { startRuntime: options.agenticStartRuntime } : {}),
-    ...(options.agenticLaunchBrowser ? { launchBrowser: options.agenticLaunchBrowser } : {}),
-    ...(options.agenticRunTests ? { runTests: options.agenticRunTests } : {}),
-    ...(options.agenticRunBrowser !== undefined ? { runBrowser: options.agenticRunBrowser } : {}),
-    ...(options.agenticVerifyArchive !== undefined ? { verifyArchive: options.agenticVerifyArchive } : {}),
-    ...(options.agenticColdStartCheck !== undefined ? { coldStartCheck: options.agenticColdStartCheck } : {}),
-    ...(options.agenticBudget ? { budget: options.agenticBudget } : {}),
-  });
+  const agenticDelivery = createAgenticDeliveryService(buildAgenticServiceOptions(options, store, agentSettings, sseBroker));
   await agenticDelivery.init();
 
-  const resolveWorkflowLlm = role => {
-    if (options.agenticLlmForRole) return options.agenticLlmForRole(role);
-    const config = agentSettings ? agentSettings.resolve(role) : undefined;
-    return createAgenticLlm({ config });
-  };
+  const resolveWorkflowLlm = role => (
+    options.agenticLlmForRole ? options.agenticLlmForRole(role) : createAgenticLlm({ config: agentSettings?.resolve(role) })
+  );
   const workflowEngine = createWorkflowEngine({
     store,
     sseBroker,
@@ -79,66 +136,32 @@ export async function createApp(options = {}) {
     resolveLlm: resolveWorkflowLlm,
     agenticDelivery,
   });
-
   const factoryWorkbench = options.factoryWorkbench ?? createFactoryWorkbench({
     binaryPath: options.factoryBinaryPath ?? process.env.TASKFLOW_FACTORY_EXE ?? factoryBinaryPath(ROOT),
     dataDir: store.directory,
     handoffDir: path.join(store.directory, 'factory-handoffs'),
   });
+
   const factoryDeletionLocks = new Set();
   const publicDir = path.join(ROOT, 'public');
   let closing = null;
-
-  function projectSourceVersion(projectId) {
+  const projectSourceVersion = projectId => {
     const { revision, generation } = store.getSourceVersion(projectId);
     return { sourceVersion: { revision, generation } };
-  }
+  };
 
-  let settingsToolsRouter;
-  let projectsRouter;
-  let agenticRouter;
-
-  const server = http.createServer(async (request, response) => {
-    const method = request.method ?? 'GET';
-    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
-    responseRedactors.set(response, body => mcpStore.redact(agentSettings.redact(body)));
-
-    try {
-      if (url.pathname.startsWith('/api/')) {
-        let segments;
-        try { segments = url.pathname.split('/').filter(Boolean).map(decodeURIComponent); }
-        catch { throw new HttpError(400, '接口路径编码无效。'); }
-
-        if (await settingsToolsRouter.handleTeam({ request, response, url, segments, method })) return;
-        if (settingsToolsRouter.handleHealth({ response, segments, method })) return;
-        settingsToolsRouter.enforceTeamGuard({ request, response, url, method });
-        if (await settingsToolsRouter.handleSettingsAndMcp({ request, response, segments, method })) return;
-        if (segments[1] === 'projects' && segments[2] && segments[3] === 'factory') {
-          if (await settingsToolsRouter.handleFactory({ request, response, url, segments, method, projectId: segments[2] })) return;
-        }
-        if (await projectsRouter.handle({ request, response, segments, method })) return;
-        if (await agenticRouter.handle({ request, response, url, segments, method })) return;
-        throw new HttpError(404, '未找到该接口。');
-      }
-      await serveStatic({ request, response, url, publicDir });
-    } catch (error) {
-      if (response.headersSent) { response.end(); return; }
-      const status = Number.isInteger(error.status) ? error.status : 500;
-      if (status >= 500) console.error('[server]', error.message);
-      const body = { error: status >= 500 ? '服务处理失败，请查看服务端终端后重试。' : error.message };
-      if (error.validation && status < 500) body.validation = error.validation;
-      respond(response, status, body);
-    }
-  });
-
-  settingsToolsRouter = createSettingsAndToolsRouter({
-    server, store, teamAccess, agentSettings, mcpStore, factoryWorkbench, agenticDelivery,
-    isClosing: () => Boolean(closing), factoryDeletionLocks, options,
-  });
-  projectsRouter = createProjectsRouter({
-    store, sourceChangeService, factoryWorkbench, factoryDeletionLocks, projectSourceVersion,
-  });
-  agenticRouter = createAgenticRouter({ server, store, teamAccess, agenticDelivery, sseBroker, workflowEngine });
+  let routers = null;
+  const server = http.createServer(createRequestHandler({ publicDir, mcpStore, agentSettings, getRouters: () => routers }));
+  routers = {
+    settingsTools: createSettingsAndToolsRouter({
+      server, store, teamAccess, agentSettings, mcpStore, factoryWorkbench, agenticDelivery,
+      isClosing: () => Boolean(closing), factoryDeletionLocks, options,
+    }),
+    projects: createProjectsRouter({
+      store, sourceChangeService, factoryWorkbench, factoryDeletionLocks, projectSourceVersion,
+    }),
+    agentic: createAgenticRouter({ server, store, teamAccess, agenticDelivery, sseBroker, workflowEngine }),
+  };
 
   server.requestTimeout = 60_000;
   server.headersTimeout = 15_000;
@@ -186,7 +209,7 @@ export async function startServer(options = {}) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   startServer().then(app => {
-    console.log(`\n  Taskflow SE 研发工作台  ${app.url}\n  默认工作流：多角色会议 → 设计规格 → PM DAG → 工具循环编码 → 自动化测试 & Edge E2E → 三席并行审查 → ZIP 冷启复验\n  本地数据保存在 data/；按 Ctrl+C 停止。\n`);
+    console.log(`\n  Taskflow SE 研发工作台  ${app.url}\n  默认工作流：三席需求会议 → 设计规格 → PM DAG → 增量编码自测 → 独立 HTTP & Edge E2E → 独立代码审查 → 1+3 交付摘要与 ZIP 冷启复验\n  本地数据保存在 data/；按 Ctrl+C 停止。\n`);
     let stopping = false;
     const stop = async () => { if (stopping) return; stopping = true; await app.close(); process.exit(0); };
     process.on('SIGINT', stop);
