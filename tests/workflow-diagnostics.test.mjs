@@ -368,3 +368,77 @@ test('createAgenticLlm aborts a stalled request after requestTimeoutMs and retri
   assert.equal(attempts, 2);
   assert.equal(res.content, '{"recovered":true}');
 });
+
+test('runSyntaxCheck catches invalid builtin and local ESM named imports before layer commit', async t => {
+  const { runSyntaxCheck } = await import('../lib/agentic/coder/self-check.mjs');
+  const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const dir = await mkdtemp(path.join(tmpdir(), 'import-check-'));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }));
+  await mkdir(path.join(dir, 'src'), { recursive: true });
+  const files = [
+    { path: 'src/db.mjs', content: 'export const ok = 1;\n' },
+    { path: 'src/app.mjs', content: 'import { fsSync } from "node:fs";\nimport { missingFn } from "./db.mjs";\nexport const x = [fsSync, missingFn];\n' },
+  ];
+  for (const f of files) await writeFile(path.join(dir, f.path), f.content, 'utf8');
+  const result = await runSyntaxCheck(dir, files);
+  assert.equal(result.ok, false);
+  const msg = result.errors.map(e => e.error).join('\n');
+  assert.match(msg, /node:fs.*fsSync/u);
+  assert.match(msg, /\.\/db\.mjs.*missingFn/u);
+});
+
+test('runSyntaxCheck reports exact line numbers for CSP inline style violations in public HTML/JS without flagging normal JS variables', async t => {
+  const { runSyntaxCheck } = await import('../lib/agentic/coder/self-check.mjs');
+  const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const dir = await mkdtemp(path.join(tmpdir(), 'csp-style-check-'));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }));
+  await mkdir(path.join(dir, 'public'), { recursive: true });
+  const files = [
+    { path: 'public/index.html', content: '<!doctype html>\n<div class="bar" style="width: 50%"></div>\n' },
+    { path: 'public/app.js', content: 'const style = "clean";\nconst html = `<span style="color:red">x</span>`;\nconsole.log(style, html);\n' },
+  ];
+  for (const f of files) await writeFile(path.join(dir, f.path), f.content, 'utf8');
+  const result = await runSyntaxCheck(dir, files);
+  assert.equal(result.ok, false);
+  const htmlErr = result.errors.find(e => e.file === 'public/index.html');
+  const jsErr = result.errors.find(e => e.file === 'public/app.js');
+  assert.match(htmlErr?.error || '', /line\(s\) 2\b/u);
+  assert.match(jsErr?.error || '', /line\(s\) 2\b/u);
+});
+
+test('middle incremental task unlocks editing prior files after a failing self-check while still blocking deletes and future files', async t => {
+  const { dispatchCoderToolCall } = await import('../lib/agentic/coder/tool-handlers.mjs');
+  const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const dir = await mkdtemp(path.join(tmpdir(), 'prior-edit-'));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }));
+  await mkdir(path.join(dir, 'src'), { recursive: true });
+  await writeFile(path.join(dir, 'src', 'app.mjs'), 'export const v = 1;\n', 'utf8');
+  const ctx = {
+    workspace: dir,
+    executeIncrementalLayerCheck: async () => ({ ok: false, error: 'unit test failed in src/app.mjs' }),
+  };
+  const stageState = {
+    requireFullSelfCheck: false,
+    writePaths: ['tests/app.test.mjs'],
+    allowPriorEdits: false,
+    before: new Map([['src/app.mjs', 'export const v = 1;\n']]),
+    lastFailSig: null,
+    repeatedFailCount: 0,
+  };
+  const blocked = await dispatchCoderToolCall(ctx, { name: 'edit_file', arguments: { path: 'src/app.mjs', target: 'v = 1', replacement: 'v = 2' } }, {}, stageState);
+  assert.equal(blocked.output.ok, false);
+  await dispatchCoderToolCall(ctx, { name: 'run_self_check', arguments: {} }, {}, stageState);
+  assert.equal(stageState.allowPriorEdits, true);
+  const fixed = await dispatchCoderToolCall(ctx, { name: 'edit_file', arguments: { path: 'src/app.mjs', target: 'v = 1', replacement: 'v = 2' } }, {}, stageState);
+  assert.equal(fixed.output.ok, true);
+  const delBlocked = await dispatchCoderToolCall(ctx, { name: 'delete_file', arguments: { path: 'src/app.mjs' } }, {}, stageState);
+  assert.equal(delBlocked.output.ok, false);
+  const futureBlocked = await dispatchCoderToolCall(ctx, { name: 'write_file', arguments: { path: 'public/app.js', content: 'console.log(1);' } }, {}, stageState);
+  assert.equal(futureBlocked.output.ok, false);
+});
