@@ -48,7 +48,8 @@ test('a fresh unprivileged project does not inherit an imposed business journey 
 
 test('healer uses official generator_write_test to fix assertions while still blocking sandbox escapes', async () => {
   const { session, input, writes } = adapter(wrong);
-  const fixed = initial.replace('.toHaveText("42")', '.toHaveAttribute("data-theme", "dark")');
+  const fixed = initial.replace('getByTestId("bad")', 'getByRole("heading")')
+    .replace('\n});', '\n  await expect(page.getByRole("heading")).toHaveAttribute("data-theme", "dark");\n});');
   let step = 0;
   input.chat = async ({ messages }) => {
     step += 1;
@@ -57,8 +58,51 @@ test('healer uses official generator_write_test to fix assertions while still bl
     return tool({ code: fixed });
   };
   const body = await verifyAndHeal(session, input, target, initial);
+  assert.match(body, /toHaveText\("42"\)/u);
   assert.match(body, /toHaveAttribute\("data-theme", "dark"\)/u);
   assert.deepEqual(writes, [initial, fixed]);
+});
+
+test('the healer cannot replace a required summary with an unrelated theme attribute', async () => {
+  const { session, input, writes } = adapter(wrong);
+  const unrelated = initial.replace('.toHaveText("42")', '.toHaveAttribute("data-theme", "dark")');
+  input.chat = async () => tool({ code: unrelated });
+  await assert.rejects(verifyAndHeal(session, input, target, initial), { code: 'playwright_relaxation' });
+  assert.deepEqual(writes, [initial]);
+});
+
+test('only a first draft can correct a static caption from a matching requirement and page', async () => {
+  const caption = header + 'test("label", async ({page}) => { await expect(page.getByRole("button")).toHaveText("Save"); });';
+  const replacement = caption.replace('"Save"', '"Submit"');
+  const label = { name: 'label', file: target.file };
+  const requirements = 'The button must display "Submit".';
+  const snapshot = 'button "Submit"';
+  const run = async ({ requirement = requirements, view = snapshot, script = caption, frozen = null, expected = replacement, accept = false }) => {
+    const { session, input, writes } = adapter({ ...wrong, snapshot: view });
+    input.requirements = requirement;
+    input.chat = async () => tool({ code: expected });
+    const result = verifyAndHeal(session, input, label, script, undefined, frozen);
+    if (accept) {
+      assert.equal(await result, expected.slice(header.length));
+      assert.deepEqual(writes, [script, expected]);
+    } else {
+      await assert.rejects(result, { code: 'playwright_relaxation' });
+      assert.deepEqual(writes, [script]);
+    }
+  };
+  await run({ accept: true });
+  await run({ accept: true, requirement: '按钮应显示“提交”。', view: '- button "提交" [ref=e12]', expected: replacement.replace('Submit', '提交') });
+  await run({ frozen: caption });
+  await run({ view: 'heading "Submit"' });
+  await run({ view: 'button "Submit later"' });
+  await run({ requirement: 'The button must not display "Submit".' });
+  await run({ requirement: 'The button must display "Save".' });
+  await run({ requirement: 'The heading must display "Submit".' });
+  await run({ requirement: 'The button must display "7".', view: 'button "7"', script: caption.replace('"Save"', '"42"'), expected: replacement.replace('"Submit"', '"7"') });
+  const act = value => value.replace('await expect', 'await page.getByRole("button").click(); await expect');
+  await run({ script: act(caption), expected: act(replacement) });
+  const negative = value => value.replace('.toHaveText', '.not.toHaveText');
+  await run({ script: negative(caption), expected: negative(replacement) });
 });
 
 test('a disabled control or a timeout is an observation, not proof of an application defect', async () => {
