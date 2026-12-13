@@ -904,6 +904,8 @@ test('agentic delivery supports manifest inspection, source viewing, live previe
 });
 
 function createPrdGateLlm(state) {
+  // This meeting also declares NFR-001. The existing restart + read assertions exercise it.
+  const persistenceTest = HTTP_TEST_SCRIPT.replace('[REQ-003]', '[REQ-003][NFR-001]');
   return role => ({
     async chat({ purpose, messages }) {
       const receipt = { role, purpose, model: 'mock-gate', finishReason: 'stop', inputTokens: 60, outputTokens: 40, usageKnown: true, durationMs: 4, error: null };
@@ -974,7 +976,7 @@ function createPrdGateLlm(state) {
         };
       }
       if (role === 'verification') {
-        return { content: JSON.stringify({ coverageSummary: 'notes', httpTestCode: HTTP_TEST_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
+        return { content: JSON.stringify({ coverageSummary: 'notes', httpTestCode: persistenceTest }), toolCalls: [], finishReason: 'stop', receipt };
       }
       if (purpose === 'design_review_gate') {
         return {

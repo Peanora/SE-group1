@@ -45,9 +45,14 @@ export function createMockLlmForRole() {
     'import test from "node:test";',
     'import assert from "node:assert/strict";',
     'import { requestJson } from "./harness.mjs";',
-    'test("[REQ-001] homepage returns 200", async () => {',
+    'test("[REQ-001] [TM-001] homepage returns 200", async () => {',
     '  const r = await requestJson("/");',
     '  assert.equal(r.status, 200);',
+    '});',
+    'test("[REQ-002] [TM-002] homepage renders the Demo status", async () => {',
+    '  const r = await requestJson("/");',
+    '  assert.equal(r.status, 200);',
+    '  assert.match(r.text, /<main>Demo<\\/main>/);',
     '});',
   ].join('\n');
 

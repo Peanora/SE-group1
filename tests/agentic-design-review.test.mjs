@@ -96,9 +96,10 @@ function revisionHttpScript() {
     'import test from "node:test";',
     'import assert from "node:assert/strict";',
     'import { requestJson } from "./harness.mjs";',
-    'test("root returns 200", async () => {',
+    'test("[REQ-001][TM-SHIFT-001] root returns 200 HTML", async () => {',
     '  const r = await requestJson("/");',
     '  assert.equal(r.status, 200);',
+    '  assert.equal(r.text, "<main>OK</main>");',
     '});',
   ].join('\n');
 }
