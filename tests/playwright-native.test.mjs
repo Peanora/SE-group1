@@ -112,7 +112,7 @@ function model(calls) {
       assert.match(prompt, /getByTestId/u);
       assert.ok(names.includes('browser_snapshot'));
       if (messages.at(-1).role === 'user') return tool('browser_snapshot', {});
-      return tool('generator_write_test', { fileName: 'tests/case-2.spec.mjs', code: click });
+      return tool('generator_write_test', { fileName: 'tests/case-2.spec.mjs', cause: 'locator', evidence: 'getByTestId', code: click });
     }
     assert.equal(purpose, 'independent_review');
     return { content: JSON.stringify({ verdict: 'pass', summary: 'Desktop passed.', issues: [],
@@ -300,7 +300,7 @@ test('Playwright roles can read completed steps without resetting a page or repe
     }
     assert.equal(previous, 'browser_snapshot');
     assert.match(last.content, /button "123"/u);
-    return tool('generator_write_test', { code: click });
+    return tool('generator_write_test', { cause: 'locator', evidence: 'getByTestId', code: click });
   } };
   const result = await runAgenticAcceptance({ rootDir, candidateCommit, candidateFiles: files, requirements: 'Click the button.',
     llm, tracer, startRuntime: fixtureRuntime([]), runBrowser: true, maxTestRounds: 1 });
@@ -354,7 +354,7 @@ function stockModel(calls) {
     }
     if (purpose === 'playwright_healer') {
       assert.match(messages[1].content, /strict mode violation/u);
-      return tool('generator_write_test', { code: stockRepair });
+      return tool('generator_write_test', { cause: 'locator', evidence: 'strict mode violation', code: stockRepair });
     }
     assert.equal(purpose, 'independent_review');
     return { content: JSON.stringify({ verdict: 'pass', summary: 'Return verified.', issues: [],
@@ -632,7 +632,8 @@ test('healer sees prior setup, a concise failure history and durable repairs wit
     requirements: 'Add a resource before submission.', applicationFailures: [],
     async chat({ messages }) {
       prompts.push(messages.map(m => m.content).join('\n'));
-      return tool('generator_write_test', { code: read + '\n// repaired ' + prompts.length });
+      return tool('generator_write_test', { cause: 'locator', evidence: 'value mismatch',
+        code: read.replace('page.getByRole("button")', 'page.getByTestId("target-' + prompts.length + '")') + '\n// repaired ' + prompts.length });
     },
   };
   const result = await verifyAndHeal(session, input, trial, read, code => { drafts.push(code); });
@@ -774,7 +775,7 @@ test('fail-fast repair continues when a different frozen scenario fails after th
     }) };
     if (input.purpose === 'independent_review') return model([]).chat(input);
     assert.equal(input.purpose, 'playwright_healer');
-    return tool('generator_write_test', { code: repairs++ ? click : read });
+    return tool('generator_write_test', { cause: 'locator', evidence: 'getByTestId', code: repairs++ ? click : read });
   } };
   const result = await runAgenticAcceptance({
     llm, rootDir, candidateFiles: files, candidateCommit, requirements: 'Press me changes to 123.',
@@ -807,13 +808,13 @@ test('healer applies exact local edits to the failed module and replays the whol
     [{ find: '"Push me"', replace: 'process.env.name' }],
   ];
   const result = await verifyAndHeal(session, {
-    applicationFailures: [], repairNotes: [],
+    applicationFailures: [], repairNotes: [], requirements: 'The button should say Press me',
     async chat({ messages, tools }) {
       const schema = tools.find(t => t.function.name === 'generator_write_test').function.parameters;
       assert.ok(schema.properties.edits?.items?.properties?.find);
       assert.equal(schema.properties.fileName, undefined);
       if (step) rejections.push(messages.at(-1).content);
-      return tool('generator_write_test', { edits: invalid[step++] ?? [replacement] });
+      return tool('generator_write_test', { cause: 'assertion', evidence: 'button Press me', contract: 'The button should say Press me', edits: invalid[step++] ?? [replacement] });
     },
   }, { name: 'label', file: 'tests/case-4.spec.mjs' }, initial, code => drafts.push(code));
   assert.match(result, /Press me/u);
@@ -826,42 +827,22 @@ test('healer applies exact local edits to the failed module and replays the whol
   assert.match(rejections.join(' '), /Forbidden/iu);
 });
 
-test('a valid login form stuck disabled after a rejection is reported, unrelated or deliberately throttled forms remain for diagnosis', async () => {
+test('debugger keeps the failed step and DOM evidence without guessing a cause from a button name or page text', async () => {
   const { runCase } = await import('../lib/agentic/acceptance/playwright-session.mjs');
-  const run = (summary, probe, failure = 'expect(locator).toBeEnabled() failed\nExpected: enabled\nReceived: disabled\n - waiting for getByTestId("login-submit")') => runCase(async (name, args) => {
-    if (name === 'browser_evaluate') {
-      assert.match(args.intent, /sign-in/u);
-      assert.match(args.function, /type="password"/u);
-      return '### Result\n' + JSON.stringify(probe);
-    }
-    return { test_list: '[id=retry] [project=desktop] tests/login.spec.mjs:3',
-      test_run: '1) [id=retry] [project=desktop] ' + failure,
-      test_debug: 'Paused on error', browser_snapshot: summary }[name];
-  }, 'tests/login.spec.mjs', 'login recovery');
-  const snapshot = '登录失败，请检查用户名或密码。\nbutton "登录" [disabled]\ntextbox "用户" private';
-  const defect = await run(snapshot, true);
-  assert.match(defect.applicationError, /disabled.*login/iu);
-  assert.doesNotMatch(JSON.stringify(defect), /private/u);
-  assert.equal((await run(snapshot, false)).applicationError, undefined);
-  assert.equal((await run(snapshot + '\n请在 30 秒后重试', true)).applicationError, undefined);
-  assert.equal((await run(snapshot, true, 'Waiting for title')).applicationError, undefined);
-  assert.equal((await run('No error, submit disabled', true)).applicationError, undefined);
-});
-
-test('the native debugger keeps a broken display binding or a stuck logout out of selector repair', async () => {
-  const { runCase } = await import('../lib/agentic/acceptance/playwright-session.mjs');
-  const run = (reason, snapshot) => runCase(async name => ({
-    test_list: '[id=c4] [project=desktop] tests/case-4.spec.mjs:4',
-    test_run: '1) [id=c4] [project=desktop] ' + reason,
-    test_debug: 'Paused on error', browser_snapshot: snapshot,
-  })[name], 'tests/case-4.spec.mjs', 'handover');
-  const match = 'Expected substring: "申请人：student"\nReceived string: "库存待审批申请人：undefined｜预计归还：明天"';
-  const disabled = 'Received: disabled\nwaiting for getByTestId("logout-button")';
-  assert.match((await run(match, 'text: 申请人：undefined｜预计归还：明天')).applicationError, /undefined/u);
-  assert.equal((await run(match, 'different binding')).applicationError, undefined);
-  assert.match((await run(disabled, 'button "退出登录" [disabled]')).applicationError, /logout/iu);
-  assert.equal((await run(disabled, 'button "退出登录"')).applicationError, undefined);
-  assert.equal((await run('Expected: undefined\nReceived string: "自定义：undefined"', '自定义：undefined')).applicationError, undefined);
+  for (const [reason, snapshot] of [
+    ['Received: disabled\nwaiting for getByTestId("login-submit")', '登录失败，请检查用户名或密码。\nbutton "登录" [disabled]'],
+    ['Received: disabled\nwaiting for getByTestId("publish")', 'button "Publish" [disabled]'],
+    ['Expected: name\nReceived string: "自定义：undefined"', '自定义：undefined'],
+  ]) {
+    const observed = await runCase(async name => ({
+      test_list: '[id=c4] [project=desktop] tests/case-4.spec.mjs:4',
+      test_run: '1) [id=c4] [project=desktop] ' + reason,
+      test_debug: 'Paused on error', browser_snapshot: snapshot,
+    })[name], 'tests/case-4.spec.mjs', 'handover');
+    assert.equal(observed.applicationError, undefined);
+    assert.ok(observed.completed.test_run.endsWith(reason));
+    assert.equal(observed.snapshot, snapshot);
+  }
 });
 
 test('surgical repairs cannot reverse a required control state while keeping the assertion count unchanged', async () => {
@@ -924,4 +905,25 @@ test('a runtime error on the same revision blocks the next planned case even wit
   assert.deepEqual(result.pending, [second]);
   assert.deepEqual(result.browserDraft.applicationFailures, [failure]);
   assert.equal(result.browserDraft.nextCase, 1);
+});
+
+test('the native CLI reports both a failed assertion and a simultaneous page error as one failed case', async t => {
+  const { runBrowserStageOnWorkspace } = await import('../lib/agentic/acceptance/runner.mjs');
+  const { installWebShell } = await import('../lib/runtime/web-delivery.mjs');
+  const { applyProjectFiles } = await import('../lib/runtime/project-files.mjs');
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'pw-two-errors-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  await installWebShell({ workspace });
+  await applyProjectFiles({ workspace, files });
+  const html = '<button onclick="throw new Error(\'update could not be applied\')">Press me</button><div id="result">0</div>';
+  const { browserSuite } = await runBrowserStageOnWorkspace({
+    workspace, httpTestCode, browserTestCode: click, browserTitles: [second],
+    runBrowser: true, startRuntime: fixtureRuntime([], html),
+  }, { ok: true, terminationConfirmed: true, reused: true });
+  assert.equal(browserSuite.ok, false);
+  assert.equal(browserSuite.failed, 1);
+  assert.equal(browserSuite.failures.length, 1);
+  assert.match(browserSuite.failures[0].message, /update could not be applied/u);
+  assert.match(browserSuite.failures[0].message, /Received.*0/u);
+  assert.match(browserSuite.failures[0].message, /click at line 3/u);
 });
