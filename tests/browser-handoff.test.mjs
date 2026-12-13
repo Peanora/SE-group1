@@ -90,3 +90,13 @@ test('finished browser retries keep runtime evidence and allow a disputed diagno
   assert.equal(actual.draft, undefined);
   assert.equal(actual.scripts.applicationFailures[0].stage, 'authoring');
 });
+
+test('strict locator evidence helps narrow duplicates without accepting a different element', () => {
+  const input = { requirements: '登录', candidateFiles: [{ path: 'public/index.html',
+    content: '<span data-testid="signed-user"></span><span data-testid="role-badge"></span>' }] };
+  const msg = caseEvidence(input, { name: '登录' }, [], 'strict mode violation: locator("h2") resolved to 3 elements');
+  assert.match(msg, /getByTestId/u);
+  assert.match(msg, /role-badge/u);
+  assert.match(msg, /exact: true/u);
+  assert.match(msg, /never.*first/i);
+});

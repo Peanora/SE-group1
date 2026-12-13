@@ -313,3 +313,18 @@ test('an aborted Edge navigation stops promptly and cannot produce a passing smo
   assert.match(result.error, /cancelled|aborted/i);
   assert.ok(Date.now() - requestAt < 8_000);
 });
+
+test('route and login diagnostics separate an empty shell and explicit rejection from stale authenticated reads', async () => {
+  const { entryRouteHint, sessionRepairContext } = await import('../lib/agentic/coder/probe-diagnostics.mjs');
+  const files = [{ path: 'public/index.html', content: '<form><input type="text"><button>Login</button></form>' },
+    { path: 'src/app.mjs', content: 'const secret = "dont-copy";\nif (url.pathname === "/") return oldPage;\n' }];
+  const shell = { ok: true, interactiveControls: 0, visibleTestIds: [], hiddenTestIds: [] };
+  const diagnostic = entryRouteHint(files, shell);
+  assert.match(diagnostic, /GET \/.*public\/index.html/u);
+  assert.doesNotMatch(diagnostic, /dont-copy/u);
+  assert.equal(entryRouteHint(files, { ...shell, interactiveControls: 2 }), '');
+  assert.equal(entryRouteHint([], shell), '');
+  const refused = sessionRepairContext(files, 'GET /api/session 401, POST /api/session/login 401');
+  assert.match(refused, /rejected.*demo/iu);
+  assert.doesNotMatch(refused, /AbortSignal/u);
+});
