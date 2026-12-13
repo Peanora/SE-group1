@@ -190,7 +190,7 @@ export interface NodeHandoffContract {
   summary: string;
   artifactHashes?: Record<string, string>;
   keyDecisions?: string[];
-  constraints?: string[];
+  constraints?: (string | { key: string; criterion: string })[];
   nextPromptPreview?: string;
 }
 

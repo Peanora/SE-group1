@@ -13,8 +13,11 @@ function Handoff({ data, select }: { data: NodeHandoffContract; select: (id: str
       <ArrowRight size={16} /><button type="button" onClick={() => select(data.toNode)}>{stageName(data.toNode)}</button></div>
     <p>{safeTrace(data.summary)}</p>
     {!!data.keyDecisions?.length && <details><summary>关键决定（{data.keyDecisions.length}）</summary>
-      <ul>{data.keyDecisions.map((d, i) => <li key={i}>{d}</li>)}</ul></details>}
-    {!!data.constraints?.length && <details><summary>限制条件（{data.constraints.length}）</summary><ul>{data.constraints.map((d, i) => <li key={i}>{d}</li>)}</ul></details>}
+      <ul>{data.keyDecisions.map((d, i) => <li key={i}>{safeTrace(d)}</li>)}</ul></details>}
+    {!!data.constraints?.length && <details><summary>限制条件（{data.constraints.length}）</summary>
+      <ul>{data.constraints.map((item, i) => <li key={i}>
+        {safeTrace(typeof item === 'string' ? item : item?.criterion || item?.key)}
+      </li>)}</ul></details>}
     {data.artifactHashes && Object.keys(data.artifactHashes).length > 0 && <details><summary>交接文件指纹</summary>
       <pre className="tf-code">{pretty(data.artifactHashes)}</pre></details>}
     {data.nextPromptPreview && <details><summary>预计传给下游的提示词</summary><pre className="tf-code">{safeTrace(data.nextPromptPreview)}</pre></details>}

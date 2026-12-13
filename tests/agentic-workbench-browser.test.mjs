@@ -158,6 +158,15 @@ async function verifyCoverageFilters(page) {
   await page.getByTestId('pipeline-node-design_review').click();
   await page.getByTestId('inspector-artifacts-pane').waitFor({ state: 'visible', timeout: 5_000 });
   assert.match(await page.getByTestId('inspector-artifacts-pane').textContent(), /design-review-report\.md/u);
+  // The same exit criteria appear as outgoing and incoming handoffs.
+  for (const id of ['design_review', 'coding']) {
+    if (id === 'coding') await page.getByTestId('pipeline-node-coding').click();
+    await page.getByTestId('inspector-tab-context').click();
+    const panel = page.getByTestId('inspector-context-pane');
+    await panel.locator('summary', { hasText: '限制条件' }).click({ timeout: 4000 });
+    await panel.getByText('核心用例全部通过', { exact: true }).waitFor({ timeout: 3000 });
+    assert.doesNotMatch(await panel.innerText(), /\[object Object\]/u);
+  }
   await page.getByTestId('pipeline-node-api_test').click();
   await page.getByTestId('inspector-evidence-pane').waitFor({ state: 'visible', timeout: 5_000 });
   for (const [id, label] of [['api_test', /HTTP/u], ['e2e_test', /Playwright|浏览器/u]]) {
@@ -245,10 +254,20 @@ async function verifyExecutionMap(page) {
 
 test('workbench UI supports starting, observing, and downloading an Agentic delivery run on Desktop (1440px) and Narrow (390px) Edge', async () => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-wb-browser-'));
+  const mock = createMockLlmForRole();
+  const withCriteria = role => {
+    const client = mock(role);
+    return { async chat(input) {
+      const result = await client.chat(input);
+      if (input.purpose !== 'design_review_gate') return result;
+      const testPlan = { exitCriteria: [{ key: 'p0_verified', criterion: '核心用例全部通过' }] };
+      return { ...result, content: JSON.stringify({ ...JSON.parse(result.content), testPlan }) };
+    } };
+  };
   const app = await createApp({
     dataDir,
     agenticDeliveryDefault: true,
-    agenticLlmForRole: withBrowserJourney(createMockLlmForRole(), 'Demo'),
+    agenticLlmForRole: withBrowserJourney(withCriteria, 'Demo'),
     agenticUseSandbox: false,
     agenticStartRuntime: createLocalSqliteRuntime(),
     agenticRunBrowser: true,
