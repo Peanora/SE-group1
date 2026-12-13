@@ -146,6 +146,42 @@ test('controller recovers only an obsolete official WindowsApps path and respect
   assert.equal(controllerSandbox(old, { ...options, appCli: 'D:\\other\\codex.exe', exists: p => p.includes('other') }), old);
 });
 
+test('a live delivery and a retry follow an official package update after planning', { skip: process.platform !== 'win32' }, async t => {
+  const { mkdtemp, mkdir, writeFile, rm, unlink } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { createServiceState } = await import('../lib/agentic/delivery/service-state.mjs');
+  const { createDeliveryContext, cleanupDeliveryContext } = await import('../lib/agentic/nodes/context.mjs');
+  const root = await mkdtemp(path.join(tmpdir(), 'tf-update-'));
+  const cli = version => path.join(root, 'WindowsApps', 'OpenAI.Codex_' + version + '.0.0.0_x64__2p2nqsd0c76g0', 'app', 'resources', 'codex.exe');
+  const variables = ['ProgramFiles', 'CODEX_APP_RUNTIME_CLI_PATH', 'EXECUTION_SANDBOX_EXE'];
+  const previous = new Map(variables.map(name => [name, process.env[name]]));
+  t.after(async () => {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await rm(root, { recursive: true, force: true });
+  });
+  for (const file of [cli(1), cli(2)]) {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, '');
+  }
+  process.env.ProgramFiles = root;
+  process.env.EXECUTION_SANDBOX_EXE = cli(1);
+  process.env.CODEX_APP_RUNTIME_CLI_PATH = cli(2);
+  const state = createServiceState({ dataDir: root });
+  const ctx = await createDeliveryContext({ requirements: 'Demo', rootDir: root, executable: state.executable });
+  try {
+    assert.equal(ctx.executable, cli(1));
+    await unlink(cli(1));
+    assert.equal(ctx.executable, cli(2));
+    assert.equal(state.executable, cli(2));
+    assert.equal(ctx.useSandbox, true);
+    assert.equal(ctx.coldStartCheck, true);
+  } finally { await cleanupDeliveryContext(ctx); }
+});
+
 test('trace bursts persist only the latest snapshot without crossing lifecycle events or losing the real stage', async () => {
   const { createServiceState, STAGE_MAP } = await import('../lib/agentic/delivery/service-state.mjs');
   const { handleProgressEvent } = await import('../lib/agentic/delivery/progress-tracker.mjs');
