@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { verifyAndHeal, authorCases } from '../lib/agentic/acceptance/playwright-agents.mjs';
 import { caseEvidence, failedCheck } from '../lib/agentic/acceptance/playwright-evidence.mjs';
 import { runCase } from '../lib/agentic/acceptance/playwright-session.mjs';
-import { applyPlaywrightEdits } from '../lib/agentic/acceptance/playwright-edits.mjs';
 
 const header = 'import { test, expect } from "./fixtures.mjs";\n';
 const initial = header + [
@@ -47,27 +46,19 @@ test('a fresh unprivileged project does not inherit an imposed business journey 
   assert.doesNotMatch(caseEvidence({}, target), /consumer|logout|login|sign out/iu);
 });
 
-test('repair checks apply to a full module too, preserving titles, assertions and exact expected outcomes', async () => {
-  for (const modified of [
-    initial.replace('"42"', '"7"'),
-    initial.replace('"summary"', '"different"'),
-    initial.replace(/  await expect.*\n/u, ''),
-  ]) {
-    const { session, input, writes } = adapter(wrong);
-    const task = verifyAndHeal(session, { ...input, chat: async () => tool({ cause: 'locator', evidence: 'Received: "7"', code: modified }) }, target, initial);
-    await assert.rejects(task, /assertion|expectation|outcome|title|original|evidence/iu);
-    assert.deepEqual(writes, [initial]);
-  }
-});
-
-test('a repair cannot manufacture progress with waits, forced interactions, a comment or weakened expectations', () => {
-  for (const change of [
-    { find: '"42"', replace: '"7"' },
-    { find: '.toHaveText("42")', replace: '.toContainText("")' },
-    { find: '.click()', replace: '.click({ force: true })' },
-    { find: 'await expect(', replace: 'await page.waitForTimeout(800);\n  await expect(' },
-    { find: 'await expect(', replace: '/* try again */ await expect(' },
-  ]) assert.throws(() => applyPlaywrightEdits(initial, [change]), /unchanged|expected|expectation|outcome|force|sleep|waitForTimeout|assertion|evidence/iu);
+test('healer uses official generator_write_test to fix assertions while still blocking sandbox escapes', async () => {
+  const { session, input, writes } = adapter(wrong);
+  const fixed = initial.replace('.toHaveText("42")', '.toHaveAttribute("data-theme", "dark")');
+  let step = 0;
+  input.chat = async ({ messages }) => {
+    step += 1;
+    if (step === 1) return tool({ code: initial.replace('"42"', 'process.env.SECRET') });
+    assert.match(messages.at(-1).content, /Forbidden/iu);
+    return tool({ code: fixed });
+  };
+  const body = await verifyAndHeal(session, input, target, initial);
+  assert.match(body, /toHaveAttribute\("data-theme", "dark"\)/u);
+  assert.deepEqual(writes, [initial, fixed]);
 });
 
 test('a disabled control or a timeout is an observation, not proof of an application defect', async () => {
@@ -88,25 +79,19 @@ test('failed-step diagnostics retain native expected and actual evidence without
   assert.doesNotMatch(evidence, /PRIVATE_VALUE|PRIVATE_QUERY/u);
 });
 
-test('a diagnosed local edit records the failing line, previous operation and subsequent replay without transferring form data', async () => {
+test('a diagnosed healer repair records the failing line, previous operation and subsequent replay', async () => {
   const { session, input, writes, logs } = adapter({
     ...wrong,
     snapshot: 'heading "Result"',
     completed: { test_run: "Error: element(s) not found\n - waiting for getByTestId('bad')\n> 4 | await expect(value).toHaveText('42');" },
   });
-  let calls = 0;
-  input.chat = async ({ tools, messages }) => {
-    assert.equal(tools.find(t => t.function.name === 'generator_write_test').function.parameters.required.includes('evidence'), true);
-    if (calls) assert.match(messages.at(-1).content, /evidence/iu);
-    return tool({ cause: 'locator', evidence: calls++ ? 'element(s) not found' : 'fabricated telemetry',
-      edits: [{ find: 'getByTestId("bad")', replace: 'getByRole("heading")' }] });
-  };
+  const fixed = initial.replace('getByTestId("bad")', 'getByRole("heading")');
+  input.chat = async () => tool({ code: fixed });
   const body = await verifyAndHeal(session, input, target, initial);
   assert.match(body, /getByRole\("heading"\)/u);
-  assert.equal(calls, 2);
   assert.equal(writes.length, 2);
   const [note] = input.repairNotes;
-  assert.equal(note.cause, 'locator');
+  assert.equal(note.cause, 'healer');
   assert.equal(note.observation.signal, 'missing_target');
   assert.deepEqual(note.observation.previous, { action: 'click', line: 3 });
   assert.equal(note.observation.line, 4);
@@ -140,20 +125,6 @@ test('a paused debugger can supply scoped network evidence but a 4xx alone canno
   assert.doesNotMatch(JSON.stringify(observed.network), /PRIVATE|SECRET|sensitive|private-error/u);
 });
 
-test('a corrected expectation needs an actual matching contract, not the observed screen number', async () => {
-  const { session, input, writes } = adapter(wrong);
-  input.requirements = 'The calculated summary must show 7 items';
-  let n = 0;
-  input.chat = async () => tool({
-    cause: 'assertion', evidence: 'Received: "7"', edits: [{ find: '"42"', replace: '"7"' }],
-    contract: n++ ? 'summary must show 7 items' : 'invented requirement for 7 items',
-  });
-  await verifyAndHeal(session, input, target, initial);
-  assert.equal(n, 2);
-  assert.equal(writes.length, 2);
-  assert.match(writes.at(-1), /toHaveText\("7"\)/u);
-});
-
 test('the authoring report keeps a failed assertion alongside the teardown diagnostic without another debug run', async () => {
   const responses = {
     test_list: '[id=c] [project=desktop] tests/case-1.spec.mjs:3',
@@ -177,15 +148,49 @@ test('a debug-only pass preserves the original failure without assigning blame o
   assert.deepEqual(input.applicationFailures, []);
 });
 
-test('repair evidence may cite the filtered debug traffic but never the test discovery listing', async () => {
-  const { session, input } = adapter({ ...wrong, network: ['GET /data pending'],
-    completed: { ...wrong.completed, test_list: 'test name only' } });
-  let n = 0;
-  input.chat = async () => tool({
-    cause: 'readiness', evidence: n++ ? 'GET /data pending' : 'test name only',
-    edits: [{ find: 'await expect(page', replace: 'await expect(page.getByRole("progressbar")).toBeHidden();\n  await expect(page' }],
-  });
-  await verifyAndHeal(session, input, target, initial);
-  assert.equal(n, 2);
-  assert.equal(input.repairNotes[0].evidenceSource, 'debugRequests');
+test('caseEvidence surfaces static dynamic data-testid hints from client JS without exposing logic', () => {
+  const evidence = caseEvidence({
+    candidateFiles: [
+      { path: 'public/index.html', content: '<main data-testid="shell"></main>' },
+      { path: 'public/app.js', content: [
+        'const secretLogic = 12345;',
+        'row.innerHTML = `<button data-testid="approve-btn">Approve</button>`;',
+        'el.dataset.testid = "status-badge";',
+        'box.setAttribute("data-testid", "modal-confirm");',
+      ].join('\n') },
+    ],
+  }, { name: 'Approve row' });
+  assert.match(evidence, /approve-btn/u);
+  assert.match(evidence, /status-badge/u);
+  assert.match(evidence, /modal-confirm/u);
+  assert.doesNotMatch(evidence, /secretLogic|12345/u);
+});
+
+test('verifyAndHeal enforces a bounded repair round cap and strips stray intent on read-only browser tools', async () => {
+  const calls = [];
+  const session = {
+    tools: () => [
+      { function: { name: 'browser_snapshot', parameters: { properties: {} } } },
+      { function: { name: 'generator_write_test', parameters: { properties: {} } } },
+    ],
+    async inspect(name, args) {
+      calls.push([name, args]);
+      return '### Snapshot\nbutton "Finish"';
+    },
+    async write() {},
+    async runCase() { return wrong; },
+  };
+  let turn = 0;
+  let currentId = 'bad';
+  const input = {
+    repairNotes: [], applicationFailures: [], requirements: 'After Finish the summary must be 42.',
+    async chat() {
+      turn += 1;
+      if (turn === 1) return tool({ intent: 'Inspect current page' }, 'browser_snapshot');
+      currentId = 'try-' + turn;
+      return tool({ code: initial.replace('getByTestId("bad")', 'getByTestId("' + currentId + '")') });
+    },
+  };
+  await assert.rejects(verifyAndHeal(session, input, target, initial), { code: 'playwright_inconclusive', message: /max repair rounds/iu });
+  assert.deepEqual(calls, [['browser_snapshot', {}]]);
 });

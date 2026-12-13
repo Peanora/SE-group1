@@ -306,3 +306,65 @@ test('Dev keeps the general data binding hint without an imposed account journey
     assert.doesNotMatch(prompt, /saveAndLogout|rapid user switching|delayInitialSession|switch probe/iu);
   }
 });
+
+test('probe_browser assertText matches any element sharing a data-testid instead of only the first', async t => {
+  const { runDeclarativeBrowserProbe } = await import('../lib/agentic/coder/browser-probe.mjs');
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const workspace = await mkdtemp(path.join(tmpdir(), 'probe-assert-text-'));
+  t.after(() => rm(workspace, { recursive: true, force: true, maxRetries: 3 }));
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end('<body><div data-testid="card">First task</div><div data-testid="card">Second task</div></body>');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const startRuntime = async () => ({
+    url: 'http://127.0.0.1:' + server.address().port,
+    async stop() { return { status: 'stopped', exitCode: 0, terminationConfirmed: true, sourceUnchanged: true }; },
+  });
+  const report = await runDeclarativeBrowserProbe({
+    workspace, startRuntime,
+    steps: [{ action: 'assertText', testId: 'card', value: 'Second task' }],
+  });
+  assert.equal(report.ok, true, report.error);
+  assert.equal(report.steps[0].value, 'Second task');
+});
+
+test('createAgenticLlm retries transient fetch failed transport drops and succeeds', async () => {
+  const { createAgenticLlm } = await import('../lib/agentic/llm.mjs');
+  let attempts = 0;
+  const llm = createAgenticLlm({
+    config: { baseUrl: 'https://local.example/v1', model: 'demo-model' },
+    fetchImpl: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new TypeError('fetch failed');
+      return Response.json({ choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }] });
+    },
+  });
+  const res = await llm.chat({ messages: [{ role: 'user', content: 'hi' }] });
+  assert.equal(attempts, 2);
+  assert.equal(res.content, '{"ok":true}');
+});
+
+test('createAgenticLlm aborts a stalled request after requestTimeoutMs and retries', async () => {
+  const { createAgenticLlm } = await import('../lib/agentic/llm.mjs');
+  let attempts = 0;
+  const llm = createAgenticLlm({
+    config: { baseUrl: 'https://local.example/v1', model: 'demo-model' },
+    requestTimeoutMs: 40,
+    fetchImpl: async (_url, init) => {
+      attempts += 1;
+      if (attempts === 1) {
+        return await new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+        });
+      }
+      return Response.json({ choices: [{ message: { content: '{"recovered":true}' }, finish_reason: 'stop' }] });
+    },
+  });
+  const res = await llm.chat({ messages: [{ role: 'user', content: 'hi' }] });
+  assert.equal(attempts, 2);
+  assert.equal(res.content, '{"recovered":true}');
+});

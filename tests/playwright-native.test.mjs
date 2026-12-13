@@ -284,7 +284,7 @@ test('Playwright roles can read completed steps without resetting a page or repe
       assert.match(last.content, /getByRole/u);
       return tool('generator_write_test', { code: broken });
     }
-    assert.doesNotMatch(messages[0].content, /test\.fixme|fixing assertions and expected values/iu);
+    assert.doesNotMatch(messages[0].content, /mark this test as test\.fixme/iu);
     if (previous === 'test_list') {
       assert.match(last.content, /Button changes/u);
       assert.doesNotMatch(last.content, /Taskflow seed/u);
@@ -788,10 +788,9 @@ test('fail-fast repair continues when a different frozen scenario fails after th
   assert.equal(result.execution.browserSuite.repairNotes.length, 2);
 });
 
-test('healer applies exact local edits to the failed module and replays the whole case through the official writer', async () => {
+test('healer replays a repaired module through the official writer while still blocking host access', async () => {
   const { verifyAndHeal } = await import('../lib/agentic/acceptance/playwright-agents.mjs');
   const initial = read.replace('Press me', 'Push me');
-  const replacement = { find: '"Push me"', replace: '"Press me"' };
   const writes = [], drafts = [], rejections = [];
   const session = {
     tools() { return [{ function: { name: 'generator_write_test', parameters: { properties: { code: { type: 'string' } } } } }]; },
@@ -802,28 +801,23 @@ test('healer applies exact local edits to the failed module and replays the whol
   };
   let step = 0;
   const invalid = [
-    [{ find: 'not in the script', replace: 'x' }],
-    [replacement, replacement],
-    [{ find: 'await expect(page.getByRole("button")).toHaveText("Push me");', replace: '' }],
-    [{ find: '"Push me"', replace: 'process.env.name' }],
+    'import { test } from "other"; test("x", () => {});',
+    initial.replace('"Push me"', 'process.env.name'),
   ];
   const result = await verifyAndHeal(session, {
     applicationFailures: [], repairNotes: [], requirements: 'The button should say Press me',
     async chat({ messages, tools }) {
       const schema = tools.find(t => t.function.name === 'generator_write_test').function.parameters;
-      assert.ok(schema.properties.edits?.items?.properties?.find);
-      assert.equal(schema.properties.fileName, undefined);
+      assert.ok(schema.properties.code);
       if (step) rejections.push(messages.at(-1).content);
-      return tool('generator_write_test', { cause: 'assertion', evidence: 'button Press me', contract: 'The button should say Press me', edits: invalid[step++] ?? [replacement] });
+      return tool('generator_write_test', { code: invalid[step++] ?? read });
     },
   }, { name: 'label', file: 'tests/case-4.spec.mjs' }, initial, code => drafts.push(code));
   assert.match(result, /Press me/u);
   assert.deepEqual(writes, [['tests/case-4.spec.mjs', initial], ['tests/case-4.spec.mjs', read]]);
   assert.deepEqual(drafts, [read]);
   assert.equal(rejections.length, invalid.length);
-  assert.match(rejections.join(' '), /unique/iu);
-  assert.match(rejections.join(' '), /overlap/iu);
-  assert.match(rejections.join(' '), /assertion/iu);
+  assert.match(rejections.join(' '), /fixtures\.mjs/iu);
   assert.match(rejections.join(' '), /Forbidden/iu);
 });
 
@@ -843,17 +837,6 @@ test('debugger keeps the failed step and DOM evidence without guessing a cause f
     assert.ok(observed.completed.test_run.endsWith(reason));
     assert.equal(observed.snapshot, snapshot);
   }
-});
-
-test('surgical repairs cannot reverse a required control state while keeping the assertion count unchanged', async () => {
-  const { applyPlaywrightEdits } = await import('../lib/agentic/acceptance/playwright-edits.mjs');
-  const source = header + '\ntest("logout", async ({page}) => { await expect(page.getByTestId("logout")).toBeEnabled(); });';
-  const change = replace => applyPlaywrightEdits(source, [{ find: '.toBeEnabled()', replace }]);
-  assert.throws(() => change('.toBeDisabled()'), /revers/iu);
-  assert.throws(() => change('.not.toBeEnabled()'), /revers/iu);
-  assert.throws(() => change('.toBeEnabled({ enabled: false })'), /revers/iu);
-  assert.doesNotThrow(() => change('.not.toBeDisabled()'));
-  assert.doesNotThrow(() => applyPlaywrightEdits(source, [{ find: 'getByTestId("logout")', replace: 'getByTestId("logout-button")' }]));
 });
 
 test('native case evidence keeps the approved counting rule even when the previous UI message used a different unit', async () => {

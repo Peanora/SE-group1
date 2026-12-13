@@ -66,6 +66,29 @@ test('literal newline encoding mistakes do not replace valid JavaScript and fail
   assert.match(finish.output.error, /probe_browser.*console error on logout/u);
 });
 
+test('stale step-only probe failure clears after a code revision passes run_self_check, while runtime errors stay blocked', async t => {
+  const workspace = await workspaceFor(t, [{ path: 'src/app.mjs', content: 'export async function createApp() {}' }]);
+  const stepOnlyCtx = {
+    workspace, browserSmoke: true,
+    pendingProbeError: 'Step #1 (assertText) failed: timeout',
+    pendingProbeHash: 'rev-1',
+    pendingProbeHasRuntimeError: false,
+    executeSelfCheck: async () => ({ ok: true, sourceHash: 'rev-2' }),
+  };
+  await dispatchCoderToolCall(stepOnlyCtx, { name: 'run_self_check', arguments: {} }, {}, { requireFullSelfCheck: true });
+  assert.equal(stepOnlyCtx.pendingProbeError, null);
+
+  const runtimeErrCtx = {
+    workspace, browserSmoke: true,
+    pendingProbeError: 'pageErrors: ReferenceError',
+    pendingProbeHash: 'rev-1',
+    pendingProbeHasRuntimeError: true,
+    executeSelfCheck: async () => ({ ok: true, sourceHash: 'rev-2' }),
+  };
+  await dispatchCoderToolCall(runtimeErrCtx, { name: 'run_self_check', arguments: {} }, {}, { requireFullSelfCheck: true });
+  assert.match(runtimeErrCtx.pendingProbeError, /ReferenceError/u);
+});
+
 test('node logs and handoff diagnostics redact opaque session and credential values', () => {
   const tracer = createPipelineTracer();
   const privateMessage = 'tf_442_app_session=abcdefghijklmnop123456; Cookie: app_session=session-cookie-value; x=1\n' +
