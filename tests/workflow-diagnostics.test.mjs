@@ -293,3 +293,23 @@ test('an account switch failure gives Dev bounded, current reset and disabled-co
   assert.ok(result.length < 4300);
   assert.equal(sessionRepairContext(files, ''), '');
 });
+
+test('an aborted Edge navigation stops promptly and cannot produce a passing smoke result', { timeout: 22_000 }, async t => {
+  const controller = new AbortController();
+  let requestAt;
+  const server = http.createServer(() => {
+    requestAt ??= Date.now();
+    controller.abort();
+    // A wedged local renderer never answers.
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const result = await probeHeadlessEdgeSmoke({
+    url: 'http://127.0.0.1:' + server.address().port,
+    signal: controller.signal, timeoutMs: 15_000,
+  });
+  assert.ok(requestAt);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /cancelled|aborted/i);
+  assert.ok(Date.now() - requestAt < 8_000);
+});
