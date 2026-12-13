@@ -192,7 +192,18 @@ export interface NodeHandoffContract {
   nextPromptPreview?: string;
 }
 
+export interface SessionTiming {
+  ok: boolean;
+  delayedReads?: number;
+  returnDelayedReads?: number;
+  changedFilter?: boolean;
+  roundTrip?: boolean;
+  reload?: boolean;
+}
+
 export interface SessionSwitchEvidence {
+  windows?: { overlap: SessionTiming; gap?: SessionTiming };
+  returnDelayedReads?: number;
   ok: boolean;
   viewport?: string;
   sourceHash?: string;

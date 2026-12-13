@@ -358,3 +358,50 @@ test('a logout reply must not erase an already editable username during a quick 
     assert.equal(report.sessionSwitch.editableDuringLogout, true);
   }
 });
+
+async function serveSessionGap(mode) {
+  let signedIn = false;
+  // Only the old account's delayed GET can reach this route without a session.
+  const page = demo('filter-safe')
+    .replace("get('identity').textContent=id;", "get('filter-status').disabled=true; setTimeout(()=>{get('filter-status').disabled=false},200);get('identity').textContent=id;")
+    .replaceAll("await fetch('/api/items').then(r=>r.text());", mode === 'save' ? "await fetch('/api/items').then(r=>r.text());" : '')
+    .replace('reader?.abort();', mode === 'filter' ? '' : 'reader?.abort();');
+  const server = http.createServer((req, res) => {
+    if (req.url === '/') {
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      return res.end(page);
+    }
+    if (req.url === '/api/auth/login') signedIn = true;
+    if (req.url === '/api/auth/logout') signedIn = false;
+    if (req.url === '/api/items' && req.method === 'GET' && !signedIn) res.statusCode = 401;
+    res.setHeader('content-type', 'application/json');
+    res.end('{}');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return { url: 'http://127.0.0.1:' + server.address().port,
+    stop: async () => { await new Promise(resolve => server.close(resolve)); return { terminationConfirmed: true }; } };
+}
+
+test('session gap catches unauthorized reads when the next successful login would mask the problem', async t => {
+  const workspace = await mkdtemp(path.join(tmpdir(), 'session-gap-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  for (const mode of ['save', 'filter', 'safe']) {
+    let launches = 0;
+    const report = await runDeclarativeBrowserProbe({
+      workspace, startRuntime: () => { launches++; return serveSessionGap(mode); }, steps,
+    });
+    assert.equal(report.ok, mode === 'safe', JSON.stringify(report));
+    assert.equal(launches, 2);
+    assert.equal(report.sessionSwitch.windows.overlap.ok, true);
+    assert.equal(report.sessionSwitch.windows.gap.ok, mode === 'safe');
+    assert.equal(report.sessionSwitch.windows.overlap.changedFilter, true);
+    if (mode === 'save') {
+      assert.equal(report.sessionSwitch.windows.gap.delayedReads, 1);
+      assert.equal(report.sessionSwitch.windows.gap.roundTrip, undefined, 'a failed first switch must stop before the return journey');
+    } else {
+      assert.equal(report.sessionSwitch.windows.gap.changedFilter, true, JSON.stringify(report));
+      assert.equal(report.sessionSwitch.windows.gap.returnDelayedReads, 1);
+    }
+    if (mode !== 'safe') assert.match(report.error, /401/u);
+  }
+});

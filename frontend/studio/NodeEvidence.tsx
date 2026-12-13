@@ -16,10 +16,20 @@ function SessionSwitchCheck({ check }: { check: SessionSwitchEvidence }) {
     <p className="tf-note">真实浏览器 {viewport}。先核对登录身份，提交写入并立即退出，再核对第二个用户和页面反馈。</p>
     {!!check.initialDelayMs && <p className="tf-note">首次会话响应延迟 {check.initialDelayMs} ms，
       {check.initialOverlap ? '登录发生在旧响应返回前。' : '首次查询完成后登录。'}</p>}
-    {check.delayedReads != null && <p className="tf-note">
+    {check.windows && <div className="tf-check-windows">{(['overlap', 'gap'] as const).map(key => {
+      const sample = check.windows?.[key];
+      return <div key={key}>
+        <span className={'tf-state is-' + (!sample ? 'pending' : sample.ok ? 'passed' : 'failed')}>{!sample ? '未执行' : sample.ok ? '通过' : '失败'}</span>
+        <span>{key === 'overlap' ? '退出后立即切换到新账号' : '先等待旧请求结束，再登录新账号'}
+          {sample && <small>延迟 {Number(sample.delayedReads || 0) + Number(sample.returnDelayedReads || 0)} 次读取
+            {sample.changedFilter && ' · 切换筛选'}{sample.roundTrip && ' · 切回原账号'}{sample.reload && ' · 刷新恢复'}</small>}</span>
+      </div>;
+    })}</div>}
+    {!check.windows && check.delayedReads != null && <p className="tf-note">
       {check.delayedReads > 0 ? '共延迟 ' + check.delayedReads + ' 次旧会话读取，每次 ' + check.latencyMs + ' ms。' : '没有观察到需要延迟的后续读取。'}
       {check.sourceHash && '　源码 ' + check.sourceHash.slice(0, 12)}
     </p>}
+    {check.windows && check.sourceHash && <small>源码 {check.sourceHash.slice(0, 12)}</small>}
     {check.error && <pre className="tf-failure">{safeTrace(check.error)}</pre>}
   </details>;
 }

@@ -240,3 +240,7 @@
   .tf-rtm-filters { gap: 1px; }
   .tf-rtm-filters button { padding: 9px 7px; font-size: 13px; }
 }
+
+.tf-check-windows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; margin-block: 15px; }
+.tf-check-windows > div { display: flex; align-items: flex-start; gap: 10px; }
+.tf-check-windows small { display: block; margin-top: 5px; line-height: 1.7; }
