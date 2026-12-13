@@ -986,3 +986,22 @@ test('a blocking implementation defect cannot pass by repeating green checks on 
   assert.equal(fix.turns, 2);
   assert.match(fix.files.find(f => f.path === 'src/app.mjs').content, /Ready now/u);
 });
+
+test('only final integration can borrow unused default turns without exceeding an explicit task or attempt ceiling', async t => {
+  const run = options => runIncrement(t, [['src/db.mjs'], ['src/app.mjs']], [
+    writeAndFinish('src/db.mjs', 'export const stock = 1;'),
+    ...taskTurns('src/app.mjs', incrementalApp, 49),
+  ], { maxTurns: 50, ...options });
+  const ok = await run({});
+  assert.equal(ok.status, 'completed', ok.error);
+  assert.equal(ok.turns, 50);
+  assert.equal(ok.selfChecks.at(-1).sourceHash, ok.sourceHash);
+  assert.equal(ok.layerCommits.length, 2);
+  const limited = await run({ maxTurnsPerTask: 2 });
+  assert.equal(limited.status, 'failed');
+  assert.equal(limited.turns, 3);
+  assert.equal(limited.layerCommits.length, 1);
+  const short = await run({ maxTurns: 4 });
+  assert.equal(short.status, 'failed');
+  assert.equal(short.turns, 4);
+});
