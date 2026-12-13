@@ -97,7 +97,11 @@ test('the published graph keeps ten human gates and only repeats Review after a 
 test('a review service interruption resumes from the frozen browser result without replaying Dev or the tests', async t => {
   let interrupt = true;
   const { calls, launch, settle, control, read } = await setup(t, ({ purpose }) => {
-    if (purpose === 'independent_review' && interrupt) throw new Error('review service unavailable');
+    if (purpose === 'independent_review' && interrupt) {
+      throw Object.assign(new Error('review service unavailable'), {
+        receipt: { role: 'review', purpose, model: 'mock', usageKnown: false, error: 'network' },
+      });
+    }
   });
   await launch();
   const failed = await settle();
@@ -112,6 +116,8 @@ test('a review service interruption resumes from the frozen browser result witho
   const done = await settle();
   assert.equal(done.status, 'completed', done.automaticDelivery.error);
   assert.deepEqual(calls.slice(prior), ['independent_review']);
+  assert.equal(done.automaticDelivery.usage.calls, failed.automaticDelivery.usage.calls + 1);
+  assert.equal(done.automaticDelivery.usage.unknownUsageCalls, failed.automaticDelivery.usage.unknownUsageCalls);
   assert.equal(done.nodeTraces.review.inputContext.candidateCommit, failed.nodeTraces.e2e_test.inputContext.candidateCommit);
   assert.equal(done.automaticDelivery.releaseVerification.status, 'checks_passed');
 });
