@@ -109,9 +109,15 @@ function demo(initial) {
         get('identity').textContent='';
       });
     }
+    if (${initial === 'restored-user'} && sessionStorage.getItem('signed-in')) get('identity').textContent=sessionStorage.getItem('signed-in');
     async function login(id) {
+      sessionStorage.setItem('signed-in', id);
       await post('auth/login'); version++;
       get('identity').textContent=id; get('message').textContent='';
+      if (${initial === 'failed-load'} && id === 'reader') {
+        await fetch('/api/items').then(r=>r.text());
+        get('message').textContent='登录失败';
+      }
       get('save').hidden=id!=='owner'; get('logout').hidden=false;
     }
     async function save() {
@@ -119,7 +125,7 @@ function demo(initial) {
       if (${initial === 'busy-save'}) get('save').disabled=true;
       await post('items');
       await fetch('/api/items').then(r=>r.text());
-      if (${['fixed', 'cold-stale', 'cold-safe', 'busy-save', 'filter-abort', 'filter-leak', 'filter-safe'].includes(initial)} && started!==version) return;
+      if (${['fixed', 'restored-user', 'failed-load', 'cold-stale', 'cold-safe', 'busy-save', 'filter-abort', 'filter-leak', 'filter-safe'].includes(initial)} && started!==version) return;
       get('message').textContent='条目已保存';
     }
     async function logout() {
@@ -271,4 +277,33 @@ test('saving a native invalid form identifies the controls and the constraints w
   });
   assert.equal(report.ok, false);
   assert.match(report.error, /asset-name.+required.+quantity.+min=1/u);
+});
+
+test('a signed-in identity alone cannot hide a failed data load after a switch', async t => {
+  const workspace = await mkdtemp(path.join(tmpdir(), 'probe-load-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const report = await runDeclarativeBrowserProbe({ workspace, startRuntime: () => serve('failed-load'), steps });
+  assert.equal(report.ok, false);
+  assert.match(report.error, /登录失败/u);
+});
+
+test('a requirement for persistent sessions checks identity on a genuine reload after switching back', async t => {
+  const workspace = await mkdtemp(path.join(tmpdir(), 'probe-reload-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  for (const mode of ['fixed', 'restored-user']) {
+    const report = await runDeclarativeBrowserProbe({ workspace, startRuntime: () => serve(mode), steps, verifyReload: true });
+    assert.equal(report.ok, mode === 'restored-user', JSON.stringify(report));
+    if (mode === 'fixed') assert.match(report.error, /reload.+identity/iu);
+    else assert.equal(report.sessionSwitch.reload, true);
+  }
+});
+
+test('failed browser cases identify the last interaction before the assertion, without form values', async () => {
+  const { annotateBrowserFailure } = await import('../lib/agentic/acceptance/playwright-native.mjs');
+  const failure = { message: 'wrong role', stack: 'Error: wrong\n  at tests\\browser.test.mjs:7:10' };
+  const code = ['test("one", async ({page}) => {', '  await page.fill("input", "private");', '  await page.click("login");', '  await page.reload();',
+    '  // identity must survive', '', '  await expect(current).toHaveText("private");', '});'].join('\n');
+  annotateBrowserFailure(failure, code.split('\n'));
+  assert.match(failure.message, /reload.+4.*7/u);
+  assert.doesNotMatch(failure.message, /private/u);
 });

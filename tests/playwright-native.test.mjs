@@ -847,3 +847,30 @@ test('a valid login form stuck disabled after a rejection is reported, unrelated
   assert.equal((await run(snapshot, true, 'Waiting for title')).applicationError, undefined);
   assert.equal((await run('No error, submit disabled', true)).applicationError, undefined);
 });
+
+test('the native debugger keeps a broken display binding or a stuck logout out of selector repair', async () => {
+  const { runCase } = await import('../lib/agentic/acceptance/playwright-session.mjs');
+  const run = (reason, snapshot) => runCase(async name => ({
+    test_list: '[id=c4] [project=desktop] tests/case-4.spec.mjs:4',
+    test_run: '1) [id=c4] [project=desktop] ' + reason,
+    test_debug: 'Paused on error', browser_snapshot: snapshot,
+  })[name], 'tests/case-4.spec.mjs', 'handover');
+  const match = 'Expected substring: "申请人：student"\nReceived string: "库存待审批申请人：undefined｜预计归还：明天"';
+  const disabled = 'Received: disabled\nwaiting for getByTestId("logout-button")';
+  assert.match((await run(match, 'text: 申请人：undefined｜预计归还：明天')).applicationError, /undefined/u);
+  assert.equal((await run(match, 'different binding')).applicationError, undefined);
+  assert.match((await run(disabled, 'button "退出登录" [disabled]')).applicationError, /logout/iu);
+  assert.equal((await run(disabled, 'button "退出登录"')).applicationError, undefined);
+  assert.equal((await run('Expected: undefined\nReceived string: "自定义：undefined"', '自定义：undefined')).applicationError, undefined);
+});
+
+test('surgical repairs cannot reverse a required control state while keeping the assertion count unchanged', async () => {
+  const { applyPlaywrightEdits } = await import('../lib/agentic/acceptance/playwright-edits.mjs');
+  const source = header + '\ntest("logout", async ({page}) => { await expect(page.getByTestId("logout")).toBeEnabled(); });';
+  const change = replace => applyPlaywrightEdits(source, [{ find: '.toBeEnabled()', replace }]);
+  assert.throws(() => change('.toBeDisabled()'), /revers/iu);
+  assert.throws(() => change('.not.toBeEnabled()'), /revers/iu);
+  assert.throws(() => change('.toBeEnabled({ enabled: false })'), /revers/iu);
+  assert.doesNotThrow(() => change('.not.toBeDisabled()'));
+  assert.doesNotThrow(() => applyPlaywrightEdits(source, [{ find: 'getByTestId("logout")', replace: 'getByTestId("logout-button")' }]));
+});
