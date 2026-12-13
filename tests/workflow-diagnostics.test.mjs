@@ -219,3 +219,28 @@ test('Dev retry restores only successful browser actions, keeps the latest direc
   assert.ok(prompt.indexOf('Correct the display label') > prompt.indexOf('visible form'));
   assert.doesNotMatch(prompt, /private|obsolete failure|new-request/u);
 });
+
+test('the incremental Dev sees implemented route and return keys even when a dependency exceeds the source allowance', async () => {
+  const { buildCoderUserPrompt } = await import('../lib/agentic/prompts/coder.mjs');
+  const task = { id: 'TASK-002', dependsOn: ['TASK-001'], writePaths: ['public/app.js'] };
+  const prompt = buildCoderUserPrompt({
+    requirements: 'Expose saved items',
+    taskPlan: { tasks: [{ id: 'TASK-001', writePaths: ['src/routes.mjs'] }, task] },
+    layerContext: { index: 1, total: 2, layer: 1, isFinalLayer: true, task },
+    existingFiles: [
+      { path: 'src/routes.mjs', content: [
+        '/*' + 'padding'.repeat(3000) + '*/',
+        "function dashboard(){ return { currentlyBorrowed: 1, ownerName: 'private demo value' }; }",
+        "function list(row){ return { applicantUsername: row.owner, id: row.id }; }",
+        "function handle(path){ if (path === '/api/assets') return json(200, {items: rows.map(list)}); }",
+      ].join('\n') },
+      { path: 'src/unfinished.mjs', content: '// partial draft\nexport function broken(' },
+    ],
+  });
+  assert.match(prompt, /src\/routes.mjs:2.*dashboard.*currentlyBorrowed.*ownerName/u);
+  assert.match(prompt, /list.*applicantUsername/u);
+  assert.match(prompt, /handle.*items/u);
+  assert.match(prompt, /\/api\/assets/u);
+  assert.doesNotMatch(prompt, /private demo value|paddingpadding/u);
+  assert.ok(prompt.length < 5200);
+});
