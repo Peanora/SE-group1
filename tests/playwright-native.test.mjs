@@ -886,3 +886,42 @@ test('native case evidence keeps the approved counting rule even when the previo
   assert.match(evidence, /count.*sum/iu);
   assert.doesNotMatch(evidence, /sliceOutline|apiIndex/u);
 });
+
+test('resume rechecks a disputed business diagnosis at its own case before continuing later work', async () => {
+  const { authorCases } = await import('../lib/agentic/acceptance/playwright-agents.mjs');
+  const blocks = [read, click].map(c => '{\n' + c.slice(header.length).trim() + '\n}');
+  const scenarios = [first, second].map((name, i) => ({ name, file: 'tests/case-' + (i + 1) + '.spec.mjs' }));
+  const failure = { name: first + ' (desktop)', stage: 'debug', message: 'BUSINESS DEFECT' };
+  const draft = { scenarios, blocks, applicationFailures: [failure], sourceHash: 'same' };
+  const verified = [], saved = [];
+  const session = {
+    setup(plan) { verified.push(JSON.parse(plan).name); },
+    write(file, code) { assert.equal(file, scenarios[0].file); assert.equal(code, read); },
+    runCase() { return null; },
+  };
+  const input = { draft, repairNotes: [], applicationFailures: [failure], sourceHash: 'same',
+    retryNote: 'Check the approved metric against the fixture.', onBrowserDraft(d) { saved.push(d); } };
+  const result = await authorCases(session, input);
+  assert.deepEqual(verified, [first]);
+  assert.deepEqual(input.applicationFailures, []);
+  assert.deepEqual(saved.at(-1).blocks, blocks);
+  assert.deepEqual(saved.at(-1).applicationFailures, []);
+  assert.equal(result.code, [header, ...blocks].join('\n\n'));
+  assert.equal(draft.applicationFailures.length, 1);
+  const changed = { ...input, applicationFailures: [], retryNote: '', sourceHash: 'new' };
+  await authorCases({ ...session, runCase() { return { project: 'desktop', applicationError: '401 on resource load' }; } }, changed);
+  assert.equal(changed.applicationFailures[0].stage, 'authoring');
+  assert.deepEqual(verified, [first, first]);
+});
+
+test('a runtime error on the same revision blocks the next planned case even with operator instructions', async () => {
+  const { authorCases } = await import('../lib/agentic/acceptance/playwright-agents.mjs');
+  const failure = { name: first + ' (desktop)', message: '401 on resource load', stage: 'authoring' };
+  const draft = { sourceHash: 'same', blocks: [read.slice(header.length)], scenarios: [{ name: first }, { name: second }],
+    applicationFailures: [failure], nextCase: 1 };
+  const input = { draft, applicationFailures: [failure], repairNotes: [], sourceHash: 'same', retryNote: 'Investigate' };
+  const result = await authorCases({}, input);
+  assert.deepEqual(result.pending, [second]);
+  assert.deepEqual(result.browserDraft.applicationFailures, [failure]);
+  assert.equal(result.browserDraft.nextCase, 1);
+});

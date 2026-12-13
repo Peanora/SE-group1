@@ -225,7 +225,7 @@ test('review targets with a line or a case label preserve the passing suite acro
   const previousScripts = { ...await generateAcceptanceScripts({ ...options, llm: mock(ok) }),
     browserTestCode: code, browserHash: createHash('sha256').update(code).digest('hex'), browserTitles: ['[REQ-008] ready'] };
   const name = '[REQ-003][REQ-004][REQ-005][REQ-006] home';
-  for (const target of ['http.test.mjs 用例 ' + name, 'http.test.mjs:20:3']) {
+  for (const target of ['http.test.mjs 用例 ' + name, 'http.test.mjs:20:3', 'http.test.mjs / ' + name, 'httpTestCode / case-2 ' + name]) {
     const llm = mock(ok);
     const feedback = { httpFailures: [{ name }], issues: [{ target, detail: name }] };
     const result = await generateAcceptanceScripts({ ...options, llm, previousScripts, feedback });
@@ -234,7 +234,7 @@ test('review targets with a line or a case label preserve the passing suite acro
     assert.equal(result.browserHash, previousScripts.browserHash);
     assert.deepEqual(result.browserTitles, previousScripts.browserTitles);
   }
-  for (const target of ['http.test.mjs and browser.test.mjs', 'http.test.mjs.bak', 'src/api.mjs']) {
+  for (const target of ['http.test.mjs and browser.test.mjs', 'http.test.mjs / [REQ-001] + browser.test.mjs', 'http.test.mjs.bak', 'src/api.mjs']) {
     const llm = mock(ok);
     const feedback = { httpFailures: [{ name }], issues: [{ target, detail: name }] };
     const result = await generateAcceptanceScripts({ ...options, llm, previousScripts, feedback });

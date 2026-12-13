@@ -139,3 +139,29 @@ test('a disappeared blocking code defect cannot authorize delivery until its lin
   assert.equal(resolved.pendingBugVerification.length,0);
   assert.equal(resolved.routing,'accepted');
 });
+
+test('Review can dispute a healer opinion with a specific verification gap but cannot discard a runtime error', async () => {
+  const { decideReview } = await import('../lib/agentic/review/decision.mjs');
+  const route = (stage, target = 'browser.test.mjs') => {
+    const result = { ...executionResult, allPassed: false, browserSuite: {
+      ...executionResult.browserSuite, ok: false, applicationFailures: [{ stage, name: 'counter', message: 'incorrect value' }],
+    } };
+    return decideReview({ executionResult: result, complete: true, attempt: 1,
+      normalizedIssues: [{ severity: 'blocking', category: 'verification_gap', key: 'unit', target }] }).routing;
+  };
+  assert.equal(route('debug'), 'reverify_same_candidate');
+  assert.equal(route('debug', 'http.test.mjs'), 'rework_code');
+  assert.equal(route('authoring'), 'rework_code');
+  assert.equal(route(undefined), 'rework_code');
+});
+
+test('generic platform guard labels do not conflate different failed actions or checks', async () => {
+  const { defectSignature } = await import('../lib/agentic/nodes/acceptance.mjs');
+  const signature = (name, message) => defectSignature({
+    review: { blockingCodeDefects: [{ key: 'acceptance_test_failure' }] },
+    execution: { browserSuite: { failures: [{ name, message }] } },
+  });
+  assert.notEqual(signature('submit', '401'), signature('return', '401'));
+  assert.notEqual(signature('submit', '401'), signature('submit', 'undefined'));
+  assert.equal(signature('submit', '401'), signature('submit', '401'));
+});

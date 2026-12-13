@@ -66,3 +66,27 @@ test('a Dev correction during browser authoring reuses scripts and the partial p
   cp.greenfieldSnapshot.execution.stage.draft.nextCase = 99;
   assert.throws(() => rewindCheckpoint(cp, 'coding'), /校验|变化|版本/u);
 });
+
+test('finished browser retries keep runtime evidence and allow a disputed diagnosis to use the failed-case healer', async () => {
+  const { ACCEPTANCE_POLICY_HASH } = await import('../lib/agentic/acceptance/validation.mjs');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  const files = [{ path: 'src/app.mjs', content: 'export const createApp = () => ({});' }];
+  const sourceHash = computeSourceHash(files);
+  const candidateCommit = 'a'.repeat(40);
+  const httpTestCode = 'import test from "node:test";import assert from "node:assert";test("first",()=>assert.ok(1));';
+  const browserTestCode = 'import {test,expect} from "./fixtures.mjs";test("counter",async({page})=>{await expect(page.locator("h1")).toHaveText("2");});';
+  function restart(kind) {
+    const failure = { stage: kind, name: 'counter (desktop)', message: 'failed' };
+    const browserSuite = { failures: [failure], applicationFailures: [failure], cases: [{ title: 'counter', passed: false }] };
+    const stage = { nodeId: 'e2e_test', candidateCommit,
+      scripts: { httpTestCode, httpHash: hash(httpTestCode), browserTestCode, browserHash: hash(browserTestCode) },
+      execution: { sourceHash, terminationConfirmed: true, sourceUnchanged: true, http: { passed: 2 }, browserSuite } };
+    const data = { candidate: { status: 'completed', files, candidateCommit, sourceHash }, stage, policyHash: ACCEPTANCE_POLICY_HASH };
+    const cp = { priorNodeTraces: {}, greenfieldSnapshot: { execution: { ...data, checksum: hash(JSON.stringify(data)) } } };
+    return rewindCheckpoint(cp, 'e2e_test', 'Check the quantity').greenfieldSnapshot.execution.stage;
+  }
+  assert.equal(restart('debug').draft.resumeCode, browserTestCode);
+  const actual = restart('authoring');
+  assert.equal(actual.draft, undefined);
+  assert.equal(actual.scripts.applicationFailures[0].stage, 'authoring');
+});
