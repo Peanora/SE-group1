@@ -268,8 +268,9 @@ test('workbench UI supports starting, observing, and downloading an Agentic deli
     return { async chat(input) {
       const result = await client.chat(input);
       if (input.purpose !== 'design_review_gate') return result;
-      const testPlan = { exitCriteria: [{ key: 'p0_verified', criterion: '核心用例全部通过' }] };
-      return { ...result, content: JSON.stringify({ ...JSON.parse(result.content), testPlan }) };
+      const parsed = JSON.parse(result.content);
+      const testPlan = { ...(parsed.testPlan || {}), exitCriteria: [{ key: 'p0_verified', criterion: '核心用例全部通过' }] };
+      return { ...result, content: JSON.stringify({ ...parsed, testPlan }) };
     } };
   };
   const app = await createApp({

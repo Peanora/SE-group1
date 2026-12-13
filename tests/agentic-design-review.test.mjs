@@ -20,6 +20,7 @@ import { advanceRiskRegister } from '../lib/agentic/risk.mjs';
 import { runAgenticDelivery } from '../lib/agentic/delivery.mjs';
 import { buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
 import { writeCodingFile, writeHomeTest } from './helpers/coding-fixtures.mjs';
+import { buildMockMeetingReply } from './helpers/meeting-fixtures.mjs';
 
 function createLocalSqliteRuntime() {
   return async function startRuntime({ workspace }) {
@@ -102,6 +103,55 @@ function revisionHttpScript() {
   ].join('\n');
 }
 
+function buildRevisionSpecReply(purpose, receipt) {
+  const meeting = buildMockMeetingReply(purpose, {
+    projectTitle: 'Shift-Left Demo',
+    summary: 'Build a minimal page returning 200 OK.',
+    items: [{ id: 'PRD-001', title: 'Render homepage', priority: 'P0', requirement: 'Build a minimal page returning 200 OK.', sourceBasis: 'SRC-01', sourceIds: ['SRC-01'] }],
+  });
+  if (meeting) return { content: JSON.stringify(meeting), toolCalls: [], finishReason: 'stop', receipt };
+  return {
+    content: JSON.stringify({
+      title: 'Shift-Left Demo',
+      inScope: [{ id: 'PRD-001', title: 'Render homepage' }],
+      summary: 'Verify shift-left design review.',
+      persistenceRequired: false,
+      features: ['Render homepage'],
+      dataModel: [],
+      apiRoutes: ['GET /'],
+      uiFlows: ['Open homepage'],
+      edgeCases: [],
+    }),
+    toolCalls: [],
+    finishReason: 'stop',
+    receipt,
+  };
+}
+
+function buildRevisionGateReply(approved, receipt) {
+  return {
+    content: JSON.stringify({
+      verdict: approved ? 'pass' : 'revise',
+      summary: approved ? '复核通过' : '需细化首页异常兜底任务边界。',
+      checklist: approved ? [] : [{ id: 'DR-01', item: '任务拆分完整性', status: 'fail', evidence: '缺少测试任务说明' }],
+      blockingFindings: approved ? [] : [{ id: 'DRF-01', title: '补充测试任务边界', detail: '请为 TASK-002 明确测试覆盖范围', target: 'TASK-002' }],
+      testPlan: {
+        testStrategy: { unit: 'node --test', api: 'GET / 200', e2e: 'Edge 1280' },
+        testMatrix: [
+          { id: 'TM-SHIFT-001', reqId: 'REQ-001', dimension: '首页可用性', scenario: 'GET / 返回 200 HTML', inputType: 'positive', viewport: 'api', expectedResult: 'HTTP 200' },
+        ],
+        exitCriteria: ['TM-SHIFT-001 必须通过'],
+      },
+      risks: [
+        { id: 'RSK-001', category: 'technical', description: '静态路由错误', probability: 0.4, impact: 3, mitigation: '单测拦截', monitoring: 'CI', contingency: '返工' },
+      ],
+    }),
+    toolCalls: [],
+    finishReason: 'stop',
+    receipt,
+  };
+}
+
 async function exerciseRevision(pathway) {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-dr-revise-'));
   const workflowGraph = createDefaultWorkflowGraphDraft({ projectId: 'test-revision', executionMode: 'greenfield' });
@@ -113,24 +163,7 @@ async function exerciseRevision(pathway) {
   const llmForRole = role => ({
     async chat({ purpose, messages }) {
       const receipt = { role, purpose, model: 'mock-dr', finishReason: 'stop', inputTokens: 50, outputTokens: 30, usageKnown: true, durationMs: 3, error: null };
-      if (role === 'spec') {
-        return {
-          content: JSON.stringify({
-            title: 'Shift-Left Demo',
-            inScope: [{ id: 'PRD-001', title: 'Render homepage' }],
-            summary: 'Verify shift-left design review.',
-            persistenceRequired: false,
-            features: ['Render homepage'],
-            dataModel: [],
-            apiRoutes: ['GET /'],
-            uiFlows: ['Open homepage'],
-            edgeCases: [],
-          }),
-          toolCalls: [],
-          finishReason: 'stop',
-          receipt,
-        };
-      }
+      if (role === 'spec') return buildRevisionSpecReply(purpose, receipt);
       if (role === 'engineering') {
         pmCalls += 1;
         return {
@@ -147,28 +180,7 @@ async function exerciseRevision(pathway) {
         };
       }
       if (role === 'review' && purpose === 'design_review_gate') {
-        const approved = ++designCalls > 1 && pathway !== 'blocked';
-        return {
-          content: JSON.stringify({
-            verdict: approved ? 'pass' : 'revise',
-            summary: approved ? '复核通过' : '需细化首页异常兜底任务边界。',
-            checklist: approved ? [] : [{ id: 'DR-01', item: '任务拆分完整性', status: 'fail', evidence: '缺少测试任务说明' }],
-            blockingFindings: approved ? [] : [{ id: 'DRF-01', title: '补充测试任务边界', detail: '请为 TASK-002 明确测试覆盖范围', target: 'TASK-002' }],
-            testPlan: {
-              testStrategy: { unit: 'node --test', api: 'GET / 200', e2e: 'Edge 1280' },
-              testMatrix: [
-                { id: 'TM-SHIFT-001', reqId: 'REQ-001', dimension: '首页可用性', scenario: 'GET / 返回 200 HTML', inputType: 'positive', viewport: 'api', expectedResult: 'HTTP 200' },
-              ],
-              exitCriteria: ['TM-SHIFT-001 必须通过'],
-            },
-            risks: [
-              { id: 'RSK-001', category: 'technical', description: '静态路由错误', probability: 0.4, impact: 3, mitigation: '单测拦截', monitoring: 'CI', contingency: '返工' },
-            ],
-          }),
-          toolCalls: [],
-          finishReason: 'stop',
-          receipt,
-        };
+        return buildRevisionGateReply(++designCalls > 1 && pathway !== 'blocked', receipt);
       }
       if (role === 'coding') {
         codingCalls++;

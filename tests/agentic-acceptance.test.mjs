@@ -94,8 +94,8 @@ test('validateAcceptanceScript blocks unsafe imports, skipped tests and legacy b
   assert.equal(legacyModule.ok, false);
   assert.ok(legacyModule.errors.some(e => /fixtures\.mjs.*desktop/iu.test(e)));
 
-  const prev = 'import test from "node:test"; import assert from "node:assert/strict"; test("a",()=>{assert.equal(1,1);assert.equal(2,2);}); test("b",()=>{assert.equal(3,3);assert.equal(4,4);}); test("c",()=>{assert.equal(5,5);});';
-  const relaxed = 'import test from "node:test"; import assert from "node:assert/strict"; test("a",()=>{assert.equal(1,1);});';
+  const prev = 'import test from "node:test"; import assert from "node:assert/strict"; import { requestJson } from "./harness.mjs"; test("a",async()=>{const r=await requestJson("/a");assert.equal(r.status,200);assert.ok(r.body);}); test("b",async()=>{const r=await requestJson("/b");assert.equal(r.status,200);assert.ok(r.body);}); test("c",async()=>{const r=await requestJson("/c");assert.equal(r.status,200);});';
+  const relaxed = 'import test from "node:test"; import assert from "node:assert/strict"; import { requestJson } from "./harness.mjs"; test("a",async()=>{const r=await requestJson("/a");assert.equal(r.status,200);});';
   assert.throws(() => assertNoHttpRelaxation(prev, relaxed), /relaxation/u);
 });
 

@@ -14,6 +14,7 @@ import { deriveDesign } from '../lib/agentic/spec/requirements.mjs';
 import { digestText } from '../lib/agentic/context.mjs';
 import { buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
 import { writeCodingFile, writeFallbackPage } from './helpers/coding-fixtures.mjs';
+import { buildMockMeetingReply } from './helpers/meeting-fixtures.mjs';
 
 async function removeTempDir(dir) {
   await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
@@ -136,10 +137,21 @@ function createReworkFlowLlm() {
     async chat({ purpose }) {
       const receipt = { role, purpose, model: 'mock-agentic', finishReason: 'stop', inputTokens: 100, outputTokens: 60, usageKnown: true, durationMs: 5, error: null };
       if (role === 'spec') {
+        const meeting = buildMockMeetingReply(purpose, {
+          projectTitle: 'Notes App',
+          summary: 'Build a persistent Notes app with GET/POST /api/notes rejecting empty text.',
+          items: [{ id: 'PRD-001', title: 'Notes CRUD', priority: 'P0', requirement: 'Build a persistent Notes app with GET/POST /api/notes rejecting empty text.', sourceBasis: 'SRC-01', sourceIds: ['SRC-01'] }],
+        });
+        if (meeting) return { content: JSON.stringify(meeting), toolCalls: [], finishReason: 'stop', usage: usage100, receipt };
         return {
           content: JSON.stringify({
             title: 'Notes App', summary: 'Persistent notes with validation.', persistenceRequired: true,
-            features: ['Create note', 'List notes', 'Reject empty note'], dataModel: ['notes(id, text)'],
+            requirements: [
+              { id: 'REQ-001', prdId: 'PRD-001', title: 'Create note', description: 'POST /api/notes persists note in SQLite.', priority: 'P0' },
+              { id: 'REQ-002', prdId: 'PRD-001', title: 'List notes', description: 'GET /api/notes returns saved notes.', priority: 'P0' },
+              { id: 'REQ-003', prdId: 'PRD-001', title: 'Reject empty note', description: 'Reject empty text with 400.', priority: 'P0' },
+            ],
+            dataModel: ['notes(id, text)'],
             apiRoutes: ['GET /api/notes', 'POST /api/notes'], uiFlows: ['Add note and reload'], edgeCases: ['Empty note returns 400'],
           }),
           toolCalls: [], finishReason: 'stop', usage: usage100, receipt,
@@ -207,7 +219,11 @@ function createReworkFlowLlm() {
             blockingFindings: [],
             testPlan: {
               testStrategy: { unit: 'node --test', api: 'http.test.mjs', e2e: 'Edge 1280/390' },
-              testMatrix: [{ id: 'TM-001', reqId: 'REQ-001', dimension: '笔记持久化', scenario: '创建并重启读回', inputType: 'persistence', viewport: 'api', expectedResult: '201 并保留' }],
+              testMatrix: [
+                { id: 'TM-001', reqId: 'REQ-001', dimension: '笔记持久化', scenario: '创建并重启读回', inputType: 'persistence', viewport: 'api', expectedResult: '201 并保留' },
+                { id: 'TM-002', reqId: 'REQ-002', dimension: '笔记列表', scenario: '查询笔记列表', inputType: 'positive', viewport: 'api', expectedResult: '200 返回数组' },
+                { id: 'TM-003', reqId: 'REQ-003', dimension: '空值校验', scenario: '空文本提交拦截', inputType: 'negative', viewport: 'api', expectedResult: '400' },
+              ],
               exitCriteria: [{ key: 'p0_verified', criterion: 'P0 100% 通过' }],
             },
             risks: [{ id: 'RSK-001', category: 'technical', description: '空文本校验缺失风险', probability: 0.4, impact: 4, mitigation: '接口 400 校验', monitoring: 'HTTP 验收', contingency: '定向返工' }],
@@ -392,11 +408,26 @@ test('agentic delivery stops after 2 consecutive attempts with identical blockin
     async chat({ purpose }) {
       const receipt = { role, purpose, model: 'mock-stall', finishReason: 'stop', inputTokens: 50, outputTokens: 30, usageKnown: true, durationMs: 5, error: null };
       if (role === 'spec') {
+        const meeting = buildMockMeetingReply(purpose, {
+          projectTitle: 'Stall',
+          summary: 'Notes app.',
+          items: [{ id: 'PRD-001', title: 'Notes app', priority: 'P0', requirement: 'Notes app.', sourceBasis: 'SRC-01', sourceIds: ['SRC-01'] }],
+        });
+        if (meeting) return { content: JSON.stringify(meeting), toolCalls: [], finishReason: 'stop', receipt };
         return { content: JSON.stringify({ title: 'Stall', inScope: [{ id: 'PRD-001', title: 'Notes' }], summary: 'x', persistenceRequired: false, features: ['List notes'], dataModel: [], apiRoutes: ['GET /api/notes'], uiFlows: ['List notes'], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
       }
       if (purpose === 'design_review_gate') {
         // Only the implementation is defective in this scenario. Planning must pass before rework is observable.
-        return { content: JSON.stringify({ verdict: 'pass', summary: 'API route planned.', checklist: [], blockingFindings: [] }), toolCalls: [], finishReason: 'stop', receipt };
+        return {
+          content: JSON.stringify({
+            verdict: 'pass', summary: 'API route planned.', checklist: [], blockingFindings: [],
+            testPlan: { testStrategy: { unit: 'node --test', api: 'http.test.mjs', e2e: 'Edge' }, testMatrix: [{ id: 'TM-001', reqId: 'REQ-001', dimension: 'Notes', scenario: 'GET /api/notes', inputType: 'positive', viewport: 'api', expectedResult: '200' }], exitCriteria: [] },
+          }),
+          toolCalls: [], finishReason: 'stop', receipt,
+        };
+      }
+      if (purpose === 'design_review_test_plan_audit') {
+        return { content: JSON.stringify({ verdict: 'pass', summary: 'QA ok.', findings: [] }), toolCalls: [], finishReason: 'stop', receipt };
       }
       if (role === 'coding') {
         // The second implementation adds an API fallback but still fails the
@@ -613,6 +644,18 @@ test('failed clean-directory ZIP re-verification blocks download and allows zero
         };
       }
       if (role === 'verification') return { content: JSON.stringify({ coverageSummary: 'notes', httpTestCode: HTTP_TEST_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
+      if (purpose === 'design_review_gate') {
+        return {
+          content: JSON.stringify({
+            verdict: 'pass', summary: 'Design ok.', checklist: [], blockingFindings: [],
+            testPlan: { testStrategy: { unit: 'node --test', api: 'http.test.mjs', e2e: 'Edge' }, testMatrix: [{ id: 'TM-001', reqId: 'REQ-001', dimension: 'Notes', scenario: 'Notes CRUD', inputType: 'positive', viewport: 'api', expectedResult: '201' }], exitCriteria: [] },
+          }),
+          toolCalls: [], finishReason: 'stop', receipt,
+        };
+      }
+      if (purpose === 'design_review_test_plan_audit') {
+        return { content: JSON.stringify({ verdict: 'pass', summary: 'QA ok.', findings: [] }), toolCalls: [], finishReason: 'stop', receipt };
+      }
       return { content: JSON.stringify({ verdict: 'pass', summary: 'ok', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
     },
   });
@@ -685,6 +728,44 @@ test('failed clean-directory ZIP re-verification blocks download and allows zero
   }
 });
 
+function mockDesignReviewReply(purpose, receipt, reqIds = ['REQ-001']) {
+  if (purpose === 'design_review_test_plan_audit') {
+    return { content: JSON.stringify({ verdict: 'pass', summary: 'QA ok.', findings: [] }), toolCalls: [], finishReason: 'stop', receipt };
+  }
+  if (purpose !== 'design_review_gate') return null;
+  return {
+    content: JSON.stringify({
+      verdict: 'pass', summary: 'Design ok.', checklist: [], blockingFindings: [],
+      testPlan: {
+        testStrategy: { unit: 'node --test', api: 'http.test.mjs', e2e: 'Edge' },
+        testMatrix: reqIds.map((reqId, idx) => ({ id: `TM-00${idx + 1}`, reqId, dimension: 'API', scenario: `Verify ${reqId}`, inputType: 'positive', viewport: 'api', expectedResult: '200/201' })),
+        exitCriteria: [],
+      },
+    }),
+    toolCalls: [], finishReason: 'stop', receipt,
+  };
+}
+
+function mockIterationSpecReply(purpose, isIteration, receipt) {
+  const title = isIteration ? 'Notes App v2' : 'Notes App';
+  const summary = isIteration ? 'Notes with dark mode.' : 'Notes app.';
+  const meeting = buildMockMeetingReply(purpose, {
+    projectTitle: title,
+    summary,
+    items: [{ id: 'PRD-001', title: 'Notes CRUD', priority: 'P0', requirement: isIteration ? 'Add Dark Mode to Notes.' : 'Build a persistent Notes app.', sourceBasis: 'SRC-01', sourceIds: ['SRC-01'] }],
+  });
+  if (meeting) return { content: JSON.stringify(meeting), toolCalls: [], finishReason: 'stop', receipt };
+  return {
+    content: JSON.stringify({
+      title, summary, persistenceRequired: true,
+      requirements: [{ id: 'REQ-001', prdId: 'PRD-001', title: 'Notes CRUD', description: 'Create and list notes', sourceQuote: 'Notes' }],
+      features: ['Notes CRUD'], dataModel: ['notes(id, text)'],
+      apiRoutes: ['GET /api/notes', 'POST /api/notes'], uiFlows: ['Create note'], edgeCases: ['Empty note returns 400'],
+    }),
+    toolCalls: [], finishReason: 'stop', receipt,
+  };
+}
+
 function createIterationFlowLlm(onIteration) {
   return role => ({
     async chat({ purpose, messages }) {
@@ -693,19 +774,7 @@ function createIterationFlowLlm(onIteration) {
       const isIteration = allUserText.includes('Dark Mode') || allUserText.includes('user_iteration');
       if (isIteration) onIteration();
 
-      if (role === 'spec') {
-        return {
-          content: JSON.stringify({
-            title: isIteration ? 'Notes App v2' : 'Notes App',
-            summary: isIteration ? 'Notes with dark mode.' : 'Notes app.',
-            persistenceRequired: true,
-            requirements: [{ id: 'REQ-001', title: 'Notes CRUD', description: 'Create and list notes', sourceQuote: 'Notes' }],
-            features: ['Notes CRUD'], dataModel: ['notes(id, text)'],
-            apiRoutes: ['GET /api/notes', 'POST /api/notes'], uiFlows: ['Create note'], edgeCases: ['Empty note returns 400'],
-          }),
-          toolCalls: [], finishReason: 'stop', receipt,
-        };
-      }
+      if (role === 'spec') return mockIterationSpecReply(purpose, isIteration, receipt);
       if (role === 'engineering') {
         return {
           content: JSON.stringify({
@@ -741,7 +810,8 @@ function createIterationFlowLlm(onIteration) {
         };
       }
       if (role === 'verification') return { content: JSON.stringify({ coverageSummary: 'notes', httpTestCode: HTTP_TEST_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
-      return { content: JSON.stringify({ verdict: 'pass', summary: 'ok', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
+      return mockDesignReviewReply(purpose, receipt, ['REQ-001'])
+        ?? { content: JSON.stringify({ verdict: 'pass', summary: 'ok', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
     },
   });
 }
@@ -848,7 +918,7 @@ function createPrdGateLlm(state) {
               nabcd: { need: '快速记录待办与笔记', approach: '本地 Node.js + SQLite', benefit: '重启不丢失', competitors: '轻量化无外部依赖', delivery: '本地浏览器应用' },
               personas: [{ id: 'PER-001', name: '张敏', role: '个人用户', background: '高频记录笔记', painPoints: ['易丢草稿'], goals: ['随时增查'] }],
               scenarios: [{ id: 'SCN-001', personaId: 'PER-001', title: '新建并重启校验', context: '打开首页', steps: ['创建笔记', '重启查询'], expectedOutcome: '笔记保留', relatedPrdIds: ['PRD-001'] }],
-              inScope: [{ id: 'PRD-001', title: `笔记增查 R${round}`, priority: 'P0', personaIds: ['PER-001'], requirement: '支持 GET/POST /api/notes 并拒绝空文本', sourceBasis: '原始需求' }],
+              inScope: [{ id: 'PRD-001', title: `笔记增查 R${round}`, priority: 'P0', personaIds: ['PER-001'], requirement: 'Build a persistent Notes app with GET/POST /api/notes rejecting empty text', sourceBasis: 'SRC-01', sourceIds: ['SRC-01'] }],
               nonFunctionalRequirements: [{ id: 'NFR-001', category: 'reliability', requirement: '重启保留数据', metric: 'SQLite 持久化测试通过' }],
               outOfScope: ['云同步'],
               decisions: [{ topic: `轮次 ${round}`, resolution: '收敛完成', rationale: '贴合需求与 PO 反馈' }],
@@ -867,7 +937,18 @@ function createPrdGateLlm(state) {
           return { content: JSON.stringify({ votes: [{ prdId: 'PRD-001', vote: 'agree', reason: '范围明确且可测' }] }), toolCalls: [], finishReason: 'stop', receipt };
         }
         state.specCalls += 1;
-        return { content: JSON.stringify({ title: 'Notes App', summary: 'Persistent notes with validation.', persistenceRequired: true, features: ['Create note', 'List notes', 'Reject empty note'], dataModel: ['notes(id, text)'], apiRoutes: ['GET /api/notes', 'POST /api/notes'], uiFlows: ['Add note and reload'], edgeCases: ['Empty note returns 400'] }), toolCalls: [], finishReason: 'stop', receipt };
+        return {
+          content: JSON.stringify({
+            title: 'Notes App', summary: 'Persistent notes with validation.', persistenceRequired: true,
+            requirements: [
+              { id: 'REQ-001', prdId: 'PRD-001', title: 'Create note', description: 'POST /api/notes persists note.', priority: 'P0' },
+              { id: 'REQ-002', prdId: 'PRD-001', title: 'List notes', description: 'GET /api/notes returns notes.', priority: 'P0' },
+              { id: 'REQ-003', prdId: 'PRD-001', title: 'Reject empty note', description: 'Reject empty text with 400.', priority: 'P0' },
+            ],
+            dataModel: ['notes(id, text)'], apiRoutes: ['GET /api/notes', 'POST /api/notes'], uiFlows: ['Add note and reload'], edgeCases: ['Empty note returns 400'],
+          }),
+          toolCalls: [], finishReason: 'stop', receipt,
+        };
       }
       if (role === 'engineering') {
         return {
@@ -894,6 +975,26 @@ function createPrdGateLlm(state) {
       }
       if (role === 'verification') {
         return { content: JSON.stringify({ coverageSummary: 'notes', httpTestCode: HTTP_TEST_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
+      }
+      if (purpose === 'design_review_gate') {
+        return {
+          content: JSON.stringify({
+            verdict: 'pass', summary: 'Design ok.', checklist: [], blockingFindings: [],
+            testPlan: {
+              testStrategy: { unit: 'node --test', api: 'http.test.mjs', e2e: 'Edge' },
+              testMatrix: [
+                { id: 'TM-001', reqId: 'REQ-001', dimension: 'Create', scenario: 'Create note', inputType: 'positive', viewport: 'api', expectedResult: '201' },
+                { id: 'TM-002', reqId: 'REQ-002', dimension: 'List', scenario: 'List notes', inputType: 'positive', viewport: 'api', expectedResult: '200' },
+                { id: 'TM-003', reqId: 'REQ-003', dimension: 'Validate', scenario: 'Reject empty', inputType: 'negative', viewport: 'api', expectedResult: '400' },
+              ],
+              exitCriteria: [],
+            },
+          }),
+          toolCalls: [], finishReason: 'stop', receipt,
+        };
+      }
+      if (purpose === 'design_review_test_plan_audit') {
+        return { content: JSON.stringify({ verdict: 'pass', summary: 'QA ok.', findings: [] }), toolCalls: [], finishReason: 'stop', receipt };
       }
       return { content: JSON.stringify({ verdict: 'pass', summary: 'All passed.', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
     },
@@ -1091,7 +1192,23 @@ function createLayeredDagLlm(observedLayerPurposes) {
     async chat({ purpose }) {
       const receipt = { role, purpose, model: 'mock-layer', finishReason: 'stop', inputTokens: 60, outputTokens: 40, usageKnown: true, durationMs: 4, error: null };
       if (role === 'spec') {
-        return { content: JSON.stringify({ title: 'Layered Notes', summary: 'Multi-layer incremental notes app.', persistenceRequired: true, features: ['Create note', 'List notes'], dataModel: ['notes(id, text)'], apiRoutes: ['GET /api/notes', 'POST /api/notes'], uiFlows: ['Open homepage'], edgeCases: ['Reject empty text with 400'] }), toolCalls: [], finishReason: 'stop', receipt };
+        const meeting = buildMockMeetingReply(purpose, {
+          projectTitle: 'Layered Notes',
+          summary: 'Build a persistent 3-layer Notes app.',
+          items: [{ id: 'PRD-001', title: 'Notes app', priority: 'P0', requirement: 'Build a persistent 3-layer Notes app.', sourceBasis: 'SRC-01', sourceIds: ['SRC-01'] }],
+        });
+        if (meeting) return { content: JSON.stringify(meeting), toolCalls: [], finishReason: 'stop', receipt };
+        return {
+          content: JSON.stringify({
+            title: 'Layered Notes', summary: 'Multi-layer incremental notes app.', persistenceRequired: true,
+            requirements: [
+              { id: 'REQ-001', prdId: 'PRD-001', title: 'Create note', description: 'Create persistent note', priority: 'P0' },
+              { id: 'REQ-002', prdId: 'PRD-001', title: 'List notes', description: 'List persistent notes', priority: 'P0' },
+            ],
+            dataModel: ['notes(id, text)'], apiRoutes: ['GET /api/notes', 'POST /api/notes'], uiFlows: ['Open homepage'], edgeCases: ['Reject empty text with 400'],
+          }),
+          toolCalls: [], finishReason: 'stop', receipt,
+        };
       }
       if (role === 'engineering') {
         return {
@@ -1118,6 +1235,25 @@ function createLayeredDagLlm(observedLayerPurposes) {
       }
       if (role === 'verification') {
         return { content: JSON.stringify({ coverageSummary: 'layered notes', httpTestCode: HTTP_TEST_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
+      }
+      if (purpose === 'design_review_gate') {
+        return {
+          content: JSON.stringify({
+            verdict: 'pass', summary: 'Design ok.', checklist: [], blockingFindings: [],
+            testPlan: {
+              testStrategy: { unit: 'node --test', api: 'http.test.mjs', e2e: 'Edge' },
+              testMatrix: [
+                { id: 'TM-001', reqId: 'REQ-001', dimension: 'Create', scenario: 'Create note', inputType: 'positive', viewport: 'api', expectedResult: '201' },
+                { id: 'TM-002', reqId: 'REQ-002', dimension: 'List', scenario: 'List notes', inputType: 'positive', viewport: 'api', expectedResult: '200' },
+              ],
+              exitCriteria: [],
+            },
+          }),
+          toolCalls: [], finishReason: 'stop', receipt,
+        };
+      }
+      if (purpose === 'design_review_test_plan_audit') {
+        return { content: JSON.stringify({ verdict: 'pass', summary: 'QA ok.', findings: [] }), toolCalls: [], finishReason: 'stop', receipt };
       }
       return { content: JSON.stringify({ verdict: 'pass', summary: 'Passed', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
     },

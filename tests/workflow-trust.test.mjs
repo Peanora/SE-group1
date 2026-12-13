@@ -128,8 +128,11 @@ test('standard automatic mode runs actual meeting even for a long numbered input
     workflowTemplate: 'standard', isPauseRequested: () => purposes.includes('meeting_moderator_converge'),
     llmForRole: () => ({ chat: async ({ purpose }) => {
       purposes.push(purpose);
-      return { content: JSON.stringify({ inScope: [{ id: 'PRD-001', title: 'Message', requirement: 'Show message' }],
-        votes: [{ prdId: 'PRD-001', vote: 'agree' }] }), receipt: { purpose } };
+      return { content: JSON.stringify({
+        proposals: [{ topic: 'Message', detail: 'Show a message', sourceBasis: 'SRC-01', sourceIds: ['SRC-01'] }],
+        inScope: [{ id: 'PRD-001', title: 'Message', requirement: 'Show a message', sourceBasis: 'SRC-01', sourceIds: ['SRC-01'] }],
+        votes: [{ prdId: 'PRD-001', vote: 'agree' }],
+      }), receipt: { purpose } };
     } }),
   });
   assert.ok(purposes.includes('meeting_moderator_converge'));

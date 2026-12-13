@@ -57,22 +57,25 @@ test('Final Integration E2E (Real Microsoft Edge Desktop + 390px Mobile): Workfl
     async chat({ purpose }) {
       const receipt = { role, purpose, model: 'mock-e2e', finishReason: 'stop', inputTokens: 25, outputTokens: 20, usageKnown: true, durationMs: 2, error: null };
       if (purpose.startsWith('meeting_seat_')) {
-        return { content: JSON.stringify({ stanceSummary: '支持新增 triple', proposals: [{ topic: '新增 triple', detail: '返回 n*3', sourceBasis: 'SRC-01', sourceIds: ['SRC-01'] }], risksAndQuestions: [], nonGoals: [] }), receipt };
+        return { content: JSON.stringify({ stanceSummary: '支持新增 triple', proposals: [{ topic: '新增 triple', detail: '返回 n*3', sourceBasis: 'SRC-02', sourceIds: ['SRC-02'] }], risksAndQuestions: [], nonGoals: [] }), receipt };
       }
       if (purpose.startsWith('meeting_critique_')) {
-        return { content: JSON.stringify({ critiques: [{ targetRole: 'product_manager', severity: 'advisory', issue: '保持 double 兼容', sourceIds: ['SRC-01'], suggestedResolution: '增量导出' }] }), receipt };
+        return { content: JSON.stringify({ critiques: [{ targetRole: 'product_manager', severity: 'advisory', issue: '保持 double 兼容', sourceIds: ['SRC-02'], suggestedResolution: '增量导出' }] }), receipt };
       }
       if (purpose === 'meeting_moderator_converge') {
-        return { content: JSON.stringify({ projectTitle: '计算库增量升级', executiveSummary: '新增 triple 函数', inScope: [{ id: 'PRD-001', title: '新增 triple', priority: 'P0', requirement: 'export const triple = n => n * 3', sourceBasis: 'SRC-01', sourceIds: ['SRC-01'] }] }), receipt };
+        return { content: JSON.stringify({ projectTitle: '计算库增量升级', executiveSummary: '新增 triple 函数', inScope: [{ id: 'PRD-001', title: '新增 triple', priority: 'P0', requirement: 'export const triple = n => n * 3', sourceBasis: 'SRC-02', sourceIds: ['SRC-02'] }] }), receipt };
+      }
+      if (purpose.startsWith('meeting_vote_')) {
+        return { content: JSON.stringify({ votes: [{ prdId: 'PRD-001', vote: 'agree', reason: '符合需求' }] }), receipt };
       }
       if (purpose === 'design_spec') {
         return { content: JSON.stringify({ title: '计算库增量升级', summary: '新增 triple', requirements: [{ id: 'REQ-001', title: '新增 triple', acceptance: 'triple(3) === 9' }] }), receipt };
       }
-      if (purpose.startsWith('pm_plan')) {
+      if (purpose.startsWith('pm_task_plan') || purpose.startsWith('pm_plan')) {
         return { content: JSON.stringify({ architecture: { summary: '增量扩展 calc.mjs' }, tasks: [{ id: 'TASK-01', title: '新增 triple 与测试', dependsOn: [], requirementIds: ['REQ-001'], writePaths: ['calc.mjs', 'calc.test.mjs'], estimate: { optimisticHours: 1, mostLikelyHours: 2, pessimisticHours: 3, storyPoints: 2 } }] }), receipt };
       }
       if (purpose === 'design_review_gate') {
-        return { content: JSON.stringify({ verdict: 'pass', summary: '设计合理', checklist: [{ id: 'DR-1', item: '兼容性', status: 'pass', evidence: '仅追加导出' }], testPlan: { testMatrix: [] }, risks: [] }), receipt };
+        return { content: JSON.stringify({ verdict: 'pass', summary: '设计合理', checklist: [{ id: 'DR-1', item: '兼容性', status: 'pass', evidence: '仅追加导出' }], testPlan: { testMatrix: [{ id: 'TM-001', reqId: 'REQ-001', dimension: '计算', scenario: 'triple(3) === 9', inputType: 'positive', viewport: 'api', expectedResult: '9' }] }, risks: [] }), receipt };
       }
       if (purpose.startsWith('brownfield_turn_')) {
         codingTurn += 1;

@@ -277,6 +277,9 @@ test('greenfield mode enforces locked WorkflowVersion custom human gate on plann
       if (purpose === 'meeting_moderator_converge') {
         return { content: JSON.stringify({ projectTitle: '绿地门禁测试', executiveSummary: '测试自定义门禁', inScope: [{ id: 'PRD-001', title: '首页展示', priority: 'P0', requirement: '展示欢迎页', sourceBasis: 'SRC-01', sourceIds: ['SRC-01'] }] }), receipt };
       }
+      if (purpose.startsWith('meeting_vote_')) {
+        return { content: JSON.stringify({ votes: [{ prdId: 'PRD-001', vote: 'agree', reason: '符合需求' }] }), receipt };
+      }
       if (purpose === 'design_spec') {
         specCalls += 1;
         return { content: JSON.stringify({ title: '绿地门禁测试', summary: '展示欢迎页', persistenceRequired: false, requirements: [{ id: 'REQ-001', title: '首页展示', acceptance: '返回 200' }] }), receipt };

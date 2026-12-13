@@ -46,7 +46,7 @@ test('a Dev correction during browser authoring reuses scripts and the partial p
   const files = [{ path: 'src/app.mjs', content: 'export const createApp = () => ({});' }];
   const sourceHash = computeSourceHash(files);
   const candidateCommit = 'a'.repeat(40);
-  const httpTestCode = 'import test from "node:test";import assert from "node:assert";test("first",()=>assert.ok(1));';
+  const httpTestCode = 'import test from "node:test";import assert from "node:assert";import { requestJson } from "./harness.mjs";test("first",async()=>{const r=await requestJson("/health");assert.equal(r.status,200);});';
   const draft = { scenarios: [{ name: 'one' }, { name: 'two' }], nextCase: 1,
     blocks: ['{first verified body}'], initial: 'second unfinished script', sourceHash: 'prior' };
   const stage = { nodeId: 'api_test', candidateCommit, draft,
@@ -73,7 +73,7 @@ test('finished browser retries keep runtime evidence and allow a disputed diagno
   const files = [{ path: 'src/app.mjs', content: 'export const createApp = () => ({});' }];
   const sourceHash = computeSourceHash(files);
   const candidateCommit = 'a'.repeat(40);
-  const httpTestCode = 'import test from "node:test";import assert from "node:assert";test("first",()=>assert.ok(1));';
+  const httpTestCode = 'import test from "node:test";import assert from "node:assert";import { requestJson } from "./harness.mjs";test("first",async()=>{const r=await requestJson("/health");assert.equal(r.status,200);});';
   const browserTestCode = 'import {test,expect} from "./fixtures.mjs";test("counter",async({page})=>{await expect(page.locator("h1")).toHaveText("2");});';
   function restart(kind) {
     const failure = { stage: kind, name: 'counter (desktop)', message: 'failed' };

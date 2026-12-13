@@ -16,7 +16,7 @@ const candidateFiles = [
 const candidateCommit = 'd'.repeat(40);
 const sourceHash = computeSourceHash(candidateFiles);
 const hash = value => createHash('sha256').update(value).digest('hex');
-const httpTestCode = 'import test from "node:test"; import assert from "node:assert/strict"; test("api", () => assert.fail("API must not rerun"));';
+const httpTestCode = 'import test from "node:test"; import assert from "node:assert/strict"; import { requestJson } from "./harness.mjs"; test("api", async () => { const r = await requestJson("/api"); assert.equal(r.status, 200); assert.fail("API must not rerun"); });';
 const browserTestCode = [
   'import test from "node:test"; import assert from "node:assert/strict";',
   'import { openPage, resetApp } from "./harness.mjs";',

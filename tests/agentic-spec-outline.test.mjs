@@ -79,10 +79,22 @@ test('a discussed SRS feeds the incremental design and maps reversed PRD IDs wit
   graph.nodes.find(n => n.id === 'spec').requireHumanApproval = true;
   const respond = ({ purpose }) => {
     let content = {};
+    if (purpose.startsWith('meeting_seat_')) {
+      content = {
+        stanceSummary: '三席共识',
+        proposals: [
+          { topic: '登录', detail: '管理员登录后建立会话', sourceBasis: 'SRC-01', sourceIds: ['SRC-01'] },
+          { topic: '审批', detail: '库存扣减和审批必须在同一事务中完成', sourceBasis: 'SRC-01', sourceIds: ['SRC-01'] },
+        ],
+        risksAndQuestions: [],
+        nonGoals: [],
+      };
+    }
+    if (purpose.startsWith('meeting_critique_')) content = { critiques: [] };
     if (purpose === 'meeting_moderator_converge') {
       content = { projectTitle: '审批', inScope: [
-        { id: 'PRD-030', title: '审批', requirement: '审批与扣减在同一事务' },
-        { id: 'PRD-004', title: '登录', requirement: '登录后建立会话' },
+        { id: 'PRD-030', title: '审批', requirement: '库存扣减和审批在同一事务中完成', sourceBasis: 'SRC-01', sourceIds: ['SRC-01'] },
+        { id: 'PRD-004', title: '登录', requirement: '管理员登录后建立会话', sourceBasis: 'SRC-01', sourceIds: ['SRC-01'] },
       ] };
     }
     if (purpose.startsWith('meeting_vote')) content = { votes: ['PRD-030', 'PRD-004'].map(prdId => ({ prdId, vote: 'agree' })) };

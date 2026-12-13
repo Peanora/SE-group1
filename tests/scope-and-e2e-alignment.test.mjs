@@ -10,10 +10,12 @@ import { generatePmTaskPlan, validateTaskDagStructure } from '../lib/agentic/pla
 import { buildMeetingSeatMessages, buildMeetingModeratorMessages, MEETING_SEATS } from '../lib/agentic/prompts/meeting.mjs';
 import { buildSpecMessages } from '../lib/agentic/prompts/spec.mjs';
 import { buildDesignReviewMessages } from '../lib/agentic/prompts/design-review.mjs';
+import { buildPmPlanMessages } from '../lib/agentic/prompts/planning.mjs';
 import { buildCoderSystemPrompt, buildCoderUserPrompt } from '../lib/agentic/prompts/coder.mjs';
 import { authorCases } from '../lib/agentic/acceptance/playwright-agents.mjs';
 import { buildReworkFeedback } from '../lib/agentic/nodes/acceptance.mjs';
 import { codingNode } from '../lib/agentic/nodes/coding.mjs';
+import { designReviewNode } from '../lib/agentic/nodes/design-review.mjs';
 import { cleanupDeliveryContext, createDeliveryContext } from '../lib/agentic/nodes/context.mjs';
 
 const header = 'import { test, expect } from "./fixtures.mjs";\n';
@@ -336,4 +338,168 @@ test('authorCases runs all remaining independent E2E scenarios after a BUSINESS 
   assert.match(healerPrompts[0], /separate Confirm and Cancel buttons/iu);
   assert.deepEqual(input2.applicationFailures, []);
   assert.equal(r2.browserDraft, null);
+});
+
+const RECHECK_SPEC = {
+  title: '活动报名系统',
+  summary: '管理员发布活动设上限，用户报名/取消，满员进候补，取消后候补首位转正。',
+  persistenceRequired: true,
+  requirements: [
+    { id: 'REQ-001', title: '发布活动', description: '管理员发布活动' },
+    { id: 'REQ-002', title: '设置上限', description: '管理员设置人数上限' },
+    { id: 'REQ-003', title: '用户报名', description: '普通用户登录后报名' },
+    { id: 'REQ-004', title: '取消报名', description: '普通用户取消自己的报名' },
+    { id: 'REQ-005', title: '候补转正', description: '满员候补与取消后自动转正' },
+  ],
+  dataModel: ['User', 'Event', 'Registration'],
+  apiRoutes: ['POST /api/auth/login', 'POST /api/events', 'POST /api/events/:id/register', 'POST /api/events/:id/cancel'],
+  uiFlows: ['管理员发布活动', '普通用户报名与取消'],
+  edgeCases: ['满员进候补'],
+};
+
+test('design_review revision passes previous plan and generous token budget to PM, and enters RECHECK MODE with visible task acceptance on Round 2', async () => {
+  const spec = RECHECK_SPEC;
+
+  // Unit check: buildPmPlanMessages preserves previous task plan
+  const initialPlan = {
+    executionMode: 'layered',
+    architecture: {
+      overview: '采用 app_* HttpOnly cookie 与 SQLite 原子事务。',
+      layers: [{ name: '后端', responsibility: '鉴权与候补事务', files: ['src/app.mjs', 'src/store.mjs'] }],
+      dataFlow: 'HTTP -> SQLite',
+      persistence: 'node:sqlite',
+      verificationStrategy: 'node:test',
+    },
+    tasks: [
+      {
+        id: 'TASK-001',
+        title: '认证与数据库初始化',
+        description: '实现登录与 SQLite 建表',
+        phase: '基础',
+        owner: '后端',
+        dependsOn: [],
+        requirementIds: ['REQ-001', 'REQ-002'],
+        acceptance: ['写入 app_* HttpOnly cookie', '非管理员发布活动返回 403'],
+        writePaths: ['src/app.mjs', 'src/store.mjs'],
+      },
+      {
+        id: 'TASK-002',
+        title: '报名与候补转正',
+        description: '单事务处理报名取消与候补转正',
+        phase: '核心',
+        owner: '后端',
+        dependsOn: ['TASK-001'],
+        requirementIds: ['REQ-003', 'REQ-004', 'REQ-005'],
+        acceptance: ['报名和取消在同一 SQLite 事务内完成'],
+        writePaths: ['src/registrations.mjs', 'tests/app.test.mjs'],
+      },
+    ],
+  };
+
+  const pmReviseMsgs = buildPmPlanMessages({
+    requirements: '做一个活动报名系统：管理员发布活动，普通用户登录后报名，满员进候补。',
+    spec,
+    previousTaskPlan: initialPlan,
+    designReviewFindings: [{ id: 'DRF-01', title: '缺少默认账号引导', target: 'TASK-001', detail: '补充空库种子账号' }],
+  });
+  assert.match(pmReviseMsgs[1].content, /Previous Task Plan/u);
+  assert.match(pmReviseMsgs[1].content, /app_\* HttpOnly cookie/u);
+  assert.match(pmReviseMsgs[1].content, /DRF-01/u);
+
+  // Unit check: buildDesignReviewMessages exposes task description + acceptance and RECHECK MODE on Round 2
+  const drRecheckMsgs = buildDesignReviewMessages({
+    requirements: '做一个活动报名系统：管理员发布活动，普通用户登录后报名，满员进候补。',
+    spec,
+    taskPlan: initialPlan,
+    priorBlockingFindings: [{ id: 'DRF-01', title: '缺少默认账号引导', detail: '补充空库种子账号', target: 'TASK-001' }],
+  });
+  assert.match(drRecheckMsgs[0].content, /RECHECK MODE/u);
+  assert.match(drRecheckMsgs[0].content, /frozen `spec`/u);
+  assert.match(drRecheckMsgs[1].content, /写入 app_\* HttpOnly cookie/u);
+  assert.match(drRecheckMsgs[1].content, /单事务处理报名取消与候补转正/u);
+  assert.match(drRecheckMsgs[1].content, /priorBlockingFindings/u);
+
+  // Integration check: designReviewNode Round 1 -> PM revise -> Round 2 recheck
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'taskflow-dr-recheck-'));
+  const observed = { pmReviseCalls: [], drGateCalls: [] };
+  let drRound = 0;
+  const ctx = await createDeliveryContext({
+    requirements: '做一个活动报名系统：管理员可以发布活动并设置人数上限；普通用户登录后可以报名、取消报名，名额满了自动进候补，前面有人取消时候补第一位自动转正。',
+    workflowTemplate: 'standard',
+    rootDir,
+    useSandbox: false,
+    runBrowser: false,
+    coldStartCheck: false,
+    verifyArchive: false,
+    llmForRole: role => ({
+      async chat({ purpose, messages, maxOutputTokens }) {
+        const receipt = { role, purpose, model: 'mock', finishReason: 'stop', inputTokens: 10, outputTokens: 10, usageKnown: true, durationMs: 1, error: null };
+        if (role === 'engineering' && purpose === 'pm_task_plan_revise') {
+          observed.pmReviseCalls.push({ maxOutputTokens, userPrompt: messages[1]?.content || '' });
+          return {
+            finishReason: 'stop',
+            receipt,
+            content: JSON.stringify({
+              executionMode: 'layered',
+              architecture: { ...initialPlan.architecture, persistence: 'node:sqlite + 首次启动写入管理员与普通用户种子账号' },
+              tasks: [
+                { ...initialPlan.tasks[0], acceptance: [...initialPlan.tasks[0].acceptance, '空库启动自动初始化管理员与普通用户种子账号'] },
+                initialPlan.tasks[1],
+              ],
+            }),
+          };
+        }
+        if (role === 'review' && purpose === 'design_review_gate') {
+          drRound += 1;
+          observed.drGateCalls.push({ round: drRound, systemPrompt: messages[0]?.content || '', userPrompt: messages[1]?.content || '' });
+          const isPass = drRound > 1;
+          return {
+            finishReason: 'stop',
+            receipt,
+            content: JSON.stringify({
+              verdict: isPass ? 'pass' : 'revise',
+              summary: isPass ? '复审通过' : '补充种子账号',
+              checklist: [],
+              blockingFindings: isPass ? [] : [{ id: 'DRF-01', title: '缺少种子账号', detail: '空库启动需写入默认管理员与普通用户', target: 'TASK-001' }],
+              testPlan: {
+                testStrategy: { unit: 'node --test', api: 'http', e2e: 'desktop' },
+                testMatrix: ['REQ-001', 'REQ-002', 'REQ-003', 'REQ-004', 'REQ-005'].map((reqId, i) => ({
+                  id: `TM-00${i + 1}`, reqId, dimension: '业务验证', scenario: `覆盖 ${reqId}`, inputType: 'positive', viewport: 'api', expectedResult: 'OK',
+                })),
+                exitCriteria: [{ key: 'p0_verified', criterion: 'P0 全部通过' }],
+              },
+              risks: [],
+            }),
+          };
+        }
+        return {
+          finishReason: 'stop',
+          receipt,
+          content: JSON.stringify({ verdict: 'pass', summary: 'QA 核验通过', findings: [] }),
+        };
+      },
+    }),
+  });
+
+  try {
+    ctx.specResult = { spec, specHash: 'spec-hash-1' };
+    ctx.taskPlan = { ...initialPlan, planRevision: 'rev-1' };
+    await designReviewNode.run(ctx);
+
+    assert.equal(observed.pmReviseCalls.length, 1);
+    assert.ok(observed.pmReviseCalls[0].maxOutputTokens >= 10_240, `expected generous PM token budget >= 10240, got ${observed.pmReviseCalls[0].maxOutputTokens}`);
+    assert.match(observed.pmReviseCalls[0].userPrompt, /Previous Task Plan/u);
+    assert.match(observed.pmReviseCalls[0].userPrompt, /app_\* HttpOnly cookie/u);
+
+    assert.equal(observed.drGateCalls.length, 2);
+    assert.doesNotMatch(observed.drGateCalls[0].systemPrompt, /RECHECK MODE/u);
+    assert.match(observed.drGateCalls[1].systemPrompt, /RECHECK MODE/u);
+    assert.match(observed.drGateCalls[1].userPrompt, /DRF-01/u);
+    assert.match(observed.drGateCalls[1].userPrompt, /空库启动自动初始化管理员与普通用户种子账号/u);
+    assert.equal(ctx.designReview?.verdict, 'pass');
+    assert.equal(ctx.designReview?.revisedBeforeCoding, true);
+  } finally {
+    await cleanupDeliveryContext(ctx);
+    await rm(rootDir, { recursive: true, force: true });
+  }
 });

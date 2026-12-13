@@ -598,7 +598,8 @@ test('E-3 regressions: untagged/empty cases, bare REQ-002, skipped runner test, 
   const untaggedRtm = buildRtmMatrix({ spec: baseSpec, tasks: baseTasks, candidateFiles: baseFiles, attempts: untaggedAttempts, review: okReview });
   assert.equal(untaggedRtm.rows.find(r => r.reqId === 'REQ-002').status, 'untested');
   assert.equal(untaggedRtm.summary.verificationPassPct, 0);
-  assert.match(untaggedRtm.rows.find(r => r.reqId === 'REQ-002').executionSummary, /HTTP 3\/3/u);
+  assert.match(untaggedRtm.suiteSummary, /HTTP 3\/3/u);
+  assert.doesNotMatch(untaggedRtm.rows.find(r => r.reqId === 'REQ-002').executionSummary, /HTTP 3\/3/u);
   const untaggedReport = buildIntegrationTestReport({ spec: baseSpec, rtm: untaggedRtm, attempts: untaggedAttempts, releaseVerification: okRelease });
   assert.equal(untaggedReport.exitCriteria.p0_verified, false);
   assert.equal(untaggedReport.overallPassed, false);

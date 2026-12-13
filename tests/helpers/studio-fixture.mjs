@@ -4,6 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { buildValidReviewChecklist } from './b-review-fixtures.mjs';
 import { writeCodingFile, writeHomeTest } from './coding-fixtures.mjs';
+import { buildMockMeetingReply } from './meeting-fixtures.mjs';
 
 export function createLocalSqliteRuntime() {
   return async function startRuntime({ workspace }) {
@@ -51,10 +52,28 @@ export function createMockLlmForRole() {
   ].join('\n');
 
   return role => ({
-    async chat({ purpose }) {
+    async chat({ purpose, messages }) {
       const receipt = { role, purpose, model: 'mock-wb', finishReason: 'stop', inputTokens: 80, outputTokens: 40, usageKnown: true, durationMs: 5, error: null };
       if (role === 'spec') {
-        return { content: JSON.stringify({ title: 'Demo', summary: 'Demo app', persistenceRequired: false, features: ['Home page', 'Health API'], dataModel: [], apiRoutes: ['GET /'], uiFlows: ['Open'], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
+        const userText = (messages || []).filter(m => m.role === 'user').map(m => m.content).join('\n');
+        const srcLine = /\[SRC-01\]\s*([^\n]+)/u.exec(userText)?.[1]?.trim() || 'Show a Demo minimal hello home page.';
+        const meeting = buildMockMeetingReply(purpose, {
+          projectTitle: 'Demo',
+          summary: srcLine,
+          items: [{ id: 'PRD-001', title: 'Demo home page', priority: 'P0', requirement: srcLine, sourceBasis: 'SRC-01', sourceIds: ['SRC-01'] }],
+        });
+        if (meeting) return { content: JSON.stringify(meeting), toolCalls: [], finishReason: 'stop', receipt };
+        return {
+          content: JSON.stringify({
+            title: 'Demo', summary: 'Demo app', persistenceRequired: false,
+            requirements: [
+              { id: 'REQ-001', prdId: 'PRD-001', title: 'Home page', description: 'Show a Demo home page.', priority: 'P0' },
+              { id: 'REQ-002', prdId: 'PRD-001', title: 'Health API', description: 'Expose Demo status.', priority: 'P1' },
+            ],
+            dataModel: [], apiRoutes: ['GET /'], uiFlows: ['Open'], edgeCases: [],
+          }),
+          toolCalls: [], finishReason: 'stop', receipt,
+        };
       }
       if (role === 'engineering') {
         return {
@@ -79,6 +98,29 @@ export function createMockLlmForRole() {
       }
       if (role === 'verification') {
         return { content: JSON.stringify({ coverageSummary: 'home', httpTestCode: httpScript }), toolCalls: [], finishReason: 'stop', receipt };
+      }
+      if (purpose === 'design_review_gate') {
+        return {
+          content: JSON.stringify({
+            verdict: 'pass',
+            summary: 'Pre-coding design review passed.',
+            checklist: [{ id: 'DR-01', item: '需求覆盖完整性', status: 'pass', evidence: '全覆盖' }],
+            blockingFindings: [],
+            testPlan: {
+              testStrategy: { unit: 'node --test', api: 'http.test.mjs', e2e: 'Edge 1280' },
+              testMatrix: [
+                { id: 'TM-001', reqId: 'REQ-001', dimension: '首页', scenario: 'GET / 200', inputType: 'positive', viewport: 'api', expectedResult: '200' },
+                { id: 'TM-002', reqId: 'REQ-002', dimension: '状态', scenario: 'Demo renders', inputType: 'positive', viewport: 'api', expectedResult: 'Demo visible' },
+              ],
+              exitCriteria: [{ key: 'p0_verified', criterion: 'P0 100% 通过' }],
+            },
+            risks: [],
+          }),
+          toolCalls: [], finishReason: 'stop', receipt,
+        };
+      }
+      if (purpose === 'design_review_test_plan_audit') {
+        return { content: JSON.stringify({ verdict: 'pass', summary: 'QA verified.', findings: [] }), toolCalls: [], finishReason: 'stop', receipt };
       }
       return { content: JSON.stringify({ verdict: 'pass', summary: 'All passed.', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
     },

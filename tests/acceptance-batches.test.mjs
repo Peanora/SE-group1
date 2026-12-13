@@ -166,10 +166,10 @@ test('HTTP revision only regenerates a uniquely located failing batch and falls 
 test('HTTP correction rejects missing cases, tags, assertion loss and test names in comments', async () => {
   const { assertNoHttpRelaxation } = await import('../lib/agentic/acceptance/validation.mjs');
   const one = http('[REQ-001][TM-001]');
-  const two = one + '\ntest("[REQ-002] case", () => { assert.ok(true); assert.equal(1,1); });';
+  const two = one + '\ntest("[REQ-002] case", async () => { const res = await send("/health"); assert.ok(res.ok); assert.equal(res.status, 200); });';
   assert.throws(() => assertNoHttpRelaxation(two, one), /relaxation/u);
   assert.throws(() => assertNoHttpRelaxation(two, two.replace('[TM-001]', '')), /relaxation/u);
-  assert.throws(() => assertNoHttpRelaxation(two, two.replace('assert.ok(true);', '/* assert.ok(true); */')), /relaxation/u);
+  assert.throws(() => assertNoHttpRelaxation(two, two.replace('assert.ok(res.ok);', '/* assert.ok(res.ok); */')), /relaxation/u);
   assert.equal(validateAcceptanceScript('// test("fake", () => { assert.equal(1,1); });').ok, false);
   assert.doesNotThrow(() => assertNoHttpRelaxation(two, two.replace(' home', ' repaired fixture')));
 });
@@ -245,8 +245,8 @@ test('review targets with a line or a case label preserve the passing suite acro
 
 test('HTTP budget is per authored module with bounded totals for assembled suites', async () => {
   const { checkScriptPart, mergeScriptParts } = await import('../lib/agentic/acceptance/batches.mjs');
-  const item = (name, size = 69000) => 'import test from "node:test";import assert from "node:assert";\n'
-    + 'test("' + name + '", () => { assert.equal("' + '中'.repeat(Math.ceil(size / 3)) + '".length > 0, true); });\n';
+  const item = (name, size = 69000) => 'import test from "node:test";import assert from "node:assert";import { requestJson } from "./harness.mjs";\n'
+    + 'test("' + name + '", async () => { const r = await requestJson("/", { body: { pad: "' + '中'.repeat(Math.ceil(size / 3)) + '" } }); assert.equal(r.status, 200); });\n';
   const suite = mergeScriptParts([item('one'), item('two')]);
   assert.ok(Buffer.byteLength(suite) > 128 * 1024);
   assert.equal(validateAcceptanceScript(suite).ok, true);
