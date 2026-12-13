@@ -962,3 +962,27 @@ test('failed increment retains actual test location and the checked source witho
   assert.match(report.tests.failures[0].location, /asset\.test\.mjs:4.*assert.equal\(stock, 1\)/u);
   assert.ok(!report.smoke);
 });
+
+test('a blocking implementation defect cannot pass by repeating green checks on identical files', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'dev-rework-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  const before = [{ path: 'src/app.mjs', content: incrementalApp }];
+  const feedback = { blockingIssues: [{ severity: 'blocking', category: 'code_defect',
+    target: 'src/app.mjs', title: 'Wrong welcome', detail: 'Show Ready now instead of Ready.' }] };
+  const options = { rootDir, initialFiles: before, feedback, attempt: 2, requirements: 'Welcome',
+    startRuntime: createLocalMockRuntime(), useSandbox: false, browserSmoke: false };
+  const finish = { toolCalls: [{ name: 'finish', arguments: { summary: 'Everything passed' } }] };
+  const budget = await runAgenticCoder({ ...options, maxTurns: 1, llm: scriptedLlm([finish]) });
+  assert.equal(budget.status, 'failed');
+  assert.match(budget.error, /unchanged.*Wrong welcome/iu);
+  const fix = await runAgenticCoder({ ...options, maxTurns: 3, llm: scriptedLlm([
+    finish,
+    messages => {
+      assert.match(messages.at(-1).content, /unchanged.*Wrong welcome/iu);
+      return writeAndFinish('src/app.mjs', incrementalApp.replace('Ready', 'Ready now'));
+    },
+  ]) });
+  assert.equal(fix.status, 'completed', fix.error);
+  assert.equal(fix.turns, 2);
+  assert.match(fix.files.find(f => f.path === 'src/app.mjs').content, /Ready now/u);
+});
