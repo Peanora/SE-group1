@@ -153,6 +153,7 @@ export function StartDeliveryModal({
   busy,
   health,
   projectId,
+  launchVersion,
   onClose,
   onStart,
 }: {
@@ -160,6 +161,7 @@ export function StartDeliveryModal({
   busy: boolean;
   health: HealthInfo | null;
   projectId?: string;
+  launchVersion?: WorkflowVersionRecord | null;
   onClose: () => void;
   onStart: (opts: {
     engine: 'agentic' | 'legacy';
@@ -186,52 +188,78 @@ export function StartDeliveryModal({
   const [lockedVersions, setLockedVersions] = useState<WorkflowVersionRecord[]>([]);
   const [selectedVersionId, setSelectedVersionId] = useState('');
   const [consented, setConsented] = useState(false);
+  const [inspecting, setInspecting] = useState(false);
+  const inspection = useRef(0);
+  const [versionError, setVersionError] = useState('');
+  const resetRepo = (path = '') => {
+    inspection.current++;
+    setInspecting(false);
+    setTargetRepoPath(path);
+    setRepoInfo(null);
+    setRepoError('');
+  };
+  const selectVersion = (v?: WorkflowVersionRecord | null) => {
+    setSelectedVersionId(v?.id ?? '');
+    setExecutionMode(v?.graph.executionMode ?? 'greenfield');
+    resetRepo(v?.graph.targetRepoPath ?? '');
+    setTemplate('standard');
+    setRequirePrdApproval(true);
+    setConsented(false);
+  };
 
   useEffect(() => {
-    if (open) {
-      setUseAgenticOverride(null);
-      setExecutionMode('greenfield');
-      setTargetRepoPath('');
-      setRepoInfo(null);
-      setRepoError('');
-      setTemplate('standard');
-      setRequirePrdApproval(true);
-      setSelectedVersionId('');
-      setConsented(false);
-      if (projectId) {
-        studioApi
-          .getWorkflowDraft(projectId)
-          .then(res => setLockedVersions(res.versions || []))
-          .catch(() => setLockedVersions([]));
-      } else {
-        setLockedVersions([]);
-      }
+    if (!open) return;
+    let active = true;
+    setUseAgenticOverride(launchVersion ? true : null);
+    selectVersion(launchVersion);
+    setLockedVersions(launchVersion ? [launchVersion] : []);
+    setVersionError('');
+    if (projectId) {
+      studioApi.getWorkflowDraft(projectId).then(res => {
+        if (!active) return;
+        const versions = res.versions || [];
+        setLockedVersions(launchVersion && !versions.some(v => v.id === launchVersion.id)
+          ? [launchVersion, ...versions] : versions);
+      }).catch(() => { if (active) setVersionError('未能加载版本列表，请关闭后重试。'); });
     }
-  }, [open, projectId, agenticReady, agenticDefault, legacyReady]);
+    return () => { active = false; inspection.current++; };
+  }, [open, projectId, launchVersion]);
 
   if (!open) return null;
 
   const budget = health?.agenticDelivery?.budget;
+  const standard = template === 'standard';
+  const locked = lockedVersions.find(v => v.id === selectedVersionId);
+  const meeting = locked?.graph.nodes.find(n => n.id === 'meeting' && n.enabled !== false);
+  const humanMeeting = locked ? !!meeting?.requireHumanApproval : requirePrdApproval;
+  const canStart = consented && !busy && !inspecting && (useAgentic ? agenticReady : legacyReady)
+    && (!selectedVersionId || Boolean(locked));
 
   const handleInspect = async () => {
     if (!targetRepoPath.trim()) {
       setRepoError('请先填写本地 Git 仓库路径');
       return;
     }
+    const token = ++inspection.current;
+    setInspecting(true);
     setRepoError('');
     try {
       const { repo } = await studioApi.inspectGitRepo(targetRepoPath.trim());
+      if (token !== inspection.current) return;
       setRepoInfo(repo);
       setTargetRepoPath(repo.repoPath);
     } catch (err) {
+      if (token !== inspection.current) return;
       setRepoInfo(null);
       setRepoError(err instanceof Error ? err.message : 'Git 仓库检测失败');
+    } finally {
+      if (token === inspection.current) setInspecting(false);
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!consented) return;
+    if (!canStart) return;
     if (useAgentic && executionMode === 'brownfield' && !selectedVersionId && !targetRepoPath.trim()) {
       setRepoError('已有仓库增量改造模式必须填写本地 Git 仓库路径');
       return;
@@ -239,7 +267,7 @@ export function StartDeliveryModal({
     await onStart({
       engine: useAgentic ? 'agentic' : 'legacy',
       workflowTemplate: template,
-      requirePrdApproval: useAgentic ? requirePrdApproval : false,
+      requirePrdApproval: useAgentic && humanMeeting,
       ...(useAgentic && selectedVersionId ? { workflowVersionId: selectedVersionId } : {}),
       executionMode: useAgentic ? executionMode : 'greenfield',
       ...(useAgentic && executionMode === 'brownfield' && !selectedVersionId
@@ -254,35 +282,30 @@ export function StartDeliveryModal({
         <div className="st-modal-head">
           <div className="st-modal-title">
             <Play size={17} />
-            <h2 id="automatic-delivery-title">启动自动交付</h2>
+            <h2 id="automatic-delivery-title">启动工作流</h2>
           </div>
           <button type="button" className="st-icon-btn" onClick={onClose} aria-label="关闭" disabled={busy}><X size={16} /></button>
         </div>
-        <form id="automatic-delivery-form" onSubmit={handleSubmit}>
+        <form id="automatic-delivery-form" onChange={e => {
+          if (e.target.id !== 'automatic-consent') setConsented(false);
+        }} onSubmit={handleSubmit}>
           <div className="st-modal-body">
             {useAgentic && (
               <>
+                {versionError && <div role="alert" className="st-callout">{versionError}</div>}
                 {lockedVersions.length > 0 && (
                   <div className="st-field">
-                    <span>使用已锁定工作流版本（可选）</span>
+                    <label htmlFor="automatic-workflow-version">工作流版本</label>
                     <select
                       id="automatic-workflow-version"
                       data-testid="start-modal-workflow-version"
                       value={selectedVersionId}
-                      onChange={e => {
-                        const vid = e.target.value;
-                        setSelectedVersionId(vid);
-                        const found = lockedVersions.find(v => v.id === vid);
-                        if (found) {
-                          setExecutionMode(found.graph.executionMode);
-                          if (found.graph.targetRepoPath) setTargetRepoPath(found.graph.targetRepoPath);
-                        }
-                      }}
+                      onChange={e => selectVersion(lockedVersions.find(v => v.id === e.target.value))}
                     >
-                      <option value="">不绑定锁版（使用下方默认配置启动）</option>
+                      <option value="">自定义本次运行</option>
                       {lockedVersions.map(v => (
                         <option key={v.id} value={v.id}>
-                          {v.versionTag} · {v.label}（{v.graph.executionMode} · {v.graph.nodes.filter(n => n.enabled).length}/{v.graph.nodes.length} 节点）
+                          {v.versionTag} · {v.label} · {v.graph.nodes.filter(n => n.enabled !== false).length} 个节点
                         </option>
                       ))}
                     </select>
@@ -290,31 +313,40 @@ export function StartDeliveryModal({
                 )}
 
                 <div className="st-field">
-                  <span>选择研发执行模式</span>
+                  <label htmlFor="automatic-execution-mode">开发方式</label>
                   <select
                     id="automatic-execution-mode"
                     value={executionMode}
-                    onChange={e => setExecutionMode(e.target.value === 'brownfield' ? 'brownfield' : 'greenfield')}
+                    disabled={!!locked}
+                    onChange={e => {
+                      const next = e.target.value === 'brownfield' ? 'brownfield' : 'greenfield';
+                      resetRepo();
+                      setExecutionMode(next);
+                      setTemplate('standard');
+                      setRequirePrdApproval(true);
+                    }}
                   >
-                    <option value="greenfield">0→1 全栈 Web 新建（绿地模式 · 独立 API + 真 Edge E2E + ZIP 冷启复验）</option>
-                    <option value="brownfield">1→N 已有本地 Git 仓库增量改造（Git Worktree 隔离 · 零污染宿主主分支）</option>
+                    <option value="greenfield">新建 Web 应用</option>
+                    <option value="brownfield">修改本地 Git 仓库</option>
                   </select>
                 </div>
 
                 {executionMode === 'brownfield' && (
                   <div className="st-field">
-                    <span>本地 Git 仓库路径</span>
+                    <label htmlFor="automatic-target-repo-path">本地 Git 仓库路径</label>
                     <div style={{ display: 'flex', gap: 8 }}>
                       <input
                         id="automatic-target-repo-path"
                         type="text"
                         placeholder="例如：E:\workspace\my-node-app"
                         value={targetRepoPath}
-                        onChange={e => setTargetRepoPath(e.target.value)}
+                        disabled={!!locked}
+                        title={targetRepoPath}
+                        onChange={e => resetRepo(e.target.value)}
                       />
-                      <button type="button" className="st-btn st-btn-ghost st-btn-sm" onClick={() => void handleInspect()} disabled={busy}>
-                        <FolderGit2 size={13} /> 检测仓库
-                      </button>
+                      {!locked && <button type="button" className="st-btn st-btn-ghost st-btn-sm" onClick={() => void handleInspect()} disabled={busy || inspecting}>
+                        <FolderGit2 size={13} /> {inspecting ? '检测中' : '检测仓库'}
+                      </button>}
                     </div>
                     {repoError && <span style={{ color: '#dc2626', fontSize: 12 }}>{repoError}</span>}
                     {repoInfo && (
@@ -326,18 +358,19 @@ export function StartDeliveryModal({
                 )}
 
                 <div id="automatic-workflow-template-field" className="st-field">
-                  <span>选择工作流模板</span>
+                  <label htmlFor="automatic-workflow-template">工作流</label>
                   <select
                     id="automatic-workflow-template"
                     value={template}
+                    disabled={!!locked || executionMode === 'brownfield'}
                     onChange={e => {
                       const next = e.target.value === 'fast' ? 'fast' : 'standard';
                       setTemplate(next);
                       setRequirePrdApproval(next === 'standard');
                     }}
                   >
-                    <option value="standard">完整 SE 工作流（多角色需求会议 → 设计规格 → PM 任务图 → 编码单测 → 接口/Edge E2E → 独立代码审查 → ZIP 复验）</option>
-                    <option value="fast">轻量快速工作流（跳过需求会议与 PM 模型调用，保留独立测试、独立代码审查与白盒追踪）</option>
+                    <option value="standard">{locked ? '按锁定版本执行' : executionMode === 'brownfield' ? '使用流程设计器中的草稿' : '标准流程 · 先讨论需求，再分步开发'}</option>
+                    <option value="fast">快速流程 · 直接设计与开发</option>
                   </select>
                 </div>
 
@@ -345,15 +378,16 @@ export function StartDeliveryModal({
                   <input
                     id="automatic-require-prd-approval"
                     type="checkbox"
-                    checked={requirePrdApproval}
+                    checked={humanMeeting}
+                    disabled={!!locked || !standard}
                     onChange={e => setRequirePrdApproval(e.target.checked)}
                   />
                   <span>
-                    需求讨论会后暂停，等待人工确认 PRD（标准模板默认开启；可批准进入规格或提出修订意见重开讨论会）
+                    {locked && !meeting ? '此版本未启用需求会议' : standard ? '会议结束后，等我确认需求文档（PRD）' : '快速流程跳过需求会议'}
                   </span>
                 </label>
 
-                {template === 'standard' && !requirePrdApproval && (
+                {standard && (!locked || meeting) && !humanMeeting && (
                   <div
                     id="automatic-prd-gate-warning"
                     data-testid="prd-gate-disabled-warning"
@@ -361,25 +395,40 @@ export function StartDeliveryModal({
                     role="alert"
                     style={{ borderColor: '#f59e0b', background: 'rgba(245, 158, 11, 0.12)', color: '#b45309' }}
                   >
-                    ⚠ 警告：当前已关闭标准模板下的 PRD 人工确认门禁，需求会议收敛后将跳过人工审阅直接进入设计与编码，可能放大需求理解偏差与返工风险。
+                    警告　会议无阻塞时自动进入设计，有反对票或需求缺失时仍会暂停。
                   </div>
                 )}
               </>
             )}
 
-            <div id="automatic-budget" className="st-callout">
-              {`Agentic 白盒 SE 引擎最多 ${budget?.maxTotalCalls ?? 80} 次模型调用（每轮编码最多 ${budget?.maxCoderTurnsPerAttempt ?? 26} 步，最多 ${budget?.maxCodeAttempts ?? 3} 轮，含独立代码审查），按真实回执计费，未知用量不补零。`}
+            <div id="automatic-budget" className="st-callout st-run-summary">
+              {useAgentic ? <>
+                <label id="automatic-agentic-option" className="st-run-engine">
+                  <input
+                    id="automatic-agentic-engine"
+                    type="checkbox"
+                    checked={useAgentic}
+                    disabled={!legacyReady || !!locked}
+                    onChange={e => setUseAgenticOverride(e.target.checked)}
+                  />
+                  <strong>Agentic 引擎</strong>
+                  {legacyReady && !locked && <small>取消勾选可使用旧版流程</small>}
+                </label>
+                <p>{executionMode === 'brownfield' ? '在独立工作副本中开发，验收后由你决定是否合并。' : locked
+                  ? '使用已锁定的节点顺序和人工确认设置。'
+                  : standard
+                  ? '一个开发 Agent 按任务逐项提交。接口与浏览器分开测试，独立审查后再解包复验。'
+                  : '保留开发自测、独立接口测试、浏览器验收、代码审查和解包复验。'}</p>
+                <small>{standard && executionMode !== 'brownfield'
+                  ? '按每个开发任务 ' + (budget?.maxCoderTurnsPerTask ?? 48) + ' 步分配，联调可用前面剩余的步数。验收与返工另计。'
+                  : '用量随实际调用和返工次数变化。'}用量按模型服务回执统计。</small>
+              </> : '旧版流程按已配置的模型服务和预算执行。'}
             </div>
 
-            {agenticReady && (
+            {!useAgentic && agenticReady && (
               <label id="automatic-agentic-option" className="st-check">
-                <input
-                  id="automatic-agentic-engine"
-                  type="checkbox"
-                  checked={useAgentic}
-                  onChange={e => setUseAgenticOverride(e.target.checked)}
-                />
-                <span>使用 Agentic 工具循环执行引擎（默认推荐，取消可切回旧流程）</span>
+                <input id="automatic-agentic-engine" type="checkbox" checked={false} onChange={() => setUseAgenticOverride(true)} />
+                <span>切换至 Agentic 引擎</span>
               </label>
             )}
 
@@ -391,12 +440,12 @@ export function StartDeliveryModal({
                 onChange={e => setConsented(e.target.checked)}
                 required
               />
-              <span>我确认将当前需求发送至已配置的模型服务并按所示上限产生用量。</span>
+              <span>同意将需求和相关项目内容发送给已配置的模型服务，并授权本次运行用量。</span>
             </label>
           </div>
           <div className="st-modal-foot">
             <button type="button" className="st-btn st-btn-ghost" onClick={onClose} disabled={busy}>取消</button>
-            <button type="submit" id="confirm-automatic" className="st-btn st-btn-primary" disabled={!consented || busy}>
+            <button type="submit" id="confirm-automatic" className="st-btn st-btn-primary" disabled={!canStart}>
               {busy ? '正在启动…' : '确认并启动'}
             </button>
           </div>

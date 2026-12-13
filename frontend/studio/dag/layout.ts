@@ -1,3 +1,4 @@
+import { canDownload, gateState } from '../delivery';
 import {
   Database,
   Download,
@@ -46,14 +47,14 @@ export function resolveRunTaskStatus(run: RunRecord | null, automatic: Automatic
   browserSummary: string;
 } {
   const attempts = automatic?.attempts?.length ? automatic.attempts : (run?.automaticDelivery?.attempts ?? []);
-  const accepted = attempts.some(a => a.routing === 'accepted' && a.status === 'passed');
   const last = attempts.at(-1);
+  const accepted = last?.routing === 'accepted' && last.status === 'passed';
   const httpSummary = last?.http ? `HTTP ${last.http.passed}/${last.http.passed + last.http.failed}` : '';
   const browserSummary = last?.browser ? `Edge ${last.browser.passed}/${last.browser.passed + last.browser.failed}` : '';
   const status = automatic?.status ?? run?.automaticDelivery?.status ?? run?.status ?? '';
   const stage = automatic?.stage ?? '';
 
-  if (status === 'completed' || accepted) return { kind: 'passed', label: '已通过', httpSummary, browserSummary };
+  if (accepted || canDownload(automatic ?? run?.automaticDelivery)) return { kind: 'passed', label: '已通过', httpSummary, browserSummary };
   if (['failed', 'stopped', 'interrupted'].includes(status)) return { kind: 'failed', label: '未通过', httpSummary, browserSummary };
   if (['running', 'queued'].includes(status) && ['coding', 'verification', 'testing', 'delivery'].includes(stage)) {
     return { kind: 'running', label: '执行中', httpSummary, browserSummary };
@@ -70,14 +71,8 @@ export function buildGateItems(
   const attempts = ad?.attempts ?? [];
   const last = attempts.at(-1);
   const rv = ad?.releaseVerification;
-  const status = ad?.status ?? run?.status ?? 'idle';
-  const stage = ad?.stage ?? '';
-  const phase = ad?.phase ?? '';
-  const isRunning = ['queued', 'running', 'stop_requested'].includes(status);
-  const isCompleted = status === 'completed' || status === 'succeeded';
-  const isFailed = ['failed', 'stopped', 'interrupted'].includes(status);
-  const accepted = attempts.some(a => a.routing === 'accepted' && a.status === 'passed');
-  const downloadReady = Boolean(ad?.downloadReady || (isCompleted && ad?.delivery?.sha256));
+  const downloadReady = canDownload(ad);
+  const { qa: qaStatus, zip: zipStatus, done: doneStatus } = gateState(ad, run?.status);
 
   const referenced = new Set<string>();
   for (const t of tasks) {
@@ -86,18 +81,10 @@ export function buildGateItems(
   const terminals = tasks.filter(t => !referenced.has(t.id)).map(t => t.id);
   const gateDeps = terminals.length ? terminals : (tasks.length ? [tasks[tasks.length - 1].id] : []);
 
-  const qaStatus: TaskStatusKind = accepted || isCompleted
-    ? 'passed'
-    : (attempts.length > 0 && isFailed && phase !== 'verifying_archive' ? 'failed'
-      : ((stage === 'verification' || stage === 'testing') && isRunning ? 'running' : 'planned'));
   const httpTxt = last?.http ? `HTTP ${last.http.passed}/${last.http.passed + last.http.failed}` : '';
   const edgeTxt = last?.browser ? `Edge ${last.browser.passed}/${last.browser.passed + last.browser.failed}` : '';
   const reviewTxt = last?.review ? (last.review.verdict === 'pass' ? 'Review 0 阻塞' : `${last.review.openBlockingIssues} 阻塞`) : '';
 
-  const zipStatus: TaskStatusKind = rv
-    ? (rv.status === 'checks_passed' ? 'passed' : 'failed')
-    : (isCompleted ? 'passed' : ((phase === 'sealing' || phase === 'verifying_archive') && isRunning ? 'running' : 'planned'));
-  const doneStatus: TaskStatusKind = downloadReady ? 'passed' : (zipStatus === 'failed' ? 'failed' : 'planned');
   const statusText = (s: TaskStatusKind, failText = '未通过') => (
     s === 'passed' ? '已通过' : s === 'running' ? '执行中' : s === 'failed' ? failText : '待执行'
   );
@@ -105,7 +92,7 @@ export function buildGateItems(
   return [
     {
       id: 'GATE-QA',
-      title: '同版本三路独立验收门禁',
+      title: '接口、浏览器与代码审查',
       description: '绑定固定候选提交，依次执行 HTTP 与 SQLite 测试、真实 Edge 桌面验收和独立代码审查。',
       phase: '质量门禁',
       owner: '独立测试 & 审查 Agent',
@@ -114,26 +101,26 @@ export function buildGateItems(
       kind: 'qa_audit',
       status: qaStatus,
       statusLabel: statusText(qaStatus, '触发返工'),
-      metricText: [httpTxt, edgeTxt, reviewTxt].filter(Boolean).join(' · ') || '等待三路验收',
+      metricText: [httpTxt, edgeTxt, reviewTxt].filter(Boolean).join(' · ') || '待独立验收',
     },
     {
       id: 'CKPT-ZIP',
-      title: '空目录解包冷启 ZIP 复验',
+      title: 'ZIP 冷启动与复验',
       description: '将正式交付 ZIP 解压至全新临时目录，实测 npm start 冷启动与冻结验收脚本复验。',
-      phase: '物理检查点',
+      phase: '交付复验',
       owner: '独立封存复验器',
       dependsOn: ['GATE-QA'],
       requirementIds: [],
       kind: 'checkpoint',
       status: zipStatus,
       statusLabel: statusText(zipStatus, '复验失败'),
-      metricText: rv
-        ? (rv.status === 'checks_passed' ? `冷启 HTTP ${rv.coldStart?.httpStatus ?? 200} · 复验通过` : '移动视口 / 复验失败')
-        : '待冷启复验',
+      metricText: zipStatus === 'passed'
+        ? (rv?.coldStart?.httpStatus ? '冷启 HTTP ' + rv.coldStart.httpStatus + ' · 复验通过' : '复验通过')
+        : zipStatus === 'failed' ? '复验未通过' : zipStatus === 'running' ? '复验中' : '待冷启复验',
     },
     {
       id: 'DONE-RELEASE',
-      title: '正式源码包签发交付',
+      title: '源码包交付',
       description: '全部门禁与空目录复验达标后解锁正式源码 ZIP 下载与 SHA-256 证据包。',
       phase: '交付终态',
       owner: '交付门禁',
@@ -142,7 +129,7 @@ export function buildGateItems(
       kind: 'done',
       status: doneStatus,
       statusLabel: doneStatus === 'passed' ? '已签发' : doneStatus === 'failed' ? '门禁拦截' : '待签发',
-      metricText: downloadReady && ad?.delivery?.sha256 ? `SHA ${ad.delivery.sha256.slice(0, 8)}` : '未达标拦截中',
+      metricText: downloadReady && ad?.delivery?.sha256 ? `SHA ${ad.delivery.sha256.slice(0, 8)}` : doneStatus === 'failed' ? '未解锁下载' : '等待验收',
     },
   ];
 }

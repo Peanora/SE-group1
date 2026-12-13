@@ -136,3 +136,137 @@ test('acceptance batches reject unsafe fragments and never repeat an already val
   assert.equal(llm.calls.filter(c => tags(c.input) === '[REQ-001][REQ-002]').length, 1);
   assert.equal(llm.calls.filter(c => c.purpose.includes('browser')).length, 0);
 });
+
+test('HTTP batches see setup preconditions from other requirements but keep their own scope', async () => {
+  const llm = mock(ok);
+  const scoped = structuredClone(options);
+  scoped.spec.requirements[2].description = 'Only create a reservation with positive stock.';
+  await generateAcceptanceScripts({ ...scoped, llm });
+  assert.match(llm.calls[0].input, /Only create a reservation with positive stock/u);
+  assert.equal(tags(llm.calls[0].input), '[REQ-001][REQ-002]');
+  assert.doesNotMatch(llm.calls[0].input, /REQ-003 raw/u);
+});
+
+test('HTTP revision only regenerates a uniquely located failing batch and falls back for ambiguous feedback', async () => {
+  const previousScripts = await generateAcceptanceScripts({ ...options, llm: mock(ok) });
+  const name = '[REQ-003][REQ-004][REQ-005][REQ-006] home';
+  const feedback = { httpFailures: [{ name }], issues: [{ target: 'http.test.mjs', evidence: name }] };
+  const llm = mock(ok);
+  const result = await generateAcceptanceScripts({ ...options, llm, previousScripts, feedback });
+  assert.deepEqual(llm.calls.map(c => c.purpose), ['revise_http_script_2']);
+  assert.equal(result.parts[0].code, previousScripts.parts[0].code);
+  assert.equal(result.parts[2].code, previousScripts.parts[2].code);
+  assert.equal(result.httpHash, previousScripts.httpHash);
+  const all = mock(ok);
+  await generateAcceptanceScripts({ ...options, llm: all, previousScripts,
+    feedback: { ...feedback, issues: [{ target: 'http.test.mjs', evidence: 'missing test in another feature' }] } });
+  assert.equal(all.calls.length, 3);
+});
+
+test('HTTP correction rejects missing cases, tags, assertion loss and test names in comments', async () => {
+  const { assertNoHttpRelaxation } = await import('../lib/agentic/acceptance/validation.mjs');
+  const one = http('[REQ-001][TM-001]');
+  const two = one + '\ntest("[REQ-002] case", () => { assert.ok(true); assert.equal(1,1); });';
+  assert.throws(() => assertNoHttpRelaxation(two, one), /relaxation/u);
+  assert.throws(() => assertNoHttpRelaxation(two, two.replace('[TM-001]', '')), /relaxation/u);
+  assert.throws(() => assertNoHttpRelaxation(two, two.replace('assert.ok(true);', '/* assert.ok(true); */')), /relaxation/u);
+  assert.equal(validateAcceptanceScript('// test("fake", () => { assert.equal(1,1); });').ok, false);
+  assert.doesNotThrow(() => assertNoHttpRelaxation(two, two.replace(' home', ' repaired fixture')));
+});
+
+test('a matrix identifier in the review targets the specific failing HTTP group', async () => {
+  const previousScripts = await generateAcceptanceScripts({ ...options, llm: mock(ok) });
+  const name = '[REQ-003][REQ-004][REQ-005][REQ-006] home';
+  const description = name + ' TM-011';
+  previousScripts.parts[1].code = previousScripts.parts[1].code.replace(name, description);
+  previousScripts.httpTestCode = previousScripts.httpTestCode.replace(name, description);
+  const llm = mock(ok);
+  const feedback = { httpFailures: [{ name: description }], issues: [{ target: 'http.test.mjs', title: 'Fix setup for TM-011' }] };
+  await generateAcceptanceScripts({ ...options, llm, previousScripts, feedback });
+  assert.deepEqual(llm.calls.map(c => c.purpose), ['revise_http_script_2']);
+});
+
+test('interrupted HTTP authoring resumes at the first unfinished batch only on the matching candidate and plan', async () => {
+  const snapshots = [];
+  const interrupt = mock((entry, index) => {
+    if (index === 3) throw new Error('verification service disconnected');
+    return ok(entry);
+  });
+  await assert.rejects(generateAcceptanceScripts({ ...options, llm: interrupt, onHttpDraft: d => snapshots.push(d) }),
+    /disconnected/u);
+  assert.deepEqual(snapshots.map(d => d.completed), [1, 2]);
+  assert.equal(snapshots[0].parts.length, 1);
+  const llm = mock(ok), httpDraft = snapshots.at(-1);
+  const resumed = await generateAcceptanceScripts({ ...options, llm, httpDraft, onHttpDraft: d => snapshots.push(d) });
+  assert.deepEqual(llm.calls.map(c => c.purpose), ['generate_http_script_3']);
+  const full = await generateAcceptanceScripts({ ...options, llm: mock(ok) });
+  assert.equal(resumed.httpHash, full.httpHash);
+  assert.equal(resumed.receipts.length, 1);
+  const replay = mock(ok);
+  assert.equal((await generateAcceptanceScripts({ ...options, llm: replay, httpDraft: snapshots.at(-1) })).httpHash, full.httpHash);
+  assert.equal(replay.calls.length, 0);
+  for (const changed of [
+    { candidateFiles: [...options.candidateFiles, { path: 'src/fix.mjs', content: 'export {};' }] },
+    { spec: { ...options.spec, requirements: options.spec.requirements.map(r => ({ ...r, title: 'New' })) } },
+  ]) {
+    const fresh = mock(ok);
+    await generateAcceptanceScripts({ ...options, ...changed, llm: fresh, httpDraft });
+    assert.equal(fresh.calls.length, 3);
+  }
+  const tampered = structuredClone(httpDraft);
+  tampered.parts[0].code += '\n// altered';
+  const discarded = mock(ok);
+  await generateAcceptanceScripts({ ...options, llm: discarded, httpDraft: tampered });
+  assert.equal(discarded.calls.length, 3);
+});
+
+test('review targets with a line or a case label preserve the passing suite across the HTTP checkpoint', async () => {
+  const code = browser();
+  const previousScripts = { ...await generateAcceptanceScripts({ ...options, llm: mock(ok) }),
+    browserTestCode: code, browserHash: createHash('sha256').update(code).digest('hex'), browserTitles: ['[REQ-008] ready'] };
+  const name = '[REQ-003][REQ-004][REQ-005][REQ-006] home';
+  for (const target of ['http.test.mjs 用例 ' + name, 'http.test.mjs:20:3', 'http.test.mjs / ' + name, 'httpTestCode / case-2 ' + name]) {
+    const llm = mock(ok);
+    const feedback = { httpFailures: [{ name }], issues: [{ target, detail: name }] };
+    const result = await generateAcceptanceScripts({ ...options, llm, previousScripts, feedback });
+    assert.deepEqual(llm.calls.map(c => c.purpose), ['revise_http_script_2']);
+    assert.equal(result.browserTestCode, code);
+    assert.equal(result.browserHash, previousScripts.browserHash);
+    assert.deepEqual(result.browserTitles, previousScripts.browserTitles);
+  }
+  for (const target of ['http.test.mjs and browser.test.mjs', 'http.test.mjs / [REQ-001] + browser.test.mjs', 'http.test.mjs.bak', 'src/api.mjs']) {
+    const llm = mock(ok);
+    const feedback = { httpFailures: [{ name }], issues: [{ target, detail: name }] };
+    const result = await generateAcceptanceScripts({ ...options, llm, previousScripts, feedback });
+    assert.equal(llm.calls.length, 3);
+    assert.equal(result.browserTestCode, '');
+  }
+});
+
+test('HTTP budget is per authored module with bounded totals for assembled suites', async () => {
+  const { checkScriptPart, mergeScriptParts } = await import('../lib/agentic/acceptance/batches.mjs');
+  const item = (name, size = 69000) => 'import test from "node:test";import assert from "node:assert";\n'
+    + 'test("' + name + '", () => { assert.equal("' + '中'.repeat(Math.ceil(size / 3)) + '".length > 0, true); });\n';
+  const suite = mergeScriptParts([item('one'), item('two')]);
+  assert.ok(Buffer.byteLength(suite) > 128 * 1024);
+  assert.equal(validateAcceptanceScript(suite).ok, true);
+  assert.equal(validateAcceptanceScript(suite).testCount, 2);
+  assert.throws(() => checkScriptPart(suite, { kind: 'http' }), /128 KiB/u);
+  assert.equal(validateAcceptanceScript(item('too big', 132000)).ok, false);
+  assert.equal(validateAcceptanceScript(mergeScriptParts([item('big', 132000), item('two')])).ok, false);
+  assert.equal(validateAcceptanceScript(mergeScriptParts([1, 2, 3, 4].map(n => item('t' + n)))).ok, false);
+  assert.equal(validateAcceptanceScript(suite + '\nconsole.log("extra");').ok, false);
+  assert.equal(validateAcceptanceScript(suite.replace('assert.equal', 'test.skip')).ok, false);
+});
+
+test('review file paths and payload labels only permit work on the affected HTTP batch', async () => {
+  const previousScripts = await generateAcceptanceScripts({ ...options, llm: mock(ok) });
+  const name = '[REQ-003][REQ-004][REQ-005][REQ-006] home';
+  const llm = mock(ok);
+  const feedback = { httpFailures: [{ name }], issues: [
+    { target: 'delivery/acceptance/http.test.mjs / ' + name, detail: name },
+    { target: 'tests/browser.test.mjs / [REQ-008] journey' },
+  ] };
+  await generateAcceptanceScripts({ ...options, llm, previousScripts, feedback });
+  assert.deepEqual(llm.calls.map(c => c.purpose), ['revise_http_script_2']);
+});

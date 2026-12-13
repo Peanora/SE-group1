@@ -1,7 +1,8 @@
+import { withBrowserJourney, checkLocalColdStart } from './helpers/native-delivery.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -51,7 +52,7 @@ function createLocalSqliteRuntime() {
   };
 }
 
-async function pollUntilDone(baseUrl, projectId, runId, timeoutMs = 15_000) {
+async function pollUntilDone(baseUrl, projectId, runId, timeoutMs = 90_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const res = await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/automatic-delivery`);
@@ -152,8 +153,8 @@ function createReworkFlowLlm() {
             },
             tasks: [
               { id: 'TASK-001', title: 'SQLite 存储与表结构', description: 'Init notes table', phase: '数据层', owner: '后端工程师', dependsOn: [], requirementIds: ['REQ-001'], acceptance: ['重启保留笔记'], writePaths: ['src/app.mjs'] },
-              { id: 'TASK-002', title: '笔记接口与空值校验', description: 'GET/POST /api/notes', phase: '接口层', owner: '后端工程师', dependsOn: ['TASK-001'], requirementIds: ['REQ-001'], acceptance: ['空文本返回 400'], writePaths: ['src/app.mjs'] },
-              { id: 'TASK-003', title: '页面渲染与联调验证', description: 'Render homepage & test', phase: '集成层', owner: '全栈工程师', dependsOn: ['TASK-002'], requirementIds: ['REQ-001'], acceptance: ['首页返回 200'], writePaths: ['src/app.mjs', 'tests/app.test.mjs'] },
+              { id: 'TASK-002', title: '笔记接口与空值校验', description: 'GET/POST /api/notes', phase: '接口层', owner: '后端工程师', dependsOn: ['TASK-001'], requirementIds: ['REQ-001', 'REQ-002', 'REQ-003'], acceptance: ['空文本返回 400'], writePaths: ['src/app.mjs'] },
+              { id: 'TASK-003', title: '页面渲染与联调验证', description: 'Render homepage & test', phase: '集成层', owner: '全栈工程师', dependsOn: ['TASK-002'], requirementIds: ['REQ-001', 'REQ-002'], acceptance: ['首页返回 200'], writePaths: ['src/app.mjs', 'tests/app.test.mjs'] },
             ],
           }),
           toolCalls: [], finishReason: 'stop', usage: { inputTokens: 120, outputTokens: 80, usageKnown: true }, receipt,
@@ -205,7 +206,7 @@ function createReworkFlowLlm() {
             testPlan: {
               testStrategy: { unit: 'node --test', api: 'http.test.mjs', e2e: 'Edge 1280/390' },
               testMatrix: [{ id: 'TM-001', reqId: 'REQ-001', dimension: '笔记持久化', scenario: '创建并重启读回', inputType: 'persistence', viewport: 'api', expectedResult: '201 并保留' }],
-              exitCriteria: ['P0 100% 通过'],
+              exitCriteria: [{ key: 'p0_verified', criterion: 'P0 100% 通过' }],
             },
             risks: [{ id: 'RSK-001', category: 'technical', description: '空文本校验缺失风险', probability: 0.4, impact: 4, mitigation: '接口 400 校验', monitoring: 'HTTP 验收', contingency: '定向返工' }],
           }),
@@ -331,11 +332,11 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-http-test-'));
   const app = await createApp({
     dataDir,
-    agenticLlmForRole: createReworkFlowLlm(),
+    agenticLlmForRole: withBrowserJourney(createReworkFlowLlm()),
     agenticUseSandbox: false,
     agenticStartRuntime: createLocalSqliteRuntime(),
-    agenticRunBrowser: false,
-    agenticColdStartCheck: false,
+    agenticRunBrowser: true,
+    agenticColdStartCheck: checkLocalColdStart(createLocalSqliteRuntime()),
     agenticVerifyArchive: true,
   });
 
@@ -371,8 +372,8 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
     assert.equal(status.attempts[1].routing, 'accepted');
     assert.equal(status.releaseVerification.status, 'checks_passed');
     assert.equal(status.downloadReady, true);
-    // 7 meeting + 1 spec + 1 PM + 2 design review + 4 coding + 1 HTTP module (browser disabled) + 2 independent reviews.
-    assert.equal(status.usage.calls, 18);
+    // 18 workflow responses, 3 votes and 3 native Playwright planner / generator calls.
+    assert.equal(status.usage.calls, 24);
 
     await assertReworkDeliveryArtifacts(baseUrl, projectId, runId);
     await assertReworkZipAndVerify(baseUrl, projectId, runId);
@@ -384,14 +385,23 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
 
 test('agentic delivery stops after 2 consecutive attempts with identical blocking defects', async () => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-stall-http-'));
+  let stubSource = 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>stub</main>" }; }, close(){} }; }';
   const llmForRole = role => ({
     async chat({ purpose }) {
       const receipt = { role, purpose, model: 'mock-stall', finishReason: 'stop', inputTokens: 50, outputTokens: 30, usageKnown: true, durationMs: 5, error: null };
       if (role === 'spec') {
-        return { content: JSON.stringify({ title: 'Stall', summary: 'x', persistenceRequired: false, features: [], dataModel: [], apiRoutes: [], uiFlows: [], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
+        return { content: JSON.stringify({ title: 'Stall', inScope: [{ id: 'PRD-001', title: 'Notes' }], summary: 'x', persistenceRequired: false, features: ['List notes'], dataModel: [], apiRoutes: ['GET /api/notes'], uiFlows: ['List notes'], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
+      }
+      if (purpose === 'design_review_gate') {
+        // Only the implementation is defective in this scenario. Planning must pass before rework is observable.
+        return { content: JSON.stringify({ verdict: 'pass', summary: 'API route planned.', checklist: [], blockingFindings: [] }), toolCalls: [], finishReason: 'stop', receipt };
       }
       if (role === 'coding') {
-        const stubSource = 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>stub</main>" }; }, close(){} }; }';
+        // The second implementation adds an API fallback but still fails the
+        // same contract. A byte-identical rework is rejected before Review.
+        if (purpose.startsWith('coding_turn_')) {
+          stubSource = stubSource.replace('handle(){', 'handle(req){ if (req.path.startsWith("/api/")) return { status: 404, body: "{}" };');
+        }
         return writeFallbackPage(receipt, stubSource, '<main>stub</main>');
       }
       if (role === 'verification') {
@@ -418,7 +428,7 @@ test('agentic delivery stops after 2 consecutive attempts with identical blockin
               path: 'src/app.mjs',
               startLine: 1,
               endLine: 1,
-              quote: 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>stub</main>" }; }, close(){} }; }',
+              quote: stubSource,
             },
           }],
         }),
@@ -467,7 +477,7 @@ test('agenticDeliveryDefault routes default automatic runs to agentic and honors
   const llmForRole = role => ({
     async chat({ purpose }) {
       const receipt = { role, purpose, model: 'mock-default', finishReason: 'stop', inputTokens: 20, outputTokens: 10, usageKnown: true, durationMs: 2, error: null };
-      if (role === 'spec') return { content: JSON.stringify({ title: 'Default', summary: 'x', persistenceRequired: false, features: [], dataModel: [], apiRoutes: [], uiFlows: [], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
+      if (role === 'spec') return { content: JSON.stringify({ title: 'Default', inScope: [{ id: 'PRD-001', title: 'Default page' }], summary: 'x', persistenceRequired: false, features: [], dataModel: [], apiRoutes: [], uiFlows: [], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
       if (role === 'coding') return { content: '', toolCalls: [{ id: 'c1', name: 'finish', arguments: { summary: 'done' }, argumentsText: '{}', parseError: null }], finishReason: 'tool_calls', receipt };
       if (role === 'verification') return { content: JSON.stringify({ coverageSummary: 'ok', httpTestCode: HTTP_TEST_SCRIPT }), toolCalls: [], finishReason: 'stop', receipt };
       return { content: JSON.stringify({ verdict: 'pass', summary: 'ok', issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
@@ -542,13 +552,12 @@ test('normalizeTaskDag strips cyclic/invalid edges and guarantees full requireme
 
 test('failed clean-directory ZIP re-verification blocks download and allows zero-call retry via verify-archive', async () => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-retry-zip-'));
-  let runtimeStarts = 0;
+  let interrupted = false;
   let totalLlmCalls = 0;
   const baseRuntime = createLocalSqliteRuntime();
-  // Pass during coder self-check (1) + independent acceptance HTTP (2, 3), fail once on clean-dir archive re-verify (4), then pass on retry (5, 6)!
   const flakyArchiveRuntime = async opts => {
-    runtimeStarts += 1;
-    if (runtimeStarts === 4) {
+    if (!interrupted && opts.workspace.includes('agentic-archive-verify-')) {
+      interrupted = true;
       throw new Error('Transient clean-dir startup flake');
     }
     return baseRuntime(opts);
@@ -594,6 +603,7 @@ test('failed clean-directory ZIP re-verification blocks download and allows zero
               argumentsText: '{}',
               parseError: null,
             },
+            { id: 'ct', name: 'write_file', arguments: { path: 'tests/app.test.mjs', content: LAYERED_TEST_SOURCE } },
             { id: 'c2', name: 'finish', arguments: { summary: 'Done' }, argumentsText: '{}', parseError: null },
           ],
           finishReason: 'tool_calls',
@@ -608,11 +618,11 @@ test('failed clean-directory ZIP re-verification blocks download and allows zero
   const app = await createApp({
     dataDir,
     agenticDeliveryDefault: true,
-    agenticLlmForRole: llmForRole,
+    agenticLlmForRole: withBrowserJourney(llmForRole),
     agenticUseSandbox: false,
     agenticStartRuntime: flakyArchiveRuntime,
-    agenticRunBrowser: false,
-    agenticColdStartCheck: false,
+    agenticRunBrowser: true,
+    agenticColdStartCheck: checkLocalColdStart(createLocalSqliteRuntime()),
     agenticVerifyArchive: true,
   });
   try {
@@ -641,6 +651,7 @@ test('failed clean-directory ZIP re-verification blocks download and allows zero
     assert.equal(blockedRes.status, 409);
 
     const callsBeforeRetry = totalLlmCalls;
+    const retriedAt = Date.now();
     const retryRes = await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${started.id}/automatic-delivery/verify-archive`, { method: 'POST', body: '{}' });
     assert.equal(retryRes.status, 200);
     const rv = await retryRes.json();
@@ -651,6 +662,18 @@ test('failed clean-directory ZIP re-verification blocks download and allows zero
     assert.equal(passedStatus.status, 'completed');
     assert.equal(passedStatus.downloadReady, true);
     assert.equal(passedStatus.canRetryArchiveVerification, false);
+    const reportPath = path.join(dataDir, 'agentic-deliveries', started.id, 'report.json');
+    const record = JSON.parse(await readFile(reportPath, 'utf8'));
+    assert.equal(record.status, 'completed');
+    assert.equal(record.releaseVerification.status, 'checks_passed');
+    assert.equal(record.integrationReport.overallPassed, true);
+    assert.equal(record.nodeTraces.release.status, 'passed');
+    assert.ok(Date.parse(record.nodeTraces.release.startedAt) >= retriedAt, 'exclude earlier idle time on re-verification');
+    assert.ok(record.nodeTraces.release.durationMs >= record.releaseVerification.durationMs);
+    assert.ok(record.nodeTraces.release.attempt > failedStatus.nodeTraces.release.attempt);
+    assert.equal(record.artifacts.filter(a => a.name === 'integration-test-report.md').length, 1);
+    assert.ok(record.artifacts.some(a => a.versionOf === 'integration-test-report.md'));
+    assert.equal(record.error, null);
 
     const dlRes = await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${started.id}/automatic-delivery/download`);
     assert.equal(dlRes.status, 200);
@@ -728,11 +751,11 @@ test('agentic delivery supports manifest inspection, source viewing, live previe
   const app = await createApp({
     dataDir,
     agenticDeliveryDefault: true,
-    agenticLlmForRole: createIterationFlowLlm(() => { iterationRunSeen = true; }),
+    agenticLlmForRole: withBrowserJourney(createIterationFlowLlm(() => { iterationRunSeen = true; })),
     agenticUseSandbox: false,
     agenticStartRuntime: createLocalSqliteRuntime(),
-    agenticRunBrowser: false,
-    agenticColdStartCheck: false,
+    agenticRunBrowser: true,
+    agenticColdStartCheck: checkLocalColdStart(createLocalSqliteRuntime()),
     agenticVerifyArchive: true,
   });
 
@@ -849,8 +872,8 @@ function createPrdGateLlm(state) {
           content: JSON.stringify({
             architecture: { overview: 'SQLite backed Notes API.', layers: [{ name: '数据与接口层', responsibility: 'SQLite CRUD', files: ['src/app.mjs'] }], dataFlow: 'UI -> /api/notes -> SQLite', persistence: 'node:sqlite', verificationStrategy: 'HTTP restart test' },
             tasks: [
-              { id: 'TASK-001', title: '数据与接口', description: 'Notes CRUD', phase: '接口层', owner: '后端工程师', dependsOn: [], requirementIds: ['REQ-001'], acceptance: ['通过单测'], writePaths: ['src/app.mjs'] },
-              { id: 'TASK-002', title: '集成验收', description: 'Verify notes', phase: '集成层', owner: '测试工程师', dependsOn: ['TASK-001'], requirementIds: ['REQ-001'], acceptance: ['通过验收'], writePaths: ['tests/app.test.mjs'] },
+              { id: 'TASK-001', title: '数据与接口', description: 'Notes CRUD', phase: '接口层', owner: '后端工程师', dependsOn: [], requirementIds: ['REQ-001', 'REQ-002', 'REQ-003'], acceptance: ['通过单测'], writePaths: ['src/app.mjs'] },
+              { id: 'TASK-002', title: '集成验收', description: 'Verify notes', phase: '集成层', owner: '测试工程师', dependsOn: ['TASK-001'], requirementIds: ['REQ-001', 'REQ-002', 'REQ-003'], acceptance: ['通过验收'], writePaths: ['tests/app.test.mjs'] },
             ],
           }),
           toolCalls: [], finishReason: 'stop', receipt,
@@ -875,7 +898,7 @@ function createPrdGateLlm(state) {
   });
 }
 
-async function pollUntilStatus(baseUrl, projectId, runId, targetStatuses, timeoutMs = 15_000) {
+async function pollUntilStatus(baseUrl, projectId, runId, targetStatuses, timeoutMs = 90_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const body = await (await fetch(`${baseUrl}/api/projects/${projectId}/runs/${runId}/automatic-delivery`)).json();
@@ -891,11 +914,11 @@ test('PRD approval gate pauses after meeting, validates empty feedback (400), su
 
   const app = await createApp({
     dataDir,
-    agenticLlmForRole: createPrdGateLlm(state),
+    agenticLlmForRole: withBrowserJourney(createPrdGateLlm(state)),
     agenticUseSandbox: false,
     agenticStartRuntime: createLocalSqliteRuntime(),
-    agenticRunBrowser: false,
-    agenticColdStartCheck: false,
+    agenticRunBrowser: true,
+    agenticColdStartCheck: checkLocalColdStart(createLocalSqliteRuntime()),
     agenticVerifyArchive: true,
   });
 
@@ -1088,11 +1111,11 @@ test('DAG topological layered coding executes Layer 0 -> Layer 1 -> Layer 2 incr
 
   const app = await createApp({
     dataDir,
-    agenticLlmForRole: createLayeredDagLlm(observedLayerPurposes),
+    agenticLlmForRole: withBrowserJourney(createLayeredDagLlm(observedLayerPurposes)),
     agenticUseSandbox: false,
     agenticStartRuntime: createLocalSqliteRuntime(),
-    agenticRunBrowser: false,
-    agenticColdStartCheck: false,
+    agenticRunBrowser: true,
+    agenticColdStartCheck: checkLocalColdStart(createLocalSqliteRuntime()),
     agenticVerifyArchive: true,
   });
 
@@ -1183,4 +1206,50 @@ test('agenticDelivery.shutdown drains in-flight persist writes before store clos
     releaseSave?.();
     await rm(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
+});
+
+test('a code fix with a simultaneous test concern replays sealed cases and carries both findings into Review', async t => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'tf-mixed-review-'));
+  const calls = [], reviewer = [];
+  const factory = withBrowserJourney(createReworkFlowLlm());
+  const app = await createApp({
+    dataDir, agenticUseSandbox: false, agenticStartRuntime: createLocalSqliteRuntime(),
+    agenticRunBrowser: true, agenticColdStartCheck: checkLocalColdStart(createLocalSqliteRuntime()),
+    agenticVerifyArchive: true, agenticLlmForRole: role => ({ async chat(input) {
+      calls.push(input.purpose);
+      const result = await factory(role).chat(input);
+      if (input.purpose === 'failure_triage_review') {
+        const report = JSON.parse(result.content);
+        const lines = JSON.parse(input.messages.at(-1).content).httpTestCode.split('\n');
+        const line = lines.findIndex(text => text.includes('await restartApp()'));
+        report.issues.push({ category: 'verification_gap', severity: 'blocking', key: 'check_after_restart',
+          title: 'Double-check persistence', detail: 'Confirm the original test reads notes after restart.',
+          target: 'http.test.mjs',
+          evidence: { path: 'http.test.mjs', startLine: line + 1, endLine: line + 1, quote: lines[line] },
+          regressionTests: [{ suite: 'http', name: '[REQ-001][REQ-002][REQ-003] notes CRUD + persistence across restart' }] });
+        return { ...result, content: JSON.stringify(report) };
+      }
+      if (input.purpose === 'independent_review') reviewer.push(input.messages.at(-1).content);
+      return result;
+    } }),
+  });
+  t.after(async () => { await app.close(); await removeTempDir(dataDir); });
+  await new Promise(r => app.server.listen(0, '127.0.0.1', r));
+  const base = 'http://127.0.0.1:' + app.server.address().port;
+  const post = async (route, body) => (await fetch(base + '/api/projects' + route, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  })).json();
+  const { project } = await post('', { name: 'Notes', filename: 'requirements.md',
+    content: 'Build a persistent Notes app with GET/POST /api/notes rejecting empty text.' });
+  const { run } = await post('/' + project.id + '/runs', { mode: 'model',
+    automaticDelivery: { engine: 'agentic', modelUsageConfirmed: true } });
+  const status = await pollUntilDone(base, project.id, run.id);
+  assert.equal(calls.filter(c => c === 'generate_http_script_1').length, 1);
+  assert.equal(calls.filter(c => c === 'playwright_planner').length, 1);
+  assert.ok(reviewer.length, JSON.stringify({ error: status.error, calls, routes: status.attempts?.map(a => a.routing) }));
+  assert.match(reviewer[0], /check_after_restart/u);
+  assert.match(reviewer[0], /empty_note_400/u);
+  assert.equal(status.attempts.length, 2);
+  assert.equal(status.attempts[0].http.scriptHash, status.attempts[1].http.scriptHash);
+  assert.equal(status.status, 'completed', status.error);
 });

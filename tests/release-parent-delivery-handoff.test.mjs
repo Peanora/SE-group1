@@ -79,6 +79,7 @@ async function createVerifiedParentDeliveryFixture(tmpDir, { projectId, runId, d
     status: 'completed',
     stages: [],
     events: [],
+    integrationReport: { overallPassed: true },
     automaticDelivery: {
       engine: 'agentic',
       status: 'completed',
@@ -98,6 +99,12 @@ async function createVerifiedParentDeliveryFixture(tmpDir, { projectId, runId, d
       releaseVerification: {
         status: 'checks_passed',
         candidateCommit: deliveredCommit,
+        archiveHash: sealed.sha256,
+        sourceUnchanged: true,
+        terminationConfirmed: true,
+        coldStart: { passed: true, terminationConfirmed: true, httpStatus: 200 },
+        http: { ok: true, passed: 1, failed: 0 },
+        browserSuite: { ok: true, passed: 1, failed: 0 },
       },
     },
   };

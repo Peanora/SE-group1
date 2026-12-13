@@ -1,3 +1,4 @@
+import { createDefaultWorkflowGraphDraft } from '../lib/core/contracts.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -85,12 +86,12 @@ test('normalizeDesignReviewOutput clamps out-of-range P/I, computes RE = P * I, 
   assert.match(renderRiskRegisterMarkdown(dr.risks, { title: 'Risk Demo' }), /RE = Probability/u);
 });
 
-test('design_review verdict=revise triggers bounded 1-round planning revision and injects testMatrix into acceptance prompt', async () => {
-  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-dr-revise-'));
-  let pmCalls = 0;
-  const verificationPrompts = [];
+test('design_review verdict=revise triggers bounded 1-round planning revision and injects testMatrix into acceptance prompt', () => exerciseRevision('approved'));
+test('design_review blocks coding when revised plan still has unresolved blockers', () => exerciseRevision('blocked'));
+test('design_review invalidates human approval when the plan changes', () => exerciseRevision('human'));
 
-  const httpScript = [
+function revisionHttpScript() {
+  return [
     'import test from "node:test";',
     'import assert from "node:assert/strict";',
     'import { requestJson } from "./harness.mjs";',
@@ -99,7 +100,16 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
     '  assert.equal(r.status, 200);',
     '});',
   ].join('\n');
+}
 
+async function exerciseRevision(pathway) {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-dr-revise-'));
+  const workflowGraph = createDefaultWorkflowGraphDraft({ projectId: 'test-revision', executionMode: 'greenfield' });
+  workflowGraph.nodes.find(n => n.id === 'planning').requireHumanApproval = true;
+  let pmCalls = 0, designCalls = 0, codingCalls = 0;
+  const verificationPrompts = [];
+
+  const httpScript = revisionHttpScript();
   const llmForRole = role => ({
     async chat({ purpose, messages }) {
       const receipt = { role, purpose, model: 'mock-dr', finishReason: 'stop', inputTokens: 50, outputTokens: 30, usageKnown: true, durationMs: 3, error: null };
@@ -107,6 +117,7 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
         return {
           content: JSON.stringify({
             title: 'Shift-Left Demo',
+            inScope: [{ id: 'PRD-001', title: 'Render homepage' }],
             summary: 'Verify shift-left design review.',
             persistenceRequired: false,
             features: ['Render homepage'],
@@ -136,12 +147,13 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
         };
       }
       if (role === 'review' && purpose === 'design_review_gate') {
+        const approved = ++designCalls > 1 && pathway !== 'blocked';
         return {
           content: JSON.stringify({
-            verdict: 'revise',
-            summary: '需细化首页异常兜底任务边界。',
-            checklist: [{ id: 'DR-01', item: '任务拆分完整性', status: 'fail', evidence: '缺少测试任务说明' }],
-            blockingFindings: [{ id: 'DRF-01', title: '补充测试任务边界', detail: '请为 TASK-002 明确测试覆盖范围', target: 'TASK-002' }],
+            verdict: approved ? 'pass' : 'revise',
+            summary: approved ? '复核通过' : '需细化首页异常兜底任务边界。',
+            checklist: approved ? [] : [{ id: 'DR-01', item: '任务拆分完整性', status: 'fail', evidence: '缺少测试任务说明' }],
+            blockingFindings: approved ? [] : [{ id: 'DRF-01', title: '补充测试任务边界', detail: '请为 TASK-002 明确测试覆盖范围', target: 'TASK-002' }],
             testPlan: {
               testStrategy: { unit: 'node --test', api: 'GET / 200', e2e: 'Edge 1280' },
               testMatrix: [
@@ -159,6 +171,7 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
         };
       }
       if (role === 'coding') {
+        codingCalls++;
         const appSource = 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>OK</main>" }; }, close(){} }; }';
         if (purpose.startsWith('coding_layer_1_')) return writeHomeTest(receipt);
         return writeCodingFile(receipt, 'src/app.mjs', appSource);
@@ -185,6 +198,11 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
     const result = await runAgenticDelivery({
       requirements: 'Build a minimal page returning 200 OK.',
       workflowTemplate: 'standard',
+      ...(pathway === 'human' ? {
+        approvedGates: ['planning'],
+        workflowGraph,
+        enableRequirementsMeeting: false,
+      } : {}),
       llmForRole,
       rootDir,
       useSandbox: false,
@@ -193,7 +211,32 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
       coldStartCheck: false,
       verifyArchive: false,
     });
-    assert.equal(result.status, 'completed', `Unexpected error: ${result.error}`);
+    assert.equal(pmCalls, 2);
+    if (pathway === 'human') {
+      assert.equal(result.status, 'awaiting_human');
+      assert.equal(result.pendingHumanNodeId, 'planning');
+      assert.equal(designCalls, 1);
+      assert.equal(codingCalls, 0);
+      assert.ok(!result.approvedGates.includes('planning'));
+      assert.equal(result.greenfieldSnapshot.designReview, null);
+      assert.match(result.greenfieldSnapshot.taskPlan.tasks[0].title, /v2/u);
+      return;
+    }
+    assert.equal(designCalls, 2);
+    if (pathway === 'blocked') {
+      assert.equal(result.status, 'failed');
+      assert.equal(result.phase, 'design_review');
+      assert.equal(codingCalls, 0);
+      assert.equal(verificationPrompts.length, 0);
+      assert.equal(result.nodeTraces.design_review.status, 'failed');
+      assert.match(result.error, /阻塞/u);
+      return;
+    }
+    assert.equal(result.status, 'failed');
+    assert.equal(result.phase, 'quality_gate');
+    assert.equal(result.designReview.verdict, 'pass');
+    assert.ok(result.artifacts.some(a => a.versionOf === 'design-review-report.md'));
+    assert.equal(result.integrationReport.exitCriteria.e2e_not_skipped, false);
     assert.equal(pmCalls, 2, 'PM planning should run once initially + at most 1 bounded revision');
     assert.equal(result.designReview.revisedBeforeCoding, true);
     assert.match(verificationPrompts[0], /TM-SHIFT-001/u, 'HTTP prompt must include the API test case');
@@ -205,6 +248,14 @@ test('design_review verdict=revise triggers bounded 1-round planning revision an
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }
+}
+
+test('design_review treats a contradictory pass with explicit blockers as revise', () => {
+  const result = normalizeDesignReviewOutput({ verdict: 'pass', blockingFindings: [{ title: 'Lost updates' }] }, {
+    spec: { requirements: [{ id: 'REQ-001' }], uiFlows: ['click'], apiRoutes: ['GET /'] },
+    taskPlan: { tasks: [{ id: 'TASK-001', requirementIds: ['REQ-001'], writePaths: ['src/app.mjs'] }] },
+  });
+  assert.equal(result.verdict, 'revise');
 });
 
 test('C2/C-4/D5-handoff: DR-02 fails when persistence lacks dataModel, DR-05 uses writePath sanitizer, DR-06 is deferred, risks use 7 categories with no default fallback', () => {

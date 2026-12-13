@@ -152,9 +152,28 @@ test('Final Integration E2E (Real Microsoft Edge Desktop + 390px Mobile): Workfl
   assert.match(versionOptionsText, /v1\.0/u);
   await page.getByRole('button', { name: '取消' }).click();
 
-  // Launch run directly from locked workflow version v1.0
+  // Both entry points must request consent before the first model call.
+  const starts = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && /\/runs$/u.test(request.url())) starts.push(request.postDataJSON());
+  });
   await page.getByTestId('wf-launch-v1.0').click();
+  await page.locator('#automatic-delivery-dialog').waitFor({ state: 'visible', timeout: 3500 });
+  assert.equal(starts.length, 0);
+  assert.equal(await page.locator('#confirm-automatic').isDisabled(), true);
+  assert.equal(await page.locator('#automatic-consent').isChecked(), false);
+  assert.match(await page.getByTestId('start-modal-workflow-version').locator('option:checked').innerText(), /v1\.0/u);
+  assert.equal(await page.locator('#automatic-execution-mode').inputValue(), 'brownfield');
+  assert.equal(await page.locator('#automatic-execution-mode').isDisabled(), true);
+  assert.equal(await page.locator('#automatic-workflow-template').isDisabled(), true);
+  assert.equal(await page.locator('#automatic-target-repo-path').isDisabled(), true);
+  assert.equal(await page.locator('#automatic-target-repo-path').inputValue(), repoDir);
+  await page.locator('#automatic-consent').check();
+  await page.locator('#confirm-automatic').click();
   await page.getByTestId('brownfield-diff-card').waitFor({ state: 'visible', timeout: 15_000 });
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].automaticDelivery.modelUsageConfirmed, true);
+  assert.ok(starts[0].workflowVersionId);
   const diffText = await page.getByTestId('brownfield-diff-card').innerText();
   assert.match(diffText, /\+export const triple/u);
 

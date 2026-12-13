@@ -226,6 +226,9 @@ test('parallel review still verifies SQLite restart persistence and downgrades d
     assert.equal(result.execution.sourceUnchanged, true);
     assert.equal(result.execution.terminationConfirmed, true);
     assert.equal(result.execution.http.passed, 1);
+    assert.equal(result.execution.http.latencyStats.count, 4);
+    assert.equal(result.execution.http.cases[0].requestDurationsMs.length, 4);
+    assert.ok(result.execution.http.cases[0].requestDurationsMs.every(ms => ms >= 0));
     assert.equal(result.review.reviewMode, 'multi_agent_parallel');
     assert.equal(result.review.seats.length, 4);
     assert.equal(result.review.openBlockingIssues, 0);
@@ -239,7 +242,10 @@ test('parallel review still verifies SQLite restart persistence and downgrades d
   }
 });
 
-test('verification_gap routes back to Test Agent and re-verifies the exact same candidate commit', async () => {
+test('verification_gap routes back to Test Agent and re-verifies the exact same candidate commit', () => verifySameCandidate(2));
+test('verification_gap at the final round retains candidate rather than asking Dev to repair a test', () => verifySameCandidate(1));
+
+async function verifySameCandidate(maxTestRounds) {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-acc-gap-'));
   try {
     const brokenTest = [
@@ -322,9 +328,16 @@ test('verification_gap routes back to Test Agent and re-verifies the exact same 
       rootDir,
       startRuntime: createLocalSqliteRuntime(),
       runBrowser: false,
-      maxTestRounds: 2,
+      maxTestRounds,
     });
 
+    if (maxTestRounds === 1) {
+      assert.equal(result.status, 'failed');
+      assert.equal(result.routing, 'stalled');
+      assert.equal(result.candidateCommit, 'b'.repeat(40));
+      assert.equal(result.stalled, true);
+      return;
+    }
     assert.equal(result.status, 'passed');
     assert.equal(result.routing, 'accepted');
     assert.equal(result.rounds.length, 2);
@@ -334,7 +347,7 @@ test('verification_gap routes back to Test Agent and re-verifies the exact same 
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }
-});
+}
 
 test('failing tests cannot be overridden by a lenient review verdict and route to rework_code', async () => {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-acc-fail-'));
@@ -451,4 +464,41 @@ test('independent acceptance runs real Edge Desktop browser verification cleanly
   assert.equal(result.execution.terminationConfirmed, true);
   assert.equal(result.rounds.length, 1);
   assert.equal(calls.filter(name => name === 'independent_review').length, 1);
+});
+
+test('case details and the exported log show HTTP outcomes without query strings, inputs or credentials', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'http-journey-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  const tracer = createPipelineTracer();
+  const httpTestCode = [
+    'import test from "node:test";import assert from "node:assert/strict";',
+    'import { requestJson } from "./harness.mjs";',
+    'test("[REQ-001] create and read", async () => {',
+    '  const saved = await requestJson("/api/items", {method:"POST",body:{title:"private body"}});',
+    '  assert.equal(saved.status,201);',
+    '  assert.equal((await requestJson("/api/items?token=private-query",{headers:{"x-extra":"private-header"}})).status,200);',
+    '});',
+    'test("rejected object", async () => {',
+    '  assert.equal((await requestJson("/api/items/137?id=private-id")).status,404);',
+    '});',
+  ].join('\n');
+  const result = await runAgenticAcceptance({
+    rootDir, tracer, requirements: 'Item tracker', candidateFiles: SAMPLE_SQLITE_APP, candidateCommit: 'f'.repeat(40),
+    startRuntime: createLocalSqliteRuntime(), runBrowser: false,
+    llm: { async chat({ role, messages }) {
+      if (role === 'verification') return { content: JSON.stringify({ httpTestCode, coverageSummary: 'create + read' }) };
+      assert.doesNotMatch(JSON.stringify(messages), /requestLog/u);
+      return { content: JSON.stringify({ verdict: 'pass', summary: 'ok', issues: [] }) };
+    } },
+  });
+  const [first, second] = result.execution.http.cases;
+  assert.equal(first.line, 3);
+  assert.deepEqual(first.requestLog.map(r => [r.method, r.path, r.status]), [['POST', '/api/items', 201], ['GET', '/api/items', 200]]);
+  assert.deepEqual(first.requestLog.map(r => r.durationMs), first.requestDurationsMs);
+  assert.equal(second.requestLog[0].path, '/api/items/:id');
+  assert.equal(second.requestLog.length, 1);
+  const log = tracer.snapshot().api_test.testSuite.rawLog;
+  assert.match(log, /POST \/api\/items.*201/u);
+  assert.match(log, /GET \/api\/items\/:id.*404/u);
+  assert.doesNotMatch(log + JSON.stringify(first.requestLog), /private-|private body/u);
 });

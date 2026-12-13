@@ -149,7 +149,9 @@ test('releaseNode.run reports a first delivery after rework and builds RTM and i
     };
 
     await releaseNode.run(ctx);
-    assert.equal(ctx.terminalResult?.status, 'completed');
+    assert.equal(ctx.terminalResult?.status, 'failed');
+    assert.equal(ctx.terminalResult?.phase, 'quality_gate');
+    assert.equal(ctx.integrationReport.exitCriteria.zip_verified, false);
     assert.equal(ctx.rtmReport?.rows?.length, 1);
     assert.equal(ctx.rtmReport?.rows?.[0]?.status, 'verified');
     assert.ok(ctx.integrationReport?.markdown?.includes('集成测试报告'));

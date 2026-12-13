@@ -34,6 +34,9 @@ async function reachSpec(t, respond, overrides = {}) {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'outline-'));
   t.after(() => rm(rootDir, { recursive: true, force: true }));
   const workflowGraph = createDefaultWorkflowGraphDraft({ projectId: 'outline' });
+  // This suite explicitly exercises the source-only baseline, never an implicit
+  // side effect of turning off the human confirmation step.
+  workflowGraph.meetingMode = 'source';
   workflowGraph.nodes.find(n => n.id === 'spec').requireHumanApproval = true;
   const requests = [];
   const llmForRole = role => ({
@@ -114,6 +117,8 @@ test('outline rejects duplicate route patterns, explicit blockers and transport 
 test('outline honors explicit PRD review and keeps the original lightweight specification path', async t => {
   const simple = await reachSpec(t, () => ({}), { requirements: 'Simple welcome page.' });
   assert.equal(simple.result.status, 'awaiting_human');
+  assert.deepEqual(simple.requests.map(r => r.purpose), ['design_spec']);
+  assert.equal(simple.result.meeting.mode, 'source');
   assert.equal(simple.requests.at(-1).purpose, 'design_spec');
   const gated = await reachSpec(t, () => ({}), { requirePrdApproval: true });
   assert.ok(gated.requests.some(r => r.purpose === 'meeting_moderator_converge'));

@@ -139,7 +139,10 @@ test('greenfield delivery follows workflowGraph dependsOn order when design_revi
       verifyArchive: false,
       coldStartCheck: false,
     });
-    assert.equal(result.status, 'completed', `Expected completed, got ${result.status}: ${result.error}`);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.phase, 'quality_gate');
+    assert.equal(result.integrationReport.exitCriteria.e2e_not_skipped, false);
+    assert.equal(result.integrationReport.exitCriteria.zip_verified, false);
     assert.deepEqual(
       executionOrder.slice(0, 3),
       ['spec', 'design_review', 'planning'],

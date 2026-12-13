@@ -7,6 +7,7 @@ import type {
   GitRepoInspection,
   HealthInfo,
   HumanDecisionRequest,
+  NodePromptEntry,
   ProjectDetail,
   ProjectSummary,
   RetryNodeRequest,
@@ -58,6 +59,7 @@ export const studioApi = {
     payload: {
       expectedSourceRevision?: string;
       expectedSourceGeneration?: number;
+      modelUsageConfirmed: true;
       engine?: 'agentic' | 'legacy';
       workflowTemplate?: 'standard' | 'fast';
       requirePrdApproval?: boolean;
@@ -79,7 +81,7 @@ export const studioApi = {
         ...(payload.targetRepoPath ? { targetRepoPath: payload.targetRepoPath } : {}),
         ...(payload.sourceCommit ? { sourceCommit: payload.sourceCommit } : {}),
         automaticDelivery: {
-          modelUsageConfirmed: true,
+          modelUsageConfirmed: payload.modelUsageConfirmed,
           ...(payload.engine ? { engine: payload.engine } : {}),
           ...(payload.workflowTemplate ? { workflowTemplate: payload.workflowTemplate } : {}),
           ...(typeof payload.requirePrdApproval === 'boolean' ? { requirePrdApproval: payload.requirePrdApproval } : {}),
@@ -160,8 +162,10 @@ export const studioApi = {
     ),
   getRun: (projectId: string, runId: string) =>
     requestJson<{ run: RunRecord }>(`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}`, { cache: 'no-store' }),
+  getPrompt: (projectId: string, runId: string, nodeId: string, index: number, signal: AbortSignal) =>
+    requestJson<{ prompt: NodePromptEntry }>('/api/projects/' + encodeURIComponent(projectId) + '/runs/' + encodeURIComponent(runId) + '/prompts/' + encodeURIComponent(nodeId) + '/' + index, { cache: 'no-store', signal }),
   getAutomaticStatus: (projectId: string, runId: string) =>
-    requestJson<AutomaticDeliveryStatus>(`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/automatic-delivery`, { cache: 'no-store' }),
+    requestJson<AutomaticDeliveryStatus>(`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/automatic-delivery?compact=1`, { cache: 'no-store' }),
   stopAutomatic: (projectId: string, runId: string) =>
     requestJson<AutomaticDeliveryStatus>(`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/automatic-delivery/stop`, {
       method: 'POST',

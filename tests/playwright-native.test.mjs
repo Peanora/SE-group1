@@ -112,7 +112,7 @@ function model(calls) {
       assert.match(prompt, /getByTestId/u);
       assert.ok(names.includes('browser_snapshot'));
       if (messages.at(-1).role === 'user') return tool('browser_snapshot', {});
-      return tool('generator_write_test', { fileName: 'tests/case-2.spec.mjs', code: click });
+      return tool('generator_write_test', { fileName: 'tests/case-2.spec.mjs', cause: 'locator', evidence: 'getByTestId', code: click });
     }
     assert.equal(purpose, 'independent_review');
     return { content: JSON.stringify({ verdict: 'pass', summary: 'Desktop passed.', issues: [],
@@ -205,6 +205,43 @@ test('native first failure reports the failing desktop case; resume repairs only
   assert.equal(recovered.status, 'passed');
 });
 
+test('native application errors survive authoring and force a Dev fix without weakening the frozen script', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-native-app-error-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  const tracer = createPipelineTracer();
+  const calls = [];
+  const use = model(calls);
+  const llm = {
+    async chat(request) {
+      if (request.purpose === 'playwright_planner') {
+        const response = planner();
+        const plan = response.toolCalls[0].arguments;
+        plan.suites[0].tests = plan.suites[0].tests.slice(0, 1);
+        return tool('planner_save_plan', plan);
+      }
+      if (request.purpose === 'failure_triage_review') {
+        calls.push(request.purpose);
+        return { content: JSON.stringify({ verdict: 'pass', summary: 'False positive review', issues: [] }) };
+      }
+      return use.chat(request);
+    },
+  };
+  const options = { rootDir, llm, requirements: 'Show Press me.', runBrowser: true, candidateFiles: files, candidateCommit, tracer };
+  const failing = await runAgenticAcceptance({ ...options, startRuntime: fixtureRuntime([], html + '<script>console.error("late read after logout")</script>') });
+  assert.equal(failing.routing, 'rework_code');
+  assert.ok(failing.execution.browserSuite.failures.some(f => f.message.includes('late read after logout')));
+  assert.equal(failing.execution.browserSuite.ok, false);
+  assert.ok(failing.scripts.browserTestCode.includes('Press me'));
+  assert.equal(calls.includes('playwright_healer'), false);
+  assert.ok(tracer.listArtifacts().some(a => a.name === 'e2e-test-log-r1.txt' && a.content.includes('late read after logout')));
+  const before = calls.length;
+  const fixed = await runAgenticAcceptance({ ...options, attempt: 2, previousScripts: failing.scripts,
+    candidateCommit: 'e'.repeat(40), startRuntime: fixtureRuntime([]) });
+  assert.equal(fixed.routing, 'accepted');
+  assert.equal(fixed.scripts.browserHash, failing.scripts.browserHash);
+  assert.deepEqual(calls.slice(before), ['independent_review']);
+});
+
 test('Playwright roles can read completed steps without resetting a page or repeating execution', async t => {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-completed-'));
   t.after(() => rm(rootDir, { recursive: true, force: true }));
@@ -263,7 +300,7 @@ test('Playwright roles can read completed steps without resetting a page or repe
     }
     assert.equal(previous, 'browser_snapshot');
     assert.match(last.content, /button "123"/u);
-    return tool('generator_write_test', { code: click });
+    return tool('generator_write_test', { cause: 'locator', evidence: 'getByTestId', code: click });
   } };
   const result = await runAgenticAcceptance({ rootDir, candidateCommit, candidateFiles: files, requirements: 'Click the button.',
     llm, tracer, startRuntime: fixtureRuntime([]), runBrowser: true, maxTestRounds: 1 });
@@ -317,7 +354,7 @@ function stockModel(calls) {
     }
     if (purpose === 'playwright_healer') {
       assert.match(messages[1].content, /strict mode violation/u);
-      return tool('generator_write_test', { code: stockRepair });
+      return tool('generator_write_test', { cause: 'locator', evidence: 'strict mode violation', code: stockRepair });
     }
     assert.equal(purpose, 'independent_review');
     return { content: JSON.stringify({ verdict: 'pass', summary: 'Return verified.', issues: [],
@@ -451,4 +488,442 @@ test('frozen browser results must cover the plan, start the app and reject skipp
   const soft = await run(read.replace('expect(', 'expect.soft(').replace('toHaveText("Press me")', 'toHaveText("Wrong", { timeout: 400 })'));
   assert.equal(soft.failed, 1);
   assert.equal(soft.notRun, 0);
+});
+
+test('a planner that asks to continue stays in the same MCP session and completed case drafts resume without regeneration', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-draft-test-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true, maxRetries: 5 }));
+  const calls = [], tracer = createPipelineTracer();
+  const base = model(calls);
+  let resumed = false;
+  const llm = { async chat(input) {
+    if (input.purpose === 'playwright_planner' && !resumed) {
+      resumed = true;
+      return { content: '已经完成探索。如果你希望我继续，我可以保存。', finishReason: 'stop', toolCalls: [] };
+    }
+    return base.chat(input);
+  } };
+  let stage;
+  const input = {
+    rootDir, candidateCommit, candidateFiles: files, requirements: 'Show Press me. Clicking it should change the button label to 123.',
+    llm, tracer, startRuntime: fixtureRuntime([]), runBrowser: true, maxTestRounds: 1,
+    onAcceptanceBoundary(value) { if (value.nodeId === 'api_test') stage = value; },
+    onBrowserDraft(draft) {
+      stage.draft = structuredClone(draft);
+      if (draft.nextCase === 2) throw new Error('simulated interruption after the last scenario');
+    },
+  };
+  await assert.rejects(runAgenticAcceptance(input), /simulated interruption/u);
+  assert.equal(stage.draft.blocks.length, 2);
+  assert.equal(tracer.snapshot().e2e_test.logs.filter(l => l.message === 'planner_setup_page').length, 1);
+  const count = calls.length;
+  const result = await runAgenticAcceptance({ ...input, resumeStage: stage });
+  assert.equal(result.status, 'passed', result.error);
+  assert.deepEqual(calls.slice(count), ['independent_review']);
+  assert.equal(result.execution.browserSuite.passed, 2);
+});
+
+test('MCP malformed snapshot options stay out of Playwright and can be corrected on the same page', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-snapshot-arguments-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true, maxRetries: 5 }));
+  const tracer = createPipelineTracer();
+  const base = model([]);
+  let i = 0;
+  const llm = { async chat(input) {
+    if (input.purpose !== 'playwright_generator') return base.chat(input);
+    i++;
+    if (i === 1) return tool('browser_snapshot', { extraOption: true });
+    if (i === 2) {
+      assert.match(input.messages.at(-1).content, /not executed.*browser_snapshot.*extraOption/iu);
+      return tool('browser_snapshot', {});
+    }
+    assert.match(input.messages.at(-1).content, /Press me/u);
+    throw new Error('done after corrected snapshot');
+  } };
+  await assert.rejects(runAgenticAcceptance({
+    rootDir, candidateCommit, candidateFiles: files, requirements: 'Show Press me. Clicking it should change the button label to 123.',
+    llm, tracer, startRuntime: fixtureRuntime([]), runBrowser: true, maxTestRounds: 1,
+  }), /done after corrected snapshot/u);
+  const logs = tracer.snapshot().e2e_test.logs;
+  assert.equal(logs.filter(l => l.message === 'browser_snapshot').length, 1);
+  assert.equal(logs.filter(l => l.message === 'generator_setup_page').length, 1);
+});
+
+test('a generator must encode an expected rejection as an executable assertion, never a narrative verdict', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-negative-assertion-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true, maxRetries: 5 }));
+  const base = model([]);
+  let count = 0;
+  const llm = { async chat(input) {
+    if (input.purpose !== 'playwright_generator') return base.chat(input);
+    if (++count === 1) return { content: '业务缺陷：已拒绝无效输入，不能写入。', toolCalls: [] };
+    assert.match(input.messages.at(-1).content, /expected rejection/iu);
+    assert.match(input.messages.at(-1).content, /generator_write_test/u);
+    throw new Error('recorded correction');
+  } };
+  await assert.rejects(runAgenticAcceptance({
+    rootDir, candidateCommit, candidateFiles: files, requirements: 'Show Press me. Clicking it should change the button label to 123.',
+    llm, startRuntime: fixtureRuntime([]), runBrowser: true, maxTestRounds: 1,
+  }), /recorded correction/u);
+  assert.equal(count, 2);
+});
+
+test('an early generator submission is verified without repeatedly fetching the journal and losing the draft', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-early-write-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true, maxRetries: 5 }));
+  const base = model([]);
+  let actions = 0;
+  const tracer = createPipelineTracer();
+  const llm = { async chat(input) {
+    if (input.purpose !== 'playwright_generator') return base.chat(input);
+    if (++actions === 1) return tool('browser_verify_text_visible', { text: 'Press me', intent: 'Check button label' });
+    if (actions === 2) return tool('generator_write_test', { code: read });
+    throw new Error('draft discarded');
+  } };
+  await assert.rejects(runAgenticAcceptance({
+    rootDir, candidateCommit, candidateFiles: files, requirements: 'Show Press me. Clicking it should change the button label to 123.',
+    llm, tracer, startRuntime: fixtureRuntime([]), runBrowser: true, maxTestRounds: 1,
+    onBrowserDraft(draft) { if (draft.blocks?.length) throw new Error('verified submitted case'); },
+  }), /verified submitted case/u);
+  assert.equal(actions, 2);
+  const logs = tracer.snapshot().e2e_test.logs.map(l => l.message);
+  for (const name of ['generator_read_log', 'generator_write_test', 'test_run']) assert.equal(logs.filter(l => l === name).length, 1);
+});
+
+test('Playwright rolling context keeps newest journal, accessibility state and complete action pairs only', async () => {
+  const { compactPlaywrightMessages } = await import('../lib/agentic/acceptance/playwright-agents.mjs');
+  const messages = [{ role: 'system', content: 'instructions' }, { role: 'user', content: 'task and plan' }];
+  for (let i = 0; i < 16; i++) {
+    const id = 'tool-' + i;
+    const journal = i % 2 === 0;
+    const name = journal ? 'generator_read_log' : 'browser_snapshot';
+    messages.push({ role: 'assistant', tool_calls: [{ id, type: 'function', function: { name, arguments: '{}' } }] });
+    const prefix = journal ? '# Steps\n' : '### Snapshot\n';
+    messages.push({ role: 'tool', tool_call_id: id, content: prefix + 'version:' + i + ' ' + 'abc'.repeat(3000) });
+  }
+  const original = structuredClone(messages);
+  const compact = compactPlaywrightMessages(messages);
+  assert.deepEqual(messages, original);
+  assert.deepEqual(compact.slice(0, 2), original.slice(0, 2));
+  assert.deepEqual(compact.map(m => m.tool_call_id || m.tool_calls?.[0]?.id), original.map(m => m.tool_call_id || m.tool_calls?.[0]?.id));
+  assert.match(JSON.stringify(compact), /version:14/u);
+  assert.match(JSON.stringify(compact), /version:15/u);
+  assert.ok(JSON.stringify(compact).length < 26000);
+});
+
+test('healer sees prior setup, a concise failure history and durable repairs without leaking placeholder values as data', async () => {
+  const { verifyAndHeal } = await import('../lib/agentic/acceptance/playwright-agents.mjs');
+  const trial = { name: 'Submit', file: 'tests/case-2.spec.mjs' };
+  const drafts = [], prompts = [];
+  const setup = 'await page.getByTestId("add-entry").click()';
+  const session = {
+    tools() { return [{ function: { name: 'generator_write_test', parameters: { properties: {} } } }]; },
+    async write() {},
+    async runCase() {
+      return drafts.length < 2 ? {
+        project: 'desktop', snapshot: 'form is empty',
+        completed: { test_run: 'Error: value mismatch\nExpected: "1"\nReceived: ""\n - waiting for getByTestId("amount").locator(":invalid")', test_debug: 'Paused on error' },
+      } : null;
+    },
+  };
+  const input = {
+    repairNotes: [], setupExamples: [setup],
+    candidateFiles: [{ path: 'public/index.html', content: '<input data-testid="amount" type="number" placeholder="123" min="1">' }],
+    requirements: 'Add a resource before submission.', applicationFailures: [],
+    async chat({ messages }) {
+      prompts.push(messages.map(m => m.content).join('\n'));
+      return tool('generator_write_test', { cause: 'locator', evidence: 'value mismatch',
+        code: read.replace('page.getByRole("button")', 'page.getByTestId("target-' + prompts.length + '")') + '\n// repaired ' + prompts.length });
+    },
+  };
+  const result = await verifyAndHeal(session, input, trial, read, code => { drafts.push(code); });
+  assert.equal(drafts.length, 2);
+  assert.equal(input.repairNotes.length, 2);
+  assert.match(input.repairNotes[0].diagnosis, /Expected.*Received/u);
+  assert.notEqual(input.repairNotes[0].before, input.repairNotes[0].after);
+  assert.match(result, /repaired 2/u);
+  assert.match(prompts[0], /add-entry/u);
+  assert.match(prompts[0], /placeholder.*not.*value/iu);
+  assert.match(prompts[0], /Add a resource/u);
+  assert.match(prompts[0], /field\.evaluate\(.+matches\(":invalid"\).+validationMessage/u);
+  assert.match(prompts[0], /descendants.+invalid field itself/u);
+  assert.doesNotMatch(input.repairNotes[0].diagnosis, /validationMessage/u);
+  assert.match(prompts[1], /Previous failed checks/u);
+  assert.match(prompts[1], /value mismatch/u);
+});
+
+test('UI hints expose option values and displayed templates, never unrelated source or server literals', async () => {
+  const { caseEvidence } = await import('../lib/agentic/acceptance/playwright-evidence.mjs');
+  const evidence = caseEvidence({
+    candidateFiles: [
+      { path: 'public/index.html', content: '<select id="s"><option value="">All</option><option value="ok">Accepted</option></select>' },
+      { path: 'public/ui.js', content: [
+        'const hidden = "do-not-send";',
+        'description.textContent = `By: ${item.name}`;',
+        "showBanner(ref, 'Created successfully');",
+        'dialog.textContent = "SessionID=never-display-that";',
+      ].join('\n') },
+      { path: 'server.js', content: 'el.textContent = "private-source";' },
+    ],
+  }, { name: 'Create a record' });
+  assert.match(evidence, /value=""[^\n]*All/u);
+  assert.match(evidence, /value="ok"[^\n]*Accepted/u);
+  assert.match(evidence, /By: /u);
+  assert.match(evidence, /Created successfully/u);
+  assert.doesNotMatch(evidence, /do-not-send|item\.name|never-display-that|private-source/u);
+});
+
+test('teardown reports application errors alongside failed assertions', async () => {
+  const { fixtureSource } = await import('../lib/agentic/acceptance/playwright-native.mjs');
+  const assertErrors = fixtureSource.indexOf("expect(errors, 'Unexpected browser errors')");
+  const earlyReturn = fixtureSource.indexOf("if (info.status !== 'passed')");
+  assert.ok(assertErrors > 0 && earlyReturn > assertErrors);
+});
+
+test('native runner keeps a failure that disappears in the debugger as a blocking diagnostic', async () => {
+  const { runCase } = await import('../lib/agentic/acceptance/playwright-session.mjs');
+  const result = await runCase(async name => ({
+    test_list: '[id=fixture-1] [project=desktop] tests/case-1.spec.mjs:3',
+    test_run: '1) [id=fixture-1] [project=desktop] timeout waiting for stable table',
+    test_debug: '1 passed (0.5s)',
+  })[name], 'tests/case-1.spec.mjs', 'switch account');
+  assert.equal(result.project, 'desktop');
+  assert.match(result.applicationError, /intermittent|flaky/iu);
+  assert.match(result.applicationError, /waiting for stable table/u);
+});
+
+test('a detached modalStates snapshot keeps the actual case failure and never hides cancellation', async () => {
+  const { runCase } = await import('../lib/agentic/acceptance/playwright-session.mjs');
+  const mockCall = message => async name => {
+    if (name === 'browser_snapshot') throw new Error(message);
+    return {
+      test_list: '[id=c4] [project=desktop] tests/case-4.spec.mjs:4',
+      test_run: '1) [id=c4] [project=desktop] Error: strict mode violation: getByText("Alice")',
+      test_debug: 'Paused on error: two records found',
+    }[name];
+  };
+  const failure = await runCase(mockCall("Cannot read properties of undefined (reading 'modalStates')"), 'tests/case-4.spec.mjs', 'Approve');
+  assert.equal(failure.detached, true);
+  assert.match(failure.completed.test_run, /strict mode violation/u);
+  assert.match(failure.completed.test_debug, /two records found/u);
+  assert.equal(failure.applicationError, undefined);
+  await assert.rejects(runCase(mockCall('stopped_by_user'), 'tests/case-4.spec.mjs', 'Approve'), /stopped_by_user/u);
+});
+
+test('debug ariaSnapshot after test ended still exposes native assertion evidence to the healer', async () => {
+  const { runCase } = await import('../lib/agentic/acceptance/playwright-session.mjs');
+  const failure = await runCase(async name => {
+    if (name === 'test_list') return '[id=c4] [project=desktop] tests/case-4.spec.mjs:4';
+    if (name === 'test_run') return '1) [id=c4] [project=desktop] Error: locator strict mode';
+    if (name === 'test_debug') throw new Error('test_debug: page.ariaSnapshot: Test ended.');
+    assert.fail('Detached debugger cannot be queried');
+  }, 'tests/case-4.spec.mjs', 'Approve');
+  assert.ok(failure.detached);
+  assert.match(failure.completed.test_run, /locator strict mode/u);
+  assert.match(failure.completed.test_debug, /Test ended/u);
+});
+
+test('automatic verification repair heals the failing native case and keeps passing scripts without replanning', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-local-repair-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  const browserTestCode = [read, broken.slice(header.length)].join('\n');
+  const hash = code => createHash('sha256').update(code).digest('hex');
+  const previousScripts = { httpTestCode, browserTestCode, httpHash: hash(httpTestCode), browserHash: hash(browserTestCode) };
+  const calls = [], good = model(calls);
+  const llm = { async chat(input) {
+    if (input.purpose === 'failure_triage_review') {
+      calls.push(input.purpose);
+      return { content: JSON.stringify({ verdict: 'fail', summary: 'Wrong locator', issues: [{
+        key: 'selector', title: 'Broken selector', category: 'verification_gap', severity: 'blocking',
+        detail: 'Check DOM ID', target: 'browser.test.mjs',
+      }] }) };
+    }
+    assert.ok(['playwright_healer', 'independent_review'].includes(input.purpose), input.purpose);
+    if (input.purpose === 'independent_review') {
+      const browser = JSON.parse(input.messages.at(-1).content).executionSummary.browser;
+      assert.ok(browser.repairNotes[0].diagnosis, 'review must receive the original assertion evidence');
+    }
+    return good.chat(input);
+  } };
+  const result = await runAgenticAcceptance({ llm, rootDir, candidateFiles: files, candidateCommit,
+    requirements: 'Press me changes to 123.', tracer: createPipelineTracer(), startRuntime: fixtureRuntime([]),
+    runBrowser: true, maxTestRounds: 2, previousScripts });
+  assert.equal(result.status, 'passed');
+  assert.equal(result.rounds.length, 2);
+  assert.equal(result.execution.http.ok, true);
+  assert.equal(result.scripts.httpHash, previousScripts.httpHash);
+  assert.equal(result.scripts.browserTestCode.includes(read), true);
+  assert.equal(result.execution.browserSuite.passed, 2);
+  assert.deepEqual(calls, ['failure_triage_review', 'playwright_healer', 'playwright_healer', 'independent_review']);
+});
+
+test('fail-fast repair continues when a different frozen scenario fails after the previous one passes', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-next-failure-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  const wrong = read.replace('page.getByRole("button")', 'page.getByTestId("absent")')
+    .replace('toHaveText("Press me")', 'toHaveText("Press me", { timeout: 600 })');
+  const browserTestCode = [wrong, broken.slice(header.length)].join('\n');
+  const hash = code => createHash('sha256').update(code).digest('hex');
+  const previousScripts = { httpTestCode, browserTestCode, httpHash: hash(httpTestCode), browserHash: hash(browserTestCode) };
+  let repairs = 0;
+  const llm = { async chat(input) {
+    if (input.purpose === 'failure_triage_review') return { content: JSON.stringify({
+      verdict: 'fail', summary: 'Repair the actual locator.', issues: [
+        { category: 'verification_gap', severity: 'blocking', key: 'selector', title: 'Wrong locator',
+          detail: 'Check the target in the failing scenario.', target: 'browser.test.mjs' },
+      ],
+    }) };
+    if (input.purpose === 'independent_review') return model([]).chat(input);
+    assert.equal(input.purpose, 'playwright_healer');
+    return tool('generator_write_test', { cause: 'locator', evidence: 'getByTestId', code: repairs++ ? click : read });
+  } };
+  const result = await runAgenticAcceptance({
+    llm, rootDir, candidateFiles: files, candidateCommit, requirements: 'Press me changes to 123.',
+    tracer: createPipelineTracer(), startRuntime: fixtureRuntime([]), runBrowser: true, previousScripts,
+  });
+  assert.equal(result.status, 'passed', result.error);
+  assert.deepEqual(result.rounds.map(r => r.execution.browserSuite.passed), [0, 1, 2]);
+  assert.equal(repairs, 2);
+  assert.equal(result.scripts.httpHash, previousScripts.httpHash);
+  assert.equal(result.execution.browserSuite.repairNotes.length, 2);
+});
+
+test('healer applies exact local edits to the failed module and replays the whole case through the official writer', async () => {
+  const { verifyAndHeal } = await import('../lib/agentic/acceptance/playwright-agents.mjs');
+  const initial = read.replace('Press me', 'Push me');
+  const replacement = { find: '"Push me"', replace: '"Press me"' };
+  const writes = [], drafts = [], rejections = [];
+  const session = {
+    tools() { return [{ function: { name: 'generator_write_test', parameters: { properties: { code: { type: 'string' } } } } }]; },
+    async write(file, code) { writes.push([file, code]); },
+    async runCase() {
+      return writes.length === 1 ? { project: 'desktop', snapshot: 'button Press me', completed: { test_run: 'Error: button label failed' } } : null;
+    },
+  };
+  let step = 0;
+  const invalid = [
+    [{ find: 'not in the script', replace: 'x' }],
+    [replacement, replacement],
+    [{ find: 'await expect(page.getByRole("button")).toHaveText("Push me");', replace: '' }],
+    [{ find: '"Push me"', replace: 'process.env.name' }],
+  ];
+  const result = await verifyAndHeal(session, {
+    applicationFailures: [], repairNotes: [], requirements: 'The button should say Press me',
+    async chat({ messages, tools }) {
+      const schema = tools.find(t => t.function.name === 'generator_write_test').function.parameters;
+      assert.ok(schema.properties.edits?.items?.properties?.find);
+      assert.equal(schema.properties.fileName, undefined);
+      if (step) rejections.push(messages.at(-1).content);
+      return tool('generator_write_test', { cause: 'assertion', evidence: 'button Press me', contract: 'The button should say Press me', edits: invalid[step++] ?? [replacement] });
+    },
+  }, { name: 'label', file: 'tests/case-4.spec.mjs' }, initial, code => drafts.push(code));
+  assert.match(result, /Press me/u);
+  assert.deepEqual(writes, [['tests/case-4.spec.mjs', initial], ['tests/case-4.spec.mjs', read]]);
+  assert.deepEqual(drafts, [read]);
+  assert.equal(rejections.length, invalid.length);
+  assert.match(rejections.join(' '), /unique/iu);
+  assert.match(rejections.join(' '), /overlap/iu);
+  assert.match(rejections.join(' '), /assertion/iu);
+  assert.match(rejections.join(' '), /Forbidden/iu);
+});
+
+test('debugger keeps the failed step and DOM evidence without guessing a cause from a button name or page text', async () => {
+  const { runCase } = await import('../lib/agentic/acceptance/playwright-session.mjs');
+  for (const [reason, snapshot] of [
+    ['Received: disabled\nwaiting for getByTestId("login-submit")', '登录失败，请检查用户名或密码。\nbutton "登录" [disabled]'],
+    ['Received: disabled\nwaiting for getByTestId("publish")', 'button "Publish" [disabled]'],
+    ['Expected: name\nReceived string: "自定义：undefined"', '自定义：undefined'],
+  ]) {
+    const observed = await runCase(async name => ({
+      test_list: '[id=c4] [project=desktop] tests/case-4.spec.mjs:4',
+      test_run: '1) [id=c4] [project=desktop] ' + reason,
+      test_debug: 'Paused on error', browser_snapshot: snapshot,
+    })[name], 'tests/case-4.spec.mjs', 'handover');
+    assert.equal(observed.applicationError, undefined);
+    assert.ok(observed.completed.test_run.endsWith(reason));
+    assert.equal(observed.snapshot, snapshot);
+  }
+});
+
+test('surgical repairs cannot reverse a required control state while keeping the assertion count unchanged', async () => {
+  const { applyPlaywrightEdits } = await import('../lib/agentic/acceptance/playwright-edits.mjs');
+  const source = header + '\ntest("logout", async ({page}) => { await expect(page.getByTestId("logout")).toBeEnabled(); });';
+  const change = replace => applyPlaywrightEdits(source, [{ find: '.toBeEnabled()', replace }]);
+  assert.throws(() => change('.toBeDisabled()'), /revers/iu);
+  assert.throws(() => change('.not.toBeEnabled()'), /revers/iu);
+  assert.throws(() => change('.toBeEnabled({ enabled: false })'), /revers/iu);
+  assert.doesNotThrow(() => change('.not.toBeDisabled()'));
+  assert.doesNotThrow(() => applyPlaywrightEdits(source, [{ find: 'getByTestId("logout")', replace: 'getByTestId("logout-button")' }]));
+});
+
+test('native case evidence keeps the approved counting rule even when the previous UI message used a different unit', async () => {
+  const { caseEvidence } = await import('../lib/agentic/acceptance/playwright-evidence.mjs');
+  const rule = '待审批数按 pending 行的 quantity 求和，申请条数另计';
+  const input = { requirements: '展示借出数和待审批数', spec: { dataModel: ['entity', rule],
+    sliceOutline: { sharedRules: ['借出数包含所有未归还数量'] } }, candidateFiles: [] };
+  const evidence = caseEvidence(input, { name: '学生申请' });
+  assert.ok(evidence.includes(rule));
+  assert.match(evidence, /借出数包含所有未归还数量/u);
+  assert.match(evidence, /count.*sum/iu);
+  assert.doesNotMatch(evidence, /sliceOutline|apiIndex/u);
+});
+
+test('resume rechecks a disputed business diagnosis at its own case before continuing later work', async () => {
+  const { authorCases } = await import('../lib/agentic/acceptance/playwright-agents.mjs');
+  const blocks = [read, click].map(c => '{\n' + c.slice(header.length).trim() + '\n}');
+  const scenarios = [first, second].map((name, i) => ({ name, file: 'tests/case-' + (i + 1) + '.spec.mjs' }));
+  const failure = { name: first + ' (desktop)', stage: 'debug', message: 'BUSINESS DEFECT' };
+  const draft = { scenarios, blocks, applicationFailures: [failure], sourceHash: 'same' };
+  const verified = [], saved = [];
+  const session = {
+    setup(plan) { verified.push(JSON.parse(plan).name); },
+    write(file, code) { assert.equal(file, scenarios[0].file); assert.equal(code, read); },
+    runCase() { return null; },
+  };
+  const input = { draft, repairNotes: [], applicationFailures: [failure], sourceHash: 'same',
+    retryNote: 'Check the approved metric against the fixture.', onBrowserDraft(d) { saved.push(d); } };
+  const result = await authorCases(session, input);
+  assert.deepEqual(verified, [first]);
+  assert.deepEqual(input.applicationFailures, []);
+  assert.deepEqual(saved.at(-1).blocks, blocks);
+  assert.deepEqual(saved.at(-1).applicationFailures, []);
+  assert.equal(result.code, [header, ...blocks].join('\n\n'));
+  assert.equal(draft.applicationFailures.length, 1);
+  const changed = { ...input, applicationFailures: [], retryNote: '', sourceHash: 'new' };
+  await authorCases({ ...session, runCase() { return { project: 'desktop', applicationError: '401 on resource load' }; } }, changed);
+  assert.equal(changed.applicationFailures[0].stage, 'authoring');
+  assert.deepEqual(verified, [first, first]);
+});
+
+test('a runtime error on the same revision blocks the next planned case even with operator instructions', async () => {
+  const { authorCases } = await import('../lib/agentic/acceptance/playwright-agents.mjs');
+  const failure = { name: first + ' (desktop)', message: '401 on resource load', stage: 'authoring' };
+  const draft = { sourceHash: 'same', blocks: [read.slice(header.length)], scenarios: [{ name: first }, { name: second }],
+    applicationFailures: [failure], nextCase: 1 };
+  const input = { draft, applicationFailures: [failure], repairNotes: [], sourceHash: 'same', retryNote: 'Investigate' };
+  const result = await authorCases({}, input);
+  assert.deepEqual(result.pending, [second]);
+  assert.deepEqual(result.browserDraft.applicationFailures, [failure]);
+  assert.equal(result.browserDraft.nextCase, 1);
+});
+
+test('the native CLI reports both a failed assertion and a simultaneous page error as one failed case', async t => {
+  const { runBrowserStageOnWorkspace } = await import('../lib/agentic/acceptance/runner.mjs');
+  const { installWebShell } = await import('../lib/runtime/web-delivery.mjs');
+  const { applyProjectFiles } = await import('../lib/runtime/project-files.mjs');
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'pw-two-errors-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  await installWebShell({ workspace });
+  await applyProjectFiles({ workspace, files });
+  const html = '<button onclick="throw new Error(\'update could not be applied\')">Press me</button><div id="result">0</div>';
+  const { browserSuite } = await runBrowserStageOnWorkspace({
+    workspace, httpTestCode, browserTestCode: click, browserTitles: [second],
+    runBrowser: true, startRuntime: fixtureRuntime([], html),
+  }, { ok: true, terminationConfirmed: true, reused: true });
+  assert.equal(browserSuite.ok, false);
+  assert.equal(browserSuite.failed, 1);
+  assert.equal(browserSuite.failures.length, 1);
+  assert.match(browserSuite.failures[0].message, /update could not be applied/u);
+  assert.match(browserSuite.failures[0].message, /Received.*0/u);
+  assert.match(browserSuite.failures[0].message, /click at line 3/u);
 });

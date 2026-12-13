@@ -18,7 +18,7 @@ export function CpmSummaryBar({ schedule }: { schedule: PlanSchedule }) {
       </div>
       <div className="dag-cpm-stat">
         <span>总工作量</span>
-        <strong>{schedule.totalStoryPoints} SP</strong>
+        <strong>{schedule.totalStoryPoints ? schedule.totalStoryPoints + ' SP' : '未估点'}</strong>
       </div>
     </div>
   );

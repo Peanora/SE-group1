@@ -212,3 +212,73 @@ test('generatePmTaskPlan exposes the measured DAG structure for the model plan',
   assert.equal(plan.structure.ok, true);
   assert.deepEqual(plan.structure.uncoveredRequirementIds, []);
 });
+
+test('a truncated PM response gets a compact complete replan with both calls visible before deterministic fallback', async () => {
+  const spec = { title: 'Delivery', persistenceRequired: true, requirements: Array.from({ length: 9 },
+    (_, i) => ({ id: 'REQ-00' + (i + 1), title: 'Scenario ' + i })) };
+  const calls = [], prompts = [], warnings = [];
+  const tracer = {
+    recordPrompt: (node, item) => prompts.push([node, item.purpose]),
+    log: (node, level, code) => warnings.push([node, level, code]),
+  };
+  const res = { content: '{"tasks":[', finishReason: 'length', receipt: { finishReason: 'length' } };
+  const plan = await generatePmTaskPlan({ llm: { async chat(input) {
+    calls.push(input);
+    if (calls.length === 1) return res;
+    return { content: JSON.stringify({ tasks: [
+      task('TASK-001', [], ['src/app.mjs'], spec.requirements.slice(0, 5).map(r => r.id)),
+      task('TASK-002', ['TASK-001'], ['public/app.js'], spec.requirements.slice(5).map(r => r.id)),
+    ] }) };
+  } }, spec, requirements: 'Nine business scenarios', tracer });
+  assert.equal(plan.source, 'model');
+  assert.equal(plan.structure.ok, true);
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0].maxOutputTokens > 4096);
+  assert.ok(calls[1].maxOutputTokens >= calls[0].maxOutputTokens);
+  assert.equal(calls[1].messages.some(m => m.content.includes(res.content)), false);
+  assert.deepEqual(prompts, [['planning', 'pm_task_plan'], ['planning', 'pm_task_plan_recover']]);
+  assert.deepEqual(warnings[0], ['planning', 'warn', 'plan_truncated']);
+
+  let attempts = 0;
+  const fallback = await generatePmTaskPlan({ llm: { async chat() { attempts++; return res; } }, tracer, spec, requirements: 'A' });
+  assert.equal(attempts, 2);
+  assert.equal(fallback.source, 'fallback');
+  assert.deepEqual(warnings.at(-1), ['planning', 'warn', 'plan_fallback']);
+});
+
+test('plan review cannot mark a normalized cycle, invented coverage or oversized integration as passed', async () => {
+  const { buildPlanReview, normalizeTaskDag } = await import('../lib/agentic/planning.mjs');
+  const spec = { requirements: [{ id: 'REQ-001' }, { id: 'REQ-002' }] };
+  const rawTasks = [
+    task('TASK-001', ['TASK-002']),
+    task('TASK-002', ['TASK-001'], ['public/index.html', 'public/app.js', 'public/style.css', 'tests/app.test.mjs']),
+  ];
+  const tasks = normalizeTaskDag(rawTasks, spec);
+  const structure = validateTaskDagStructure({ tasks, rawTasks, spec });
+  const review = buildPlanReview(spec, tasks, structure);
+  assert.equal(review.passed, false);
+  assert.equal(review.hasCycles, true);
+  assert.deepEqual(review.oversizedTaskIds, ['TASK-002']);
+  assert.deepEqual(review.uncoveredRequirements, ['REQ-002']);
+  assert.match(review.summary, /TASK-002.*REQ-002/u);
+});
+
+test('a final task combining all UI files with unit tests goes back to planning before coding', async () => {
+  const { generateCheckedTaskPlan } = await import('../lib/agentic/planning.mjs');
+  const files = ['public/index.html', 'public/app.js', 'public/styles.css', 'tests/app.test.mjs'];
+  const spec = { title: 'Integration', requirements: [{ id: 'REQ-001', title: 'First flow' }] };
+  const broken = [task('TASK-001'), task('TASK-002', ['TASK-001'], files)];
+  const repaired = [task('TASK-001'), task('TASK-002', ['TASK-001'], files.slice(0, 3)),
+    task('TASK-003', ['TASK-002'], files.slice(3))];
+  const calls = [];
+  const plan = await generateCheckedTaskPlan({ spec, requirements: 'Flow', llm: { async chat(input) {
+    calls.push(input);
+    return { content: JSON.stringify({ tasks: calls.length === 1 ? broken : repaired }) };
+  } } });
+  assert.equal(plan.structure.ok, true);
+  assert.deepEqual(plan.tasks.map(t => t.writePaths.length), [1, 3, 1]);
+  assert.equal(calls.length, 2);
+  assert.match(JSON.stringify(calls[1].messages), /TASK-002.*tests\/app.test.mjs/u);
+  await assert.rejects(generateCheckedTaskPlan({ spec, requirements: 'Flow',
+    llm: { async chat() { return { content: JSON.stringify({ tasks: broken }) }; } } }), /TASK-002/u);
+});

@@ -1,104 +1,13 @@
+import { withBrowserJourney, checkLocalColdStart } from './helpers/native-delivery.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import { createApp } from '../server.mjs';
 import { minimalEnv } from '../lib/runtime/managed-process.mjs';
-import { buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
-import { writeCodingFile, writeHomeTest } from './helpers/coding-fixtures.mjs';
-
-function createLocalSqliteRuntime() {
-  return async function startRuntime({ workspace }) {
-    const appPath = path.join(workspace, 'src', 'app.mjs');
-    const mod = await import(`${pathToFileURL(appPath).href}?t=${Date.now()}-${Math.random()}`);
-    const tmpDir = path.join(workspace, '.platform', 'tmp');
-    await mkdir(tmpDir, { recursive: true });
-    const dbPath = path.join(tmpDir, 'app.sqlite');
-    const app = await mod.createApp({ databasePath: dbPath });
-    const server = http.createServer(async (req, res) => {
-      const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
-      const body = Buffer.concat(chunks).toString('utf8');
-      const headers = {};
-      for (const [key, value] of Object.entries(req.headers)) {
-        if (typeof value === 'string') headers[key.toLowerCase()] = value;
-      }
-      const out = await app.handle({ method: req.method, path: req.url, headers, body });
-      res.writeHead(out.status, out.headers || {});
-      res.end(out.body);
-    });
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-    const { port } = server.address();
-    return {
-      url: `http://127.0.0.1:${port}`,
-      pid: process.pid,
-      async stop() {
-        await new Promise(resolve => server.close(resolve));
-        if (typeof app.close === 'function') await app.close();
-        return { status: 'stopped', exitCode: 0, stopAcknowledged: true, sourceUnchanged: true, terminationConfirmed: true };
-      },
-    };
-  };
-}
-
-function createMockLlmForRole() {
-  const httpScript = [
-    'import test from "node:test";',
-    'import assert from "node:assert/strict";',
-    'import { requestJson } from "./harness.mjs";',
-    'test("homepage returns 200", async () => {',
-    '  const r = await requestJson("/");',
-    '  assert.equal(r.status, 200);',
-    '});',
-  ].join('\n');
-  const browserScript = [
-    'import test from "node:test";',
-    'import assert from "node:assert/strict";',
-    'import { openPage } from "./harness.mjs";',
-    'test("desktop and mobile render", async () => {',
-    '  const d = await openPage({ viewport: "desktop" }); assert.ok(d);',
-    '  const m = await openPage({ viewport: "mobile" }); assert.ok(m);',
-    '});',
-  ].join('\n');
-
-  return role => ({
-    async chat({ purpose }) {
-      const receipt = { role, purpose, model: 'mock-wb', finishReason: 'stop', inputTokens: 80, outputTokens: 40, usageKnown: true, durationMs: 5, error: null };
-      if (role === 'spec') {
-        return { content: JSON.stringify({ title: 'Demo', summary: 'Demo app', persistenceRequired: false, features: ['Home page', 'Health API'], dataModel: [], apiRoutes: ['GET /'], uiFlows: ['Open'], edgeCases: [] }), toolCalls: [], finishReason: 'stop', receipt };
-      }
-      if (role === 'engineering') {
-        return {
-          content: JSON.stringify({
-            architecture: { overview: 'Demo modular web app', layers: [{ name: '应用层', responsibility: 'HTTP & UI', files: ['src/app.mjs'] }], dataFlow: 'Browser -> App', persistence: 'Stateless', verificationStrategy: 'HTTP + Edge' },
-            tasks: [
-              { id: 'TASK-001', title: '基础页面路由', description: 'Implement homepage', phase: '接口层', owner: '后端工程师', dependsOn: [], requirementIds: ['REQ-001'], acceptance: ['首页返回 200'], writePaths: ['src/app.mjs'] },
-              { id: 'TASK-002', title: '状态展示组件', description: 'Render main content', phase: '前端层', owner: '前端工程师', dependsOn: ['TASK-001'], requirementIds: ['REQ-002'], acceptance: ['页面无报错'], writePaths: ['src/app.mjs'] },
-              { id: 'TASK-003', title: '集成验收检查', description: 'Verify homepage & UI', phase: '集成层', owner: '测试工程师', dependsOn: ['TASK-002'], requirementIds: ['REQ-001', 'REQ-002'], acceptance: ['通过独立验收'], writePaths: ['tests/app.test.mjs'] },
-            ],
-          }),
-          toolCalls: [],
-          finishReason: 'stop',
-          receipt,
-        };
-      }
-      if (role === 'coding') {
-        const appSource = 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>Demo</main>" }; }, close(){} }; }';
-        if (purpose.startsWith('coding_layer_2_')) return writeHomeTest(receipt);
-        const content = purpose.startsWith('coding_layer_0_') ? appSource.replace('<main>Demo</main>', '<main></main>') : appSource;
-        return writeCodingFile(receipt, 'src/app.mjs', content);
-      }
-      if (role === 'verification') {
-        return { content: JSON.stringify({ coverageSummary: 'home', httpTestCode: httpScript, browserTestCode: browserScript }), toolCalls: [], finishReason: 'stop', receipt };
-      }
-      return { content: JSON.stringify({ verdict: 'pass', summary: 'All passed.', checklist: buildValidReviewChecklist(), issues: [] }), toolCalls: [], finishReason: 'stop', receipt };
-    },
-  });
-}
+import { createLocalSqliteRuntime, createMockLlmForRole } from './helpers/studio-fixture.mjs';
 
 async function verifyDesktopWorkbenchFlow(page, startBtn) {
   await startBtn.click();
@@ -119,7 +28,7 @@ async function verifyDesktopWorkbenchFlow(page, startBtn) {
 
   // Wait for live polling to complete and expose download link
   const downloadLink = page.locator('#automatic-download');
-  await downloadLink.waitFor({ state: 'visible', timeout: 15_000 });
+  await downloadLink.waitFor({ state: 'visible', timeout: 90_000 });
   const href = await downloadLink.getAttribute('href');
   assert.match(href || '', /\/automatic-delivery\/download$/u);
   assert.match(await page.locator('#run-select').textContent(), /Agentic · 已通过验收/u);
@@ -177,6 +86,10 @@ async function verifyDesktopWorkbenchFlow(page, startBtn) {
   assert.match(await page.locator('.artifact-content').textContent(), /设计规格：Demo/u);
 
   // Verify Homework 3: Observability & Retrospective Trace panel renders RTM Matrix, PSP Metrics, Formal Reports & Timeline
+  await verifyCoverageFilters(page);
+}
+
+async function verifyCoverageFilters(page) {
   await page.locator('[data-workspace-view="trace"]').click();
   await page.locator('#studio-trace-host').waitFor({ state: 'visible' });
   assert.match(await page.locator('#studio-trace-host').textContent(), /PM 任务拆解与编排完成|交付完成/u);
@@ -187,14 +100,73 @@ async function verifyDesktopWorkbenchFlow(page, startBtn) {
   // Verify the inspector, independent review, online preview, manifest and iteration.
   await page.locator('[data-delivery-step="delivery"]').click();
   await page.getByTestId('whitebox-node-inspector').waitFor({ state: 'visible', timeout: 10_000 });
+  const delivery = page.getByTestId('release-evidence');
+  await delivery.waitFor({ timeout: 5_000 });
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(() => {
+    const active = document.querySelector('[aria-label="交付进度"] [aria-current="step"]');
+    const b = active?.getBoundingClientRect();
+    return b && b.left >= 0 && b.right <= window.innerWidth;
+  }, null, { timeout: 3000 });
+  assert.match(await delivery.textContent(), /\d+\s*\/\s*\d+ 项/u);
+  await delivery.getByRole('button', { name: '查看接口测试用例' }).click({ timeout: 4000 });
+  assert.equal(await page.locator('[data-delivery-step="testing"]').getAttribute('aria-current'), 'page');
+  assert.equal(await page.locator('.st-mobile-tabs [aria-current="page"]').innerText(), '测试与审查');
+  assert.equal(await page.locator('.tf-run-head').count(), 0);
+  assert.equal(await page.getByTestId('agentic-iterate-section').count(), 0);
+  const origin = page.getByRole('group', { name: '测试记录来源' });
+  const verification = origin.getByRole('button', { name: '交付包复验' });
+  const acceptance = origin.getByRole('button', { name: '独立验收' });
+  await verification.waitFor({ timeout: 3000 });
+  assert.equal(await verification.getAttribute('aria-pressed'), 'true');
+  assert.match(await page.getByTestId('archive-evidence-key').innerText(), /ZIP [a-f0-9]{12}/u);
+  assert.equal(await page.getByTestId('test-results').getByText('原始日志').count(), 0);
+  await acceptance.click();
+  assert.equal(await acceptance.getAttribute('aria-pressed'), 'true');
+  assert.ok(await page.getByTestId('test-results').getByText('原始日志').isVisible());
+  await verification.click();
+  const find = page.getByLabel('搜索测试用例');
+  await find.fill('case-that-does-not-exist', { timeout: 4000 });
+  await page.getByText('没有匹配的用例').waitFor({ timeout: 4000 });
+  await find.clear();
+  assert.ok(await page.getByTestId('test-results').locator('.tf-samples > li').count() > 0);
+  const firstCase = page.getByTestId('test-results').locator('.tf-samples > li').first();
+  await firstCase.locator('summary').click();
+  assert.ok(await firstCase.locator('.tf-case-info').isVisible());
+  assert.match(await firstCase.innerText(), /验证通过/u);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+  await page.getByTestId('pipeline-node-release').click();
+  assert.equal(await page.locator('[data-delivery-step="delivery"]').getAttribute('aria-current'), 'page');
+  await page.setViewportSize(viewport);
+  assert.equal(await page.getByTestId('retry-node-open').count(), 0);
+  await page.locator('[data-delivery-step="meeting"]').click({ timeout: 5_000 });
+  await page.getByTestId('meeting-room').waitFor({ timeout: 5_000 });
   await page.getByTestId('pipeline-node-meeting').click();
   await page.getByTestId('inspector-tab-context').click();
   await page.getByTestId('inspector-context-pane').waitFor({ state: 'visible', timeout: 5_000 });
+  assert.match(await page.getByTestId('inspector-context-pane').textContent(), /实际调用的提示词/u);
+  const history = page.getByLabel('选择模型调用');
+  assert.ok(await history.locator('option').count() > 1);
+  await history.selectOption('1');
+  await page.getByText(/已读取本次 System 和 User 全文/u).waitFor({ timeout: 5000 });
+  await history.selectOption('0');
+  assert.match(await page.getByTestId('inspector-context-pane').textContent(), /上游输入/u);
   await page.getByTestId('pipeline-node-design_review').click();
   await page.getByTestId('inspector-artifacts-pane').waitFor({ state: 'visible', timeout: 5_000 });
   assert.match(await page.getByTestId('inspector-artifacts-pane').textContent(), /design-review-report\.md/u);
   await page.getByTestId('pipeline-node-api_test').click();
   await page.getByTestId('inspector-evidence-pane').waitFor({ state: 'visible', timeout: 5_000 });
+  for (const [id, label] of [['api_test', /HTTP/u], ['e2e_test', /Playwright|浏览器/u]]) {
+    await page.getByTestId('pipeline-node-' + id).click();
+    const tests = page.getByTestId('test-results');
+    assert.match(await tests.textContent({ timeout: 5000 }), label);
+    await tests.getByText('测试脚本').click();
+    assert.match(await page.getByLabel('选择节点文件').inputValue(), /test|spec/iu);
+    await page.getByTestId('inspector-tab-evidence').click();
+    await tests.getByText('原始日志').click();
+    assert.match(await page.getByLabel('选择节点文件').inputValue(), /log|result/iu);
+  }
   await page.getByTestId('pipeline-node-review').click();
   await page.getByTestId('inspector-evidence-pane').waitFor({ state: 'visible', timeout: 5_000 });
   assert.match(await page.getByTestId('inspector-evidence-pane').textContent(), /单 Agent 独立审查/u);
@@ -202,6 +174,9 @@ async function verifyDesktopWorkbenchFlow(page, startBtn) {
   await page.getByTestId('review-metrics-strip').waitFor({ state: 'visible', timeout: 5_000 });
   assert.match(await page.getByTestId('review-metrics-strip').textContent(), /缺陷密度 DD/u);
 
+  await page.getByText('查看审查报告').click();
+  assert.match(await page.getByLabel('选择节点文件').inputValue(), /review.*\.md$/u);
+  await page.locator('[data-delivery-step="delivery"]').click();
   await page.getByTestId('agentic-preview-start').waitFor({ state: 'visible', timeout: 10_000 });
   await page.getByTestId('agentic-preview-start').click();
   await page.getByTestId('agentic-preview-banner').waitFor({ state: 'visible', timeout: 10_000 });
@@ -215,6 +190,20 @@ async function verifyDesktopWorkbenchFlow(page, startBtn) {
   assert.match(await page.getByTestId('delivery-file-viewer').textContent(), /createApp/u);
 
   await page.getByTestId('agentic-iterate-section').waitFor({ state: 'visible' });
+
+  await page.locator('[data-workspace-view="trace"]').click();
+  const trace = page.getByTestId('rtm-matrix-card');
+  await trace.waitFor({ state: 'visible' });
+  assert.match(await trace.textContent(), /功能验证\s*\d+\s*\/\s*\d+/u);
+  assert.match(await page.getByTestId('psp-metrics-card').textContent(), /各节点最近一次记录/u);
+  const fullCount = await trace.locator('tbody tr').count();
+  assert.ok(fullCount > 0);
+  const unresolved = trace.getByRole('button', { name: /待核对/u });
+  await unresolved.click();
+  assert.equal(await trace.locator('tbody tr .st-st-passed').count(), 0);
+  await trace.getByRole('button', { name: /全部/u }).click();
+  assert.equal(await trace.locator('tbody tr').count(), fullCount);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
 }
 
 test('workbench UI supports starting, observing, and downloading an Agentic delivery run on Desktop (1440px) and Narrow (390px) Edge', async () => {
@@ -222,11 +211,11 @@ test('workbench UI supports starting, observing, and downloading an Agentic deli
   const app = await createApp({
     dataDir,
     agenticDeliveryDefault: true,
-    agenticLlmForRole: createMockLlmForRole(),
+    agenticLlmForRole: withBrowserJourney(createMockLlmForRole(), 'Demo'),
     agenticUseSandbox: false,
     agenticStartRuntime: createLocalSqliteRuntime(),
-    agenticRunBrowser: false,
-    agenticColdStartCheck: false,
+    agenticRunBrowser: true,
+    agenticColdStartCheck: checkLocalColdStart(createLocalSqliteRuntime()),
     agenticVerifyArchive: true,
     automaticDeliveryReady: { available: true, ready: true },
   });
@@ -273,6 +262,16 @@ test('workbench UI supports starting, observing, and downloading an Agentic deli
         await page.locator('.st-mobile-tabs button', { hasText: '任务编排图' }).click();
         await page.getByTestId('dag-tab-gantt').click();
         await page.getByTestId('dag-gantt-view').waitFor({ state: 'visible', timeout: 10_000 });
+        await page.locator('.st-mobile-tabs button', { hasText: '运行复盘' }).click();
+        const historyTab = page.locator('.st-mobile-tabs [aria-current="page"]');
+        await page.getByTestId('rtm-matrix-card').waitFor({ state: 'visible' });
+        assert.equal(await historyTab.count(), 1);
+        await page.setViewportSize({ width: 1280, height: 800 });
+        await page.setViewportSize({ width: 375, height: 812 });
+        await page.waitForFunction(() => {
+          const item = document.querySelector('.st-mobile-tabs [aria-current="page"]')?.getBoundingClientRect();
+          return item && item.width > 0 && item.left >= 0 && item.right <= innerWidth + 1;
+        }, null, { timeout: 5000 });
       }
 
       const dims = await page.evaluate(() => ({
@@ -296,11 +295,11 @@ test('workbench UI supports PRD human-in-the-loop approval gate (revise + approv
   const app = await createApp({
     dataDir,
     agenticDeliveryDefault: true,
-    agenticLlmForRole: createMockLlmForRole(),
+    agenticLlmForRole: withBrowserJourney(createMockLlmForRole(), 'Demo'),
     agenticUseSandbox: false,
     agenticStartRuntime: createLocalSqliteRuntime(),
-    agenticRunBrowser: false,
-    agenticColdStartCheck: false,
+    agenticRunBrowser: true,
+    agenticColdStartCheck: checkLocalColdStart(createLocalSqliteRuntime()),
     agenticVerifyArchive: true,
     automaticDeliveryReady: { available: true, ready: true },
   });
@@ -338,11 +337,34 @@ test('workbench UI supports PRD human-in-the-loop approval gate (revise + approv
     await page.locator('#automatic-consent').check();
     await page.locator('#confirm-automatic').click();
 
-    // Pauses cleanly at PRD approval gate and auto-opens prd.md
+    // On arrival the user can inspect the actual PRD, discussion and original records.
     const gate = page.getByTestId('prd-approval-gate');
-    await gate.waitFor({ state: 'visible', timeout: 15_000 });
+    await gate.waitFor({ state: 'visible', timeout: 90_000 });
     assert.match(await gate.textContent(), /第 1 轮/u);
     assert.match(await page.getByTestId('inspector-artifacts-pane').textContent(), /NABCD/u);
+
+    const full = page.getByTestId('inspector-artifacts-pane');
+    await full.locator('summary').first().click({ timeout: 3000 });
+    assert.match(await full.locator('article').innerText({ timeout: 3000 }), /NABCD/u);
+    const room = page.getByTestId('meeting-room');
+    assert.equal(await room.locator('.tf-seat').count(), 3);
+    const people = room.getByRole('navigation', { name: '会议导览' }).getByRole('button', { name: /查看.*提案/u });
+    assert.equal(await people.count(), 3);
+    await people.nth(1).click({ timeout: 3000 });
+    assert.equal(await room.locator('.tf-seat').nth(1).evaluate(node => node.open), true);
+    assert.match(await room.locator('.tf-seat').nth(1).innerText(), /架构师|产品经理|测试负责人/u);
+    await room.getByRole('button', { name: /回到会议结论/u }).click({ timeout: 3000 });
+    assert.ok(await room.getByText('会议结论', { exact: true }).isVisible());
+    await page.getByTestId('prd-approval-feedback').fill('待确认的文字');
+    await page.getByTestId('pipeline-node-api_test').click();
+    assert.equal(await page.locator('[data-delivery-step="testing"]').getAttribute('aria-current'), 'page');
+    await page.locator('[data-delivery-step="meeting"]').click();
+    assert.equal(await page.getByTestId('prd-approval-feedback').inputValue(), '待确认的文字');
+    await page.getByText('完整需求文档（PRD）').click();
+    assert.equal(await page.getByLabel('选择节点文件').inputValue(), 'prd.md');
+    await page.getByTestId('inspector-tab-discussion').click();
+    assert.equal(await page.getByTestId('prd-approval-feedback').inputValue(), '待确认的文字');
+    await page.getByTestId('prd-approval-feedback').fill('');
 
     // Submitting revise without feedback shows inline validation error
     await page.getByTestId('prd-revise-btn').click();
@@ -354,13 +376,16 @@ test('workbench UI supports PRD human-in-the-loop approval gate (revise + approv
     await page.waitForFunction(
       () => document.querySelector('[data-testid="prd-approval-gate"]')?.textContent?.includes('第 2 轮'),
       null,
-      { timeout: 15_000 },
+      { timeout: 90_000 },
     );
     assert.match(await gate.textContent(), /已修订 1 \/ 3 轮/u);
 
     // Also check narrow 390px layout while paused at PRD gate has zero horizontal overflow
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(150);
+    await page.getByRole('button', { name: '去确认' }).click({ timeout: 3000 });
+    const decisionBounds = await page.getByTestId('prd-approve-btn').boundingBox();
+    assert.ok(decisionBounds.y > 0 && decisionBounds.y + decisionBounds.height < 844);
     const narrowDims = await page.evaluate(() => ({
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
@@ -371,7 +396,7 @@ test('workbench UI supports PRD human-in-the-loop approval gate (revise + approv
     // Approve PRD and verify full pipeline runs to completion
     await page.getByTestId('prd-approval-feedback').fill('核对通过，准予进入设计规格');
     await page.getByTestId('prd-approve-btn').click();
-    await page.locator('#automatic-download').waitFor({ state: 'visible', timeout: 15_000 });
+    await page.locator('#automatic-download').waitFor({ state: 'visible', timeout: 90_000 });
 
     await page.getByTestId('pipeline-node-meeting').click();
     await page.getByTestId('prd-approved-badge').waitFor({ state: 'visible', timeout: 5_000 });

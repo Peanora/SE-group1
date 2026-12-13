@@ -332,6 +332,7 @@ async function runBudgetedCodingNode(t, { budget, priorCalls = 0, turns }) {
   const tasks = ['src/db.mjs', 'src/service.mjs', 'public/styles.css', 'src/app.mjs'].map((file, index) => ({
     id: 'TASK-00' + (index + 1), title: file, writePaths: [file], acceptance: ['Check ' + file],
   }));
+  tasks[3].writePaths.push('tests/app.test.mjs');
   const layers = [[0], [1, 2], [3]].map((indexes, layer) => ({ layer, taskIds: indexes.map(i => tasks[i].id) }));
   Object.assign(ctx, {
     attemptNumber: 1, attemptId: 'attempt-1', specResult: { spec: {} },
@@ -348,7 +349,16 @@ test('incremental budget keeps frontend and integration turns after 6 database a
       ...taskTurns('src/db.mjs', 'export const stock = 1;', 6),
       ...taskTurns('src/service.mjs', 'export const list = () => [];', 14),
       ...taskTurns('public/styles.css', 'body { color: black; }', 7),
-      ...taskTurns('src/app.mjs', incrementalApp, 2),
+      { toolCalls: [{ name: 'write_file', arguments: {
+        path: 'tests/app.test.mjs',
+        content: [
+          "import test from 'node:test';",
+          "import assert from 'node:assert/strict';",
+          "import { createApp } from '../src/app.mjs';",
+          "test('ready', async () => assert.equal((await (await createApp()).handle()).status, 200));",
+        ].join('\n'),
+      } }] },
+      writeAndFinish('src/app.mjs', incrementalApp),
     ],
   });
   assert.equal(ctx.lastCoding.status, 'completed', ctx.lastCoding.error);
@@ -884,4 +894,95 @@ test('agentic coder browserSmoke tolerates expected HTTP 401 on /api/auth/me dur
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }
+});
+
+test('a resumed integration repair gets one full work slot without shrinking the delivery budget', async t => {
+  const { allocateCodingBudget } = await import('../lib/agentic/nodes/context.mjs');
+  const ctx = {
+    limits: { ...AGENTIC_BUDGET }, totalCalls: 104, budgetOverrides: {}, controller: new AbortController(),
+    startedAt: Date.now(), codingDraft: { taskId: null }, taskPlan: { tasks: Array(6).fill({}) },
+  };
+  t.after(() => clearTimeout(ctx.timer));
+  const full = allocateCodingBudget(ctx, 6);
+  const previous = { ...ctx.limits };
+  const retry = allocateCodingBudget(ctx, 0);
+  assert.equal(retry.maxTurns, full.maxTurnsPerTask);
+  assert.equal(retry.timeoutMs, full.timeoutMs / 6);
+  assert.equal(ctx.limits.timeoutMs, previous.timeoutMs);
+  assert.equal(ctx.limits.maxTotalCalls, previous.maxTotalCalls);
+  ctx.budgetOverrides = { maxTotalCalls: 120, timeoutMs: 58_000, maxCoderTurnsPerAttempt: 8 };
+  Object.assign(ctx.limits, ctx.budgetOverrides);
+  assert.equal(allocateCodingBudget(ctx, 0).maxTurns, 8);
+  assert.equal(ctx.limits.maxTotalCalls, 120);
+  assert.equal(ctx.limits.timeoutMs, 58_000);
+});
+
+test('restoring directly at verification still allocates work for the planned browser journeys and respects explicit budgets', async t => {
+  const { allocateVerificationBudget } = await import('../lib/agentic/nodes/context.mjs');
+  const ctx = { limits: { ...AGENTIC_BUDGET }, totalCalls: 36, budgetOverrides: {}, runBrowser: true,
+    controller: new AbortController(), startedAt: Date.now(), specResult: { spec: {} },
+    designReview: { testPlan: { testMatrix: [
+      ...Array(6).fill({ viewport: 'desktop' }), ...Array(30).fill({ viewport: 'api' }),
+    ] } },
+  };
+  t.after(() => clearTimeout(ctx.timer));
+  allocateVerificationBudget(ctx);
+  assert.ok(ctx.limits.maxTotalCalls > ctx.totalCalls + 120);
+  assert.ok(ctx.limits.timeoutMs > 900_000);
+  const first = { ...ctx.limits };
+  allocateVerificationBudget(ctx);
+  assert.deepEqual(ctx.limits, first);
+  ctx.designReview.testPlan.testMatrix.push(...Array(40).fill({ viewport: 'api' }));
+  allocateVerificationBudget(ctx);
+  assert.deepEqual(ctx.limits, first);
+  ctx.budgetOverrides = { maxTotalCalls: 57, timeoutMs: 15_000 };
+  Object.assign(ctx.limits, ctx.budgetOverrides);
+  allocateVerificationBudget(ctx);
+  assert.equal(ctx.limits.maxTotalCalls, 57);
+  assert.equal(ctx.limits.timeoutMs, 15_000);
+});
+
+test('failed increment retains actual test location and the checked source without claiming a full check', async t => {
+  const file = 'tests/asset.test.mjs';
+  const source = 'import test from "node:test";\nimport assert from "node:assert/strict";\ntest("approve", () => {\n  assert.equal(stock, 1);\n});';
+  const failure = { file, name: 'approve', message: '3 !== 1', stack: 'AssertionError at TestContext.<anonymous> (tests/asset.test.mjs:4:10)' };
+  const runTests = async () => ({ ok: false, passed: 0, failed: 1, failures: [failure], cases: [{ name: 'approve', passed: false }] });
+  const result = await runIncrement(t, [['src/app.mjs'], [file], ['public/ui.js']], [
+    writeAndFinish('src/app.mjs', incrementalApp),
+    writeAndFinish(file, source),
+  ], { maxTurns: 2, maxTurnsPerTask: 1, runTests });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.selfChecks.length, 0);
+  assert.equal(result.layerCommits.length, 1);
+  const report = result.lastIncrementalCheck;
+  assert.equal(report?.ok, false);
+  assert.equal(report.sourceHash, (await import('../lib/agentic/coder/workspace.mjs')).computeSourceHash(result.files));
+  assert.equal(report.tests.failed, 1);
+  assert.equal(report.tests.failures[0].name, 'approve');
+  assert.match(report.tests.failures[0].location, /asset\.test\.mjs:4.*assert.equal\(stock, 1\)/u);
+  assert.ok(!report.smoke);
+});
+
+test('a blocking implementation defect cannot pass by repeating green checks on identical files', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'dev-rework-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  const before = [{ path: 'src/app.mjs', content: incrementalApp }];
+  const feedback = { blockingIssues: [{ severity: 'blocking', category: 'code_defect',
+    target: 'src/app.mjs', title: 'Wrong welcome', detail: 'Show Ready now instead of Ready.' }] };
+  const options = { rootDir, initialFiles: before, feedback, attempt: 2, requirements: 'Welcome',
+    startRuntime: createLocalMockRuntime(), useSandbox: false, browserSmoke: false };
+  const finish = { toolCalls: [{ name: 'finish', arguments: { summary: 'Everything passed' } }] };
+  const budget = await runAgenticCoder({ ...options, maxTurns: 1, llm: scriptedLlm([finish]) });
+  assert.equal(budget.status, 'failed');
+  assert.match(budget.error, /unchanged.*Wrong welcome/iu);
+  const fix = await runAgenticCoder({ ...options, maxTurns: 3, llm: scriptedLlm([
+    finish,
+    messages => {
+      assert.match(messages.at(-1).content, /unchanged.*Wrong welcome/iu);
+      return writeAndFinish('src/app.mjs', incrementalApp.replace('Ready', 'Ready now'));
+    },
+  ]) });
+  assert.equal(fix.status, 'completed', fix.error);
+  assert.equal(fix.turns, 2);
+  assert.match(fix.files.find(f => f.path === 'src/app.mjs').content, /Ready now/u);
 });
