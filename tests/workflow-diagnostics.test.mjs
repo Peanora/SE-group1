@@ -261,3 +261,35 @@ test('source compaction can keep complementary current ranges beyond the latest 
   for (let i = 0; i < 7; i++) assert.ok(source.includes('fragment-' + i));
   assert.deepEqual(result.map(r => r.tool_call_id), messages.map(r => r.tool_call_id));
 });
+
+test('a focused coding handoff keeps the approved contract and current controls without resending stale files', async () => {
+  const { buildCoderUserPrompt } = await import('../lib/agentic/prompts/coder.mjs');
+  const options = {
+    requirements: 'Handle rapid logout', retryNote: 'Preserve all assertions',
+    requirementsBaseline: { hash: 'current', decisions: ['Students see only their own requests'] },
+    existingFiles: [{ path: 'public/app.js', content: 'const obsoleteBody = true;' }],
+  };
+  assert.match(buildCoderUserPrompt(options), /obsoleteBody/u);
+  const prompt = buildCoderUserPrompt({ ...options, includeSource: false });
+  assert.doesNotMatch(prompt, /obsoleteBody/u);
+  for (const text of ['public/app.js', 'Preserve all assertions', 'Students see only their own requests']) assert.ok(prompt.includes(text));
+});
+
+test('an account switch failure gives Dev bounded, current reset and disabled-control locations', async () => {
+  const { sessionRepairContext } = await import('../lib/agentic/coder/probe-diagnostics.mjs');
+  const files = [{ path: 'public/app.js', content: [
+    'async function onLogoutClick() {', '  clearPrivateState();', '}',
+    'function clearPrivateState() {', '  state.user = null;', '}',
+    'const label = "not relevant";', 'state.mutationBusy = true;', 'finally {',
+    '  if (generation === current) state.mutationBusy = false;', '}',
+    'const password = "not for the report";', 'function updateBusyStates() {',
+    '  saveButton.disabled = state.mutationBusy;', '}', 'a.disabled = false;\n'.repeat(700),
+  ].join('\n') }, { path: 'src/app.mjs', content: 'server.disabled = true;' }];
+  const result = sessionRepairContext(files, 'A previously usable save button stayed disabled on return to the original account.');
+  assert.match(result, /public\/app\.js:4.*function clearPrivateState/u);
+  assert.match(result, /public\/app\.js:14.*saveButton.disabled/u);
+  assert.match(result, /state.mutationBusy = false/u);
+  assert.doesNotMatch(result, /not relevant|not for the report|server\.disabled/u);
+  assert.ok(result.length < 4300);
+  assert.equal(sessionRepairContext(files, ''), '');
+});
