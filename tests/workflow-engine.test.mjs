@@ -159,6 +159,7 @@ test('HTTP workflow editing, version locking, brownfield execution with human ga
   draft.targetRepoPath = repoDir;
   draft.sourceCommit = head;
   draft.nodes.find(n => n.id === 'meeting').requireHumanApproval = true;
+  draft.nodes.find(n => n.id === 'spec').requireHumanApproval = true;
   draft.nodes.find(n => n.id === 'design_review').enabled = false;
   draft.nodes.find(n => n.id === 'e2e_test').enabled = false;
   draft.nodes.find(n => n.id === 'review').dependsOn = ['api_test'];
@@ -194,11 +195,30 @@ test('HTTP workflow editing, version locking, brownfield execution with human ga
   assert.equal(pausedRun.status, 'awaiting_human');
   assert.equal(pausedRun.pendingHumanNodeId, 'meeting');
 
-  // 6. Approve human gate -> skips disabled design_review & e2e_test, edits worktree, runs npm test, passes review
+  const meeting = pausedRun.nodeTraces.meeting.meetingAudit;
+  assert.equal(meeting.proposals.length, 3);
+  assert.equal(meeting.prd.inScope[0].id, 'PRD-001');
+  assert.ok(meeting.sourceSegments.length);
+  assert.ok(meeting.consensusVotes.length);
+  const decision = (nodeId, feedback = '') => fetch(`${app.url}/api/projects/${project.id}/runs/${pausedRun.id}/control/human-decision`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nodeId, action: 'approve', feedback, awaitCompletion: true }),
+  });
+  assert.equal((await decision('planning')).status, 409);
+  const firstDecision = await decision('meeting', '保留现有 greet 功能。');
+  assert.equal(firstDecision.status, 200);
+  const { run: nextGate } = await firstDecision.json();
+  assert.equal(nextGate.status, 'awaiting_human');
+  assert.equal(nextGate.pendingHumanNodeId, 'spec');
+  assert.ok(nextGate.automaticDelivery.usage.calls > pausedRun.automaticDelivery.usage.calls);
+  assert.match(nextGate.nodeTraces.spec.promptsSent.at(-1).userPrompt, /保留现有 greet 功能/u);
+  assert.equal(nextGate.nodeTraces.meeting.attempt, pausedRun.nodeTraces.meeting.attempt);
+  assert.equal((await decision('meeting')).status, 409);
+  // 6. Approve the second gate -> skip disabled nodes and run tests and review.
   const approveRes = await fetch(`${app.url}/api/projects/${project.id}/runs/${pausedRun.id}/control/human-decision`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ nodeId: 'meeting', action: 'approve', awaitCompletion: true }),
+    body: JSON.stringify({ nodeId: 'spec', action: 'approve', awaitCompletion: true }),
   });
   assert.equal(approveRes.status, 200);
   const { run: finalRun } = await approveRes.json();
@@ -292,6 +312,11 @@ test('greenfield mode enforces locked WorkflowVersion custom human gate on plann
     body: JSON.stringify({ label: '绿地 planning 人工门禁' }),
   })).json();
 
+  const conflict = await fetch(`${app.url}/api/projects/${project.id}/runs`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workflowVersionId: version.id, executionMode: 'brownfield' }),
+  });
+  assert.equal(conflict.status, 409, 'A locked graph cannot be routed into another execution engine');
   const { run } = await (await fetch(`${app.url}/api/projects/${project.id}/runs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
