@@ -546,7 +546,10 @@ export function ExecutionView({
   const canRelease = isPassed && downloadReady;
   const failed = Object.values(ad?.nodeTraces ?? run.nodeTraces ?? {}).filter(n => n.status === 'failed');
   const failureLabel = failed.length > 1 ? failed.map(n => stageName(n.nodeId)).join('、') + '未通过' : here + '未通过';
-  const headline = canRelease ? '验收通过，可以交付' : isAwaitingPrd ? '请确认需求范围'
+  const detailOnly = canRelease && run.executionMode !== 'brownfield'
+    && (view === 'meeting' || view === 'testing' || (view === 'execution' && !!pinnedStage && pinnedStage !== 'release'));
+  const remaining = canRelease ? summarizeCoverage(run.rtm ?? ad?.rtm).gaps.length : 0;
+  const headline = canRelease ? (remaining ? '核心验收通过，可下载' : '验收通过，可以交付') : isAwaitingPrd ? '请确认需求范围'
     : isAwaitingHuman ? '请审核' + here : isPaused ? '已暂停在' + here
       : isRunning ? here + '进行中' : isFailed ? failureLabel : isPassed ? '本轮已结束' : '等待执行';
   const state = canRelease ? 'passed' : isFailed ? 'failed' : isAwaitingPrd || isAwaitingHuman ? 'waiting' : isRunning ? 'running' : 'idle';
@@ -557,7 +560,7 @@ export function ExecutionView({
   const selectedCheckpoint = checkpoints.find(c => c.id === checkpointId) ?? checkpoints[0];
   return (
     <div className="st-scroll-pane tf-execution">
-      <section className={'tf-run-head is-' + state}>
+      {(!detailOnly || previewActive) && <section className={'tf-run-head is-' + state}>
         <div className="tf-run-main">
           <StatusIcon size={25} className={isRunning ? 'st-spin' : ''} strokeWidth={1.8} />
           <div>
@@ -567,6 +570,7 @@ export function ExecutionView({
               {activeTasks.length > 0 && <span>任务 {doneTasks} / {activeTasks.length}</span>}
               {ad?.durationMs ? <span>{formatDuration(ad.durationMs)}</span> : null}
               {usage?.calls ? <span>{usage.calls} 次调用</span> : null}
+              {!!remaining && <span className="tf-gap-note">还有 {remaining} 项需求待核对</span>}
               {sseConnected && <span className="tf-live" data-testid="sse-live-pill">实时更新</span>}
             </div>
           </div>
@@ -638,7 +642,7 @@ export function ExecutionView({
           <summary>查看中断原因</summary>
           <p>{safeTrace(ad.error)}</p>
         </details> : isRunning && ad?.message && <p role="status" className="tf-run-message">{safeTrace(ad.message)}</p>}
-      </section>
+      </section>}
 
       {isAwaitingHuman && run.pendingHumanNodeId && onHumanDecision && (
         <section className="st-card st-human-gate-card" data-testid="generic-human-gate">
@@ -748,7 +752,7 @@ export function ExecutionView({
         </section>
       )}
 
-      <details className="tf-run-archive">
+      {!detailOnly && <details className="tf-run-archive">
         <summary>模型用量和版本记录<span>{usage?.calls ?? 0} 次调用</span></summary>
         <div className="tf-usage">
           <div><h3>用量明细</h3>
@@ -770,15 +774,15 @@ export function ExecutionView({
         </div>
         {attempts.map((att, i) => <p key={att.attemptId}>第 {i + 1} 轮　{att.candidateCommit?.slice(0, 9)}　{att.routing === 'accepted' ? '通过' : att.routing || att.status}
           {att.http && '　接口通过 ' + att.http.passed + ' 条'}{att.browser && '　浏览器通过 ' + att.browser.passed + ' 条'}</p>)}
-      </details>
-      {sseEvents.length > 0 && <details className="tf-run-archive" data-testid="sse-event-feed">
+      </details>}
+      {!detailOnly && sseEvents.length > 0 && <details className="tf-run-archive" data-testid="sse-event-feed">
         <summary>实时事件<span>最近 {sseEvents.length} 条</span></summary>
         {[...sseEvents].reverse().map((ev, i) => <div key={i} className="st-sse-row">
           <span>{formatTime(ev.timestamp, true)}</span><span>{ev.eventType}</span><span>{ev.nodeId && stageName(ev.nodeId)}</span>
         </div>)}
       </details>}
 
-      {canIterate && (
+      {!detailOnly && canIterate && (
         <section className="st-card st-iterate-card" data-testid="agentic-iterate-section" aria-label="基于当前版本继续修改">
           <header className="st-card-head">
             <h3><Sparkles size={15} /> 从当前版本继续开发</h3>
@@ -829,7 +833,7 @@ export function ExecutionView({
         </section>
       )}
 
-      {downloadReady && ad?.engine === 'agentic' && (
+      {!detailOnly && downloadReady && ad?.engine === 'agentic' && (
         <section className="st-card st-manifest-card" aria-label="交付源码清单与在线看码">
           <header className="st-card-head">
             <h3><FileArchive size={15} /> 交付文件</h3>

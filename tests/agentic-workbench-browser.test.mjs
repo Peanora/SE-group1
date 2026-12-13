@@ -113,6 +113,8 @@ async function verifyCoverageFilters(page) {
   await delivery.getByRole('button', { name: '查看接口测试用例' }).click({ timeout: 4000 });
   assert.equal(await page.locator('[data-delivery-step="testing"]').getAttribute('aria-current'), 'page');
   assert.equal(await page.locator('.st-mobile-tabs [aria-current="page"]').innerText(), '测试与审查');
+  assert.equal(await page.locator('.tf-run-head').count(), 0);
+  assert.equal(await page.getByTestId('agentic-iterate-section').count(), 0);
   const origin = page.getByRole('group', { name: '测试记录来源' });
   const verification = origin.getByRole('button', { name: '交付包复验' });
   const acceptance = origin.getByRole('button', { name: '独立验收' });

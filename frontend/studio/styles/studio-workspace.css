@@ -204,3 +204,5 @@
 .st-run-summary { overflow-wrap: anywhere; }
 .st-run-summary > small { display: block; }
 #automatic-delivery-form .st-modal-foot { flex: none; }
+
+.tf-run-main .tf-gap-note { color: var(--amber); font-weight: 600; }

@@ -114,11 +114,11 @@ export function NodeInspector({ run, automatic, busy, onPrdDecision, view, pinne
           <span className={'tf-state is-' + node.status}>{stateName[node.status] || node.status}</span>
           {selected === 'meeting' && node.meetingAudit && <small>第 {approval?.round ?? node.meetingAudit.round ?? 1} 轮</small>}
           {selected !== 'meeting' && node.attempt > 1 && <small>第 {node.attempt} 轮</small>}
-          {node.durationMs != null && <small>{formatDuration(node.durationMs)}</small>}
+          {node.durationMs != null && <small>{archiveStep === selected && active === 'evidence' ? '初验用时 ' : ''}{formatDuration(node.durationMs)}</small>}
         </div>
         {selected !== current && <button type="button" className="tf-link" onClick={() => onStageSelect('')}>回到{stageName(current)}<ArrowRight size={13} /></button>}
       </div>
-      {node.summary && !(active === 'evidence' && node.testSuite && node.status === 'passed') && (selected !== 'meeting' || !node.meetingAudit) && node.status !== 'pending' &&
+      {node.summary && !(active === 'evidence' && (node.testSuite || node.reviewSeats) && node.status === 'passed') && (selected !== 'meeting' || !node.meetingAudit) && node.status !== 'pending' &&
         <p className="tf-node-summary">{safeTrace(node.summary)}</p>}
       {allowRetry && <Retry key={run.id + selected} run={run} node={node} busy={busy} onRetryNode={onRetryNode} />}
       <div className="tf-tabs" aria-label="节点资料">
