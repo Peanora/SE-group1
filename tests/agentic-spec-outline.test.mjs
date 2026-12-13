@@ -157,6 +157,53 @@ test('outline honors explicit PRD review and keeps the original lightweight spec
   assert.equal(gated.result.spec, null);
 });
 
+function setSpecLimit(t, limit) {
+  const prior = process.env.LLM_MAX_TOKENS;
+  process.env.LLM_MAX_TOKENS = limit;
+  t.after(() => {
+    if (prior === undefined) delete process.env.LLM_MAX_TOKENS;
+    else process.env.LLM_MAX_TOKENS = prior;
+  });
+}
+
+test('short design retries a length stop against the same baseline and records both calls', async t => {
+  setSpecLimit(t, '15000');
+  const { result, requests } = await reachSpec(t, (_, n) => n === 1
+    ? { finishReason: 'length', content: '{"title":"unfinished' }
+    : { content: '{"title":"待办","features":["完成待办"]}' }, { requirements: '完成待办' });
+  assert.equal(result.status, 'awaiting_human', result.error);
+  assert.deepEqual(requests.map(r => r.purpose), ['design_spec', 'design_spec_recover']);
+  assert.deepEqual(requests.map(r => r.maxOutputTokens), [8192, 15000]);
+  assert.ok(requests.every(r => r.jsonMode && r.role === 'spec' && r.useConfiguredReasoning));
+  assert.deepEqual(requests[1].messages.slice(0, -1), requests[0].messages);
+  assert.doesNotMatch(JSON.stringify(requests[1].messages), /unfinished/u);
+  assert.equal(result.spec.title, '待办');
+  assert.equal(result.usage.calls, 2);
+  assert.equal(result.nodeTraces.spec.promptsSent.length, 2);
+  assert.ok(result.nodeTraces.spec.logs.some(log => log.category === 'spec_truncated'));
+});
+
+test('short design rejects even parseable length stops and respects a smaller configured limit', async t => {
+  setSpecLimit(t, '3072');
+  const { result, requests } = await reachSpec(t, () => ({ finishReason: 'length' }), { requirements: '完成待办' });
+  assert.equal(result.status, 'failed');
+  assert.match(result.error, /截断.*3072/u);
+  assert.deepEqual(requests.map(r => r.maxOutputTokens), [3072, 3072]);
+  assert.equal(result.usage.calls, 2);
+  assert.ok(!result.artifacts.some(file => file.name === 'spec.json'));
+  assert.equal(result.nodeTraces.planning.status, 'pending');
+});
+
+test('short design does not retry unrelated JSON errors or issue a request for invalid settings', async t => {
+  const invalid = await reachSpec(t, () => ({ content: 'not json' }), { requirements: '完成待办' });
+  assert.match(invalid.result.error, /JSON/u);
+  assert.equal(invalid.requests.length, 1);
+  setSpecLimit(t, 'not-a-number');
+  const config = await reachSpec(t, () => ({}), { requirements: '完成待办' });
+  assert.match(config.result.error, /LLM_MAX_TOKENS/u);
+  assert.equal(config.requests.length, 0);
+});
+
 test('outline model settings stay local to the outline request', async () => {
   const requests = [];
   const llm = createAgenticLlm({

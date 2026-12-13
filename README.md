@@ -193,7 +193,7 @@ docs/                                  状态与验证记录、接口约定、�
 | `LLM_MODEL` | 默认模型名（如 `deepseek-flash`）；也可按角色在「Agent 角色」分别绑定 |
 | `LLM_JSON_MODE` | `1`，优先启用 JSON 输出模式 |
 | `LLM_THINKING` | 可选，DeepSeek 思考开关（如 `disabled`） |
-| `LLM_MAX_TOKENS` | 可选，单次最大输出 Token 数（建议 `16384`） |
+| `LLM_MAX_TOKENS` | 完整设计规格（`design_spec`）的输出上限，默认 `16384`。首次最多请求 `8192`，若服务返回 `length`，按配置上限重新生成一次，计入模型用量。概要设计和其他节点使用各自的设置。 |
 | `LLM_TIMEOUT_MS` | `120000`，单次模型请求超时时间 |
 | `EXECUTION_SANDBOX_EXE` | 可选，支持 Windows MXC 隔离能力的原生执行器绝对路径 |
 
