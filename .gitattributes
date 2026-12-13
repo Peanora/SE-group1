@@ -1,0 +1,2 @@
+# Cold start and the host share .platform/web-worker.cjs and check its exact bytes.
+/lib/runtime/web-worker.cjs text eol=lf
