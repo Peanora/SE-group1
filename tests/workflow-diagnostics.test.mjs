@@ -285,3 +285,24 @@ test('an aborted Edge navigation stops promptly and cannot produce a passing smo
   assert.match(result.error, /cancelled|aborted/i);
   assert.ok(Date.now() - requestAt < 8_000);
 });
+
+test('entry route diagnostics explain an empty shell only for a matching HTML form', async () => {
+  const { entryRouteHint } = await import('../lib/agentic/coder/probe-diagnostics.mjs');
+  const files = [{ path: 'public/index.html', content: '<form><input type="text"><button>Send</button></form>' },
+    { path: 'src/app.mjs', content: 'const secret = "dont-copy";\nif (url.pathname === "/") return oldPage;\n' }];
+  const shell = { ok: true, interactiveControls: 0, visibleTestIds: [], hiddenTestIds: [] };
+  const diagnostic = entryRouteHint(files, shell);
+  assert.match(diagnostic, /GET \/.*public\/index.html/u);
+  assert.doesNotMatch(diagnostic, /dont-copy/u);
+  assert.equal(entryRouteHint(files, { ...shell, interactiveControls: 2 }), '');
+  assert.equal(entryRouteHint(files, { ...shell, hiddenTestIds: ['form'] }), '');
+  assert.equal(entryRouteHint([], shell), '');
+});
+
+test('Dev keeps the general data binding hint without an imposed account journey', async () => {
+  const { buildCoderSystemPrompt } = await import('../lib/agentic/prompts/coder.mjs');
+  for (const prompt of [buildCoderSystemPrompt(), buildCoderSystemPrompt({ isFinalLayer: false })]) {
+    assert.match(prompt, /actual route response keys/u);
+    assert.doesNotMatch(prompt, /saveAndLogout|rapid user switching|delayInitialSession|switch probe/iu);
+  }
+});
