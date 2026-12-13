@@ -63,6 +63,7 @@ export type DagNodeData = {
   perspective: DagPerspective;
   selected: boolean;
   dimmed: boolean;
+  compact?: boolean;
   activeHandles: { top: boolean; bottom: boolean; left: boolean; right: boolean };
   onSelect: (id: string) => void;
   onExpandStage?: (stageId: string) => void;

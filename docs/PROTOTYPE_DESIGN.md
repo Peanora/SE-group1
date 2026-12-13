@@ -12,7 +12,7 @@ HTTP 与 SQLite 验收使用平台的 Node 测试进程。[浏览器用例编排
 
 [设计节点](../lib/agentic/nodes/spec.mjs)和存量仓库流程复用[版本核对与条款映射](../lib/agentic/spec/design-basis.mjs)。原文登记时保留原文中的显式编号，讨论模式由详细设计返回对应的 PRD 编号。缺失引用保留待核对状态。只有详细设计阶段确定具体路由和数据结构。
 
-[执行图](../frontend/studio/dag/ExecutionMap.tsx)按[调度拓扑](../lib/agentic/workflow/topology.mjs)和执行节点记录展示进度。新建项目的验收处理器依次执行 HTTP、浏览器和审查。需求规格只显示文档状态，重试来源不明确时只显示目标。[开发依赖图](../frontend/studio/TaskDagView.tsx)单列任务计划、关键路径和实际开发记录，用例靠显式编号关联。
+[全流程 DAG 画布](../frontend/studio/dag/DagCanvas.tsx)按[调度拓扑](../lib/agentic/workflow/topology.mjs)和执行节点记录展示进度，支持缩放语义精简与关键路径切换。新建项目的验收处理器依次执行 HTTP、浏览器和审查。需求规格只显示文档状态，重试来源不明确时只显示目标。[任务编排视图](../frontend/studio/TaskDagView.tsx)整合全流程 DAG、甘特排期、任务清单与文档，用例靠显式编号关联。
 
 ## 运行与恢复
 

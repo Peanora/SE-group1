@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { requestJson } from '../shared/http';
 import { ToolMessages, ToolShell, workbenchUrl } from './shell';
 
 const roles = { owner: '负责人', reviewer: '评审者', observer: '观察者' };
@@ -21,15 +22,12 @@ const query = new URLSearchParams(location.search);
 const returnHref = workbenchUrl(query.get('project'), query.get('run'), query.get('view'));
 
 async function teamRequest<T>(route: string, method = 'GET', body?: object): Promise<T> {
-  const response = await fetch(`/api/team/${route}`, {
-    method, cache: 'no-store', credentials: 'same-origin',
-    ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  return requestJson<T>(`/api/team/${route}`, {
+    method,
+    cache: 'no-store',
+    ...(body ? { body } : {}),
+    fallbackError: '当前操作尚未确认，请刷新核对。',
   });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw Object.assign(new Error(data.error || '当前操作尚未确认，请刷新核对。'), { status: response.status });
-  }
-  return data;
 }
 
 function MemberRow({ member, disabled, onSave }: {

@@ -254,7 +254,7 @@ export function buildFullLifecycleGraph({
   const traces = ad?.nodeTraces ?? run?.nodeTraces ?? {};
   const baseline = baselineState(run, ad);
   const brownfield = (run?.executionMode ?? run?.workflowGraph?.executionMode) === 'brownfield';
-  const steps = stepsForRun(run, ad);
+  const steps = stepsForRun(run, ad, true);
   const wfNodeMap = new Map((run?.workflowGraph?.nodes ?? []).map(n => [n.id, n]));
   const schedTaskMap = new Map((schedule?.tasks ?? []).map(t => [t.id, t]));
 

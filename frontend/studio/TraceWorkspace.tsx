@@ -1,0 +1,269 @@
+import { useMemo, useState } from 'react';
+import { Activity, AlertCircle } from 'lucide-react';
+import { safeTrace } from '../../lib/agentic/diagnostics.mjs';
+import { formatDuration, formatTime } from './api';
+import { executionDetail, resultLabel, summarizeCoverage, verifiedCount } from './coverage';
+import { ContextGovernanceCard, DeliverySummaryPanel } from './DeliverySummaryPanel';
+import type { AutomaticDeliveryStatus, PspMetricsReport, RtmReport, RtmRow, RunEvent, RunRecord } from './types';
+
+const STAGE_LABELS: Record<string, string> = {
+  intake: '需求录入',
+  meeting: '需求会议',
+  spec: '设计规格',
+  plan: '任务编排',
+  architecture: '架构设计',
+  tasks: '任务编排',
+  coding: '编码自测',
+  verification: '独立验收',
+  testing: '测试审查',
+  review: '代码审查',
+  delivery: '交付复验',
+  export: '编码与交付',
+};
+
+function PspMetricsCard({ psp }: { psp: PspMetricsReport }) {
+  return (
+    <section className="st-card" data-testid="psp-metrics-card" aria-label="PSP 过程度量摘要">
+      <header className="st-card-head">
+        <h3>阶段用时与质量（PSP）</h3>
+        <span className="st-mono-muted">
+          {psp.size.totalSloc} SLOC · 测试比 {psp.size.testToCodeRatio} · 缺陷 {psp.quality.closedDefects}/{psp.quality.totalDefects} 关闭 · DD {psp.quality.defectDensity}/KLOC
+        </span>
+      </header>
+      <div className="st-psp-effort-wrap">
+        <small className="tf-timing-label">
+          本轮节点净耗时（各节点最近一次记录）：{formatDuration(psp.effort.tracedTotalMs)}；此前重试与等待计入「运行总历时」。
+        </small>
+        <div className="st-psp-bar" aria-label="阶段耗时占比条">
+          <div className="st-psp-seg is-design" style={{ width: `${psp.effort.analysisDesignPct}%` }}>
+            {psp.effort.analysisDesignPct >= 14 ? `分析设计 ${psp.effort.analysisDesignPct}%` : ''}
+          </div>
+          <div className="st-psp-seg is-coding" style={{ width: `${psp.effort.codingPct}%` }}>
+            {psp.effort.codingPct >= 14 ? `编码 ${psp.effort.codingPct}%` : ''}
+          </div>
+          <div className="st-psp-seg is-verify" style={{ width: `${psp.effort.verificationReviewPct}%` }}>
+            {psp.effort.verificationReviewPct >= 14 ? `测试审查 ${psp.effort.verificationReviewPct}%` : ''}
+          </div>
+        </div>
+        <div className="st-psp-legend">
+          <span><i className="is-design" /> 需求/设计/评审：{psp.effort.analysisDesignPct}% ({formatDuration(psp.effort.analysisDesignMs)})</span>
+          <span><i className="is-coding" /> 编码与自检：{psp.effort.codingPct}% ({formatDuration(psp.effort.codingMs)})</span>
+          <span><i className="is-verify" /> 接口/E2E/审查/交付：{psp.effort.verificationReviewPct}% ({formatDuration(psp.effort.verificationReviewMs)})</span>
+        </div>
+      </div>
+      {psp.pipRecommendations.length > 0 && (
+        <ul className="st-psp-pip-list">
+          {psp.pipRecommendations.map((rec, idx) => <li key={idx}>{rec}</li>)}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function rowChannelLabel(row: RtmRow): string {
+  const detail = executionDetail(row);
+  if (row.channels?.length) return `${row.channels.join(' + ')} · ${detail}`;
+  return detail;
+}
+
+function RtmMatrixCard({ rtm }: { rtm: RtmReport }) {
+  const [scope, setScope] = useState<'all' | 'functional' | 'nfr' | 'gaps'>('all');
+  const coverage = summarizeCoverage(rtm);
+  const { nfr, functional } = coverage;
+  const scopes = [['all', '全部'], ['functional', '功能'], ['nfr', '非功能'], ['gaps', '待核对']] as const;
+  const filter = scope === 'nfr' && !nfr.length ? 'all' : scope;
+
+  return (
+    <section className="st-card" data-testid="rtm-matrix-card" aria-label="RTM 全链路需求追踪矩阵">
+      <header className="st-card-head">
+        <h3>需求追踪矩阵（RTM）</h3>
+        <div className="st-flow-badges">
+          <span className="st-flow-pill">功能设计 {rtm.summary.designCoveragePct}%</span>
+          <span className="st-flow-pill">功能实现 {rtm.summary.implCoveragePct}%</span>
+          <span className={`st-flow-pill ${verifiedCount(functional) === functional.length ? 'st-pill-ok' : 'st-pill-warn'}`}>
+            功能验证 {verifiedCount(functional)} / {functional.length}
+          </span>
+          {!!nfr.length && (
+            <span className={`st-flow-pill ${verifiedCount(nfr) === nfr.length ? 'st-pill-ok' : 'st-pill-warn'}`}>
+              非功能验证 {verifiedCount(nfr)} / {nfr.length}
+            </span>
+          )}
+        </div>
+      </header>
+      {rtm.suiteSummary && (
+        <div className="tf-rtm-suite-banner" data-testid="rtm-suite-summary">
+          <strong>整套测试基线</strong>
+          <span>{rtm.suiteSummary}</span>
+        </div>
+      )}
+      <div className="tf-rtm-filters" role="group" aria-label="按需求类型或验证结果筛选">
+        {scopes.map(([key, label]) => (key === 'nfr' && !nfr.length ? null : (
+          <button key={key} type="button" aria-pressed={filter === key} onClick={() => setScope(key)}>
+            {label} <span>{coverage[key].length}</span>
+          </button>
+        )))}
+      </div>
+      <div className="st-manifest-table-wrap">
+        <table className="st-manifest-table tf-trace-table" data-testid="rtm-matrix-table">
+          <thead>
+            <tr>
+              <th>需求与实现</th>
+              <th>优先级</th>
+              <th>专属实测证据</th>
+              <th>状态</th>
+            </tr>
+          </thead>
+          <tbody>
+            {!coverage[filter].length && (
+              <tr><td colSpan={4}>{filter === 'gaps' ? '全部需求已验证' : '暂无此类需求'}</td></tr>
+            )}
+            {coverage[filter].map(row => (
+              <tr key={row.reqId}>
+                <td>
+                  <details>
+                    <summary><strong>{row.reqTitle}</strong> <small>{row.reqId}</small></summary>
+                    <dl>
+                      <dt>需求文档</dt><dd>{row.prdId || '尚未关联'}</dd>
+                      <dt>关联任务</dt><dd>{row.taskIds.join('、') || '尚未关联'}</dd>
+                      <dt>对应源码</dt><dd>{row.sourceFiles.join('、') || '尚未关联'}</dd>
+                      <dt>测试矩阵</dt><dd>{row.testMatrixIds.join('、') || '尚未关联'}</dd>
+                      {!!row.caseNames?.length && <><dt>匹配用例</dt><dd>{row.caseNames.join('、')}</dd></>}
+                    </dl>
+                  </details>
+                </td>
+                <td>{row.priority}</td>
+                <td>{rowChannelLabel(row)}</td>
+                <td>
+                  <span className={`st-ni-badge st-st-${row.status === 'verified' ? 'passed' : row.status === 'failed' ? 'failed' : 'pending'}`}>
+                    {resultLabel(row)}
+                  </span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+function RunEventsCard({ events }: { events: RunEvent[] }) {
+  const [onlyIssues, setOnlyIssues] = useState(false);
+  const [showAllEvents, setShowAllEvents] = useState(false);
+  const filteredEvents = useMemo(
+    () => (onlyIssues ? events.filter(e => e.level === 'error' || e.level === 'warn') : events),
+    [events, onlyIssues],
+  );
+  const recentEvents = showAllEvents ? filteredEvents : filteredEvents.slice(-12);
+
+  return (
+    <section className="st-card">
+      <header className="st-card-head">
+        <h3>运行记录（{filteredEvents.length}）</h3>
+        <div className="st-btn-row">
+          {filteredEvents.length > 12 && (
+            <button className="tf-link" type="button" onClick={() => setShowAllEvents(v => !v)}>
+              {showAllEvents ? '只看最近 12 条' : '展开全部记录'}
+            </button>
+          )}
+          <label className="st-inline-check">
+            <input type="checkbox" checked={onlyIssues} onChange={e => setOnlyIssues(e.target.checked)} />
+            <span>仅看异常与警告</span>
+          </label>
+        </div>
+      </header>
+      {filteredEvents.length === 0 ? (
+        <p className="st-muted-empty">暂无匹配的观测事件。</p>
+      ) : (
+        <ol className="st-timeline">
+          {recentEvents.map((ev, idx) => (
+            <li key={`${ev.sequence ?? idx}-${ev.time}`} className={`st-timeline-item st-lvl-${ev.level || 'info'}`}>
+              <span className="st-tl-dot" aria-hidden="true">{ev.level === 'error' ? <AlertCircle size={12} /> : null}</span>
+              <span className="st-tl-time">{formatTime(ev.time)}</span>
+              {ev.stageId && <span className="st-tl-stage">{STAGE_LABELS[ev.stageId] || ev.stageId}</span>}
+              <span className="st-tl-msg">{safeTrace(ev.message)}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+export function TraceView({
+  run,
+  automatic,
+}: {
+  run: RunRecord | null;
+  automatic: AutomaticDeliveryStatus | null;
+}) {
+  const ad = automatic ?? run?.automaticDelivery ?? null;
+  const attempts = ad?.attempts ?? [];
+  const rtm = run?.rtm ?? ad?.rtm ?? null;
+  const psp = run?.psp ?? ad?.psp ?? null;
+  const coverage = summarizeCoverage(rtm);
+  const records = (run?.artifacts ?? []).filter(artifact => !artifact.versionOf);
+
+  if (!run) {
+    return (
+      <div className="st-empty">
+        <Activity size={28} strokeWidth={1.5} />
+        <h3>暂无运行观测记录</h3>
+        <p>每次运行的阶段耗时、模型调用、RTM 需求追踪矩阵、PSP 度量与返工轨迹都会沉淀在这里，支持事后复盘。</p>
+      </div>
+    );
+  }
+
+  const summaryBadge = [
+    coverage.functional.length && `功能 ${verifiedCount(coverage.functional)}/${coverage.functional.length}`,
+    coverage.nfr.length && `非功能 ${verifiedCount(coverage.nfr)}/${coverage.nfr.length}`,
+  ].filter(Boolean).join('　·　');
+
+  return (
+    <div id="studio-trace-host" className="st-scroll-pane tf-history-pane">
+      <div className="tf-heading-line">
+        <h2>需求追踪与过程度量</h2>
+        {rtm && (
+          <span className={`tf-state is-${coverage.gaps.length ? 'awaiting_approval' : 'passed'}`}>
+            {summaryBadge || '暂无需求'}{coverage.gaps.length ? `　·　${coverage.gaps.length} 条待核对` : ''}
+          </span>
+        )}
+      </div>
+
+      <div className="st-metrics-grid">
+        <div className="st-metric-card">
+          <div className="st-metric-label">运行总历时（含重试）</div>
+          <div className="st-metric-value">{formatDuration(ad?.durationMs)}</div>
+        </div>
+        <div className="st-metric-card">
+          <div className="st-metric-label">本轮节点净耗时</div>
+          <div className="st-metric-value">{formatDuration(psp?.effort?.tracedTotalMs)}</div>
+        </div>
+        <div className="st-metric-card">
+          <div className="st-metric-label">模型调用 / 验收轮次</div>
+          <div className="st-metric-value">{ad?.usage?.calls ?? 0} 次 / {attempts.length} 轮</div>
+        </div>
+        <div className="st-metric-card">
+          <div className="st-metric-label">总产物数（1+3+证据）</div>
+          <div className="st-metric-value">{records.length} 份</div>
+        </div>
+      </div>
+
+      <ContextGovernanceCard
+        summary={run.deliverySummary ?? ad?.deliverySummary ?? null}
+        telemetry={run.contextTelemetry ?? ad?.contextTelemetry ?? null}
+        durationMs={ad?.durationMs}
+        tracedTotalMs={psp?.effort?.tracedTotalMs}
+        calls={ad?.usage?.calls}
+        unknownCalls={ad?.usage?.unknownUsageCalls}
+        inputTokens={ad?.usage?.inputTokens}
+        outputTokens={ad?.usage?.outputTokens}
+      />
+
+      {psp && <PspMetricsCard psp={psp} />}
+      {rtm && rtm.rows.length > 0 && <RtmMatrixCard rtm={rtm} />}
+      <DeliverySummaryPanel run={run} automatic={ad} showSummary={false} showGovernance={false} />
+      <RunEventsCard events={run.events ?? []} />
+    </div>
+  );
+}

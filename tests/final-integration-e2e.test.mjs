@@ -118,9 +118,8 @@ test('Final Integration E2E (Real Microsoft Edge Desktop + 390px Mobile): Workfl
 
   await page.goto(`${app.url}/?project=${encodeURIComponent(project.id)}`, { waitUntil: 'networkidle' });
 
-  // Switch to Task编排图 -> 流程设计器
-  await page.getByRole('button', { name: /任务编排图/u }).first().click();
-  await page.getByTestId('dag-tab-editor').click();
+  // Open top-level 工作流配置 directly from sidebar (no longer buried inside DAG!)
+  await page.locator('[data-workspace="workflow"]').click();
   await page.getByTestId('workflow-editor-panel').waitFor({ state: 'visible' });
 
   // Verify React Flow visual canvas editor, inspector, cross-critique toggle, and table view toggle
@@ -187,9 +186,10 @@ test('Final Integration E2E (Real Microsoft Edge Desktop + 390px Mobile): Workfl
   assert.match(auditCardText, /三席交叉质疑/u);
   assert.match(auditCardText, /原文分段/u);
 
-  // Merge accepted candidate branch cleanly back into host repo from UI
-  page.once('dialog', d => d.accept());
+  // Merge accepted candidate branch cleanly back into host repo using custom ConfirmModal (zero window.confirm!)
   await page.getByTestId('brownfield-merge-btn').click();
+  await page.getByTestId('confirm-modal').waitFor({ state: 'visible' });
+  await page.getByTestId('confirm-modal-accept').click();
   await page.getByTestId('brownfield-merged-badge').waitFor({ state: 'visible', timeout: 10_000 });
   const hostCalc = execFileSync('git', ['show', 'HEAD:calc.mjs'], { cwd: repoDir, encoding: 'utf8', windowsHide: true });
   assert.match(hostCalc, /export const triple/u);

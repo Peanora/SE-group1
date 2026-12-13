@@ -165,6 +165,7 @@ export interface RunArtifact {
   stageId?: string;
   nodeId?: string;
   kind?: string;
+  tier?: 'summary' | 'appendix' | 'evidence' | string;
   sha256?: string;
   bytes?: number;
   content: string;
@@ -558,6 +559,7 @@ export interface MeetingPrd {
 export interface RtmRow {
   isNfr?: boolean;
   caseNames?: string[];
+  channels?: string[];
   prdId: string;
   reqId: string;
   reqTitle: string;
@@ -566,10 +568,11 @@ export interface RtmRow {
   sourceFiles: string[];
   testMatrixIds: string[];
   executionSummary: string;
-  status: 'verified' | 'failed' | 'uncovered' | string;
+  status: 'verified' | 'failed' | 'uncovered' | 'untested' | 'unmapped_in_spec' | string;
 }
 
 export interface RtmReport {
+  suiteSummary?: string;
   rows: RtmRow[];
   summary: {
     totalReqs: number;
@@ -581,7 +584,81 @@ export interface RtmReport {
     verificationPassPct: number;
     uncoveredReqIds: string[];
     failedReqIds?: string[];
+    unmappedPrdIds?: string[];
   };
+}
+
+export interface DiagnosticItem {
+  id: string;
+  severity: 'blocking' | 'warning' | string;
+  stageId: string;
+  attribution: string;
+  title: string;
+  expected: string;
+  actual: string;
+  evidenceSnippet?: string;
+  recommendedRetryNode: string;
+  blastRadius: string[];
+}
+
+export interface DeliveryGateRow {
+  id: string;
+  label: string;
+  status: 'passed' | 'failed' | 'pending' | 'skipped' | string;
+  detail: string;
+}
+
+export interface ContextTelemetry {
+  totalCalls?: number;
+  totalEstimatedInputTokens?: number;
+  totalActualInputTokens?: number;
+  peakCallTokens?: number;
+  compactedCount?: number;
+  shardedCalls?: number;
+  duplicatePrefixRatio?: number | null;
+  droppedItems?: { slot?: string; reason?: string; savedTokens?: number }[];
+  byPurpose?: Record<string, { calls: number; estimatedInputTokens: number; actualInputTokens: number; peakTokens: number }>;
+}
+
+export interface DeliverySummary {
+  title: string;
+  executionMode: ExecutionMode | string;
+  verdict: 'passed' | 'pending' | 'failed' | 'stopped' | string;
+  headline: string;
+  gates: DeliveryGateRow[];
+  requirements: {
+    total: number;
+    verified: number;
+    passPct: number;
+    unmapped: number;
+    untested: number;
+    failed: number;
+    suiteSummary: string;
+  };
+  diagnostics: DiagnosticItem[];
+  governance: {
+    durationMs: number;
+    durationLabel: string;
+    llmCalls: number;
+    unknownUsageCalls: number;
+    inputTokens: number | null;
+    outputTokens: number | null;
+    peakCallTokens: number | null;
+    compactedCalls: number;
+    shardedCalls: number;
+    duplicatePrefixRatio: number | null;
+  };
+  archive?: {
+    sha256?: string;
+    bytes?: number;
+    verified?: boolean;
+    coldStartStatus?: string;
+    gitBranch?: string | null;
+    headCommitSha?: string | null;
+    changedFilesCount?: number;
+    merged?: boolean;
+  } | null;
+  markdown?: string;
 }
 
 export interface PspMetricsReport {
@@ -677,6 +754,8 @@ export interface AutomaticDeliveryStatus {
   schedule?: PlanSchedule | null;
   rtm?: RtmReport | null;
   psp?: PspMetricsReport | null;
+  deliverySummary?: DeliverySummary | null;
+  contextTelemetry?: ContextTelemetry | null;
   taskStatuses?: Record<string, TaskExecutionStatus> | null;
   layerCommits?: LayerCommitRecord[];
   taskCount?: number;
@@ -776,6 +855,8 @@ export interface RunRecord {
   schedule?: PlanSchedule | null;
   rtm?: RtmReport | null;
   psp?: PspMetricsReport | null;
+  deliverySummary?: DeliverySummary | null;
+  contextTelemetry?: ContextTelemetry | null;
   taskStatuses?: Record<string, TaskExecutionStatus> | null;
   layerCommits?: LayerCommitRecord[];
   artifacts?: RunArtifact[];
@@ -802,4 +883,5 @@ export interface ProjectDetail extends ProjectSummary {
   runs: RunRecord[];
 }
 
-export type StudioViewId = 'requirements' | 'meeting' | 'prd' | 'spec' | 'tasks' | 'execution' | 'testing' | 'delivery' | 'trace';
+export type WorkspaceId = 'design' | 'orchestration' | 'verification' | 'delivery';
+export type StudioViewId = 'requirements' | 'meeting' | 'prd' | 'spec' | 'tasks' | 'workflow' | 'execution' | 'testing' | 'delivery' | 'trace';

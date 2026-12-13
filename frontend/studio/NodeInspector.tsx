@@ -18,6 +18,8 @@ type Props = {
   pinnedStage: string;
   onStageSelect: (id: string) => void;
   busy: boolean;
+  prdDraft?: string;
+  onPrdDraftChange?: (value: string) => void;
   onRetryNode: (nodeId: string, feedback: string) => Promise<void>;
   onPrdDecision?: (action: 'approve' | 'revise', text?: string) => Promise<void>;
 };
@@ -69,7 +71,9 @@ function filesForNode(node: NodeTrace, run: RunRecord) {
   return node.nodeId === 'spec' ? linked.sort((a, b) => Number(b.name === 'spec.md') - Number(a.name === 'spec.md')) : linked;
 }
 
-export function NodeInspector({ run, automatic, busy, onPrdDecision, view, pinnedStage, onStageSelect, onRetryNode }: Props) {
+export function NodeInspector({
+  run, automatic, busy, prdDraft, onPrdDraftChange, onPrdDecision, view, pinnedStage, onStageSelect, onRetryNode,
+}: Props) {
   const ad = automatic ?? run.automaticDelivery ?? null;
   const traces = ad?.nodeTraces ?? run.nodeTraces ?? {};
   const status = ad?.status ?? run.status;
@@ -77,8 +81,9 @@ export function NodeInspector({ run, automatic, busy, onPrdDecision, view, pinne
   const approval = ad?.prdApproval ?? run.prdApproval;
   const current = currentStage(run, ad);
   const baseline = baselineState(run, ad);
-  const [comment, setComment] = useState('');
-  useEffect(() => setComment(''), [run.id, approval?.round, approval?.prdHash]);
+  const [localComment, setLocalComment] = useState('');
+  const comment = onPrdDraftChange ? (prdDraft ?? '') : localComment;
+  const setComment = onPrdDraftChange ?? setLocalComment;
   const [tab, setTab] = useState<Tab | null>(null);
   const [chosen, chooseFile] = useState('');
   const [archiveStep, selectArchive] = useState('');
@@ -94,7 +99,7 @@ export function NodeInspector({ run, automatic, busy, onPrdDecision, view, pinne
   const allowRetry = ['failed', 'paused', 'interrupted', 'interrupted_recoverable', 'stopped'].includes(status)
     && (ad?.engine === 'agentic' || run.executionMode === 'brownfield') && node.status !== 'pending' && node.status !== 'skipped';
   const select = (id: string) => {
-    if (!steps.some(s => s.id === id)) return;
+    if (id !== 'prd' && !steps.some(s => s.id === id)) return;
     selectArchive('');
     onStageSelect(id);
     chooseFile('');

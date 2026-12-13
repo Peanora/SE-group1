@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { requestJson } from '../shared/http';
 import { McpManagerPanel } from './McpPanel';
 import { ToolMessages, ToolShell, workbenchUrl } from './shell';
 
@@ -48,16 +49,15 @@ function nativeRunId(value?: string | number | null) {
 }
 
 async function factoryRequest(url: string, body?: object, timeout = 30_000): Promise<FactoryContext> {
-  const response = await fetch(url, {
-    cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(timeout),
-    ...(body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  const result = await requestJson<FactoryContext>(url, {
+    cache: 'no-store',
+    timeoutMs: timeout,
+    ...(body ? { method: 'POST', body } : {}),
+    fallbackError: 'Factory 请求失败。',
   });
-  const result = await response.json().catch(() => null);
-  if (!response.ok) {
-    const detail = result?.message ?? result?.error?.message ?? result?.error;
-    throw new Error(typeof detail === 'string' ? detail : `Factory 请求失败（HTTP ${response.status}）`);
+  if (!result || typeof result !== 'object' || Array.isArray(result)) {
+    throw new Error('Factory 返回的数据格式有误。');
   }
-  if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('Factory 返回的数据格式有误。');
   return result;
 }
 

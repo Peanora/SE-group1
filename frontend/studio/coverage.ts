@@ -6,6 +6,7 @@ export const resultLabel = (row: RtmRow) => {
   if (row.status === 'verified') return '已验证';
   if (row.status === 'failed') return '失败';
   if (row.status === 'untested') return '未实测';
+  if (row.status === 'unmapped_in_spec') return '未入规格';
   return '未覆盖';
 };
 export const executionDetail = (row: RtmRow) => {

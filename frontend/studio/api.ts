@@ -1,3 +1,4 @@
+import { requestJson } from '../shared/http';
 import type {
   ArchiveManifest,
   AuditEventRecord,
@@ -17,21 +18,6 @@ import type {
   WorkflowGraphDraft,
   WorkflowVersionRecord,
 } from './types';
-
-async function requestJson<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const response = await fetch(url, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options.headers || {}),
-    },
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error((data as { error?: string }).error || `请求失败 (${response.status})`);
-  }
-  return data as T;
-}
 
 export const studioApi = {
   health: () => requestJson<HealthInfo>('/api/health', { cache: 'no-store' }),
@@ -221,11 +207,11 @@ export function formatTime(value?: string, full = false): string {
 export function formatDuration(ms?: number | null): string {
   if (!Number.isFinite(ms) || ms == null || ms < 0) return '—';
   if (ms < 1000) return `${Math.round(ms)} ms`;
-  const sec = ms / 1000;
-  if (sec < 60) return `${sec.toFixed(1)}s`;
-  const min = Math.floor(sec / 60);
-  const rem = Math.round(sec % 60);
-  return `${min}m ${rem}s`;
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec < 60) return `${(ms / 1000).toFixed(1)}s`;
+  const min = Math.floor(totalSec / 60);
+  const rem = totalSec % 60;
+  return rem > 0 ? `${min}m ${rem}s` : `${min}m`;
 }
 
 export function escapeHtml(value = ''): string {

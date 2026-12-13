@@ -1,0 +1,426 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { studioApi } from './api';
+import type {
+  AutomaticDeliveryStatus,
+  HealthInfo,
+  NodeTrace,
+  ProjectDetail,
+  ProjectSummary,
+  RunRecord,
+  SseEventFrame,
+} from './types';
+
+const TERMINAL_OR_GATE_STATUSES = new Set([
+  'completed',
+  'succeeded',
+  'failed',
+  'stopped',
+  'interrupted',
+  'paused',
+  'interrupted_recoverable',
+  'awaiting_prd_approval',
+  'awaiting_human',
+]);
+
+export function mergeDelivery(run: RunRecord | null, flags?: AutomaticDeliveryStatus | null) {
+  const state = run?.automaticDelivery;
+  if (!state || !flags) return state ?? flags ?? null;
+  if (state.status !== flags.status) return state;
+  return { ...state, ...flags };
+}
+
+function patchNodeTrace(traces: Record<string, NodeTrace> | null | undefined, frame: SseEventFrame): Record<string, NodeTrace> | null {
+  if (!frame.nodeId) return traces ?? null;
+  const current = traces?.[frame.nodeId];
+  const base: NodeTrace = current ?? {
+    nodeId: frame.nodeId,
+    title: frame.nodeId,
+    agentRole: '',
+    mode: '',
+    attempt: 1,
+    status: 'running',
+  };
+  if (frame.eventType === 'node.status') {
+    const nextStatus = typeof frame.status === 'string' ? frame.status : base.status;
+    const nextSummary = typeof frame.message === 'string' ? frame.message : base.summary;
+    return { ...(traces || {}), [frame.nodeId]: { ...base, status: nextStatus, summary: nextSummary } };
+  }
+  if (frame.eventType === 'node.log' && typeof frame.message === 'string') {
+    const logs = [...(base.logs || []), {
+      time: frame.timestamp,
+      level: frame.level || 'info',
+      category: frame.kind || 'sse',
+      message: frame.message,
+      ...(frame.detail ? { detail: frame.detail } : {}),
+    }].slice(-120);
+    return { ...(traces || {}), [frame.nodeId]: { ...base, logs } };
+  }
+  return traces ?? null;
+}
+
+export function applySseFrameToRun(run: RunRecord, frame: SseEventFrame): RunRecord {
+  const nextTraces = patchNodeTrace(run.nodeTraces, frame);
+  if (frame.eventType === 'run.status') {
+    const nextStatus = typeof frame.status === 'string' ? frame.status : run.status;
+    const nextMsg = typeof frame.message === 'string' ? frame.message : run.automaticDelivery?.message;
+    return {
+      ...run,
+      status: nextStatus === 'completed' ? 'completed' : nextStatus === 'failed' || nextStatus === 'stopped' ? 'failed' : run.status,
+      currentNodeId: frame.nodeId || run.currentNodeId,
+      nodeTraces: nextTraces,
+      automaticDelivery: run.automaticDelivery
+        ? { ...run.automaticDelivery, status: nextStatus, message: nextMsg }
+        : run.automaticDelivery,
+    };
+  }
+  if (nextTraces !== run.nodeTraces) {
+    return { ...run, currentNodeId: frame.nodeId || run.currentNodeId, nodeTraces: nextTraces };
+  }
+  return run;
+}
+
+export function applySseFrameToAutomatic(ad: AutomaticDeliveryStatus | null, frame: SseEventFrame): AutomaticDeliveryStatus | null {
+  if (!ad) return null;
+  const nextTraces = patchNodeTrace(ad.nodeTraces, frame);
+  if (frame.eventType === 'run.status') {
+    return {
+      ...ad,
+      status: typeof frame.status === 'string' ? frame.status : ad.status,
+      message: typeof frame.message === 'string' ? frame.message : ad.message,
+      nodeTraces: nextTraces,
+    };
+  }
+  return nextTraces !== ad.nodeTraces ? { ...ad, nodeTraces: nextTraces } : ad;
+}
+
+export function needsFullRefreshOnFrame(frame: SseEventFrame): boolean {
+  if (frame.eventType === 'checkpoint.created' || frame.eventType === 'node.artifact') return true;
+  if (frame.eventType === 'run.status') {
+    return typeof frame.status === 'string' && TERMINAL_OR_GATE_STATUSES.has(frame.status);
+  }
+  if (frame.eventType === 'node.status') {
+    return frame.status === 'passed' || frame.status === 'failed';
+  }
+  return false;
+}
+
+export interface RunContextValue {
+  health: HealthInfo | null;
+  projects: ProjectSummary[];
+  project: ProjectDetail | null;
+  sortedRuns: RunRecord[];
+  currentRun: RunRecord | null;
+  automatic: AutomaticDeliveryStatus | null;
+  activeRunStatus: string;
+  isRunActive: boolean;
+  awaiting: boolean;
+  sseConnected: boolean;
+  sseEvents: SseEventFrame[];
+  prdDraft: string;
+  setPrdDraft: (value: string) => void;
+  setProjects: (list: ProjectSummary[]) => void;
+  setProject: React.Dispatch<React.SetStateAction<ProjectDetail | null>>;
+  setAutomatic: React.Dispatch<React.SetStateAction<AutomaticDeliveryStatus | null>>;
+  bootstrap: () => Promise<void>;
+  loadProject: (projectId: string, preferredRunId?: string) => Promise<RunRecord | null>;
+  selectRun: (runId: string) => Promise<RunRecord | null>;
+  refreshCurrentRun: () => Promise<void>;
+}
+
+const RunContext = createContext<RunContextValue | null>(null);
+
+function useRunSync(params: {
+  projectId: string;
+  runId: string;
+  hasAuto: boolean;
+  activeRunStatus: string;
+  selectionRef: React.MutableRefObject<number>;
+  setProject: React.Dispatch<React.SetStateAction<ProjectDetail | null>>;
+  setAutomatic: React.Dispatch<React.SetStateAction<AutomaticDeliveryStatus | null>>;
+}) {
+  const { projectId, runId, hasAuto, activeRunStatus, selectionRef, setProject, setAutomatic } = params;
+  const inFlightRef = useRef(false);
+  const pendingForceRef = useRef(false);
+  const lastUpdateRef = useRef<string | undefined>(undefined);
+  const activeStatusRef = useRef(activeRunStatus);
+  activeStatusRef.current = activeRunStatus;
+
+  const syncRun = useCallback(async (force = false) => {
+    if (!projectId || !runId || document.hidden) return;
+    if (inFlightRef.current) {
+      if (force) pendingForceRef.current = true;
+      return;
+    }
+    const snapshot = selectionRef.current;
+    inFlightRef.current = true;
+    try {
+      let auto = hasAuto ? await studioApi.getAutomaticStatus(projectId, runId).catch(() => null) : null;
+      if (snapshot !== selectionRef.current) return;
+      if (!force && auto?.updatedAt && auto.updatedAt === lastUpdateRef.current && auto.status === activeStatusRef.current) return;
+      const { run } = await studioApi.getRun(projectId, runId);
+      if (run.automaticDelivery && run.automaticDelivery.status !== auto?.status) {
+        auto = await studioApi.getAutomaticStatus(projectId, runId).catch(() => null);
+      }
+      if (snapshot !== selectionRef.current) return;
+      lastUpdateRef.current = run.updatedAt;
+      setProject(prev => prev?.id === projectId ? { ...prev, runs: prev.runs.map(r => (r.id === run.id ? run : r)) } : prev);
+      setAutomatic(mergeDelivery(run, auto));
+    } catch {
+      // Fallback tick retries transient network errors.
+    } finally {
+      inFlightRef.current = false;
+      if (pendingForceRef.current) {
+        pendingForceRef.current = false;
+        void syncRun(true);
+      }
+    }
+  }, [projectId, runId, hasAuto, selectionRef, setProject, setAutomatic]);
+
+  return { syncRun, lastUpdateRef };
+}
+
+function useRunLiveStream(params: {
+  project: ProjectDetail | null;
+  currentRun: RunRecord | null;
+  isRunActive: boolean;
+  awaiting: boolean;
+  activeRunStatus: string;
+  selectedRunId: string;
+  loadedSelection: number;
+  approvalRound?: number;
+  selectionRef: React.MutableRefObject<number>;
+  setProject: React.Dispatch<React.SetStateAction<ProjectDetail | null>>;
+  setAutomatic: React.Dispatch<React.SetStateAction<AutomaticDeliveryStatus | null>>;
+}) {
+  const {
+    project, currentRun, isRunActive, awaiting, activeRunStatus,
+    selectedRunId, loadedSelection, approvalRound, selectionRef, setProject, setAutomatic,
+  } = params;
+  const [sseConnected, setSseConnected] = useState(false);
+  const [sseEvents, setSseEvents] = useState<SseEventFrame[]>([]);
+  const sseConnectedRef = useRef(false);
+  const lastFrameAtRef = useRef(0);
+  const prevActiveKeyRef = useRef('');
+
+  const projectId = project?.id ?? '';
+  const runId = currentRun?.id ?? '';
+  const hasAuto = Boolean(currentRun?.automaticDelivery);
+  const { syncRun, lastUpdateRef } = useRunSync({
+    projectId, runId, hasAuto, activeRunStatus, selectionRef, setProject, setAutomatic,
+  });
+
+  useEffect(() => {
+    const key = `${projectId}:${runId}`;
+    if (isRunActive) {
+      prevActiveKeyRef.current = key;
+    } else if (prevActiveKeyRef.current === key && key !== ':') {
+      prevActiveKeyRef.current = '';
+      void syncRun(true);
+    }
+  }, [isRunActive, projectId, runId, syncRun]);
+
+  useEffect(() => {
+    if (!projectId || !runId) {
+      sseConnectedRef.current = false;
+      setSseConnected(false);
+      setSseEvents([]);
+      return;
+    }
+    let cancelled = false;
+    let sawError = false;
+    let refreshTimer: number | undefined;
+    lastUpdateRef.current = currentRun?.updatedAt;
+
+    const scheduleRefresh = (delayMs = 450) => {
+      if (refreshTimer !== undefined) return;
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = undefined;
+        if (!cancelled) void syncRun(true);
+      }, delayMs);
+    };
+
+    let es: EventSource | null = null;
+    if (isRunActive && typeof window !== 'undefined' && typeof window.EventSource === 'function') {
+      es = new EventSource(`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/events`);
+      lastFrameAtRef.current = Date.now();
+      const onFrame = (ev: MessageEvent) => {
+        if (cancelled) return;
+        lastFrameAtRef.current = Date.now();
+        try {
+          const frame = JSON.parse(ev.data) as SseEventFrame;
+          if (frame.eventType === 'heartbeat') return;
+          setSseEvents(prev => [...prev.slice(-39), frame]);
+          setProject(prev => prev?.id === projectId
+            ? { ...prev, runs: prev.runs.map(r => (r.id === runId ? applySseFrameToRun(r, frame) : r)) }
+            : prev);
+          setAutomatic(prev => applySseFrameToAutomatic(prev, frame));
+          if (needsFullRefreshOnFrame(frame)) {
+            if (frame.eventType === 'run.status') void syncRun(true);
+            else scheduleRefresh(500);
+          }
+        } catch { /* ignore malformed frame */ }
+      };
+      es.onopen = () => {
+        if (cancelled) return;
+        sseConnectedRef.current = true;
+        setSseConnected(true);
+        lastFrameAtRef.current = Date.now();
+        if (sawError) { sawError = false; void syncRun(true); }
+      };
+      es.onerror = () => {
+        if (cancelled) return;
+        sawError = true;
+        sseConnectedRef.current = false;
+        setSseConnected(false);
+      };
+      for (const name of ['run.status', 'node.status', 'node.log', 'node.artifact', 'checkpoint.created']) {
+        es.addEventListener(name, onFrame as EventListener);
+      }
+    } else {
+      sseConnectedRef.current = false;
+      setSseConnected(false);
+    }
+
+    const watch = isRunActive || awaiting;
+    const onVisible = () => { if (!document.hidden) void syncRun(); };
+    if (watch) document.addEventListener('visibilitychange', onVisible);
+    const fallbackTimer = watch ? window.setInterval(() => {
+      if (!sseConnectedRef.current || Date.now() - lastFrameAtRef.current > 15_000 || awaiting) void syncRun();
+    }, awaiting ? 8000 : 3000) : null;
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisible);
+      if (es) es.close();
+      if (fallbackTimer) window.clearInterval(fallbackTimer);
+      window.clearTimeout(refreshTimer);
+      sseConnectedRef.current = false;
+      setSseConnected(false);
+    };
+  }, [isRunActive, awaiting, projectId, runId, selectedRunId, loadedSelection, approvalRound, syncRun, lastUpdateRef, setProject, setAutomatic]);
+
+  useEffect(() => setSseEvents([]), [projectId, runId]);
+  const clearSseEvents = useCallback(() => setSseEvents([]), []);
+  return { sseConnected, sseEvents, clearSseEvents };
+}
+
+export function RunProvider({
+  children,
+  onBootstrapError,
+  onRunAutoLoaded,
+}: {
+  children: ReactNode;
+  onBootstrapError: (msg: string) => void;
+  onRunAutoLoaded?: (run: RunRecord | null) => void;
+}) {
+  const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [project, setProject] = useState<ProjectDetail | null>(null);
+  const [selectedRunId, setSelectedRunId] = useState<string>('');
+  const [automatic, setAutomatic] = useState<AutomaticDeliveryStatus | null>(null);
+  const [prdDraftMap, setPrdDraftMap] = useState<Record<string, string>>({});
+  const selectionRef = useRef(0);
+  const [loadedSelection, setLoadedSelection] = useState(0);
+
+  const sortedRuns = useMemo(() => (
+    [...(project?.runs ?? [])].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+  ), [project]);
+
+  const currentRun = useMemo<RunRecord | null>(() => (
+    sortedRuns.find(r => r.id === selectedRunId) ?? sortedRuns[0] ?? null
+  ), [sortedRuns, selectedRunId]);
+
+  const activeRunStatus = automatic?.status ?? currentRun?.automaticDelivery?.status ?? currentRun?.status ?? '';
+  const isRunActive = Boolean(project && currentRun && ['queued', 'running', 'stopping', 'pausing', 'stop_requested'].includes(activeRunStatus));
+  const awaiting = ['awaiting_prd_approval', 'awaiting_human'].includes(activeRunStatus);
+
+  const { sseConnected, sseEvents, clearSseEvents } = useRunLiveStream({
+    project, currentRun, isRunActive, awaiting, activeRunStatus,
+    selectedRunId, loadedSelection, approvalRound: automatic?.prdApproval?.round,
+    selectionRef, setProject, setAutomatic,
+  });
+
+  const prdDraftKey = `${currentRun?.id ?? ''}:${automatic?.prdApproval?.round ?? currentRun?.prdApproval?.round ?? 1}`;
+  const prdDraft = prdDraftMap[prdDraftKey] ?? '';
+  const setPrdDraft = useCallback((value: string) => {
+    setPrdDraftMap(prev => ({ ...prev, [prdDraftKey]: value }));
+  }, [prdDraftKey]);
+
+  const loadProject = useCallback(async (projectId: string, preferredRunId?: string) => {
+    const request = ++selectionRef.current;
+    const { project: full } = await studioApi.getProject(projectId);
+    if (selectionRef.current !== request) return null;
+    const runs = [...(full.runs ?? [])].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    const targetRun = runs.find(r => r.id === preferredRunId) ?? runs[0] ?? null;
+    const status = targetRun?.automaticDelivery
+      ? await studioApi.getAutomaticStatus(full.id, targetRun.id).catch(() => targetRun.automaticDelivery)
+      : null;
+    if (selectionRef.current !== request) return null;
+    setLoadedSelection(request);
+    setProject(full);
+    setSelectedRunId(targetRun?.id ?? '');
+    setAutomatic(mergeDelivery(targetRun, status));
+    clearSseEvents();
+    if (!preferredRunId) onRunAutoLoaded?.(targetRun);
+    const url = new URL(window.location.href);
+    url.searchParams.set('project', full.id);
+    window.history.replaceState(null, '', url);
+    return targetRun;
+  }, [onRunAutoLoaded, clearSseEvents]);
+
+  const bootstrap = useCallback(async () => {
+    try {
+      const [h, { projects: list }] = await Promise.all([studioApi.health(), studioApi.listProjects()]);
+      setHealth(h);
+      setProjects(list);
+      const paramProj = new URLSearchParams(window.location.search).get('project');
+      const target = list.find(p => p.id === paramProj) ?? list[0];
+      if (target) await loadProject(target.id);
+      else { setProject(null); setSelectedRunId(''); setAutomatic(null); }
+    } catch (err) {
+      onBootstrapError(err instanceof Error ? err.message : '无法连接本地服务');
+    }
+  }, [loadProject, onBootstrapError]);
+
+  const selectRun = useCallback(async (runId: string) => {
+    if (!project) return null;
+    const request = ++selectionRef.current;
+    const { run } = await studioApi.getRun(project.id, runId);
+    const auto = run.automaticDelivery ? await studioApi.getAutomaticStatus(project.id, runId).catch(() => run.automaticDelivery) : null;
+    if (request !== selectionRef.current) return null;
+    setProject(prev => prev?.id === project.id ? { ...prev, runs: prev.runs.map(r => (r.id === run.id ? run : r)) } : prev);
+    setLoadedSelection(request);
+    setSelectedRunId(runId);
+    setAutomatic(mergeDelivery(run, auto));
+    clearSseEvents();
+    return run;
+  }, [project, clearSseEvents]);
+
+  const refreshCurrentRun = useCallback(async () => {
+    if (!project || !currentRun) return;
+    const snapshot = selectionRef.current;
+    const { run } = await studioApi.getRun(project.id, currentRun.id);
+    const auto = run.automaticDelivery ? await studioApi.getAutomaticStatus(project.id, currentRun.id).catch(() => null) : null;
+    if (snapshot !== selectionRef.current) return;
+    setProject(prev => prev?.id === project.id ? { ...prev, runs: prev.runs.map(r => (r.id === run.id ? run : r)) } : prev);
+    setAutomatic(mergeDelivery(run, auto));
+  }, [project, currentRun]);
+
+  useEffect(() => { void bootstrap(); }, [bootstrap]);
+
+  return (
+    <RunContext.Provider value={{
+      health, projects, project, sortedRuns, currentRun, automatic, activeRunStatus, isRunActive, awaiting,
+      sseConnected, sseEvents, prdDraft, setPrdDraft, setProjects, setProject, setAutomatic,
+      bootstrap, loadProject, selectRun, refreshCurrentRun,
+    }}>
+      {children}
+    </RunContext.Provider>
+  );
+}
+
+export function useRunContext() {
+  const ctx = useContext(RunContext);
+  if (!ctx) throw new Error('useRunContext must be used inside RunProvider');
+  return ctx;
+}

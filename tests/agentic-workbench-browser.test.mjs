@@ -33,14 +33,16 @@ async function verifyDesktopWorkbenchFlow(page, startBtn) {
   assert.match(href || '', /\/automatic-delivery\/download$/u);
   assert.match(await page.locator('#run-select').textContent(), /Agentic · 已通过验收/u);
 
-  // Verify the compact 6-step inline workflow stepper renders cleanly in the 52px header
-  for (const stepId of ['source', 'spec', 'plan', 'coding', 'testing', 'delivery']) {
-    assert.equal(await page.locator(`[data-delivery-step="${stepId}"]`).count(), 1, `Missing workflow step ${stepId}`);
+  // Verify the 4-workspace sidebar architecture + top-level workflow config entry
+  for (const wsId of ['design', 'orchestration', 'verification', 'delivery', 'workflow']) {
+    assert.equal(await page.locator(`[data-workspace="${wsId}"]`).count(), 1, `Missing workspace link ${wsId}`);
   }
 
-  // Unified Full-Lifecycle DAG presents all real workflow stages + expanded coding sub-tasks.
+  // Unified Full-Lifecycle DAG under 执行与编排 -> 任务编排图 presents all real workflow stages + expanded coding sub-tasks.
+  await page.locator('[data-workspace="orchestration"]').click();
   await page.locator('[data-delivery-step="plan"]').click();
   await verifyLifecycleDag(page);
+  assert.match(await page.getByTestId('dag-count-meta').textContent(), /主阶段.*开发任务/u);
   const task1 = page.locator('[data-task="TASK-001"]').first();
   await task1.waitFor({ state: 'visible', timeout: 10_000 });
   await page.getByTestId('cpm-summary-bar').waitFor({ state: 'visible' });
@@ -82,16 +84,23 @@ async function verifyDesktopWorkbenchFlow(page, startBtn) {
   await page.keyboard.press('Escape');
   await page.waitForTimeout(120);
 
-  // Verify Homework 1: clicking 规格 opens the Requirements & Design Spec split view
+  // Verify Homework 1: 需求与设计 -> 设计规格 opens Design Spec view
+  await page.locator('[data-workspace="design"]').click();
   await page.locator('[data-delivery-step="spec"]').click();
   await page.locator('.artifact-content').waitFor({ state: 'visible' });
   assert.match(await page.locator('.artifact-content').textContent(), /设计规格：Demo/u);
 
-  // Verify Homework 3: Observability & Retrospective Trace panel renders RTM Matrix, PSP Metrics, Formal Reports & Timeline
+  // Verify Homework 3: 交付与复盘 -> 交付总览 (1+3 pyramid) & 需求追踪与度量 (RTM/PSP)
   await verifyCoverageFilters(page);
 }
 
 async function verifyCoverageFilters(page) {
+  await page.locator('[data-workspace="delivery"]').click();
+  await page.getByTestId('delivery-summary-card').waitFor({ state: 'visible', timeout: 10_000 });
+  await page.getByTestId('unified-gate-table').waitFor({ state: 'visible' });
+  await page.getByTestId('context-governance-card').waitFor({ state: 'visible' });
+  await page.getByTestId('raw-evidence-drawer').waitFor({ state: 'visible' });
+
   await page.locator('[data-workspace-view="trace"]').click();
   await page.locator('#studio-trace-host').waitFor({ state: 'visible' });
   assert.match(await page.locator('#studio-trace-host').textContent(), /PM 任务拆解与编排完成|交付完成/u);
@@ -113,8 +122,8 @@ async function verifyCoverageFilters(page) {
   }, null, { timeout: 3000 });
   assert.match(await delivery.textContent(), /\d+\s*\/\s*\d+ 项/u);
   await delivery.getByRole('button', { name: '查看接口测试用例' }).click({ timeout: 4000 });
-  assert.equal(await page.locator('[data-delivery-step="testing"]').getAttribute('aria-current'), 'page');
-  assert.equal(await page.locator('.st-mobile-tabs [aria-current="page"]').innerText(), '测试与审查');
+  assert.equal(await page.locator('[data-workspace="verification"]').getAttribute('aria-current'), 'page');
+  assert.equal(await page.locator('.st-mobile-tabs [aria-current="page"]').innerText(), '测试审查');
   assert.equal(await page.locator('.tf-run-head').count(), 0);
   assert.equal(await page.getByTestId('agentic-iterate-section').count(), 0);
   const origin = page.getByRole('group', { name: '测试记录来源' });
@@ -142,6 +151,7 @@ async function verifyCoverageFilters(page) {
   assert.equal(await page.locator('[data-delivery-step="delivery"]').getAttribute('aria-current'), 'page');
   await page.setViewportSize(viewport);
   assert.equal(await page.getByTestId('retry-node-open').count(), 0);
+  await page.locator('[data-workspace="design"]').click();
   await page.locator('[data-delivery-step="meeting"]').click({ timeout: 5_000 });
   await page.getByTestId('meeting-room').waitFor({ timeout: 5_000 });
   await page.getByTestId('pipeline-node-meeting').click();
@@ -187,7 +197,7 @@ async function verifyCoverageFilters(page) {
 
   await page.getByText('查看审查报告').click();
   assert.match(await page.getByLabel('选择节点文件').inputValue(), /review.*\.md$/u);
-  await page.locator('[data-delivery-step="delivery"]').click();
+  await page.locator('[data-workspace="delivery"]').click();
   await page.getByTestId('agentic-preview-start').waitFor({ state: 'visible', timeout: 10_000 });
   await page.getByTestId('agentic-preview-start').click();
   await page.getByTestId('agentic-preview-banner').waitFor({ state: 'visible', timeout: 10_000 });
@@ -218,7 +228,10 @@ async function verifyCoverageFilters(page) {
 }
 
 async function verifyLifecycleDag(page) {
-  const openDag = () => page.locator('[data-delivery-step="plan"]').click();
+  const openDag = async () => {
+    await page.locator('[data-workspace="orchestration"]').click();
+    await page.locator('[data-delivery-step="plan"]').click();
+  };
   const canvas = page.getByTestId('lifecycle-dag-canvas');
   await canvas.waitFor({ state: 'visible', timeout: 10_000 });
   const stageSteps = await canvas.locator('[data-flow-step]').evaluateAll(nodes => nodes.map(n => n.dataset.flowStep));
@@ -244,7 +257,7 @@ async function verifyLifecycleDag(page) {
   assert.match(await page.getByTestId('inspector-artifacts-pane').textContent(), /设计规格/u);
   await openDag();
   await canvas.waitFor({ state: 'visible', timeout: 10_000 });
-  assert.ok(await canvas.locator('[data-task="TASK-001"]').isVisible());
+  await canvas.locator('[data-task="TASK-001"]').waitFor({ state: 'visible', timeout: 5_000 });
   // Toggle collapse/expand coding sub-tasks inside the unified DAG
   await page.getByTestId('toggle-coding-tasks').click();
   await canvas.locator('[data-flow-step="coding"]').waitFor({ state: 'visible', timeout: 5_000 });
@@ -321,20 +334,24 @@ test('workbench UI supports starting, observing, and downloading an Agentic deli
       if (viewport.name === 'desktop') {
         await verifyDesktopWorkbenchFlow(page, startBtn);
       } else {
-        // On narrow 390px viewport, verify the completed Agentic run, Gantt chart & download link render cleanly without overflow
+        // On narrow 390px viewport, verify 4 single-row workspace tabs, DAG, Gantt & trace render cleanly without overflow
         const downloadLink = page.locator('#automatic-download');
         await downloadLink.waitFor({ state: 'visible', timeout: 10_000 });
-        await page.locator('.st-mobile-tabs button', { hasText: '任务编排图' }).click();
+        assert.equal(await page.locator('.st-mobile-tabs button').count(), 4);
+        await page.locator('[data-mobile-workspace="orchestration"]').click();
+        await page.locator('[data-delivery-step="plan"]').click();
         await page.getByTestId('lifecycle-dag-canvas').waitFor({ state: 'visible', timeout: 10_000 });
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
         await page.locator('[data-flow-step="prd"]').click();
         await page.getByTestId('dag-open-stage-detail').click();
         assert.ok(await page.getByTestId('requirements-baseline').isVisible());
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
-        await page.locator('.st-mobile-tabs button', { hasText: '任务编排图' }).click();
+        await page.locator('[data-mobile-workspace="orchestration"]').click();
+        await page.locator('[data-delivery-step="plan"]').click();
         await page.getByTestId('dag-tab-gantt').click();
         await page.getByTestId('dag-gantt-view').waitFor({ state: 'visible', timeout: 10_000 });
-        await page.locator('.st-mobile-tabs button', { hasText: '运行复盘' }).click();
+        await page.locator('[data-mobile-workspace="delivery"]').click();
+        await page.locator('[data-workspace-view="trace"]').click();
         const historyTab = page.locator('.st-mobile-tabs [aria-current="page"]');
         await page.getByTestId('rtm-matrix-card').waitFor({ state: 'visible' });
         assert.equal(await historyTab.count(), 1);
@@ -428,13 +445,14 @@ test('workbench UI supports PRD human-in-the-loop approval gate (revise + approv
     await room.getByRole('button', { name: /回到会议结论/u }).click({ timeout: 3000 });
     assert.ok(await room.getByText('会议结论', { exact: true }).isVisible());
     await page.getByTestId('prd-approval-feedback').fill('待确认的文字');
-    await page.getByTestId('pipeline-node-prd').click({ timeout: 3000 });
+    assert.equal(await page.getByTestId('pipeline-node-prd').count(), 0, 'Pseudo-step prd should not inflate the 10-step bar');
+    await page.getByTestId('pipeline-prd-baseline').click({ timeout: 3000 });
     assert.match(await page.getByTestId('requirements-baseline').innerText(), /待确认/u);
     await page.getByTestId('pipeline-node-meeting').click();
     assert.equal(await page.getByTestId('prd-approval-feedback').inputValue(), '待确认的文字');
     await page.getByTestId('pipeline-node-api_test').click();
-    assert.equal(await page.locator('[data-delivery-step="testing"]').getAttribute('aria-current'), 'page');
-    await page.locator('[data-delivery-step="meeting"]').click();
+    assert.equal(await page.locator('[data-workspace="verification"]').getAttribute('aria-current'), 'page');
+    await page.locator('[data-workspace="design"]').click();
     assert.equal(await page.getByTestId('prd-approval-feedback').inputValue(), '待确认的文字');
     await page.getByText('完整需求文档（PRD）').click();
     assert.equal(await page.getByLabel('选择节点文件').inputValue(), 'prd.md');

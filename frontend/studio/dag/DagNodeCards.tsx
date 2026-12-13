@@ -64,7 +64,7 @@ export const StageBand = memo(function StageBand({ data }: NodeProps<StageBandNo
 });
 
 export const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode>) {
-  const { item, perspective, selected, dimmed, activeHandles, onSelect, onExpandStage } = data;
+  const { item, perspective, selected, dimmed, compact, activeHandles, onSelect, onExpandStage } = data;
   const phase = item.phase || '工程任务';
   const reqs = item.requirementIds ?? [];
   const roleMeta = pickItemRoleMeta(item);
@@ -81,6 +81,7 @@ export const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode
         showCritical && perspective === 'schedule' ? 'is-critical' : '',
         selected ? 'is-selected' : '',
         dimmed ? 'is-dimmed' : '',
+        compact ? 'is-compact' : '',
       ].filter(Boolean).join(' ')}
       data-task={item.id}
       data-flow-step={item.stageId || undefined}
@@ -120,7 +121,7 @@ export const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode
         </span>
       </div>
 
-      {/* Rich Body: Title + Description/Seats + Real/CPM Metrics Row */}
+      {/* Rich Body: Title + Seats / Description + Real/CPM Metrics Row (Semantic-Zoom Compact hides verbose details <70%) */}
       <div className="dag-node-body">
         <div className="dag-node-title" title={item.title}>{item.title}</div>
 
@@ -132,13 +133,13 @@ export const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode
               </span>
             ))}
           </div>
-        ) : (item.metricText || item.description) ? (
+        ) : !compact && (item.metricText || item.description) ? (
           <div className="dag-node-desc" title={item.metricText || item.description}>
             {item.metricText || item.description}
           </div>
         ) : null}
 
-        {item.kind === 'task' && (
+        {!compact && item.kind === 'task' && (
           perspective === 'schedule' && item.cpm ? (
             <div className="dag-cpm-row">
               <span>{item.estimate?.storyPoints ? `${item.estimate.storyPoints} SP · ` : ''}{item.cpm.expectedHours}h</span>
@@ -165,8 +166,8 @@ export const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode
         )}
       </div>
 
-      {/* Rich Footer */}
-      <div className="dag-node-foot">
+      {/* Rich Footer (always kept for collapsed expand link, trimmed in semantic-zoom compact mode) */}
+      {(!compact || item.kind === 'collapsed_stage') && <div className="dag-node-foot">
         {item.kind === 'collapsed_stage' && item.collapsedStageId && onExpandStage ? (
           <>
             <span className="dag-foot-meta">已折叠 {item.collapsedCount ?? 0} 个节点</span>
@@ -205,7 +206,7 @@ export const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode
             </span>
           </>
         )}
-      </div>
+      </div>}
 
       <Handle id="s-right" type="source" position={Position.Right} className={`dag-handle${activeHandles.right ? '' : ' is-ghost'}`} />
       <Handle id="s-bottom" type="source" position={Position.Bottom} className={`dag-handle${activeHandles.bottom ? '' : ' is-ghost'}`} />

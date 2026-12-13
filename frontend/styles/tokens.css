@@ -3,30 +3,30 @@
  */
 :root {
   /* Surfaces & Neutrals */
-  --tf-canvas: #f4f6fa;
-  --tf-rail: #fafbfd;
+  --tf-canvas: #f3f5f9;
+  --tf-rail: #f8fafc;
   --tf-surface: #ffffff;
-  --tf-subtle: #f1f4f9;
-  --tf-hover: #eaeef6;
-  --tf-active: #e2e8f4;
+  --tf-subtle: #eff3f8;
+  --tf-hover: #e8edf5;
+  --tf-active: #dfe7f4;
 
   /* Borders & Dividers */
-  --tf-border: #e2e8f0;
-  --tf-border-strong: #cbd5e1;
-  --tf-border-subtle: #eef2f6;
+  --tf-border: #dfe5ee;
+  --tf-border-strong: #c6d0df;
+  --tf-border-subtle: #edf1f7;
 
   /* Typography / Ink */
   --tf-ink: #0f172a;
   --tf-ink-secondary: #334155;
-  --tf-ink-muted: #64748b;
-  --tf-ink-faint: #94a3b8;
+  --tf-ink-muted: #5b687c;
+  --tf-ink-faint: #8a97ab;
 
-  /* Brand Accent — Refined Indigo-Cobalt (harmonized with DAG role tones) */
-  --tf-accent: #4338ca;
-  --tf-accent-hover: #3730a3;
+  /* Brand Accent — Precision Engineering Cobalt */
+  --tf-accent: #2d46b9;
+  --tf-accent-hover: #223696;
   --tf-accent-soft: #eef2ff;
-  --tf-accent-line: #c7d2fe;
-  --tf-focus-ring: rgba(67, 56, 202, 0.18);
+  --tf-accent-line: #c5d1fb;
+  --tf-focus-ring: rgba(45, 70, 185, 0.18);
 
   /* Semantic Status Palette */
   --tf-pass: #0f766e;

@@ -369,6 +369,18 @@ code { font-family: var(--tf-font-mono); }
   color: var(--tf-warn);
   border: 1px solid var(--tf-warn-line);
 }
+.st-nav-badge.is-fail {
+  font-family: var(--tf-font-sans);
+  background: var(--tf-fail-soft);
+  color: var(--tf-fail);
+  border: 1px solid var(--tf-fail-line);
+}
+.st-nav-badge.is-pass {
+  font-family: var(--tf-font-sans);
+  background: var(--tf-pass-soft);
+  color: var(--tf-pass);
+  border: 1px solid var(--tf-pass-line);
+}
 
 .st-runs-section {
   margin-top: 4px;
@@ -624,12 +636,69 @@ code { font-family: var(--tf-font-mono); }
   border-color: var(--tf-accent-line);
   color: var(--tf-accent);
 }
+.st-btn-danger {
+  background: var(--tf-fail);
+  color: #ffffff;
+  box-shadow: var(--tf-shadow-xs);
+}
+.st-btn-danger:hover:not(:disabled) { background: #9f1239; }
 .st-btn-danger-ghost {
   background: var(--tf-fail-soft);
   border-color: var(--tf-fail-line);
   color: var(--tf-fail);
 }
 .st-btn-danger-ghost:hover:not(:disabled) { background: #ffe4e6; }
+
+/* Contextual Secondary Sub-Navigation Strip */
+.tf-subnav {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 41px;
+  padding: 0 22px;
+  background: var(--tf-surface);
+  border-bottom: 1px solid var(--tf-border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tf-subnav::-webkit-scrollbar { display: none; }
+.tf-subnav-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--tf-ink-muted);
+  font-size: 13px;
+  font-weight: 540;
+  white-space: nowrap;
+  flex: none;
+  transition: color 120ms ease;
+}
+.tf-subnav-tab:hover { color: var(--tf-ink); }
+.tf-subnav-tab.is-active {
+  color: var(--tf-accent);
+  font-weight: 650;
+}
+.tf-subnav-tab.is-active::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 0;
+  height: 2.5px;
+  border-radius: 2px 2px 0 0;
+  background: var(--tf-accent);
+}
+
+.tf-inline-row { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tf-mt-10 { margin-top: 10px; }
+.tf-text-fail { color: var(--tf-fail); }
+.tf-text-accent { color: var(--tf-accent); }
 
 .st-icon-btn {
   width: 30px;

@@ -76,9 +76,9 @@
   font-weight: 600;
 }
 .dag-exec-mode-pill.is-parallel {
-  background: #eef2ff;
-  border-color: #c7d2fe;
-  color: #4338ca;
+  background: var(--tf-accent-soft);
+  border-color: var(--tf-accent-line);
+  color: var(--tf-accent);
 }
 
 .dag-stage-wrap {
@@ -97,19 +97,19 @@
   background: radial-gradient(circle at 50% 0%, rgba(79, 70, 229, 0.03), transparent 55%), var(--tf-canvas);
 }
 
-/* Stage Swimlane Bands (Restored & Elevated Original Style) */
-.react-flow__node-stageBand {
-  pointer-events: none !important;
+/* Stage Swimlane Bands */
+.react-flow .react-flow__node-stageBand {
+  pointer-events: none;
 }
 
 .dag-band {
   border-radius: 14px;
-  border: 1px dashed #cbd5e1;
-  background: rgba(255, 255, 255, 0.72);
+  border: 1px dashed var(--tf-border-strong);
+  background: rgba(255, 255, 255, 0.76);
   pointer-events: none;
   box-sizing: border-box;
   overflow: hidden;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
+  box-shadow: var(--tf-shadow-xs);
 }
 
 .dag-band.is-coding-zone {
@@ -270,10 +270,28 @@
   background: #e4e4e7;
 }
 .dag-node.dag-status-passed::before { background: var(--tf-pass); }
-.dag-node.dag-status-running::before { background: #4f46e5; }
-.dag-node.dag-status-waiting::before { background: #d97706; }
+.dag-node.dag-status-running::before { background: var(--tf-accent); }
+.dag-node.dag-status-waiting::before { background: var(--tf-warn); }
 .dag-node.dag-status-failed::before { background: var(--tf-fail); }
-.dag-node.is-critical::before { background: #ea580c; }
+.dag-node.is-critical::before { background: var(--tf-critical); }
+
+.dag-node.is-compact {
+  min-height: 92px;
+}
+.dag-node.is-compact .dag-node-header {
+  padding: 8px 10px 6px 8px;
+}
+.dag-node.is-compact .dag-node-phase,
+.dag-node.is-compact .dag-drag-grip {
+  display: none;
+}
+.dag-node.is-compact .dag-node-body {
+  padding: 8px 11px 10px;
+}
+.dag-node.is-compact .dag-node-title {
+  font-size: 14px;
+  -webkit-line-clamp: 2;
+}
 
 .dag-node.dag-status-skipped {
   opacity: 0.68;
@@ -303,18 +321,18 @@
   background: linear-gradient(180deg, #eef2ff 0%, #ffffff 48%);
 }
 
-.dag-handle {
-  width: 9px !important;
-  height: 9px !important;
-  background: var(--tf-surface) !important;
-  border: 1.5px solid #94a3b8 !important;
+.react-flow .dag-handle {
+  width: 9px;
+  height: 9px;
+  background: var(--tf-surface);
+  border: 1.5px solid var(--tf-ink-faint);
 }
-.dag-handle.is-ghost {
-  opacity: 0 !important;
-  pointer-events: none !important;
+.react-flow .dag-handle.is-ghost {
+  opacity: 0;
+  pointer-events: none;
 }
-.dag-node.is-selected .dag-handle { border-color: #4f46e5 !important; }
-.dag-node.dag-status-passed .dag-handle { border-color: var(--tf-pass) !important; }
+.react-flow .dag-node.is-selected .dag-handle { border-color: var(--tf-accent); }
+.react-flow .dag-node.dag-status-passed .dag-handle { border-color: var(--tf-pass); }
 
 .dag-node-header {
   display: flex;
@@ -623,15 +641,15 @@
   color: var(--tf-ink-muted);
   white-space: nowrap;
 }
-.dag-locate-btn { color: var(--tf-accent) !important; }
+.dag-zoom-bar .dag-locate-btn { color: var(--tf-accent); }
 
-.dag-minimap {
-  width: 150px !important;
-  height: 94px !important;
-  border-radius: 10px !important;
-  border: 1px solid var(--tf-border) !important;
-  background: rgba(255, 255, 255, 0.94) !important;
-  box-shadow: var(--tf-shadow-sm) !important;
+.react-flow .dag-minimap {
+  width: 150px;
+  height: 94px;
+  border-radius: 10px;
+  border: 1px solid var(--tf-border);
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: var(--tf-shadow-sm);
 }
 
 /* Slide-in Right Inspector Drawer */
@@ -744,7 +762,7 @@
 
 .dag-drawer-sec h4 { margin: 0 0 7px; font-size: 11.5px; font-weight: 640; color: var(--tf-ink-muted); }
 .dag-ref-note { font-weight: 500; color: var(--tf-ink-faint); }
-.dag-cpm-meta-line { margin: 6px 0 0 !important; font-family: var(--tf-font-mono); font-size: 11.5px !important; color: var(--tf-ink-muted) !important; }
+.dag-drawer-sec .dag-cpm-meta-line { margin: 6px 0 0; font-family: var(--tf-font-mono); font-size: 11.5px; color: var(--tf-ink-muted); }
 .dag-drawer-sec p { margin: 0; font-size: 13px; color: var(--tf-ink-secondary); line-height: 1.65; }
 
 .dag-drawer-deps { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
