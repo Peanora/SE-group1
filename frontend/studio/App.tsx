@@ -108,6 +108,11 @@ export function StudioApp() {
   const [toastMsg, setToastMsg] = useState('');
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [deliveryModalOpen, setDeliveryModalOpen] = useState(false);
+  const [launchVersion, setLaunchVersion] = useState<WorkflowVersionRecord | null>(null);
+  const closeLaunch = () => {
+    setDeliveryModalOpen(false);
+    setLaunchVersion(null);
+  };
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
@@ -356,6 +361,7 @@ export function StudioApp() {
         expectedSourceRevision: project.sourceVersion?.revision ?? project.currentSourceRevision,
         expectedSourceGeneration: project.sourceVersion?.generation ?? project.sourceGeneration,
         engine: opts.engine,
+        modelUsageConfirmed: true,
         workflowTemplate: opts.workflowTemplate,
         requirePrdApproval: opts.requirePrdApproval,
         workflowVersionId: opts.workflowVersionId,
@@ -363,7 +369,7 @@ export function StudioApp() {
         targetRepoPath: opts.targetRepoPath,
         sourceCommit: opts.sourceCommit,
       });
-      setDeliveryModalOpen(false);
+      closeLaunch();
       setProject(prev => (prev ? { ...prev, runs: [run, ...prev.runs.filter(r => r.id !== run.id)] } : prev));
       setSelectedRunId(run.id);
       setAutomatic(run.automaticDelivery ?? { status: run.status || 'running', stage: 'spec', engine: opts.engine });
@@ -383,26 +389,10 @@ export function StudioApp() {
   };
 
   const handleLaunchWorkflowVersion = async (version: WorkflowVersionRecord) => {
-    if (!project) return;
-    setBusy(true);
+    if (!project || busy) return;
     setError('');
-    try {
-      const { run } = await studioApi.startRun(project.id, {
-        expectedSourceRevision: project.sourceVersion?.revision ?? project.currentSourceRevision,
-        expectedSourceGeneration: project.sourceVersion?.generation ?? project.sourceGeneration,
-        workflowVersionId: version.id,
-        executionMode: version.graph.executionMode,
-      });
-      setProject(prev => (prev ? { ...prev, runs: [run, ...prev.runs.filter(r => r.id !== run.id)] } : prev));
-      setSelectedRunId(run.id);
-      setAutomatic(run.automaticDelivery ?? { status: run.status || 'running', stage: 'spec', engine: 'agentic' });
-      setView('execution');
-      showToast(`已按锁定工作流版本 ${version.versionTag} 启动执行`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '按锁定版本启动失败');
-    } finally {
-      setBusy(false);
-    }
+    setLaunchVersion(version);
+    setDeliveryModalOpen(true);
   };
 
   const handlePauseRun = async () => {
@@ -895,7 +885,8 @@ export function StudioApp() {
         busy={busy}
         health={health}
         projectId={project?.id}
-        onClose={() => setDeliveryModalOpen(false)}
+        launchVersion={launchVersion}
+        onClose={closeLaunch}
         onStart={handleStartDelivery}
       />
 

@@ -59,6 +59,7 @@ export const studioApi = {
     payload: {
       expectedSourceRevision?: string;
       expectedSourceGeneration?: number;
+      modelUsageConfirmed: true;
       engine?: 'agentic' | 'legacy';
       workflowTemplate?: 'standard' | 'fast';
       requirePrdApproval?: boolean;
@@ -80,7 +81,7 @@ export const studioApi = {
         ...(payload.targetRepoPath ? { targetRepoPath: payload.targetRepoPath } : {}),
         ...(payload.sourceCommit ? { sourceCommit: payload.sourceCommit } : {}),
         automaticDelivery: {
-          modelUsageConfirmed: true,
+          modelUsageConfirmed: payload.modelUsageConfirmed,
           ...(payload.engine ? { engine: payload.engine } : {}),
           ...(payload.workflowTemplate ? { workflowTemplate: payload.workflowTemplate } : {}),
           ...(typeof payload.requirePrdApproval === 'boolean' ? { requirePrdApproval: payload.requirePrdApproval } : {}),

@@ -83,6 +83,15 @@ test('validateWorkflowGraph enforces 3-level structure, contract, and parallel w
   assert.ok(!impact.affectedDownstreamIds.includes('intake'));
 });
 
+async function assertNeedsConsent(base, projectId, versionId) {
+  const missingConsent = await fetch(`${base}/api/projects/${projectId}/runs`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workflowVersionId: versionId, awaitCompletion: true }),
+  });
+  assert.equal(missingConsent.status, 400);
+  assert.match(await missingConsent.text(), /modelUsageConfirmed/u);
+}
+
 test('HTTP workflow editing, version locking, brownfield execution with human gate, skipped node, and checkpoint rollback', async t => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'wf-http-data-'));
   const { repoDir, head } = await createTempGitRepo();
@@ -184,11 +193,13 @@ test('HTTP workflow editing, version locking, brownfield execution with human ga
   const { version } = await lockRes.json();
   assert.equal(version.versionTag, 'v1.0');
 
+  await assertNeedsConsent(app.url, project.id, version.id);
+
   // 5. Launch brownfield run -> must pause at `meeting` waiting for human decision
   const startRes = await fetch(`${app.url}/api/projects/${project.id}/runs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ workflowVersionId: version.id, awaitCompletion: true }),
+    body: JSON.stringify({ workflowVersionId: version.id, awaitCompletion: true, automaticDelivery: { modelUsageConfirmed: true } }),
   });
   assert.equal(startRes.status, 201);
   const { run: pausedRun } = await startRes.json();

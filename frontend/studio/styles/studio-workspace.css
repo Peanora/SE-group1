@@ -194,3 +194,13 @@
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
+
+#automatic-delivery-form { display: flex; flex-direction: column; min-height: 0; }
+#automatic-delivery-form .st-field > label { font-size: 13px; color: var(--ink); font-weight: 600; }
+#automatic-delivery-form .st-field input { min-width: 0; }
+.st-run-engine { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.st-run-engine input { margin: 0; accent-color: var(--blue); }
+.st-run-engine:has(input:disabled) input { opacity: .75; }
+.st-run-summary { overflow-wrap: anywhere; }
+.st-run-summary > small { display: block; }
+#automatic-delivery-form .st-modal-foot { flex: none; }
