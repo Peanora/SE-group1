@@ -119,7 +119,7 @@ test('stop repeated identical self checks only on the same source and same brows
   const state = { requireFullSelfCheck: true, repeatedFailCount: 0 };
   const check = async (sourceHash, pendingProbeError = 'No form') => {
     const ctx = { pendingProbeError, executeSelfCheck: async () => ({
-      ok: false, sourceHash, error: 'Please probe this revision.', sessionSwitch: { ok: false },
+      ok: false, sourceHash, error: 'Please probe this revision.',
     }) };
     await dispatchCoderToolCall(ctx, { name: 'run_self_check', arguments: {} }, {}, state);
     return state.repeatedFailCount;

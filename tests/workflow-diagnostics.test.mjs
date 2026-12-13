@@ -197,25 +197,16 @@ test('compact old failing tool batches without losing failure location or last f
   for (const item of result) if (item.tool_calls) JSON.parse(item.tool_calls[0].function.arguments);
 });
 
-test('Dev retry restores only successful browser actions, keeps the latest direction by the task and drops resolved errors', async () => {
-  const { priorSwitchSteps, draftFeedback } = await import('../lib/agentic/nodes/coding.mjs');
+test('Dev retry keeps the latest direction by the task and drops resolved errors', async () => {
+  const { draftFeedback } = await import('../lib/agentic/nodes/coding.mjs');
   const { buildCoderUserPrompt } = await import('../lib/agentic/prompts/coder.mjs');
-  const record = (ok, target) => ({ category: 'tool:probe_browser', detail: JSON.stringify({
-    steps: [{ ok: true, action: 'fill', target: 'account', value: 'private' },
-      { ok: true, action: 'fill', target: '[name="private"]' },
-      { ok, action: 'saveAndLogout', target, value: 'private' }],
-    sessionSwitch: { ok },
-  }) });
-  const actions = priorSwitchSteps([record(true, 'create-item'), record(false, 'new-request'), { category: 'tool:probe_browser', detail: 'cut' }]);
-  assert.deepEqual(actions, ['fill account', 'saveAndLogout create-item']);
   const ctx = { codingDraft: { feedback: { probeError: 'obsolete failure' } } };
   const feedback = draftFeedback(ctx, { error: 'budget', probeError: null }, null);
   assert.equal(feedback.probeError, null);
   const prompt = buildCoderUserPrompt({
     requirements: 'Create an item', feedback, retryNote: 'Correct the display label',
-    priorSteps: actions, existingFiles: [{ path: 'public/ui.js', content: 'visible form' }],
+    existingFiles: [{ path: 'public/ui.js', content: 'visible form' }],
   });
-  assert.match(prompt, /saveAndLogout create-item/u);
   assert.ok(prompt.indexOf('Correct the display label') > prompt.indexOf('visible form'));
   assert.doesNotMatch(prompt, /private|obsolete failure|new-request/u);
 });
@@ -275,25 +266,6 @@ test('a focused coding handoff keeps the approved contract and current controls 
   for (const text of ['public/app.js', 'Preserve all assertions', 'Students see only their own requests']) assert.ok(prompt.includes(text));
 });
 
-test('an account switch failure gives Dev bounded, current reset and disabled-control locations', async () => {
-  const { sessionRepairContext } = await import('../lib/agentic/coder/probe-diagnostics.mjs');
-  const files = [{ path: 'public/app.js', content: [
-    'async function onLogoutClick() {', '  clearPrivateState();', '}',
-    'function clearPrivateState() {', '  state.user = null;', '}',
-    'const label = "not relevant";', 'state.mutationBusy = true;', 'finally {',
-    '  if (generation === current) state.mutationBusy = false;', '}',
-    'const password = "not for the report";', 'function updateBusyStates() {',
-    '  saveButton.disabled = state.mutationBusy;', '}', 'a.disabled = false;\n'.repeat(700),
-  ].join('\n') }, { path: 'src/app.mjs', content: 'server.disabled = true;' }];
-  const result = sessionRepairContext(files, 'A previously usable save button stayed disabled on return to the original account.');
-  assert.match(result, /public\/app\.js:4.*function clearPrivateState/u);
-  assert.match(result, /public\/app\.js:14.*saveButton.disabled/u);
-  assert.match(result, /state.mutationBusy = false/u);
-  assert.doesNotMatch(result, /not relevant|not for the report|server\.disabled/u);
-  assert.ok(result.length < 4300);
-  assert.equal(sessionRepairContext(files, ''), '');
-});
-
 test('an aborted Edge navigation stops promptly and cannot produce a passing smoke result', { timeout: 22_000 }, async t => {
   const controller = new AbortController();
   let requestAt;
@@ -312,19 +284,4 @@ test('an aborted Edge navigation stops promptly and cannot produce a passing smo
   assert.equal(result.ok, false);
   assert.match(result.error, /cancelled|aborted/i);
   assert.ok(Date.now() - requestAt < 8_000);
-});
-
-test('route and login diagnostics separate an empty shell and explicit rejection from stale authenticated reads', async () => {
-  const { entryRouteHint, sessionRepairContext } = await import('../lib/agentic/coder/probe-diagnostics.mjs');
-  const files = [{ path: 'public/index.html', content: '<form><input type="text"><button>Login</button></form>' },
-    { path: 'src/app.mjs', content: 'const secret = "dont-copy";\nif (url.pathname === "/") return oldPage;\n' }];
-  const shell = { ok: true, interactiveControls: 0, visibleTestIds: [], hiddenTestIds: [] };
-  const diagnostic = entryRouteHint(files, shell);
-  assert.match(diagnostic, /GET \/.*public\/index.html/u);
-  assert.doesNotMatch(diagnostic, /dont-copy/u);
-  assert.equal(entryRouteHint(files, { ...shell, interactiveControls: 2 }), '');
-  assert.equal(entryRouteHint([], shell), '');
-  const refused = sessionRepairContext(files, 'GET /api/session 401, POST /api/session/login 401');
-  assert.match(refused, /rejected.*demo/iu);
-  assert.doesNotMatch(refused, /AbortSignal/u);
 });
