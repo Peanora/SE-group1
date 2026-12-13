@@ -1,5 +1,6 @@
 import { safeTrace } from '../../lib/agentic/diagnostics.mjs';
 import { useState } from 'react';
+import { matchesCase, TestCases } from './TestCases';
 import { CheckCircle2, CircleDashed, FileCode2, FileText, Search, ChevronRight, XCircle } from 'lucide-react';
 import { executionDetail, resultLabel, summarizeCoverage, verifiedCount } from './coverage';
 import type { AutomaticDeliveryStatus, NodeReviewSeats, NodeTestSuite, RunRecord, SessionSwitchEvidence } from './types';
@@ -23,7 +24,7 @@ function SessionSwitchCheck({ check }: { check: SessionSwitchEvidence }) {
   </details>;
 }
 
-export function TestEvidence({ suite, openDocument }: { suite: NodeTestSuite } & ShowDocument) {
+export function TestEvidence({ suite, openDocument, script }: { suite: NodeTestSuite; script?: string } & ShowDocument) {
   const [filter, setFilter] = useState<'all' | 'attention'>('all');
   const [query, setQuery] = useState('');
   const samples = suite.cases || [];
@@ -31,7 +32,7 @@ export function TestEvidence({ suite, openDocument }: { suite: NodeTestSuite } &
   const omitted = suite.notRun ?? samples.filter(c => c.skipped || c.notRun).length;
   const durations = samples.flatMap(c => c.requestDurationsMs || []).sort((a, b) => a - b);
   const shown = samples.filter(c => (filter === 'all' || !c.passed || c.skipped || c.notRun)
-    && (!target || c.name.toLocaleLowerCase().includes(target)));
+    && matchesCase(c, target));
   return <section className="tf-test" data-testid="test-results">
     <div className="tf-heading-line">
       <h3>{suite.kind === 'api_http_sqlite' ? 'HTTP 接口用例' : suite.kind === 'e2e_browser_edge' ? 'Playwright 浏览器用例' : '开发自测'}</h3>
@@ -55,26 +56,11 @@ export function TestEvidence({ suite, openDocument }: { suite: NodeTestSuite } &
     </div>)}
     {samples.length > 0 && <div className="tf-find-cases">
       <label><Search size={15} aria-hidden="true" />
-        <input aria-label="搜索测试用例" type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="按需求编号或用例名称筛选" />
+        <input aria-label="搜索测试用例" type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder={samples.some(c => c.requestLog?.length) ? '按需求、用例、接口或状态码筛选' : '按需求编号或用例名称筛选'} />
       </label>
       <span role="status">{shown.length ? shown.length + ' / ' + samples.length + ' 条' : '没有匹配的用例'}</span>
     </div>}
-    <ul className="tf-samples">
-      {shown.map((sample, i) => {
-        const skip = sample.skipped || sample.notRun;
-        const Icon = skip ? CircleDashed : sample.passed ? CheckCircle2 : XCircle;
-        return <li key={sample.name + i} className={skip ? 'is-idle' : sample.passed ? 'is-ok' : 'is-bad'}>
-          <Icon size={16} aria-label={skip ? '未执行' : sample.passed ? '通过' : '失败'} />
-          <div>{safeTrace(sample.name)}
-            {!!sample.requestDurationsMs?.length && <details>
-              <summary>{sample.requestDurationsMs.length} 次请求</summary>
-              <small>{sample.requestDurationsMs.map((ms, j) => '#' + (j + 1) + '　' + ms.toFixed(1) + ' ms').join('　')}</small>
-            </details>}
-          </div>
-          <small>{sample.durationMs != null && Math.round(sample.durationMs) + ' ms'}</small>
-        </li>;
-      })}
-    </ul>
+    <TestCases cases={shown} script={script} />
     {!samples.length && !suite.skipped && <p className="tf-note">本轮没有逐条用例记录，请查看执行日志。</p>}
     {suite.rawLog && <details className="tf-fold"><summary>执行日志</summary><pre className="tf-code">{safeTrace(suite.rawLog)}</pre></details>}
   </section>;

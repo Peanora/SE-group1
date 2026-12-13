@@ -369,6 +369,14 @@ export interface AttemptCase {
   notRun?: boolean;
   reqIds?: string[];
   requestDurationsMs?: number[];
+  requestLog?: { method: string; path: string; status: number | null; durationMs: number }[];
+  omittedRequests?: number;
+  project?: string;
+  line?: number;
+  caseId?: string;
+  assertions?: number;
+  pageChecked?: boolean;
+  replayPassed?: boolean;
   name: string;
   passed: boolean;
   durationMs?: number;

@@ -118,6 +118,11 @@ async function verifyCoverageFilters(page) {
   await page.getByText('没有匹配的用例').waitFor({ timeout: 4000 });
   await find.clear();
   assert.ok(await page.getByTestId('test-results').locator('.tf-samples > li').count() > 0);
+  const firstCase = page.getByTestId('test-results').locator('.tf-samples > li').first();
+  await firstCase.locator('summary').click();
+  assert.ok(await firstCase.locator('.tf-case-info').isVisible());
+  assert.match(await firstCase.innerText(), /验证通过/u);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
   await page.getByTestId('pipeline-node-release').click();
   assert.equal(await page.locator('[data-delivery-step="delivery"]').getAttribute('aria-current'), 'page');
   await page.setViewportSize(viewport);

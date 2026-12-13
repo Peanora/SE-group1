@@ -115,7 +115,7 @@ export function NodeInspector({ run, automatic, busy, onPrdDecision, view, pinne
         </div>
         {selected !== current && <button type="button" className="tf-link" onClick={() => onStageSelect('')}>回到{stageName(current)}<ArrowRight size={13} /></button>}
       </div>
-      {node.summary && (selected !== 'meeting' || !node.meetingAudit) && node.status !== 'pending' &&
+      {node.summary && !(active === 'evidence' && node.testSuite && node.status === 'passed') && (selected !== 'meeting' || !node.meetingAudit) && node.status !== 'pending' &&
         <p className="tf-node-summary">{safeTrace(node.summary)}</p>}
       {allowRetry && <Retry key={run.id + selected} run={run} node={node} busy={busy} onRetryNode={onRetryNode} />}
       <div className="tf-tabs" aria-label="节点资料">
@@ -132,7 +132,7 @@ export function NodeInspector({ run, automatic, busy, onPrdDecision, view, pinne
         {active === 'context' && <ContextPane key={run.id + selected} run={run} node={node} traces={traces} select={select} />}
         {active === 'artifacts' && <Documents run={run} files={files} chosen={chosen} onChoose={chooseFile} />}
         {active === 'evidence' && <div data-testid="inspector-evidence-pane">
-          {node.testSuite && <TestEvidence key={selected} suite={node.testSuite} openDocument={openDocument} />}
+          {node.testSuite && <TestEvidence key={selected} suite={node.testSuite} script={files.find(f => f.name === node.testSuite?.scriptArtifact)?.content ?? undefined} openDocument={openDocument} />}
           {node.reviewSeats && <ReviewEvidence review={node.reviewSeats} openDocument={openDocument} />}
           {selected === 'release' && <ReleaseEvidence run={run} ad={ad} openDocument={openDocument} select={select} />}
         </div>}

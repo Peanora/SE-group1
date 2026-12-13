@@ -465,3 +465,40 @@ test('independent acceptance runs real Edge Desktop browser verification cleanly
   assert.equal(result.rounds.length, 1);
   assert.equal(calls.filter(name => name === 'independent_review').length, 1);
 });
+
+test('case details and the exported log show HTTP outcomes without query strings, inputs or credentials', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'http-journey-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  const tracer = createPipelineTracer();
+  const httpTestCode = [
+    'import test from "node:test";import assert from "node:assert/strict";',
+    'import { requestJson } from "./harness.mjs";',
+    'test("[REQ-001] create and read", async () => {',
+    '  const saved = await requestJson("/api/items", {method:"POST",body:{title:"private body"}});',
+    '  assert.equal(saved.status,201);',
+    '  assert.equal((await requestJson("/api/items?token=private-query",{headers:{"x-extra":"private-header"}})).status,200);',
+    '});',
+    'test("rejected object", async () => {',
+    '  assert.equal((await requestJson("/api/items/137?id=private-id")).status,404);',
+    '});',
+  ].join('\n');
+  const result = await runAgenticAcceptance({
+    rootDir, tracer, requirements: 'Item tracker', candidateFiles: SAMPLE_SQLITE_APP, candidateCommit: 'f'.repeat(40),
+    startRuntime: createLocalSqliteRuntime(), runBrowser: false,
+    llm: { async chat({ role, messages }) {
+      if (role === 'verification') return { content: JSON.stringify({ httpTestCode, coverageSummary: 'create + read' }) };
+      assert.doesNotMatch(JSON.stringify(messages), /requestLog/u);
+      return { content: JSON.stringify({ verdict: 'pass', summary: 'ok', issues: [] }) };
+    } },
+  });
+  const [first, second] = result.execution.http.cases;
+  assert.equal(first.line, 3);
+  assert.deepEqual(first.requestLog.map(r => [r.method, r.path, r.status]), [['POST', '/api/items', 201], ['GET', '/api/items', 200]]);
+  assert.deepEqual(first.requestLog.map(r => r.durationMs), first.requestDurationsMs);
+  assert.equal(second.requestLog[0].path, '/api/items/:id');
+  assert.equal(second.requestLog.length, 1);
+  const log = tracer.snapshot().api_test.testSuite.rawLog;
+  assert.match(log, /POST \/api\/items.*201/u);
+  assert.match(log, /GET \/api\/items\/:id.*404/u);
+  assert.doesNotMatch(log + JSON.stringify(first.requestLog), /private-|private body/u);
+});
