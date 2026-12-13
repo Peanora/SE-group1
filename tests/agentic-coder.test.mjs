@@ -332,6 +332,7 @@ async function runBudgetedCodingNode(t, { budget, priorCalls = 0, turns }) {
   const tasks = ['src/db.mjs', 'src/service.mjs', 'public/styles.css', 'src/app.mjs'].map((file, index) => ({
     id: 'TASK-00' + (index + 1), title: file, writePaths: [file], acceptance: ['Check ' + file],
   }));
+  tasks[3].writePaths.push('tests/app.test.mjs');
   const layers = [[0], [1, 2], [3]].map((indexes, layer) => ({ layer, taskIds: indexes.map(i => tasks[i].id) }));
   Object.assign(ctx, {
     attemptNumber: 1, attemptId: 'attempt-1', specResult: { spec: {} },
@@ -348,7 +349,16 @@ test('incremental budget keeps frontend and integration turns after 6 database a
       ...taskTurns('src/db.mjs', 'export const stock = 1;', 6),
       ...taskTurns('src/service.mjs', 'export const list = () => [];', 14),
       ...taskTurns('public/styles.css', 'body { color: black; }', 7),
-      ...taskTurns('src/app.mjs', incrementalApp, 2),
+      { toolCalls: [{ name: 'write_file', arguments: {
+        path: 'tests/app.test.mjs',
+        content: [
+          "import test from 'node:test';",
+          "import assert from 'node:assert/strict';",
+          "import { createApp } from '../src/app.mjs';",
+          "test('ready', async () => assert.equal((await (await createApp()).handle()).status, 200));",
+        ].join('\n'),
+      } }] },
+      writeAndFinish('src/app.mjs', incrementalApp),
     ],
   });
   assert.equal(ctx.lastCoding.status, 'completed', ctx.lastCoding.error);
