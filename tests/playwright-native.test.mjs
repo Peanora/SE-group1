@@ -825,3 +825,25 @@ test('healer applies exact local edits to the failed module and replays the whol
   assert.match(rejections.join(' '), /assertion/iu);
   assert.match(rejections.join(' '), /Forbidden/iu);
 });
+
+test('a valid login form stuck disabled after a rejection is reported, unrelated or deliberately throttled forms remain for diagnosis', async () => {
+  const { runCase } = await import('../lib/agentic/acceptance/playwright-session.mjs');
+  const run = (summary, probe, failure = 'expect(locator).toBeEnabled() failed\nExpected: enabled\nReceived: disabled\n - waiting for getByTestId("login-submit")') => runCase(async (name, args) => {
+    if (name === 'browser_evaluate') {
+      assert.match(args.intent, /sign-in/u);
+      assert.match(args.function, /type="password"/u);
+      return '### Result\n' + JSON.stringify(probe);
+    }
+    return { test_list: '[id=retry] [project=desktop] tests/login.spec.mjs:3',
+      test_run: '1) [id=retry] [project=desktop] ' + failure,
+      test_debug: 'Paused on error', browser_snapshot: summary }[name];
+  }, 'tests/login.spec.mjs', 'login recovery');
+  const snapshot = '登录失败，请检查用户名或密码。\nbutton "登录" [disabled]\ntextbox "用户" private';
+  const defect = await run(snapshot, true);
+  assert.match(defect.applicationError, /disabled.*login/iu);
+  assert.doesNotMatch(JSON.stringify(defect), /private/u);
+  assert.equal((await run(snapshot, false)).applicationError, undefined);
+  assert.equal((await run(snapshot + '\n请在 30 秒后重试', true)).applicationError, undefined);
+  assert.equal((await run(snapshot, true, 'Waiting for title')).applicationError, undefined);
+  assert.equal((await run('No error, submit disabled', true)).applicationError, undefined);
+});
