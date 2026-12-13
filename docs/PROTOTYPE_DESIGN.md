@@ -1,6 +1,6 @@
 # 当前实现结构
 
-本机服务由 [server.mjs](../server.mjs) 装配。项目的 HTTP 入口分别连接[项目路由](../lib/server/routes-projects.mjs)和[交付路由](../lib/server/routes-agentic.mjs)。工作台通过 [React 入口](../frontend/studio/App.tsx) 展示运行状态。
+本机服务由 [server.mjs](../server.mjs) 装配。项目的 HTTP 入口分别连接[项目路由](../lib/server/routes-projects.mjs)和[交付路由](../lib/server/routes-agentic.mjs)。前端由 [vite.config.mjs](../vite.config.mjs) 构建三组实际入口：主工作台 [studio/index.tsx](../frontend/studio/index.tsx)（挂载于 [index.html](../public/index.html) 并渲染 [App.tsx](../frontend/studio/App.tsx) 的四工作区与侧栏「工作流配置」）、设置页 [settings/index.tsx](../frontend/settings/index.tsx)（`/api-settings.html`、`/agent-settings.html`）以及工具页 [tools/index.tsx](../frontend/tools/index.tsx)（`/factory.html`、`/team.html`）。
 
 [交付编排](../lib/agentic/delivery.mjs) 调用[模型适配](../lib/agentic/llm.mjs)、[编码](../lib/agentic/coder.mjs)和[验收](../lib/agentic/acceptance.mjs)。项目记录的存储和索引分别位于 [store.mjs](../lib/core/store.mjs) 与 [sqlite-store.mjs](../lib/core/sqlite-store.mjs)。
 
@@ -8,7 +8,7 @@ HTTP 与 SQLite 验收使用平台的 Node 测试进程。[浏览器用例编排
 
 ## 需求与设计
 
-[会议记录](../lib/agentic/nodes/meeting-evidence.mjs)同时保存可阅读的 PRD 和结构化需求规格。审批、设计节点输入以及交付包使用同一轮记录。[本地转换](../lib/agentic/spec/requirements.mjs)只读数据，浏览器、[命令行](../scripts/derive-design.mjs)和控制器共用这套函数。功能条款形成逻辑模块。场景形成应用服务，服务按明确引用依赖一个或多个模块。场景步骤决定交互顺序。验收标准形成前提、触发和预期结果，非功能需求形成质量约束。
+[会议记录](../lib/agentic/nodes/meeting-evidence.mjs)同时保存可阅读的 PRD 和结构化需求规格。审批、设计节点输入以及交付包使用同一轮记录。PRD 条目的语义核验由 [evidence-grounding.mjs](../lib/agentic/evidence-grounding.mjs) 与 [evidence-semantics.mjs](../lib/agentic/evidence-semantics.mjs) 仅依据实际引用的 `sourceSegments` 和显式 `revisionFeedback` 执行（不采用 `sourceBasis` 自证），检查极性、动作排他、角色归属、数据范围、顺序与数值边界冲突并归类为 `verified`/`needs_review`/`unsupported`/`conflicted`/`unverified`；静态规则仅覆盖有限语言模式，不替代人工语义复核。[本地转换](../lib/agentic/spec/requirements.mjs)只读数据，浏览器、[命令行](../scripts/derive-design.mjs)和控制器共用这套函数。功能条款形成逻辑模块。场景形成应用服务，服务按明确引用依赖一个或多个模块。场景步骤决定交互顺序。验收标准形成前提、触发和预期结果，非功能需求形成质量约束。
 
 [设计节点](../lib/agentic/nodes/spec.mjs)和存量仓库流程复用[版本核对与条款映射](../lib/agentic/spec/design-basis.mjs)。原文登记时保留原文中的显式编号，讨论模式由详细设计返回对应的 PRD 编号。缺失引用保留待核对状态。只有详细设计阶段确定具体路由和数据结构。
 
@@ -16,10 +16,12 @@ HTTP 与 SQLite 验收使用平台的 Node 测试进程。[浏览器用例编排
 
 ## 运行与恢复
 
-- [会议](../lib/agentic/nodes/meeting.mjs)把原文片段、各席提案、交叉质疑、表决与 PRD 基线交给[会议视图](../frontend/studio/MeetingRoom.tsx)。后续每步按本次分工取用已定范围、排除项和验收条件。
-- [检查点](../lib/agentic/delivery/checkpoint.mjs)绑定候选提交、源码指纹、测试策略和脚本。中断时保留增量提交、未完成任务草稿和已经调试的场景。重做接口测试会复跑下游，重做浏览器测试可保留同一版本的 HTTP 结果，仅重做审查可复用两类测试记录。已交付版本另开迭代。
-- [接口夹具](../lib/agentic/acceptance/harness-source.mjs)向断言提供应用的原始 Cookie 名与属性，传输时沿用运行时的隔离前缀。重启保留当前作用域，重置更换作用域。独立执行统计每个用例的请求数、时延以及未执行项。
+- [会议](../lib/agentic/nodes/meeting.mjs)把原文片段、各席提案、交叉质疑、表决与 PRD 基线交给[会议视图](../frontend/studio/MeetingRoom.tsx)。当开启 `requirePrdApproval` 或 [requirements-context.mjs](../lib/agentic/requirements-context.mjs) 检出空范围、席位解析失败、反对票/缺票或非 `verified` 需求依据时，暂停等待人工确认；带阻塞批准必须填写非空说明。后续每步按本次分工取用已定范围、排除项和验收条件。
+- 可执行工作流与审批绑定：绿地图经 [greenfield-compiler.mjs](../lib/agentic/workflow/greenfield-compiler.mjs) 编译执行计划并由 [delivery.mjs](../lib/agentic/delivery.mjs) 严格调度；内置节点角色固定，自定义节点仅支持串联在编码前、`coding→api_test` 或 `review→release` 且开启 `requireHumanApproval` 的 `human_gate`（[human-gate.mjs](../lib/agentic/nodes/human-gate.mjs)），验收段内需在 `api_test`/`e2e_test`/`review` 上直接启用门禁。[approval-guard.mjs](../lib/agentic/delivery/approval-guard.mjs) 将审批和检查点绑定至 `runId`、一次性 `challengeId`、`workflowGraphHash` 与锁定版本，拒绝跨版本或重复消费。存量模式支持自定义 `checkpoint`（编码后）与 `human_gate`，未绑定 `task` 与已启用的独立 `e2e_test` 按 fail-closed 拦截。
+- [检查点](../lib/agentic/delivery/checkpoint.mjs)绑定候选提交、源码指纹、测试策略（`agentic-acceptance-playwright-v8`）和脚本。中断时保留增量提交、未完成任务草稿和已经调试的场景。重做接口测试会复跑下游，重做浏览器测试可保留同一版本的 HTTP 结果，仅重做审查可复用两类测试记录。已交付版本另开迭代。存量回滚（[controls.mjs](../lib/agentic/workflow/controls.mjs)）会降级已完成运行并清空旧测试/审查/发布记录，[brownfield-verification.mjs](../lib/agentic/workflow/brownfield-verification.mjs) 白名单解析仓库测试命令（不静默回退 `npm test`），要求 `release`/`merge-branch` 前的实测结果绑定 `command`、`commitSha`、`treeSha`、干净工作区、运行环境及回滚后的 `rollbackId`/时间戳。
+- [接口夹具](../lib/agentic/acceptance/harness-source.mjs)向断言提供应用的原始 Cookie 名与属性，传输时沿用运行时的隔离前缀。重启保留当前作用域，重置更换作用域。独立执行统计每个用例的请求数、时延以及未执行项。测试修订受 [http-ast-guard.mjs](../lib/agentic/acceptance/http-ast-guard.mjs)、[http-semantic-freeze.mjs](../lib/agentic/acceptance/http-semantic-freeze.mjs)（经 [http-intent-policy.mjs](../lib/agentic/acceptance/http-intent-policy.mjs) 仅放行审查明确授权的路由修正）及 [playwright-semantic-freeze.mjs](../lib/agentic/acceptance/playwright-semantic-freeze.mjs) 约束；两者均为有界 AST 静态规则（有限常量追踪与 6–12 层辅助函数内联），不证明动态等价无遗漏。RTM（[matrix-verification.mjs](../lib/agentic/reports/matrix-verification.mjs)）按当前候选版本与通道（API / 桌面浏览器）核对矩阵行，拒绝跨版本、跳过与零请求 HTTP 用例。
+- 预算恢复与审查分片：[context-budget.mjs](../lib/agentic/context-budget.mjs) 在每次调用前对 `used + reserved + est <= maxTotalInputTokens` 做并发原子预留，失败释放（有实际用量仍记账）；[usage-journal.mjs](../lib/agentic/delivery/usage-journal.mjs) 按序追加 `model-usage.jsonl` 并配合检查点台账在恢复时还原累计用量。[review/sharding.mjs](../lib/agentic/review/sharding.mjs) 按行号及超长单行字符偏移切分源码与补丁以贴合 `review_shard` 预算，分片不全或截断时标为 `incomplete` 并输出 `unreviewedScope`。
 - [节点详情](../frontend/studio/NodeInspector.tsx)区分上游交接与实际模型请求。近期摘要放在运行记录，较早的摘要进一步压缩。[本机调用记录](../lib/agentic/delivery/prompt-archive.mjs)按运行保存压缩后的脱敏文本，读取时校验指纹。完整记录可能仍含需求内容，不应将数据目录上传或对外共享。
-- [发布检查](../lib/agentic/delivery/release-policy.mjs)汇总单元、HTTP、桌面端到端、干净目录复验、核心需求与审查结果。解压复验失败会撤销交付资格。零模型复验会同步报告、运行记录及归档校验值。
+- [发布检查](../lib/agentic/delivery/release-policy.mjs)汇总单元、HTTP、桌面端到端、干净目录复验、核心需求与审查结果。历史包复验（[archive.mjs](../lib/agentic/delivery/archive.mjs)）仅接受受信任外壳变体（[web-shell-variants.mjs](../lib/runtime/web-shell-variants.mjs)：`canonical-lf`、`legacy-crlf`、`legacy-windows-sandbox-lf`）与匹配的原生夹具（含 `PREVIOUS_POLICY_HASH` 下未修改 v6 夹具），始终使用宿主夹具执行；冷启动跳过或解压复验失败均撤销交付资格。零模型复验会同步报告、运行记录及归档校验值。
 
 版本演进和已替换设计见[历史设计说明](archive/PROTOTYPE-before-sprint.md)。

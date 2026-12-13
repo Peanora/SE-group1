@@ -9,6 +9,7 @@ const TESTS_DIR = path.join(ROOT, 'tests');
 const E2E_TESTS = new Set([
   'agentic-workbench-browser.test.mjs',
   'final-integration-e2e.test.mjs',
+  'se-l-defect-replay.test.mjs',
 ]);
 
 const INTEGRATION_TESTS = new Set([
@@ -29,6 +30,14 @@ const INTEGRATION_TESTS = new Set([
   'playwright-native.test.mjs',
   'release-parent-delivery-handoff.test.mjs',
   'release-rtm-handoff.test.mjs',
+  'se-b-workflow-consistency.test.mjs',
+  'se-b2-approval-integrity-and-recovery.test.mjs',
+  'se-c-brownfield-rollback-persistence.test.mjs',
+  'se-e3-report-delivery-version-binding.test.mjs',
+  'se-g-cross-os-delivery.test.mjs',
+  'se-integration-evidence.test.mjs',
+  'se-m-human-approval-binding.test.mjs',
+  'se-o-matrix-reverify.test.mjs',
   'session-switch.test.mjs',
   'sqlite-store-and-sse.test.mjs',
   'start-local.test.mjs',
