@@ -242,3 +242,31 @@ test('review targets with a line or a case label preserve the passing suite acro
     assert.equal(result.browserTestCode, '');
   }
 });
+
+test('HTTP budget is per authored module with bounded totals for assembled suites', async () => {
+  const { checkScriptPart, mergeScriptParts } = await import('../lib/agentic/acceptance/batches.mjs');
+  const item = (name, size = 69000) => 'import test from "node:test";import assert from "node:assert";\n'
+    + 'test("' + name + '", () => { assert.equal("' + '中'.repeat(Math.ceil(size / 3)) + '".length > 0, true); });\n';
+  const suite = mergeScriptParts([item('one'), item('two')]);
+  assert.ok(Buffer.byteLength(suite) > 128 * 1024);
+  assert.equal(validateAcceptanceScript(suite).ok, true);
+  assert.equal(validateAcceptanceScript(suite).testCount, 2);
+  assert.throws(() => checkScriptPart(suite, { kind: 'http' }), /128 KiB/u);
+  assert.equal(validateAcceptanceScript(item('too big', 132000)).ok, false);
+  assert.equal(validateAcceptanceScript(mergeScriptParts([item('big', 132000), item('two')])).ok, false);
+  assert.equal(validateAcceptanceScript(mergeScriptParts([1, 2, 3, 4].map(n => item('t' + n)))).ok, false);
+  assert.equal(validateAcceptanceScript(suite + '\nconsole.log("extra");').ok, false);
+  assert.equal(validateAcceptanceScript(suite.replace('assert.equal', 'test.skip')).ok, false);
+});
+
+test('review file paths and payload labels only permit work on the affected HTTP batch', async () => {
+  const previousScripts = await generateAcceptanceScripts({ ...options, llm: mock(ok) });
+  const name = '[REQ-003][REQ-004][REQ-005][REQ-006] home';
+  const llm = mock(ok);
+  const feedback = { httpFailures: [{ name }], issues: [
+    { target: 'delivery/acceptance/http.test.mjs / ' + name, detail: name },
+    { target: 'tests/browser.test.mjs / [REQ-008] journey' },
+  ] };
+  await generateAcceptanceScripts({ ...options, llm, previousScripts, feedback });
+  assert.deepEqual(llm.calls.map(c => c.purpose), ['revise_http_script_2']);
+});
