@@ -405,3 +405,39 @@ test('session gap catches unauthorized reads when the next successful login woul
     if (mode !== 'safe') assert.match(report.error, /401/u);
   }
 });
+
+test('a source edit replays both real account windows and blocks a regression without reusing the previous verdict', async t => {
+  const { dispatchCoderToolCall, replaySavedSwitch } = await import('../lib/agentic/coder/tool-handlers.mjs');
+  const { computeSourceHash } = await import('../lib/agentic/coder/workspace.mjs');
+  const { mkdir, writeFile } = await import('node:fs/promises');
+  const workspace = await mkdtemp(path.join(tmpdir(), 'tf-switch-replay-'));
+  t.after(() => rm(workspace, { recursive: true, force: true, maxRetries: 3 }));
+  await mkdir(path.join(workspace, 'src'));
+  const edit = async content => {
+    await writeFile(path.join(workspace, 'src/app.mjs'), content);
+    return computeSourceHash([{ path: 'src/app.mjs', content }]);
+  };
+  const first = await edit('export const revision = 1;');
+  let starts = 0, mode = 'fixed';
+  const ctx = { ...context, workspace, startRuntime: () => { starts++; return serve(mode); } };
+  const call = { name: 'probe_browser', arguments: { steps } };
+  const initial = await dispatchCoderToolCall(ctx, call, {}, {});
+  assert.equal(initial.output.ok, true, initial.output.error);
+  assert.equal(starts, 2);
+  await replaySavedSwitch(ctx, first);
+  assert.equal(starts, 2, 'no duplicate check on unchanged code');
+  const second = await edit('export const revision = 2;');
+  await replaySavedSwitch(ctx, second);
+  assert.equal(starts, 4);
+  assert.equal(sessionEvidence(ctx, second).windows.gap.ok, true);
+  assert.equal(sessionEvidence(ctx, second).replayed, true);
+  mode = 'unauthorized';
+  const broken = await edit('export const revision = 3;');
+  await replaySavedSwitch(ctx, broken);
+  assert.equal(sessionEvidence(ctx, broken).ok, false);
+  assert.match(ctx.pendingProbeError, /401/u);
+  assert.equal(starts, 5);
+  await replaySavedSwitch(ctx, broken);
+  assert.equal(starts, 5, 'retain the actual failure');
+  assert.doesNotMatch(JSON.stringify(ctx.switchCheck), /"steps"|reader|owner/u);
+});
