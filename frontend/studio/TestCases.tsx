@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { CheckCircle2, ChevronRight, CircleDashed, XCircle } from 'lucide-react';
 import { safeTrace } from '../../lib/agentic/diagnostics.mjs';
 import type { AttemptCase } from './types';
+import { caseIds } from './dag/flow-model';
 
 const tag = /\[((?:REQ|PRD|NFR|TM|TC|AC)-[\w-]+)\]/giu;
 
@@ -25,7 +26,7 @@ function RequestRows({ item }: { item: AttemptCase }) {
 }
 
 function caseLabel(item: AttemptCase) {
-  const ids = [...new Set([...item.name.matchAll(tag)].map(m => m[1]).concat(item.reqIds ?? []))];
+  const ids = caseIds(item);
   const name = item.name.replace(tag, '').replace(/\s*\((desktop|mobile)\)\s*$/iu, '').trim();
   const meta = [];
   if (item.project) meta.push(item.project === 'desktop' ? '桌面' : item.project === 'mobile' ? '移动端' : item.project);

@@ -51,6 +51,7 @@ export interface HealthInfo {
 
 export interface SpecRequirement {
   id: string;
+  prdId?: string;
   title: string;
   description: string;
   sourceQuote?: string;
@@ -66,6 +67,7 @@ export interface RunSpec {
   uiFlows?: string[];
   edgeCases?: string[];
   requirements?: SpecRequirement[];
+  designBasis?: { sha256: string; links: { prdId: string; moduleId: string; requirementIds: string[] }[] };
 }
 
 export interface TaskEstimate {
@@ -368,6 +370,7 @@ export interface NodeTrace {
 }
 
 export interface RunEvent {
+  retryFrom?: string | null;
   sequence?: number;
   time: string;
   level: string;
@@ -780,4 +783,4 @@ export interface ProjectDetail extends ProjectSummary {
   runs: RunRecord[];
 }
 
-export type StudioViewId = 'requirements' | 'meeting' | 'spec' | 'tasks' | 'execution' | 'testing' | 'delivery' | 'trace';
+export type StudioViewId = 'requirements' | 'meeting' | 'prd' | 'spec' | 'tasks' | 'execution' | 'testing' | 'delivery' | 'trace';

@@ -38,8 +38,10 @@ async function verifyDesktopWorkbenchFlow(page, startBtn) {
     assert.equal(await page.locator(`[data-delivery-step="${stepId}"]`).count(), 1, `Missing workflow step ${stepId}`);
   }
 
-  // Verify Homework 2: clicking 编排 opens the draggable PM Task DAG, dragging moves nodes, clicking opens the drawer
+  // The run map and the draggable PM plan answer different questions.
   await page.locator('[data-delivery-step="plan"]').click();
+  await verifyExecutionMap(page);
+  await page.getByTestId('dag-tab-graph').click();
   const task1 = page.locator('[data-task="TASK-001"]').first();
   await task1.waitFor({ state: 'visible', timeout: 10_000 });
   await page.getByTestId('cpm-summary-bar').waitFor({ state: 'visible' });
@@ -72,6 +74,7 @@ async function verifyDesktopWorkbenchFlow(page, startBtn) {
   await page.waitForTimeout(180);
   await task1.click();
   await page.locator('.dag-drawer').waitFor({ state: 'visible' });
+  assert.ok(await page.getByTestId('task-test-links').isVisible());
   await page.locator('.dag-drawer-tabs button').nth(1).click();
   await page.locator('.dag-mini-timeline').waitFor({ state: 'visible' });
   // Verify Ctrl+K Command Palette opens cleanly
@@ -206,6 +209,40 @@ async function verifyCoverageFilters(page) {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
 }
 
+async function verifyExecutionMap(page) {
+  const openMap = () => page.locator('[data-delivery-step="plan"]').click();
+  const map = page.getByTestId('execution-map');
+  assert.ok(await map.isVisible(), 'Open the actual execution map before the PM dependency plan');
+  assert.deepEqual(await map.locator('[data-flow-step]').evaluateAll(nodes => nodes.map(n => n.dataset.flowStep)), [
+    'intake', 'meeting', 'prd', 'spec', 'planning', 'design_review', 'coding', 'api_test', 'e2e_test', 'review', 'release',
+  ]);
+  assert.equal(await map.locator('[data-seat]').count(), 3);
+  await map.locator('[data-flow-step="prd"]').click();
+  const prd = page.getByTestId('requirements-baseline');
+  assert.match(await prd.innerText(), /功能需求/u);
+  assert.match(await prd.innerText(), /验收标准/u);
+  assert.match(await prd.locator('a[download="prd.md"]').getAttribute('href'), /artifacts\/prd\.md/u);
+  await page.getByTestId('derive-design').click();
+  const generated = page.getByTestId('derived-design');
+  assert.match(await generated.innerText(), /与本轮归档的逻辑设计一致/u);
+  const details = generated.locator('details.tf-fold');
+  if (!await details.evaluate(node => node.open)) await details.locator('summary').click();
+  assert.match(await generated.innerText(), /MOD-PRD-/u);
+  assert.ok(await generated.getByRole('button', { name: 'JSON' }).isVisible());
+  await page.getByTestId('derive-design').click();
+  await prd.getByRole('button', { name: '查看设计规格' }).click();
+  assert.match(await page.getByTestId('inspector-artifacts-pane').textContent(), /设计规格/u);
+  await openMap();
+  await page.getByTestId('toggle-increments').click();
+  assert.ok(await map.getByText('TASK-001', { exact: true }).isVisible());
+  for (const [id, label] of [['api_test', /HTTP/u], ['e2e_test', /Playwright/u], ['review', /审查结论/u], ['release', /交付凭据/u]]) {
+    await map.locator('[data-flow-step="' + id + '"]').click();
+    assert.match(await page.getByTestId('whitebox-node-inspector').innerText(), label);
+    await openMap();
+  }
+  assert.equal(await map.locator('[data-return-path]').count(), 0);
+}
+
 test('workbench UI supports starting, observing, and downloading an Agentic delivery run on Desktop (1440px) and Narrow (390px) Edge', async () => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-wb-browser-'));
   const app = await createApp({
@@ -259,6 +296,12 @@ test('workbench UI supports starting, observing, and downloading an Agentic deli
         // On narrow 390px viewport, verify the completed Agentic run, Gantt chart & download link render cleanly without overflow
         const downloadLink = page.locator('#automatic-download');
         await downloadLink.waitFor({ state: 'visible', timeout: 10_000 });
+        await page.locator('.st-mobile-tabs button', { hasText: '任务编排图' }).click();
+        assert.ok(await page.getByTestId('execution-map').isVisible());
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+        await page.locator('[data-flow-step="prd"]').click();
+        assert.ok(await page.getByTestId('requirements-baseline').isVisible());
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
         await page.locator('.st-mobile-tabs button', { hasText: '任务编排图' }).click();
         await page.getByTestId('dag-tab-gantt').click();
         await page.getByTestId('dag-gantt-view').waitFor({ state: 'visible', timeout: 10_000 });
@@ -356,6 +399,10 @@ test('workbench UI supports PRD human-in-the-loop approval gate (revise + approv
     await room.getByRole('button', { name: /回到会议结论/u }).click({ timeout: 3000 });
     assert.ok(await room.getByText('会议结论', { exact: true }).isVisible());
     await page.getByTestId('prd-approval-feedback').fill('待确认的文字');
+    await page.getByTestId('pipeline-node-prd').click({ timeout: 3000 });
+    assert.match(await page.getByTestId('requirements-baseline').innerText(), /待确认/u);
+    await page.getByTestId('pipeline-node-meeting').click();
+    assert.equal(await page.getByTestId('prd-approval-feedback').inputValue(), '待确认的文字');
     await page.getByTestId('pipeline-node-api_test').click();
     assert.equal(await page.locator('[data-delivery-step="testing"]').getAttribute('aria-current'), 'page');
     await page.locator('[data-delivery-step="meeting"]').click();

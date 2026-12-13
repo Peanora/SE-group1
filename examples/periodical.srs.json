@@ -1,0 +1,169 @@
+{
+  "schema": "taskflow.srs.v1",
+  "title": "校园期刊投稿",
+  "summary": "作者提交初稿或修改稿，编辑可以退回稿件并填写意见。",
+  "source": {
+    "mode": "example",
+    "round": 1,
+    "prdHash": null
+  },
+  "roles": [
+    "作者",
+    "编辑"
+  ],
+  "personas": [
+    {
+      "id": "PER-01",
+      "name": "投稿人",
+      "role": "作者"
+    },
+    {
+      "id": "PER-02",
+      "name": "责任编辑",
+      "role": "编辑"
+    }
+  ],
+  "functional": [
+    {
+      "id": "PRD-008",
+      "title": "提交文稿",
+      "requirement": "作者提交标题和正文，系统保存当前稿件版本。",
+      "priority": "P0",
+      "sourceIds": [
+        "SRC-01"
+      ],
+      "personaIds": [
+        "PER-01"
+      ]
+    },
+    {
+      "id": "PRD-003",
+      "title": "篇幅校验",
+      "requirement": "提交前检查正文长度，超过 3000 字时提示作者修改。",
+      "priority": "P0",
+      "sourceIds": [
+        "SRC-02"
+      ],
+      "personaIds": [
+        "PER-01"
+      ]
+    },
+    {
+      "id": "PRD-012",
+      "title": "生成回执",
+      "requirement": "提交成功后，作者可用回执编号查询稿件。",
+      "priority": "P1",
+      "sourceIds": [
+        "SRC-03"
+      ],
+      "personaIds": [
+        "PER-01"
+      ]
+    },
+    {
+      "id": "PRD-010",
+      "title": "退回修改",
+      "requirement": "编辑退回稿件时须给出修改意见，作者可查看并再次提交。",
+      "priority": "P0",
+      "sourceIds": [
+        "SRC-04"
+      ],
+      "personaIds": [
+        "PER-02",
+        "PER-01"
+      ]
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "SCN-001",
+      "title": "提交初稿",
+      "personaId": "PER-01",
+      "context": "作者已登录",
+      "steps": [
+        "填写标题和正文",
+        "提交稿件",
+        "校验篇幅"
+      ],
+      "expectedOutcome": "合格的初稿进入待审列表，作者可以查询回执。",
+      "relatedPrdIds": [
+        "PRD-008",
+        "PRD-003",
+        "PRD-012"
+      ]
+    },
+    {
+      "id": "SCN-002",
+      "title": "提交修改稿",
+      "personaId": "PER-01",
+      "context": "编辑已退回稿件",
+      "steps": [
+        "查阅修改意见",
+        "更新正文",
+        "提交修改稿"
+      ],
+      "expectedOutcome": "新版本通过篇幅检查后进入待审列表。",
+      "relatedPrdIds": [
+        "PRD-010",
+        "PRD-008",
+        "PRD-003"
+      ]
+    },
+    {
+      "id": "SCN-003",
+      "title": "要求作者修改",
+      "personaId": "PER-02",
+      "context": "稿件处于待审状态",
+      "steps": [
+        "打开稿件",
+        "填写修改意见",
+        "退回作者"
+      ],
+      "expectedOutcome": "作者能查看修改意见。",
+      "relatedPrdIds": [
+        "PRD-010"
+      ]
+    }
+  ],
+  "quality": [
+    {
+      "id": "NFR-002",
+      "category": "reliability",
+      "requirement": "重新打开系统后，已提交的稿件仍可查询。",
+      "relatedPrdIds": [
+        "PRD-008"
+      ]
+    }
+  ],
+  "acceptance": [
+    {
+      "id": "AC-005",
+      "given": "正文超过规定篇幅",
+      "when": "作者提交文稿",
+      "then": "系统拦截提交，显示超出字数，保留已填写内容。",
+      "relatedPrdIds": [
+        "PRD-003",
+        "PRD-008"
+      ]
+    },
+    {
+      "id": "AC-006",
+      "given": "编辑未填写修改意见",
+      "when": "编辑退回稿件",
+      "then": "系统提示填写意见，稿件仍留在待审列表。",
+      "relatedPrdIds": [
+        "PRD-010"
+      ]
+    }
+  ],
+  "exclusions": [
+    "在线排版与印刷"
+  ],
+  "decisions": [
+    {
+      "topic": "篇幅校验时点",
+      "resolution": "在提交时统一进行校验，保存草稿时不限制篇幅。"
+    }
+  ],
+  "openIssues": []
+}

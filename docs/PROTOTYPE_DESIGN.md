@@ -6,6 +6,14 @@
 
 HTTP 与 SQLite 验收使用平台的 Node 测试进程。[浏览器用例编排](../lib/agentic/acceptance/playwright-agents.mjs)通过[官方测试 MCP 服务](../lib/agentic/acceptance/playwright-session.mjs)分别执行计划、生成和失败现场调试。[Playwright Test 运行配置与报告读取](../lib/agentic/acceptance/playwright-native.mjs)供正式验收和[交付包复验](../lib/agentic/delivery/archive.mjs)共用。每条浏览器用例通过原生夹具获得独立数据库和浏览器上下文。
 
+## 需求与设计
+
+[会议记录](../lib/agentic/nodes/meeting-evidence.mjs)同时保存可阅读的 PRD 和结构化需求规格。审批、设计节点输入以及交付包使用同一轮记录。[本地转换](../lib/agentic/spec/requirements.mjs)只读数据，浏览器、[命令行](../scripts/derive-design.mjs)和控制器共用这套函数。功能条款形成逻辑模块。场景形成应用服务，服务按明确引用依赖一个或多个模块。场景步骤决定交互顺序。验收标准形成前提、触发和预期结果，非功能需求形成质量约束。
+
+[设计节点](../lib/agentic/nodes/spec.mjs)和存量仓库流程复用[版本核对与条款映射](../lib/agentic/spec/design-basis.mjs)。原文登记时保留原文中的显式编号，讨论模式由详细设计返回对应的 PRD 编号。缺失引用保留待核对状态。只有详细设计阶段确定具体路由和数据结构。
+
+[执行图](../frontend/studio/dag/ExecutionMap.tsx)按[调度拓扑](../lib/agentic/workflow/topology.mjs)和执行节点记录展示进度。新建项目的验收处理器依次执行 HTTP、浏览器和审查。需求规格只显示文档状态，重试来源不明确时只显示目标。[开发依赖图](../frontend/studio/TaskDagView.tsx)单列任务计划、关键路径和实际开发记录，用例靠显式编号关联。
+
 ## 运行与恢复
 
 - [会议](../lib/agentic/nodes/meeting.mjs)把原文片段、各席提案、交叉质疑、表决与 PRD 基线交给[会议视图](../frontend/studio/MeetingRoom.tsx)。后续每步按本次分工取用已定范围、排除项和验收条件。

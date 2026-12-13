@@ -11,7 +11,7 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { Maximize2, Minus, Move, Plus } from 'lucide-react';
-import type { AutomaticDeliveryStatus, RunRecord } from '../types';
+import type { RunRecord } from '../types';
 import {
   BAND_HEAD_H,
   BAND_PAD_BOTTOM,
@@ -25,26 +25,21 @@ import {
   type DagNode,
   type DagNodeData,
   type GraphItem,
-  type LayoutMode,
+  type LayoutResult,
   type StageBandNode,
   type TaskStatusKind,
 } from './types';
 import {
   collectLineage,
-  computeTwinLayout,
   loadSavedPositions,
-  resolveRunTaskStatus,
 } from './layout';
 import { edgeTypes, nodeTypes } from './DagNodeCards';
 
 export function DagCanvas({
   taskItems,
-  gateItems,
   criticalEdgeSet,
   run,
-  automatic,
-  layoutMode,
-  showTwinGates,
+  layout,
   selectedId,
   focusLineage,
   resetTick,
@@ -52,12 +47,9 @@ export function DagCanvas({
   onHasCustomChange,
 }: {
   taskItems: GraphItem[];
-  gateItems: GraphItem[];
   criticalEdgeSet: Set<string>;
   run: RunRecord | null;
-  automatic: AutomaticDeliveryStatus | null;
-  layoutMode: LayoutMode;
-  showTwinGates: boolean;
+  layout: LayoutResult;
   selectedId: string | null;
   focusLineage: boolean;
   resetTick: number;
@@ -67,19 +59,9 @@ export function DagCanvas({
   const rf = useReactFlow();
   const [zoomPct, setZoomPct] = useState(100);
   const [collapsedBands, setCollapsedBands] = useState<Record<string, boolean>>({});
-  const statusInfo = useMemo(() => resolveRunTaskStatus(run, automatic), [run, automatic]);
-  const layout = useMemo(
-    () => computeTwinLayout(taskItems, gateItems, layoutMode, showTwinGates),
-    [taskItems, gateItems, layoutMode, showTwinGates],
-  );
+  const itemById = useMemo(() => new Map(taskItems.map(i => [i.id, i])), [taskItems]);
 
-  const allItems = useMemo(
-    () => (showTwinGates ? [...taskItems, ...gateItems] : taskItems),
-    [taskItems, gateItems, showTwinGates],
-  );
-  const itemById = useMemo(() => new Map(allItems.map(i => [i.id, i])), [allItems]);
-
-  const storageKey = `taskflow:dag-pos:${run?.id || 'draft'}:${layout.resolvedMode}:${showTwinGates ? 'twin' : 'tasks'}`;
+  const storageKey = `taskflow:dag-pos:${run?.id || 'draft'}:${layout.resolvedMode}:tasks`;
   const [customPositions, setCustomPositions] = useState<Record<string, { x: number; y: number }>>(() => loadSavedPositions(storageKey));
 
   useEffect(() => {
@@ -170,7 +152,6 @@ export function DagCanvas({
   }, [layout, collapsedBands, itemById, customPositions]);
 
   const lineage = useMemo(() => (selectedId ? collectLineage(visibleItems, selectedId) : null), [visibleItems, selectedId]);
-  const reworkRounds = Math.max(0, (automatic?.attempts?.length ?? run?.automaticDelivery?.attempts?.length ?? 0) - 1);
 
   const { edges, activeHandlesMap } = useMemo(() => {
     const byId = new Map(visibleItems.map(t => [t.id, t]));
@@ -216,7 +197,7 @@ export function DagCanvas({
         } else {
           sourceHandle = 's-bottom';
           targetHandle = 't-top';
-          routeKind = (layout.resolvedMode === 'folded' || item.kind === 'qa_audit') ? 'step' : 'bezier';
+          routeKind = layout.resolvedMode === 'folded' ? 'step' : 'bezier';
           if (layout.resolvedMode === 'tb' && rankSpan > 1 && item.kind === 'task') {
             routeKind = 'skip-v';
             arcDir = (skipIndex++ % 2 === 0) ? 1 : -1;
@@ -233,19 +214,7 @@ export function DagCanvas({
         let labelText: string | undefined;
         let labelTone: DagEdgeData['labelTone'] = 'indigo';
 
-        if (item.kind === 'checkpoint') {
-          stroke = srcItem.status === 'passed' ? '#0d9488' : '#94a3b8';
-          labelText = srcItem.status === 'passed' ? '复验' : '待复验';
-          labelTone = 'teal';
-        } else if (item.kind === 'done') {
-          stroke = srcItem.status === 'passed' ? '#16a34a' : srcItem.status === 'failed' ? '#dc2626' : '#94a3b8';
-          labelText = srcItem.status === 'passed' ? '放行' : srcItem.status === 'failed' ? '拦截' : '待放行';
-          labelTone = srcItem.status === 'passed' ? 'green' : srcItem.status === 'failed' ? 'red' : 'indigo';
-        } else if (item.kind === 'qa_audit') {
-          stroke = srcItem.status === 'passed' ? '#16a34a' : '#4f46e5';
-          labelText = '提交验收';
-          labelTone = srcItem.status === 'passed' ? 'green' : 'indigo';
-        } else if (isCriticalEdge) {
+        if (isCriticalEdge) {
           stroke = '#ea580c';
           labelText = '关键路径';
           labelTone = 'red';
@@ -277,30 +246,8 @@ export function DagCanvas({
       }
     }
 
-    if (showTwinGates && reworkRounds > 0 && byId.has('GATE-QA') && visibleItems.length > 0) {
-      const firstTask = visibleItems.find(i => i.kind === 'task' || i.kind === 'collapsed_stage');
-      if (firstTask) {
-        const qaH = handlesMap.get('GATE-QA');
-        const firstH = handlesMap.get(firstTask.id);
-        if (qaH) qaH.left = true;
-        if (firstH) firstH.left = true;
-        list.push({
-          id: `rework-loop-GATE-QA->${firstTask.id}`,
-          source: 'GATE-QA',
-          target: firstTask.id,
-          sourceHandle: 't-left',
-          targetHandle: 't-left',
-          type: 'dagEdge',
-          zIndex: 1,
-          data: { routeKind: 'loop', labelText: `自动返工 ${reworkRounds} 轮`, labelTone: 'amber' },
-          style: { stroke: '#d97706', strokeWidth: 1.75, strokeDasharray: '5 4', opacity: 0.9 },
-          markerEnd: { type: MarkerType.ArrowClosed, width: 13, height: 13, color: '#d97706' },
-        });
-      }
-    }
-
     return { edges: list, activeHandlesMap: handlesMap };
-  }, [visibleItems, visibleCoord, layout, selectedId, focusLineage, lineage, showTwinGates, reworkRounds, criticalEdgeSet]);
+  }, [visibleItems, visibleCoord, layout, selectedId, focusLineage, lineage, criticalEdgeSet]);
 
   const nodes = useMemo<AnyDagNode[]>(() => {
     const bandNodes: StageBandNode[] = bandViews.map(({ spec, collapsed, memberIds, doneCount, totalCount }) => {
@@ -329,7 +276,6 @@ export function DagCanvas({
           totalCount,
           parallel: spec.parallel && !collapsed,
           collapsed,
-          isGateStage: spec.isGateStage,
           bandWidth: (maxX - minX) + BAND_PAD_X * 2,
           bandHeight: (maxY - minY) + BAND_HEAD_H + BAND_PAD_BOTTOM,
           onToggleCollapse: toggleBandCollapse,
@@ -355,8 +301,6 @@ export function DagCanvas({
           item,
           selected: item.id === selectedId,
           dimmed: !inLineage,
-          httpSummary: statusInfo.httpSummary,
-          browserSummary: statusInfo.browserSummary,
           activeHandles: activeHandlesMap.get(item.id) ?? { top: false, bottom: false, left: false, right: false },
           onSelect: id => onSelect(id),
           onExpandStage: stageId => setCollapsedBands(prev => ({ ...prev, [stageId]: false })),
@@ -364,7 +308,7 @@ export function DagCanvas({
       };
     });
     return [...bandNodes, ...itemNodes];
-  }, [bandViews, visibleItems, visiblePositions, focusLineage, lineage, selectedId, statusInfo, activeHandlesMap, onSelect, toggleBandCollapse]);
+  }, [bandViews, visibleItems, visiblePositions, focusLineage, lineage, selectedId, activeHandlesMap, onSelect, toggleBandCollapse]);
 
   const handleNodesChange = useCallback<OnNodesChange<AnyDagNode>>(changes => {
     const posUpdates: Record<string, { x: number; y: number }> = {};
@@ -400,7 +344,7 @@ export function DagCanvas({
       rf.fitView({ padding: 0.16, maxZoom: 0.96, duration: 260 });
     }, 60);
     return () => clearTimeout(timer);
-  }, [taskItems.length, run?.id, layout.resolvedMode, showTwinGates, rf]);
+  }, [taskItems.length, run?.id, layout.resolvedMode, rf]);
 
   const handleFit = useCallback(() => {
     rf.fitView({ padding: 0.16, maxZoom: 0.96, duration: 240 });
@@ -437,8 +381,6 @@ export function DagCanvas({
           nodeColor={n => {
             if (n.type === 'stageBand') return 'transparent';
             const item = (n.data as DagNodeData | undefined)?.item;
-            if (item?.kind === 'checkpoint') return '#0d9488';
-            if (item?.kind === 'qa_audit') return '#d97706';
             if (item?.status === 'passed') return '#16a34a';
             if (item?.status === 'running') return '#4f46e5';
             if (item?.status === 'failed') return '#dc2626';

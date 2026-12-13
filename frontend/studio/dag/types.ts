@@ -2,7 +2,7 @@ import type { Edge, Node } from '@xyflow/react';
 import type { PlanTask, TaskCpmMetrics, TaskEstimate } from '../types';
 
 export type TaskStatusKind = 'passed' | 'running' | 'failed' | 'planned';
-export type NodeSemanticKind = 'task' | 'qa_audit' | 'checkpoint' | 'done' | 'collapsed_stage';
+export type NodeSemanticKind = 'task' | 'collapsed_stage';
 export type LayoutMode = 'smart' | 'vertical' | 'horizontal';
 export type ResolvedLayout = 'tb' | 'folded' | 'lr';
 
@@ -19,7 +19,6 @@ export type GraphItem = {
   kind: NodeSemanticKind;
   status: TaskStatusKind;
   statusLabel: string;
-  metricText?: string;
   sourceTask?: PlanTask;
   estimate?: TaskEstimate;
   cpm?: TaskCpmMetrics;
@@ -34,8 +33,6 @@ export type DagNodeData = {
   item: GraphItem;
   selected: boolean;
   dimmed: boolean;
-  httpSummary: string;
-  browserSummary: string;
   activeHandles: { top: boolean; bottom: boolean; left: boolean; right: boolean };
   onSelect: (id: string) => void;
   onExpandStage?: (stageId: string) => void;
@@ -49,7 +46,6 @@ export type StageBandData = {
   totalCount: number;
   parallel: boolean;
   collapsed: boolean;
-  isGateStage?: boolean;
   bandWidth: number;
   bandHeight: number;
   onToggleCollapse: (bandId: string) => void;
@@ -60,7 +56,7 @@ export type StageBandNode = Node<StageBandData, 'stageBand'>;
 export type AnyDagNode = DagNode | StageBandNode;
 
 export type DagEdgeData = {
-  routeKind: 'bezier' | 'step' | 'skip-h' | 'skip-v' | 'loop';
+  routeKind: 'bezier' | 'step' | 'skip-h' | 'skip-v';
   rankSpan?: number;
   arcDir?: 1 | -1;
   labelText?: string;
@@ -76,7 +72,6 @@ export type BandSpec = {
   title: string;
   itemIds: string[];
   parallel: boolean;
-  isGateStage?: boolean;
 };
 
 export type LayoutResult = {
@@ -107,8 +102,5 @@ export const STAGE_LABELS: Record<string, string> = {
 
 export const KIND_LABELS: Record<NodeSemanticKind, string> = {
   task: '执行任务',
-  qa_audit: '独立门禁',
-  checkpoint: '物理检查点',
-  done: '交付终态',
   collapsed_stage: '已折叠阶段',
 };

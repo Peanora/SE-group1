@@ -2,7 +2,9 @@ import { safeTrace } from '../../lib/agentic/diagnostics.mjs';
 import { useEffect, useState } from 'react';
 import { ArrowRight, ChevronRight, FileText, History, MessagesSquare, Network, NotebookTabs, RefreshCw, TestTube2 } from 'lucide-react';
 import { formatDuration } from './api';
-import { currentStage, ExecutionFlowChart, preferredStage, stageName, stages, stateName } from './ExecutionFlowChart';
+import { currentStage, ExecutionFlowChart, stepsForRun, preferredStage, stageName, stateName } from './ExecutionFlowChart';
+import { RequirementsBaseline } from './RequirementsBaseline';
+import { baselineState } from './dag/flow-model';
 import { MeetingRoom } from './MeetingRoom';
 import { ReleaseEvidence, ReviewEvidence, TestEvidence } from './NodeEvidence';
 import { ContextPane, Documents, NodeLogs } from './NodeRecords';
@@ -20,10 +22,10 @@ type Props = {
   onPrdDecision?: (action: 'approve' | 'revise', text?: string) => Promise<void>;
 };
 
-function makeTabs(node: NodeTrace, files: RunArtifact[]) {
+function makeTabs(node: NodeTrace, files: RunArtifact[], repository: boolean) {
   const items: { id: Tab; icon: typeof FileText; label: string }[] = [];
   if (node.nodeId === 'meeting' && node.meetingAudit) items.push({ id: 'discussion', icon: MessagesSquare, label: '讨论与结论' });
-  if (node.testSuite || node.reviewSeats || node.nodeId === 'release') {
+  if (node.testSuite || node.reviewSeats || (node.nodeId === 'release' && !repository)) {
     items.push({ id: 'evidence', icon: TestTube2, label: node.reviewSeats ? '审查结论' : node.testSuite ? '测试用例' : '交付凭据' });
   }
   if (files.length) items.push({ id: 'artifacts', icon: NotebookTabs, label: '节点文件' });
@@ -37,13 +39,9 @@ function Retry({ node, busy, onRetryNode, run }: Pick<Props, 'onRetryNode' | 'bu
   const [open, setOpen] = useState(false);
   const [comment, setComment] = useState('');
   const archiveOnly = node.nodeId === 'release' && run.executionMode !== 'brownfield';
-  const nodes = run.workflowGraph?.nodes ?? [];
-  const descendants = stages.filter((s, index) => {
-    const item = nodes.find(n => n.id === s.id);
-    if (s.id === node.nodeId || item?.enabled === false) return false;
-    const later = index > stages.findIndex(step => step.id === node.nodeId);
-    return later || !!item?.dependsOn?.includes(node.nodeId);
-  });
+  const steps = stepsForRun(run, run.automaticDelivery ?? null).filter(s => s.id !== 'prd');
+  const current = steps.findIndex(s => s.id === node.nodeId);
+  const descendants = current < 0 ? [] : steps.slice(current + 1).filter(s => s.status !== 'skipped');
   return <div className="tf-retry">
     <button type="button" data-testid="retry-node-open" className="st-btn st-btn-ghost st-btn-sm"
       aria-expanded={open} disabled={busy} onClick={() => setOpen(!open)}><RefreshCw size={14} />从此节点重试</button>
@@ -51,7 +49,7 @@ function Retry({ node, busy, onRetryNode, run }: Pick<Props, 'onRetryNode' | 'bu
       e.preventDefault();
       void onRetryNode(node.nodeId, comment.trim()).then(() => setOpen(false)).catch(() => {});
     }}>
-      <h3>从“{stageName(node.nodeId)}”继续</h3>
+      <h3>从“{steps[current]?.label || stageName(node.nodeId)}”继续</h3>
       {archiveOnly ? <p>保留已通过审查的候选与测试，重新执行打包和复验。此操作不调用模型。</p>
         : <p>保留此前通过的步骤，重新计算所选步骤{descendants.length ? '及后续结果' : ''}。历史日志保留，重试可能产生模型费用。</p>}
       {descendants.length > 0 && <small>影响范围　{descendants.map(s => s.label).join('、')}</small>}
@@ -67,7 +65,8 @@ function Retry({ node, busy, onRetryNode, run }: Pick<Props, 'onRetryNode' | 'bu
 function filesForNode(node: NodeTrace, run: RunRecord) {
   const files = run.artifacts || [];
   const refs = new Set(node.artifacts?.map(a => a.name));
-  return files.filter(f => refs.has(f.name) || f.nodeId === node.nodeId || (!f.nodeId && f.stageId === node.nodeId));
+  const linked = files.filter(f => refs.has(f.name) || f.nodeId === node.nodeId || (!f.nodeId && f.stageId === node.nodeId));
+  return node.nodeId === 'spec' ? linked.sort((a, b) => Number(b.name === 'spec.md') - Number(a.name === 'spec.md')) : linked;
 }
 
 export function NodeInspector({ run, automatic, busy, onPrdDecision, view, pinnedStage, onStageSelect, onRetryNode }: Props) {
@@ -77,6 +76,7 @@ export function NodeInspector({ run, automatic, busy, onPrdDecision, view, pinne
   const waiting = status === 'awaiting_prd_approval';
   const approval = ad?.prdApproval ?? run.prdApproval;
   const current = currentStage(run, ad);
+  const baseline = baselineState(run, ad);
   const [comment, setComment] = useState('');
   useEffect(() => setComment(''), [run.id, approval?.round, approval?.prdHash]);
   const [tab, setTab] = useState<Tab | null>(null);
@@ -84,14 +84,17 @@ export function NodeInspector({ run, automatic, busy, onPrdDecision, view, pinne
   const [archiveStep, selectArchive] = useState('');
   const preferred = preferredStage(view, current, traces);
   const selected = pinnedStage || preferred;
-  const node: NodeTrace = traces[selected] ?? { nodeId: selected, title: stageName(selected), agentRole: '', mode: '', attempt: 0, status: 'pending' };
+  const steps = stepsForRun(run, ad);
+  const activeStep = steps.find(s => s.id === selected);
+  const trace = traces[selected] ?? { nodeId: selected, title: stageName(selected), agentRole: '', mode: '', attempt: 0, status: 'pending' };
+  const node: NodeTrace = { ...trace, status: activeStep?.status || trace.status };
   const files = filesForNode(node, run);
-  const tabs = makeTabs(node, files);
+  const tabs = makeTabs(node, files, (run.executionMode ?? run.workflowGraph?.executionMode) === 'brownfield');
   const active = tabs.find(t => t.id === tab)?.id ?? tabs[0].id;
   const allowRetry = ['failed', 'paused', 'interrupted', 'interrupted_recoverable', 'stopped'].includes(status)
     && (ad?.engine === 'agentic' || run.executionMode === 'brownfield') && node.status !== 'pending' && node.status !== 'skipped';
   const select = (id: string) => {
-    if (!stages.some(s => s.id === id)) return;
+    if (!steps.some(s => s.id === id)) return;
     selectArchive('');
     onStageSelect(id);
     chooseFile('');
@@ -107,16 +110,17 @@ export function NodeInspector({ run, automatic, busy, onPrdDecision, view, pinne
     setTab('artifacts');
   };
   return <section className="tf-inspector" data-testid="whitebox-node-inspector">
-    <ExecutionFlowChart traces={traces} selected={selected} onSelect={select} />
+    <ExecutionFlowChart steps={steps} selected={selected} onSelect={select} baseline={baseline} />
+    {selected === 'prd' ? <RequirementsBaseline key={baseline.hash || baseline.round} run={run} ad={ad} baseline={baseline} select={select} /> :
     <div className="tf-inspector-body" key={selected}>
       <div className="tf-heading-line tf-node-title">
-        <div><h2>{stageName(selected)}</h2>
+        <div><h2>{activeStep?.label || stageName(selected)}</h2>
           <span className={'tf-state is-' + node.status}>{stateName[node.status] || node.status}</span>
           {selected === 'meeting' && node.meetingAudit && <small>第 {approval?.round ?? node.meetingAudit.round ?? 1} 轮</small>}
           {selected !== 'meeting' && node.attempt > 1 && <small>第 {node.attempt} 轮</small>}
           {node.durationMs != null && <small>{archiveStep === selected && active === 'evidence' ? '初验用时 ' : ''}{formatDuration(node.durationMs)}</small>}
         </div>
-        {selected !== current && <button type="button" className="tf-link" onClick={() => onStageSelect('')}>回到{stageName(current)}<ArrowRight size={13} /></button>}
+        {selected !== current && <button type="button" className="tf-link" onClick={() => onStageSelect('')}>回到{steps.find(s => s.id === current)?.label || stageName(current)}<ArrowRight size={13} /></button>}
       </div>
       {node.summary && !(active === 'evidence' && (node.testSuite || node.reviewSeats) && node.status === 'passed') && (selected !== 'meeting' || !node.meetingAudit) && node.status !== 'pending' &&
         <p className="tf-node-summary">{safeTrace(node.summary)}</p>}
@@ -147,6 +151,6 @@ export function NodeInspector({ run, automatic, busy, onPrdDecision, view, pinne
           查看当前进度 <ChevronRight size={15} />
         </button>}
       </div>
-    </div>
+    </div>}
   </section>;
 }

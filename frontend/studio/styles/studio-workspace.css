@@ -99,7 +99,7 @@
 
 /* One connected sequence of real nodes, independent of the navigation. */
 .tf-inspector { background: white; border: 1px solid #dfe6ee; border-radius: 16px; min-width: 0; }
-.tf-path { position: relative; display: grid; grid-template-columns: repeat(10,minmax(68px,1fr)); align-items: stretch; padding: 20px 12px 0; overflow-x: auto; scrollbar-width: thin; border-bottom: 1px solid var(--border); }
+.tf-path { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(68px, 1fr); align-items: stretch; padding: 20px 12px 0; overflow-x: auto; scrollbar-width: thin; border-bottom: 1px solid var(--border); }
 .tf-waypoint { --progress: #d9e2ea; position: relative; display: flex; align-items: center; flex-direction: column; gap: 8px; background: transparent; padding: 0 0 16px; font-size: 13px; white-space: nowrap; font-weight: 520; border: 0; color: var(--ink-muted); }
 .tf-waypoint > span { display: grid; place-items: center; position: relative; width: 30px; height: 30px; background: var(--bg-subtle); border-radius: 50%; z-index: 1; box-shadow: 0 0 0 5px white; }
 .tf-waypoint:not(:last-child)::after { content: ''; height: 2px; position: absolute; width: 100%; left: 50%; top: 14px; background: var(--progress); }
@@ -113,6 +113,7 @@
 .tf-waypoint[aria-current] { font-weight: 660; }
 .tf-waypoint[aria-current]::before { content: ''; position: absolute; bottom: 0; width: 58px; height: 3px; border-radius: 3px 3px 0 0; background: currentColor; }
 .tf-waypoint[aria-current] > span { box-shadow: 0 0 0 3px white, 0 0 0 5px #afb7f6; }
+.tf-waypoint b { display: block; max-width: 100%; text-overflow: ellipsis; overflow: hidden; font-weight: inherit; }
 .tf-waypoint:focus-visible { outline-offset: -1px; }
 .tf-inspector-body { padding: 22px 28px 30px; overflow-wrap: anywhere; }
 .tf-heading-line, .tf-node-title > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
@@ -169,7 +170,7 @@
   .tf-run-main .tf-meta { gap: 3px 10px; font-size: 12px; }
   .tf-inspector { border-radius: 12px; }
   .tf-inspector-body { padding: 17px 15px 20px; }
-  .tf-path { padding: 15px 0 0; grid-template-columns: repeat(10, max(59px, 20%)); scroll-snap-type: x proximity; }
+  .tf-path { padding: 15px 0 0; grid-auto-columns: max(59px, 20%); scroll-snap-type: x proximity; }
   .tf-path .tf-waypoint { scroll-snap-align: center; }
   .tf-waypoint { font-size: 12px; padding-bottom: 11px; }
   .tf-tabs { gap: 15px; padding-inline: 1px; }

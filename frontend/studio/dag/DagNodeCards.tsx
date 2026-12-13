@@ -20,13 +20,13 @@ import {
   XCircle,
 } from 'lucide-react';
 import { pickItemRoleMeta } from './layout';
-import { KIND_LABELS, type DagEdge, type DagNode, type StageBandNode } from './types';
+import { type DagEdge, type DagNode, type StageBandNode } from './types';
 
 export const StageBand = memo(function StageBand({ data }: NodeProps<StageBandNode>) {
   const allDone = data.totalCount > 0 && data.doneCount === data.totalCount;
   return (
     <div
-      className={`dag-band${data.parallel ? ' is-parallel' : ''}${data.isGateStage ? ' is-gate' : ''}${data.collapsed ? ' is-collapsed' : ''}`}
+      className={`dag-band${data.parallel ? ' is-parallel' : ''}${data.collapsed ? ' is-collapsed' : ''}`}
       style={{ width: data.bandWidth, height: data.bandHeight }}
     >
       <div className="dag-band-head">
@@ -34,7 +34,7 @@ export const StageBand = memo(function StageBand({ data }: NodeProps<StageBandNo
         <strong className="dag-band-title">{data.title}</strong>
         <div className="dag-band-actions">
           {data.parallel && (
-            <span className="dag-parallel-badge"><Sparkles size={10} /> {data.totalCount} 路并行</span>
+            <span className="dag-parallel-badge"><Sparkles size={10} /> {data.totalCount} 项可并行</span>
           )}
           <span className={`dag-band-progress${allDone ? ' is-done' : ''}`}>
             {data.doneCount}/{data.totalCount}
@@ -54,7 +54,7 @@ export const StageBand = memo(function StageBand({ data }: NodeProps<StageBandNo
 });
 
 export const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode>) {
-  const { item, selected, dimmed, httpSummary, browserSummary, activeHandles, onSelect, onExpandStage } = data;
+  const { item, selected, dimmed, activeHandles, onSelect, onExpandStage } = data;
   const phase = item.phase || '工程任务';
   const reqs = item.requirementIds ?? [];
   const roleMeta = pickItemRoleMeta(item);
@@ -117,11 +117,6 @@ export const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode
               点击展开 →
             </button>
           </>
-        ) : item.kind !== 'task' ? (
-          <>
-            <span className={`dag-kind-tag dag-kind-tag-${item.kind}`}>{KIND_LABELS[item.kind]}</span>
-            <span className="dag-foot-checks">{item.metricText || item.owner || ''}</span>
-          </>
         ) : (
           <>
             <div className="dag-foot-reqs">
@@ -132,7 +127,7 @@ export const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode
             <span className="dag-foot-checks">
               {item.commitSha
                 ? `${item.commitSha.slice(0, 7)} · ${item.writtenFiles?.length ?? 0} 文件`
-                : (httpSummary || browserSummary ? [httpSummary, browserSummary].filter(Boolean).join(' · ') : (item.owner || '待派发'))}
+                : (item.owner || '待派发')}
             </span>
           </>
         )}
@@ -158,11 +153,6 @@ export const DagSmartEdge = memo(function DagSmartEdge(props: EdgeProps<DagEdge>
     [edgePath, labelX, labelY] = getSmoothStepPath({
       sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, borderRadius: 18, offset: 28,
     });
-  } else if (routeKind === 'loop') {
-    const outerX = Math.min(sourceX, targetX) - 72;
-    edgePath = `M ${sourceX} ${sourceY} C ${outerX} ${sourceY}, ${outerX} ${targetY}, ${targetX} ${targetY}`;
-    labelX = outerX + 18;
-    labelY = (sourceY + targetY) / 2;
   } else if (routeKind === 'skip-h' && Math.abs(targetY - sourceY) < 32) {
     const arch = Math.min(185, 118 + (span - 1) * 24) * dir;
     const midY = (sourceY + targetY) / 2 + arch;

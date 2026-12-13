@@ -107,6 +107,7 @@ function parseSourceBlocks(text: string): { heading: string; lines: string[] }[]
 export function RequirementsSpecView({
   showSpec,
   onMeeting,
+  onBaseline,
   project,
   run,
   busy,
@@ -118,6 +119,7 @@ export function RequirementsSpecView({
   busy: boolean;
   showSpec: boolean;
   onMeeting: () => void;
+  onBaseline: () => void;
   onSaveSource: (content: string) => Promise<void>;
   onStartDelivery: () => void;
 }) {
@@ -280,6 +282,7 @@ export function RequirementsSpecView({
           <div className="st-pane-title">
             <ShieldCheck size={15} />
             <h2>设计规格</h2>
+            {run && <button type="button" className="tf-link" onClick={onBaseline}>查看需求规格</button>}
             {run?.nodeTraces?.meeting?.meetingAudit && <button type="button" className="tf-link" onClick={onMeeting}>追溯需求会议</button>}
             {clauses.length > 0 && <span className="st-meta-pill">{clauses.length} 条需求</span>}
           </div>
@@ -535,7 +538,7 @@ export function ExecutionView({
     return (
       <div className="st-empty">
         <PackageCheck size={28} strokeWidth={1.5} />
-        <h3>{view === 'meeting' ? '还没有需求会议' : '准备开始第一轮交付'}</h3>
+        <h3>{view === 'meeting' ? '还没有需求会议' : view === 'prd' ? '还没有需求规格' : '准备开始第一轮交付'}</h3>
         <p>选择标准流程，产品、架构和测试三方会按需求提出建议。你可以确认范围，也可以带着修改意见重新讨论。</p>
         <button type="button" className="st-btn st-btn-primary" onClick={onStartDelivery}>启动工作流</button>
       </div>
@@ -547,7 +550,7 @@ export function ExecutionView({
   const failed = Object.values(ad?.nodeTraces ?? run.nodeTraces ?? {}).filter(n => n.status === 'failed');
   const failureLabel = failed.length > 1 ? failed.map(n => stageName(n.nodeId)).join('、') + '未通过' : here + '未通过';
   const detailOnly = canRelease && run.executionMode !== 'brownfield'
-    && (view === 'meeting' || view === 'testing' || (view === 'execution' && !!pinnedStage && pinnedStage !== 'release'));
+    && (view === 'meeting' || view === 'prd' || view === 'testing' || (view === 'execution' && !!pinnedStage && pinnedStage !== 'release'));
   const remaining = canRelease ? summarizeCoverage(run.rtm ?? ad?.rtm).gaps.length : 0;
   const headline = canRelease ? (remaining ? '核心验收通过，可下载' : '验收通过，可以交付') : isAwaitingPrd ? '请确认需求范围'
     : isAwaitingHuman ? '请审核' + here : isPaused ? '已暂停在' + here

@@ -8,10 +8,10 @@ Taskflow 是一个用于零依赖 Node 小型 Web 应用的本地多角色研发
 intake (需求解析与项目初始化)
   │
   ▼
-meeting (三席并发需求评审：产品 / 架构 / 测试 + 主持人收敛 PRD：NABCD / Persona / Scenario / NFR)
+meeting (产品、架构、测试三席并行提案，主持人收敛 PRD，程序导出需求规格 srs.json)
   │  └─ [可选人工确认门禁 requirePrdApproval=true → awaiting_prd_approval：批准或带意见重开最多 3 轮]
   ▼
-spec (基于 PRD 基线生成结构化设计规格 spec.md / spec.json)
+spec (程序读取 srs.json 生成逻辑设计 design-base.json，模型细化为 spec.md 和 spec.json)
   │
   ▼
 planning (PM 任务拆解 DAG + 零 LLM 确定性 PERT 三点估算 & CPM 关键路径 ES/EF/LS/LF/TF/FF + schedule-plan.md)
@@ -22,9 +22,11 @@ design_review (standard 模式：前置设计评审 Checklist + 测试计划左�
   ▼
 coding (按 DAG 逐项增量编码，开发 Agent 提交摘要，程序检查实际改动、语法和可运行的单测并逐项提交。最终集成与返工检查最新源码及运行结果)
   │
-  ├─► api_test (HTTP 测试按需求分批生成，合并后执行接口与 SQLite 重启测试并统计响应延迟)
+  ▼
+api_test (HTTP 测试按需求分批生成，合并后执行接口与 SQLite 重启测试并统计响应延迟)
   │
-  ├─► e2e_test (Playwright Test Agents 逐场景生成和调试，Playwright Test 在 Edge 桌面 1280×800 独立验收)
+  ▼
+e2e_test (Playwright Test Agents 逐场景生成和调试，Playwright Test 在 Edge 桌面 1280×800 独立验收)
   │
   ▼
 review (一名独立审查员对照需求、源码、测试脚本与执行结果，区分代码缺陷、测试缺口和文档建议)
@@ -36,6 +38,23 @@ release (零 LLM 生成 RTM 矩阵 / 集成测试总报告 / PSP 度量复盘 �
 > 平台提供两种工作流模板：
 > - **`standard`（默认 · 完整 SE 工作流）**：配置上述 10 个节点，包含多角色需求会议、PM 规划、设计评审、单 Dev 增量开发和独立审查。运行结果及实际归档文件按该次记录查看。
 > - **`fast`（快速流程）** 默认直接登记输入条款，跳过多角色会议、PM 模型拆解与前置设计评审。该模式标明条款来源，仍执行开发、独立验收、审查与交付包复验。锁定工作流版本时以图中启用的步骤和审批设置为准。
+
+### 从需求规格直接生成设计规格
+
+1. 打开「任务编排图」中的「全流程执行图」。需求会议和设计规格之间的「需求规格」是带轮次的文档。它与 PRD 共用确认记录，十个执行节点的计数不变。
+2. 进入「需求规格」，可展开功能条款核对原文与设计编号。点击「生成设计规格」，选择用户场景查看发起角色、应用服务、依赖模块和交互结果。待确认版本可在本机预览，正式流程仍按审批设置继续。旧项目可从会议记录还原预览，不补写历史归档。
+3. 下载 `srs.json`，放在项目根目录，即可用 Node 在本地独立生成两种格式。下列命令把结果写到当前目录，同名文件会被覆盖。
+
+```sh
+node scripts/derive-design.mjs srs.json --json > design-base.json
+node scripts/derive-design.mjs srs.json --markdown > design-base.md
+```
+
+没有运行记录时，可以直接用[校园期刊投稿示例](examples/periodical.srs.json)演示。在项目根目录运行 `node scripts/derive-design.mjs examples/periodical.srs.json --markdown`。复制示例，在 `SCN-002` 的 `relatedPrdIds` 中加上 `PRD-012`，再转换副本。修改稿服务将新增回执模块，初稿与修改稿会共用该模块。
+
+[转换程序](lib/agentic/spec/requirements.mjs)依据显式引用生成模块、服务依赖、行为契约和质量约束。它无需模型或服务端。正式设计阶段再由现有模型补全数据表、接口与页面，保留需求到设计条款的对照。新建项目的交付 ZIP 在 `delivery/` 下收录本轮的需求规格、逻辑设计与详细设计。
+
+「开发依赖 DAG」展示任务的先后约束。同层任务在计划上可并行，新建项目实际由单 Dev 逐项开发。「全流程执行图」的增量节点按提交记录编号，点开任务可核对关联用例。接口集成测试、浏览器端到端测试、代码审查和交付包复验各有独立记录。
 
 ### E2E 脚本如何生成与复验
 

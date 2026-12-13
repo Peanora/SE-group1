@@ -66,11 +66,6 @@
   background: linear-gradient(180deg, rgba(238, 242, 255, 0.76) 0%, rgba(255, 255, 255, 0.65) 100%);
 }
 
-.dag-band.is-gate {
-  border-color: #99f6e4;
-  background: linear-gradient(180deg, rgba(240, 253, 250, 0.75) 0%, rgba(255, 255, 255, 0.66) 100%);
-}
-
 .dag-band.is-collapsed {
   border-style: solid;
   border-color: #c7d2fe;
@@ -90,10 +85,6 @@
   background: rgba(238, 242, 255, 0.92);
   border-bottom-color: #c7d2fe;
 }
-.dag-band.is-gate .dag-band-head {
-  background: rgba(240, 253, 250, 0.95);
-  border-bottom-color: #99f6e4;
-}
 
 .dag-band-num {
   font-family: var(--font-mono);
@@ -110,11 +101,6 @@
   background: #e0e7ff;
   border-color: #c7d2fe;
   color: var(--accent);
-}
-.dag-band.is-gate .dag-band-num {
-  background: #ccfbf1;
-  border-color: #5eead4;
-  color: #0f766e;
 }
 
 .dag-band-title {
@@ -268,31 +254,6 @@
   flex: none;
 }
 /* Semantic Node Kind Accents (Twin Lifecycle Nodes) */
-.dag-node.dag-kind-qa_audit {
-  border-color: #f59e0b;
-  background: linear-gradient(180deg, #fffdf5 0%, #ffffff 42%);
-}
-.dag-node.dag-kind-qa_audit .dag-node-header { background: #fffbeb; border-bottom-color: #fde68a; }
-
-.dag-node.dag-kind-checkpoint {
-  border-color: #0d9488;
-  background: linear-gradient(180deg, #f0fdfa 0%, #ffffff 42%);
-}
-.dag-node.dag-kind-checkpoint .dag-node-header { background: #f0fdfa; border-bottom-color: #99f6e4; }
-.dag-node.dag-kind-checkpoint.dag-status-failed {
-  border-color: #ef4444;
-  background: linear-gradient(180deg, #fef2f2 0%, #ffffff 42%);
-}
-
-.dag-node.dag-kind-done {
-  border-color: #16a34a;
-  background: linear-gradient(180deg, #f0fdf4 0%, #ffffff 42%);
-}
-.dag-node.dag-kind-done .dag-node-header { background: #f0fdf4; border-bottom-color: #bbf7d0; }
-.dag-node.dag-kind-done.dag-status-failed {
-  border-color: #f87171;
-  background: linear-gradient(180deg, #fef2f2 0%, #ffffff 42%);
-}
 
 .dag-node.dag-kind-collapsed_stage {
   border-color: #818cf8;
@@ -313,9 +274,6 @@
   color: var(--ink-secondary);
   white-space: nowrap;
 }
-.dag-kind-tag-qa_audit { background: #fef3c7; border-color: #fde68a; color: #b45309; }
-.dag-kind-tag-checkpoint { background: #ccfbf1; border-color: #5eead4; color: #0f766e; }
-.dag-kind-tag-done { background: #dcfce7; border-color: #86efac; color: #15803d; }
 .dag-kind-tag-task { background: #eef2ff; border-color: #c7d2fe; color: #4338ca; }
 
 .dag-expand-link {

@@ -62,6 +62,7 @@ test('outline binds numbered source text and boundaries without spending model c
   assert.equal(requests[0].maxOutputTokens, 8192);
   assert.equal(requests[0].messages[1].content, '## 原始用户需求快照\n' + raw);
   assert.equal(result.meeting.prd.inScope.length, 2);
+  assert.deepEqual(result.spec.designBasis.links.map(row => row.requirementIds), [['REQ-001'], ['REQ-002']]);
   assert.equal(result.spec.requirements[0].title, '登录');
   assert.match(result.spec.requirements[1].description, /同一事务/u);
   assert.match(result.spec.sliceOutline.sourceNotes, /409/u);
@@ -71,6 +72,37 @@ test('outline binds numbered source text and boundaries without spending model c
   assert.equal(result.spec.nonFunctionalRequirements[0].testableClause, '重复审批返回 409');
   assert.equal(result.nodeTraces.planning.status, 'pending');
   assert.equal(result.artifacts.filter(a => a.name === 'spec.json').length, 1);
+});
+
+test('a discussed SRS feeds the incremental design and maps reversed PRD IDs without extra model requests', async t => {
+  const graph = createDefaultWorkflowGraphDraft({ projectId: 'outline' });
+  graph.nodes.find(n => n.id === 'spec').requireHumanApproval = true;
+  const respond = ({ purpose }) => {
+    let content = {};
+    if (purpose === 'meeting_moderator_converge') {
+      content = { projectTitle: '审批', inScope: [
+        { id: 'PRD-030', title: '审批', requirement: '审批与扣减在同一事务' },
+        { id: 'PRD-004', title: '登录', requirement: '登录后建立会话' },
+      ] };
+    }
+    if (purpose.startsWith('meeting_vote')) content = { votes: ['PRD-030', 'PRD-004'].map(prdId => ({ prdId, vote: 'agree' })) };
+    if (purpose === 'design_outline') {
+      content = structuredClone(outline);
+      content.requirements[0].prdId = 'PRD-004';
+      content.requirements[1].prdId = 'PRD-030';
+    }
+    return { content: JSON.stringify(content) };
+  };
+  const { result, requests } = await reachSpec(t, respond, { workflowGraph: graph, requirePrdApproval: false });
+  assert.equal(result.status, 'awaiting_human', result.error);
+  const designs = requests.filter(r => !r.purpose.startsWith('meeting_'));
+  assert.deepEqual(designs.map(r => r.purpose), ['design_outline']);
+  assert.match(designs[0].messages[1].content, /MOD-PRD-030/u);
+  assert.deepEqual(result.spec.designBasis.links.map(row => row.requirementIds), [['REQ-002'], ['REQ-001']]);
+  for (const [node, names] of [['meeting', ['prd.md', 'srs.json']], ['spec', ['design-base.json', 'spec.json', 'spec.md']]]) {
+    const hashes = result.nodeTraces[node].handoffToNext.artifactHashes;
+    for (const name of names) assert.equal(hashes[name], result.artifacts.find(file => file.name === name).sha256, name);
+  }
 });
 
 test('outline refuses a truncated response even if parseable and validates the corrected draft', async t => {

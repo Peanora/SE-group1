@@ -3,6 +3,7 @@ import { canDownload } from './delivery';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  BookOpenCheck,
   Cable,
   ChevronRight,
   Command,
@@ -96,7 +97,7 @@ export function StudioApp() {
   const [{ view, pinnedStage }, locate] = useState<{ view: StudioViewId; pinnedStage: string }>({ view: 'requirements', pinnedStage: '' });
   const setView = useCallback((view: StudioViewId) => locate({ view, pinnedStage: '' }), []);
   const selectStage = useCallback((id: string) => {
-    const target = id === 'meeting' ? 'meeting' : id === 'release' ? 'delivery' :
+    const target = id === 'prd' ? 'prd' : id === 'meeting' ? 'meeting' : id === 'release' ? 'delivery' :
       ['api_test', 'e2e_test', 'review'].includes(id) ? 'testing' : 'execution';
     locate({ view: target, pinnedStage: id });
   }, []);
@@ -601,6 +602,7 @@ export function StudioApp() {
     { id: 'execution', step: 'coding', label: '运行总览', icon: Workflow },
     { id: 'requirements', step: 'source', label: '需求原文', icon: FileText },
     { id: 'meeting', step: 'meeting', label: '需求会议', icon: MessagesSquare, badge: activeRunStatus === 'awaiting_prd_approval' ? '待确认' : undefined },
+    { id: 'prd', step: 'prd', label: '需求规格', icon: BookOpenCheck },
     { id: 'spec', step: 'spec', label: '设计规格', icon: NotebookTabs },
     { id: 'tasks', step: 'plan', label: '任务编排图', icon: GitBranch, badge: currentRun?.tasks?.length || undefined },
     { id: 'testing', step: 'testing', label: '测试与审查', icon: TestTube2 },
@@ -828,6 +830,7 @@ export function StudioApp() {
               key={project.id}
               showSpec={view === 'spec'}
               onMeeting={() => setView('meeting')}
+              onBaseline={() => setView('prd')}
               project={project}
               run={currentRun}
               busy={busy || isRunActive}
@@ -836,6 +839,8 @@ export function StudioApp() {
             />
           ) : view === 'tasks' ? (
             <TaskDagView
+              key={currentRun?.id ?? project.id}
+              onStageSelect={selectStage}
               projectId={project.id}
               run={currentRun}
               automatic={automatic}

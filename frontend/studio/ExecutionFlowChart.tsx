@@ -1,5 +1,6 @@
 import { useActiveRail } from './useActiveRail';
-import { Check, CircleAlert, Clock3, CodeXml, FileInput, FileText, GitBranch, Globe2, ListChecks, Loader2, MessagesSquare, PackageCheck, SearchCheck, SkipForward, TestTube2 } from 'lucide-react';
+import { executionOrder, stepStatus } from './dag/flow-model';
+import { BookOpenCheck, Check, CircleAlert, Clock3, CodeXml, FileInput, FileText, GitBranch, Globe2, ListChecks, Loader2, MessagesSquare, PackageCheck, SearchCheck, SkipForward, TestTube2 } from 'lucide-react';
 import type { AutomaticDeliveryStatus, NodeTrace, RunRecord, StudioViewId } from './types';
 
 export const stages = [
@@ -15,7 +16,23 @@ export const stages = [
   { id: 'release', label: '交付复验', icon: PackageCheck },
 ];
 
-export const stageName = (code: string) => stages.find(s => s.id === code)?.label || code;
+// The SRS is a versioned meeting output. It has no timer, model call or retry action.
+const baselineStep = { id: 'prd', label: '需求规格', icon: BookOpenCheck };
+const defaults = stages.map(step => step.id);
+const repositoryLabels: Record<string, string> = { api_test: '仓库测试', release: '分支交付' };
+export function stepsForRun(run: RunRecord | null, ad: AutomaticDeliveryStatus | null) {
+  const config = new Map(run?.workflowGraph?.nodes?.map(n => [n.id, n]));
+  const repository = (run?.executionMode ?? run?.workflowGraph?.executionMode) === 'brownfield';
+  const source = (ad?.nodeTraces ?? run?.nodeTraces)?.meeting?.meetingAudit?.mode === 'source';
+  return executionOrder(run, defaults).flatMap(id => {
+    const standard = stages.find(s => s.id === id);
+    const label = (source && id === 'meeting' ? '原文登记' : repository ? repositoryLabels[id] : null)
+      ?? standard?.label ?? config.get(id)?.title ?? id;
+    const step = { id, label, icon: standard?.icon ?? ListChecks, status: stepStatus(run, ad, id) };
+    return id === 'meeting' ? [step, { ...baselineStep, status: '' }] : [step];
+  });
+}
+export const stageName = (code: string) => code === baselineStep.id ? baselineStep.label : stages.find(s => s.id === code)?.label || code;
 export const stateName: Record<string, string> = {
   pending: '待执行', passed: '通过', running: '执行中', skipped: '已跳过', failed: '失败',
   blocked: '受阻', awaiting_approval: '待确认', awaiting_human: '待确认', paused: '已暂停', stopped: '已停止',
@@ -25,13 +42,15 @@ export function currentStage(run: RunRecord, ad?: AutomaticDeliveryStatus | null
   const traces = ad?.nodeTraces || run.nodeTraces || {};
   if (ad?.status === 'awaiting_prd_approval') return 'meeting';
   if (run.pendingHumanNodeId && (ad?.status || run.status) === 'awaiting_human') return run.pendingHumanNodeId;
-  const find = (status: string) => stages.find(s => traces[s.id]?.status === status)?.id;
+  const nodes = stepsForRun(run, ad ?? null);
+  const find = (status: string) => nodes.find(s => s.status === status)?.id;
   if (ad?.status === 'completed' && ad?.delivery) return 'release';
   return find('awaiting_approval') || find('awaiting_human') || find('running') || find('failed') || run.currentNodeId ||
-    [...stages].reverse().find(s => traces[s.id]?.status === 'passed')?.id || 'intake';
+    nodes.reverse().find(s => traces[s.id]?.status === 'passed')?.id || 'intake';
 }
 
 export function preferredStage(view: StudioViewId, current: string, traces: Record<string, NodeTrace>) {
+  if (view === 'prd') return 'prd';
   if (view === 'meeting') return 'meeting';
   if (view === 'testing') {
     const tests = ['api_test', 'e2e_test', 'review'];
@@ -41,22 +60,24 @@ export function preferredStage(view: StudioViewId, current: string, traces: Reco
   return current;
 }
 
-export function ExecutionFlowChart({ selected, traces, onSelect }: {
+export function ExecutionFlowChart({ selected, steps, onSelect, baseline }: {
+  baseline: { status: string; label: string };
   selected: string;
-  traces: Record<string, NodeTrace>;
+  steps: ReturnType<typeof stepsForRun>;
   onSelect: (id: string) => void;
 }) {
   const rail = useActiveRail(selected);
   return <nav className="tf-path" aria-label="交付进度" ref={rail}>
-    {stages.map(({ id, label, icon: Icon }) => {
-      const status = traces[id]?.status || 'pending';
-      const Symbol = ({ passed: Check, skipped: SkipForward, failed: CircleAlert, awaiting_approval: Clock3,
+    {steps.map(({ id, label, icon: Icon, status: nodeStatus }) => {
+      const status = id === 'prd' ? baseline.status : nodeStatus;
+      const description = id === 'prd' ? baseline.label : stateName[status] || status;
+      const Symbol = id === 'prd' ? Icon : ({ passed: Check, skipped: SkipForward, failed: CircleAlert, awaiting_approval: Clock3,
         awaiting_human: Clock3, running: Loader2 } as Record<string, typeof Icon>)[status] || Icon;
       return <button type="button" key={id} data-testid={'pipeline-node-' + id} aria-current={selected === id ? 'step' : undefined}
-        className={'tf-waypoint is-' + status} title={label + '　' + (stateName[status] || status)}
-        aria-label={label + '，' + (stateName[status] || status)} onClick={() => onSelect(id)}>
+        className={'tf-waypoint is-' + status} title={label + '　' + description}
+        aria-label={label + '，' + description} onClick={() => onSelect(id)}>
         <span><Symbol size={16} strokeWidth={status === 'passed' ? 2.6 : 1.8} className={status === 'running' ? 'st-spin' : undefined} /></span>
-        {label}
+        <b>{label}</b>
       </button>;
     })}
   </nav>;

@@ -10,6 +10,8 @@ import { createApp } from '../server.mjs';
 import { createAgenticDeliveryService } from '../lib/agentic/delivery.mjs';
 import { readWebArchiveEntries } from '../lib/runtime/web-archive.mjs';
 import { normalizeSpec, normalizeTaskDag } from '../lib/agentic/planning.mjs';
+import { deriveDesign } from '../lib/agentic/spec/requirements.mjs';
+import { digestText } from '../lib/agentic/context.mjs';
 import { buildValidReviewChecklist } from './helpers/b-review-fixtures.mjs';
 import { writeCodingFile, writeFallbackPage } from './helpers/coding-fixtures.mjs';
 
@@ -950,6 +952,9 @@ test('PRD approval gate pauses after meeting, validates empty feedback (400), su
     assert.equal(state.specCalls, 0, 'Spec must not run before human PRD approval');
     const firstHash = paused1.prdApproval.prdHash;
     assert.ok(firstHash);
+    const initialSrs = await (await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${started.id}/artifacts/srs.json`)).json();
+    assert.equal(initialSrs.source.prdHash, firstHash);
+    assert.equal(paused1.nodeTraces.spec.status, 'pending');
 
     const prdMdText = await (await fetch(`${baseUrl}/api/projects/${proj.id}/runs/${started.id}/artifacts/prd.md`)).text();
     assert.match(prdMdText, /NABCD/u);
@@ -1011,6 +1016,20 @@ test('PRD approval gate pauses after meeting, validates empty feedback (400), su
     const { entries } = readWebArchiveEntries(zipBytes);
     assert.match(entries.get('delivery/prd.md').content, /Notes PRD Round 4/u);
     assert.match(entries.get('delivery/prd.md').content, /NABCD/u);
+    const srsText = entries.get('delivery/srs.json').content;
+    const approved = JSON.parse(srsText);
+    assert.equal(approved.source.round, 4);
+    assert.equal(approved.source.prdHash, done.prdApproval.prdHash);
+    assert.equal(done.nodeTraces.spec.inputContext.srsHash, digestText(srsText));
+    for (const [node, names] of [['meeting', ['prd.md', 'srs.json']], ['spec', ['design-base.json', 'spec.json', 'spec.md']]]) {
+      const hashes = done.nodeTraces[node].handoffToNext.artifactHashes;
+      for (const name of names) assert.equal(hashes[name], digestText(entries.get('delivery/' + name).content), name);
+    }
+    const derived = entries.get('delivery/design-base.json').content;
+    assert.deepEqual(JSON.parse(derived), deriveDesign(approved));
+    const finalDesign = JSON.parse(entries.get('delivery/spec.json').content);
+    assert.equal(finalDesign.designBasis.sha256, digestText(derived));
+    assert.equal(finalDesign.designBasis.links[0].prdId, 'PRD-001');
   } finally {
     await app.close();
     await removeTempDir(dataDir);

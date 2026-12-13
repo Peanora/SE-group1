@@ -3,11 +3,22 @@ import assert from 'node:assert/strict';
 import {
   MAX_TASK_WRITE_PATHS,
   analyzeTaskDag,
+  buildFallbackTaskPlan,
   generatePmTaskPlan,
   validateRequirementCoverage,
   validateTaskDagStructure,
 } from '../lib/agentic/planning.mjs';
 import { buildPmPlanSystemPrompt } from '../lib/agentic/prompts/planning.mjs';
+
+test('development tasks end at an integrated candidate, separate from independent checks and ZIP release', () => {
+  const plan = buildFallbackTaskPlan({ requirements: [{ id: 'REQ-001' }] });
+  const integration = plan.tasks.at(-1);
+  assert.deepEqual(integration.dependsOn, ['TASK-002', 'TASK-003']);
+  assert.deepEqual(integration.writePaths, ['tests/app.test.mjs']);
+  assert.doesNotMatch(JSON.stringify(integration), /独立验收|独立代码审查|ZIP/u);
+  assert.match(integration.title, /自测/u);
+  assert.match(buildPmPlanSystemPrompt(), /independent.*Playwright.*ZIP/u);
+});
 
 const task = (id, dependsOn = [], writePaths = ['src/app.mjs'], requirementIds = ['REQ-001']) => ({
   id,

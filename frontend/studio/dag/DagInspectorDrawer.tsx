@@ -1,4 +1,5 @@
 import { Activity, AlertCircle, FileCode2, X } from 'lucide-react';
+import { linkedChecks } from './flow-model';
 import { formatTime } from '../api';
 import type { AutomaticDeliveryStatus, RunEvent, RunRecord } from '../types';
 import { KIND_LABELS, STAGE_LABELS, type GraphItem } from './types';
@@ -9,7 +10,7 @@ export function DagInspectorDrawer({
   onlyIssueLogs,
   run,
   automatic,
-  statusInfo,
+  onStageSelect,
   runEvents,
   downstreamOf,
   onSelect,
@@ -22,7 +23,7 @@ export function DagInspectorDrawer({
   onlyIssueLogs: boolean;
   run: RunRecord | null;
   automatic: AutomaticDeliveryStatus | null;
-  statusInfo: { httpSummary: string; browserSummary: string };
+  onStageSelect: (id: string) => void;
   runEvents: RunEvent[];
   downstreamOf: (id: string) => string[];
   onSelect: (id: string) => void;
@@ -31,8 +32,7 @@ export function DagInspectorDrawer({
   onToggleOnlyIssueLogs: (checked: boolean) => void;
 }) {
   const ad = automatic ?? run?.automaticDelivery ?? null;
-  const lastAttempt = ad?.attempts?.at(-1);
-  const rv = ad?.releaseVerification;
+  const checks = linkedChecks(selectedItem.requirementIds, ad?.nodeTraces ?? run?.nodeTraces ?? {});
 
   return (
     <aside className="dag-drawer" aria-label="节点检查器">
@@ -55,7 +55,7 @@ export function DagInspectorDrawer({
           节点详情
         </button>
         <button type="button" role="tab" aria-selected={inspectorTab === 'logs'} onClick={() => onTabChange('logs')}>
-          <Activity size={12} /> 运行日志 ({run?.events?.length ?? 0})
+          <Activity size={12} /> 全局运行日志 ({run?.events?.length ?? 0})
         </button>
       </div>
 
@@ -86,38 +86,6 @@ export function DagInspectorDrawer({
               </div>
             </div>
           </section>
-
-          {selectedItem.kind === 'qa_audit' && lastAttempt && (
-            <section className="dag-drawer-sec">
-              <h4>独立验收结果</h4>
-              <div className="dag-evidence-row">
-                {lastAttempt.http && <span className={`dag-pill dag-pill-${lastAttempt.http.failed === 0 && lastAttempt.http.passed > 0 ? 'passed' : 'failed'}`}>HTTP {lastAttempt.http.passed}/{lastAttempt.http.passed + lastAttempt.http.failed}</span>}
-                {lastAttempt.browser && <span className={`dag-pill dag-pill-${lastAttempt.browser.failed === 0 && lastAttempt.browser.passed > 0 ? 'passed' : 'failed'}`}>Edge {lastAttempt.browser.passed}/{lastAttempt.browser.passed + lastAttempt.browser.failed}</span>}
-                {lastAttempt.review && <span className={`dag-pill dag-pill-${lastAttempt.review.verdict === 'pass' ? 'passed' : 'failed'}`}>Review {lastAttempt.review.verdict}</span>}
-              </div>
-              {lastAttempt.review?.summary && <p style={{ marginTop: 8 }}>{lastAttempt.review.summary}</p>}
-            </section>
-          )}
-
-          {selectedItem.kind === 'checkpoint' && (
-            <section className="dag-drawer-sec">
-              <h4>空目录 ZIP 复验详情</h4>
-              <p>
-                {rv
-                  ? rv.status === 'checks_passed'
-                    ? `冷启动返回 HTTP ${rv.coldStart?.httpStatus ?? '未记录'}，HTTP ${rv.http?.passed ?? 0} 项与 Edge ${rv.browserSuite?.passed ?? 0} 项全部通过。`
-                    : (ad?.error || '干净目录复验未通过。')
-                  : '尚未进入封存复验。'}
-              </p>
-              {(rv?.browserSuite?.failures ?? []).length > 0 && (
-                <div className="ef-fail-box">
-                  {(rv?.browserSuite?.failures ?? []).map((f, idx) => (
-                    <div key={idx}><b>{f.name}</b>：{String(f.message).split('\n')[0]}</div>
-                  ))}
-                </div>
-              )}
-            </section>
-          )}
 
           {selectedItem.kind === 'task' && selectedItem.cpm && (
             <section className="dag-drawer-sec">
@@ -185,15 +153,15 @@ export function DagInspectorDrawer({
             </section>
           )}
 
-          {selectedItem.kind === 'task' && (statusInfo.httpSummary || statusInfo.browserSummary) && (
-            <section className="dag-drawer-sec">
-              <h4>当前运行验证证据</h4>
-              <div className="dag-evidence-row">
-                {statusInfo.httpSummary && <span className="dag-pill dag-pill-passed">{statusInfo.httpSummary}</span>}
-                {statusInfo.browserSummary && <span className="dag-pill dag-pill-passed">{statusInfo.browserSummary}</span>}
-              </div>
-            </section>
-          )}
+          <section className="dag-drawer-sec" data-testid="task-test-links">
+            <h4>按需求编号关联的用例</h4>
+            {!checks.length && <p>当前测试记录没有直接引用本任务的需求编号。</p>}
+            {checks.map(suite => <details key={suite.id} className="dag-linked-suite">
+              <summary>{suite.id === 'api_test' ? 'HTTP 接口' : 'Playwright 端到端'} · {suite.passed} 通过 · {suite.failed} 失败 · {suite.notRun} 未执行</summary>
+              <ul>{suite.cases.map((c, i) => <li key={i}>{c.name}</li>)}</ul>
+              <button type="button" className="tf-link" onClick={() => onStageSelect(suite.id)}>查看测试脚本与日志</button>
+            </details>)}
+          </section>
         </div>
       ) : (
         <div className="dag-drawer-body">

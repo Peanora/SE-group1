@@ -114,6 +114,9 @@ test('a review service interruption resumes from the frozen browser result witho
   assert.equal((await read()).status, 'failed');
   await control('retry-node', { nodeId: 'review', modelUsageConfirmed: true });
   const done = await settle();
+  const retry = done.events.find(event => Object.hasOwn(event, 'retryFrom'));
+  assert.equal(retry?.stageId, 'review');
+  assert.equal(retry?.retryFrom, 'review');
   assert.equal(done.status, 'completed', done.automaticDelivery.error);
   assert.deepEqual(calls.slice(prior), ['independent_review']);
   assert.equal(done.automaticDelivery.usage.calls, failed.automaticDelivery.usage.calls + 1);

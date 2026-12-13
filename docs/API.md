@@ -8,9 +8,9 @@
 
 - **`standard`（默认 · 10 节点标准 SE 工作流）**：
   1. `intake`（需求解析与项目冻结快照）
-  2. `meeting`（`lib/agentic/meeting.mjs`：产品 / 架构 / 测试三席并发需求讨论 + 主持人收敛 PRD 基线，含 `nabcd`、`personas`、`scenarios`、`inScope[].priority/personaIds`、`nonFunctionalRequirements`；生成 `meeting-minutes.md`、`prd.md`、`prd.json`）
+  2. `meeting`（`lib/agentic/meeting.mjs`：产品 / 架构 / 测试三席并发需求讨论 + 主持人收敛 PRD 基线，含 `nabcd`、`personas`、`scenarios`、`inScope[].priority/personaIds`、`nonFunctionalRequirements`；生成 `meeting-minutes.md`、`prd.md`、`srs.json`）
      - 工作台的标准流程默认勾选人工确认。传入 `requirePrdApproval: true`、会议节点要求人工确认、主持人未收敛出范围条款或存在反对票时，运行进入 `awaiting_prd_approval`。检查点跨服务重启保留。通过 `approve-prd` 批准或带意见修订，最多 3 轮修订。直接登记输入条款时使用 `mode: "source"`，不声称发生了讨论或投票。
-  3. `spec`（`lib/agentic/planning.mjs`：基于 PRD 基线生成结构化设计规格 `spec.md`、`spec.json`）
+  3. `spec` 在有需求基线时先核对 `srs.json`（`taskflow.srs.v1`）与当前 PRD 轮次和内容。程序生成 `design-base.json`（`taskflow.design.v1`），再生成详细设计 `spec.md` 和 `spec.json`。`spec.designBasis.sha256` 标识逻辑设计文件，`links[]` 记录 `prdId`、`moduleId` 和 `requirementIds`。空数组表示尚未明确关联。新建项目的交付包按本轮实际产物收录到 `delivery/`。工作台本地转换复用同一程序，无需单独的生成接口。
   4. `planning`（`lib/agentic/planning.mjs` + `lib/agentic/schedule.mjs`：PM Agent 架构与无环任务 DAG 拆解 + 零 LLM 确定性 PERT 三点估算 `E=(O+4M+P)/6` & CPM 关键路径 `ES/EF/LS/LF/TF/FF` 与拓扑分层 `layers`，输出 `architecture.md`、`task.md`、`tasks.json`、`schedule-plan.md`）
   5. `design_review` 产出检查清单、`design-review-report.md`、`test-plan.md` 和 `risk-register.md`。标准流程允许一次针对阻塞项的自动规划修订，修订后要重新评审。阻塞未解除时停止进入开发。
   6. `coding`（`lib/agentic/coder.mjs` + `lib/agentic/coder/workspace.mjs`：按 `schedule.layers` 逐项增量编码。开发 Agent 调用 `finish` 只需提供 `summary`。程序核对本任务实际改动、语法和可运行的单测，通过后逐项提交并记录 `taskStatuses` 与 `layerCommits`。最终集成与返工必须通过最新源码的完整自检）
@@ -47,7 +47,7 @@
 | `POST /api/projects/:projectId/runs/:runId/control/pause` | 请求在安全检查点暂停运行（支持绿地与存量模式），返回 `200 {run}`。 |
 | `POST /api/projects/:projectId/runs/:runId/control/resume` | 从 `paused` 或 `interrupted_recoverable` 断点恢复执行（绿地从 `greenfield-gate-checkpoint.json` 恢复），返回 `200 {run}`。 |
 | `POST /api/projects/:projectId/runs/:runId/control/human-decision` | 通用人工门禁决策（`{nodeId,action:"approve"\|"revise"\|"reject",feedback?}`），兼容绿地 PRD 门禁与任意节点自定义门禁。 |
-| `POST /api/projects/:projectId/runs/:runId/control/retry-node` | 提交 `{nodeId,feedback?,modelUsageConfirmed:true}`。对暂停或失败的新建项目，从选定步骤恢复并撤销相关下游结果及审批。除单独重做 `release` 外，需要再次授权。运行中、待审批和已交付版本不能直接重试。存量项目沿用工作流状态机。 |
+| `POST /api/projects/:projectId/runs/:runId/control/retry-node` | 提交 `{nodeId,feedback?,modelUsageConfirmed:true}`。对暂停或失败的新建项目，从选定步骤恢复并撤销相关下游结果及审批。除单独重做 `release` 外，需要再次授权。运行中、待审批和已交付版本不能直接重试。新建项目重试事件的 `stageId` 是目标，`retryFrom` 为重试前唯一明确的中断节点，多候选时为 `null`。历史事件可能缺少该字段。存量项目沿用工作流状态机。 |
 | `POST /api/projects/:projectId/runs/:runId/control/rollback` | 调用 Git Worktree 非破坏性回滚至指定检查点（`{checkpointId}`），自动把失败现场存至 `refs/taskflow-rescue/...`，返回 `{run,rescueRef,restoredCommitSha}`。 |
 | `POST /api/projects/:projectId/runs/:runId/control/merge-branch` | 将已通过验收的存量仓库候选分支（含多 Worktree 集成分支）以 `--no-ff` 安全合并回本地宿主仓库；宿主工作区脏或存在合并冲突时自动 `git merge --abort` 并返回 `409`，成功返回 `{run,merge:{merged,mergeCommitSha,targetBranch,branchName,mergedAt}}`。 |
 
