@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Background,
   BackgroundVariant,
@@ -10,7 +10,7 @@ import {
   type OnNodesChange,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { Maximize2, Minus, Move, Plus } from 'lucide-react';
+import { Crosshair, Maximize2, Minus, Move, Plus } from 'lucide-react';
 import type { RunRecord } from '../types';
 import {
   BAND_HEAD_H,
@@ -22,34 +22,42 @@ import {
   type BandSpec,
   type DagEdge,
   type DagEdgeData,
+  type DagFilterMode,
   type DagNode,
   type DagNodeData,
+  type DagPerspective,
+  type DagReturnEdgeSpec,
   type GraphItem,
   type LayoutResult,
   type StageBandNode,
   type TaskStatusKind,
 } from './types';
-import {
-  collectLineage,
-  loadSavedPositions,
-} from './layout';
+import { collectLineage, loadSavedPositions } from './layout';
 import { edgeTypes, nodeTypes } from './DagNodeCards';
 
 export function DagCanvas({
-  taskItems,
+  items,
+  returnEdges,
   criticalEdgeSet,
   run,
   layout,
+  codingExpanded,
+  perspective,
+  filterMode,
   selectedId,
   focusLineage,
   resetTick,
   onSelect,
   onHasCustomChange,
 }: {
-  taskItems: GraphItem[];
+  items: GraphItem[];
+  returnEdges: DagReturnEdgeSpec[];
   criticalEdgeSet: Set<string>;
   run: RunRecord | null;
   layout: LayoutResult;
+  codingExpanded: boolean;
+  perspective: DagPerspective;
+  filterMode: DagFilterMode;
   selectedId: string | null;
   focusLineage: boolean;
   resetTick: number;
@@ -57,11 +65,14 @@ export function DagCanvas({
   onHasCustomChange: (hasCustom: boolean) => void;
 }) {
   const rf = useReactFlow();
+  const rfRef = useRef(rf);
+  rfRef.current = rf;
+
   const [zoomPct, setZoomPct] = useState(100);
   const [collapsedBands, setCollapsedBands] = useState<Record<string, boolean>>({});
-  const itemById = useMemo(() => new Map(taskItems.map(i => [i.id, i])), [taskItems]);
+  const itemById = useMemo(() => new Map(items.map(i => [i.id, i])), [items]);
 
-  const storageKey = `taskflow:dag-pos:${run?.id || 'draft'}:${layout.resolvedMode}:tasks`;
+  const storageKey = `taskflow:dag-full-v3:${run?.id || 'preview'}:${layout.resolvedMode}:${codingExpanded ? 'exp' : 'col'}`;
   const [customPositions, setCustomPositions] = useState<Record<string, { x: number; y: number }>>(() => loadSavedPositions(storageKey));
 
   useEffect(() => {
@@ -75,10 +86,10 @@ export function DagCanvas({
     setCollapsedBands({});
     try { window.localStorage.removeItem(storageKey); } catch { /* ignore storage unavailable */ }
     const t = setTimeout(() => {
-      rf.fitView({ padding: 0.12, maxZoom: 1.05, duration: 280 });
-    }, 40);
+      rfRef.current.fitView({ padding: 0.12, maxZoom: 0.96, duration: 240 });
+    }, 50);
     return () => clearTimeout(t);
-  }, [resetTick, storageKey, rf]);
+  }, [resetTick, storageKey]);
 
   useEffect(() => {
     onHasCustomChange(Object.keys(customPositions).length > 0 || Object.values(collapsedBands).some(Boolean));
@@ -88,7 +99,11 @@ export function DagCanvas({
     setCollapsedBands(prev => ({ ...prev, [bandId]: !prev[bandId] }));
   }, []);
 
-  const { visibleItems, visiblePositions, visibleCoord, bandViews } = useMemo(() => {
+  const expandBand = useCallback((stageId: string) => {
+    setCollapsedBands(prev => ({ ...prev, [stageId]: false }));
+  }, []);
+
+  const { visibleItems, visiblePositions, visibleCoord, bandViews, remapMap } = useMemo(() => {
     const remap = new Map<string, string>();
     const vItems: GraphItem[] = [];
     const vPos = new Map<string, { x: number; y: number }>();
@@ -114,7 +129,8 @@ export function DagCanvas({
         });
         const anyFailed = members.some(m => m.status === 'failed');
         const anyRunning = members.some(m => m.status === 'running');
-        const st: TaskStatusKind = anyFailed ? 'failed' : anyRunning ? 'running' : (doneCount === members.length ? 'passed' : 'planned');
+        const anyWaiting = members.some(m => m.status === 'waiting');
+        const st: TaskStatusKind = anyFailed ? 'failed' : anyRunning ? 'running' : anyWaiting ? 'waiting' : (doneCount === members.length ? 'passed' : 'planned');
         const proxyDeps = [...new Set(members.flatMap(m => m.dependsOn))].filter(d => !spec.itemIds.includes(d));
 
         vItems.push({
@@ -126,7 +142,7 @@ export function DagCanvas({
           requirementIds: [],
           kind: 'collapsed_stage',
           status: st,
-          statusLabel: st === 'passed' ? '全部通过' : st === 'failed' ? '存在失败' : st === 'running' ? '执行中' : '待执行',
+          statusLabel: st === 'passed' ? '全部通过' : st === 'failed' ? '存在失败' : st === 'running' ? '执行中' : st === 'waiting' ? '待确认' : '待执行',
           collapsedStageId: spec.id,
           collapsedCount: members.length,
         });
@@ -148,10 +164,19 @@ export function DagCanvas({
       dependsOn: [...new Set(item.dependsOn.map(d => remap.get(d) ?? d))].filter(d => d !== item.id),
     }));
 
-    return { visibleItems: remappedItems, visiblePositions: vPos, visibleCoord: vCoord, bandViews: bViews };
+    return { visibleItems: remappedItems, visiblePositions: vPos, visibleCoord: vCoord, bandViews: bViews, remapMap: remap };
   }, [layout, collapsedBands, itemById, customPositions]);
 
+  // Lineage highlighting ONLY on explicit selection (never on hover -> zero flicker!)
   const lineage = useMemo(() => (selectedId ? collectLineage(visibleItems, selectedId) : null), [visibleItems, selectedId]);
+
+  const matchesFilter = useCallback((item: GraphItem) => {
+    if (filterMode === 'all') return true;
+    if (filterMode === 'tasks') return item.kind === 'task';
+    if (filterMode === 'critical') return Boolean(item.isCritical);
+    if (filterMode === 'failed') return item.status === 'failed';
+    return true;
+  }, [filterMode]);
 
   const { edges, activeHandlesMap } = useMemo(() => {
     const byId = new Map(visibleItems.map(t => [t.id, t]));
@@ -166,41 +191,58 @@ export function DagCanvas({
       for (const dep of item.dependsOn) {
         const srcItem = byId.get(dep);
         if (!srcItem || dep === item.id) continue;
-        const related = selectedId && (item.id === selectedId || dep === selectedId
+
+        const related = Boolean(selectedId && (
+          item.id === selectedId || dep === selectedId
           || (lineage && ((lineage.upstream.has(dep) && lineage.upstream.has(item.id))
-            || (lineage.downstream.has(dep) && lineage.downstream.has(item.id)))));
-        const dimmed = Boolean(focusLineage && selectedId && !related);
+            || (lineage.downstream.has(dep) && lineage.downstream.has(item.id))))
+        ));
+        const filterDimmed = filterMode !== 'all' && (!matchesFilter(item) || !matchesFilter(srcItem));
+        const lineageDimmed = Boolean(focusLineage && selectedId && !related);
+        const dimmed = filterDimmed || lineageDimmed;
 
         const srcCoord = visibleCoord.get(dep) ?? { row: 0, col: 0 };
         const tgtCoord = visibleCoord.get(item.id) ?? { row: 0, col: 0 };
+        const srcPos = visiblePositions.get(dep) ?? { x: 0, y: 0 };
+        const tgtPos = visiblePositions.get(item.id) ?? { x: 0, y: 0 };
         const rankSpan = Math.max(1, (layout.ranks.get(item.id) ?? 0) - (layout.ranks.get(dep) ?? 0));
 
         let sourceHandle: 's-right' | 's-bottom' = 's-bottom';
         let targetHandle: 't-left' | 't-top' = 't-top';
         let routeKind: DagEdgeData['routeKind'] = 'bezier';
         let arcDir: 1 | -1 = 1;
+        let laneOffset = 0;
 
-        if (srcCoord.row === tgtCoord.row && tgtCoord.col > srcCoord.col) {
+        if (srcCoord.row === tgtCoord.row && tgtCoord.col > srcCoord.col && tgtPos.x > srcPos.x + 20) {
           sourceHandle = 's-right';
           targetHandle = 't-left';
-          if (tgtCoord.col - srcCoord.col > 1 && layout.resolvedMode !== 'tb') {
-            routeKind = 'skip-h';
-            arcDir = (skipIndex++ % 2 === 0) ? -1 : 1;
+          routeKind = tgtCoord.col - srcCoord.col > 1 ? 'skip-h' : 'smoothstep';
+          if (routeKind === 'skip-h') {
+            arcDir = (skipIndex % 2 === 0) ? -1 : 1;
+            laneOffset = Math.floor(skipIndex / 2) % 3;
+            skipIndex += 1;
           }
-        } else if (layout.resolvedMode === 'lr') {
+        } else if (layout.resolvedMode === 'lr' && tgtPos.x > srcPos.x + 20) {
           sourceHandle = 's-right';
           targetHandle = 't-left';
-          if (rankSpan > 1) {
+          if (rankSpan > 1 && Math.abs(tgtPos.y - srcPos.y) < NODE_HEIGHT * 0.8) {
             routeKind = 'skip-h';
-            arcDir = (skipIndex++ % 2 === 0) ? 1 : -1;
+            arcDir = (skipIndex % 2 === 0) ? 1 : -1;
+            laneOffset = Math.floor(skipIndex / 2) % 3;
+            skipIndex += 1;
+          } else {
+            routeKind = 'bezier';
           }
         } else {
           sourceHandle = 's-bottom';
           targetHandle = 't-top';
-          routeKind = layout.resolvedMode === 'folded' ? 'step' : 'bezier';
-          if (layout.resolvedMode === 'tb' && rankSpan > 1 && item.kind === 'task') {
+          if (rankSpan > 1 && Math.abs(tgtPos.x - srcPos.x) < NODE_WIDTH * 0.7) {
             routeKind = 'skip-v';
-            arcDir = (skipIndex++ % 2 === 0) ? 1 : -1;
+            arcDir = (skipIndex % 2 === 0) ? 1 : -1;
+            laneOffset = Math.floor(skipIndex / 2) % 3;
+            skipIndex += 1;
+          } else {
+            routeKind = 'smoothstep';
           }
         }
 
@@ -210,25 +252,24 @@ export function DagCanvas({
         if (tgtH) tgtH[targetHandle === 't-left' ? 'left' : 'top'] = true;
 
         const isCriticalEdge = criticalEdgeSet.has(`${dep}->${item.id}`);
-        let stroke = '#6366f1';
-        let labelText: string | undefined;
-        let labelTone: DagEdgeData['labelTone'] = 'indigo';
+        const highlightCritical = isCriticalEdge && (perspective === 'schedule' || filterMode === 'critical');
 
-        if (isCriticalEdge) {
+        let stroke = '#94a3b8';
+        if (highlightCritical) {
           stroke = '#ea580c';
-          labelText = '关键路径';
-          labelTone = 'red';
         } else if (related) {
-          stroke = '#4f46e5';
-        } else if (srcItem.status === 'passed') {
-          stroke = '#16a34a';
-        } else if (srcItem.status === 'running') {
-          stroke = '#4f46e5';
+          stroke = '#4338ca';
         } else if (srcItem.status === 'failed') {
           stroke = '#dc2626';
-        } else {
-          stroke = '#94a3b8';
+        } else if (srcItem.status === 'passed' && item.status === 'running') {
+          stroke = '#4338ca';
+        } else if (srcItem.status === 'passed') {
+          stroke = '#0d9488';
+        } else if (srcItem.status === 'skipped' || item.status === 'skipped') {
+          stroke = '#cbd5e1';
         }
+
+        const dashed = srcItem.status === 'skipped' || item.status === 'skipped' || (srcItem.status === 'planned' && item.status === 'planned');
 
         list.push({
           id: `${dep}->${item.id}`,
@@ -237,17 +278,48 @@ export function DagCanvas({
           sourceHandle,
           targetHandle,
           type: 'dagEdge',
-          zIndex: isCriticalEdge ? 2 : 1,
-          animated: Boolean(srcItem.status === 'running' || related),
-          data: { routeKind, rankSpan, arcDir, labelText, labelTone, isCritical: isCriticalEdge },
-          style: { stroke, strokeWidth: isCriticalEdge ? 2.6 : related ? 2.4 : 1.75, opacity: dimmed ? 0.14 : 0.94 },
-          markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: stroke },
+          zIndex: highlightCritical || related ? 3 : 1,
+          animated: Boolean(srcItem.status === 'passed' && item.status === 'running'),
+          data: { routeKind, rankSpan, arcDir, laneOffset, isCritical: isCriticalEdge },
+          style: {
+            stroke,
+            strokeWidth: highlightCritical ? 2.5 : related ? 2.2 : 1.75,
+            strokeDasharray: dashed ? '5 4' : undefined,
+            opacity: dimmed ? 0.14 : 0.92,
+          },
+          markerEnd: { type: MarkerType.ArrowClosed, width: 13, height: 13, color: stroke },
         });
       }
     }
 
+    // Real recorded return edges (rework_code / PRD revision / retry)
+    returnEdges.forEach((ret, idx) => {
+      const src = remapMap.get(ret.source) ?? ret.source;
+      const tgt = remapMap.get(ret.target) ?? ret.target;
+      if (!byId.has(src) || !byId.has(tgt) || src === tgt) return;
+      const srcH = handlesMap.get(src);
+      const tgtH = handlesMap.get(tgt);
+      if (srcH) srcH.right = true;
+      if (tgtH) tgtH.right = true;
+      list.push({
+        id: ret.id,
+        source: src,
+        target: tgt,
+        sourceHandle: 's-right',
+        targetHandle: 't-top',
+        type: 'dagEdge',
+        zIndex: 4,
+        data: { routeKind: 'return', laneOffset: idx, labelText: ret.label, labelTone: 'amber', isReturn: true },
+        style: { stroke: '#d97706', strokeWidth: 2, strokeDasharray: '6 4', opacity: 0.95 },
+        markerEnd: { type: MarkerType.ArrowClosed, width: 13, height: 13, color: '#d97706' },
+      });
+    });
+
     return { edges: list, activeHandlesMap: handlesMap };
-  }, [visibleItems, visibleCoord, layout, selectedId, focusLineage, lineage, criticalEdgeSet]);
+  }, [
+    visibleItems, visibleCoord, visiblePositions, layout, selectedId, focusLineage,
+    lineage, criticalEdgeSet, perspective, filterMode, matchesFilter, returnEdges, remapMap,
+  ]);
 
   const nodes = useMemo<AnyDagNode[]>(() => {
     const bandNodes: StageBandNode[] = bandViews.map(({ spec, collapsed, memberIds, doneCount, totalCount }) => {
@@ -272,9 +344,11 @@ export function DagCanvas({
           bandId: spec.id,
           index: spec.index,
           title: spec.title,
+          subtitle: spec.subtitle,
           doneCount,
           totalCount,
           parallel: spec.parallel && !collapsed,
+          isCodingZone: spec.isCodingZone,
           collapsed,
           bandWidth: (maxX - minX) + BAND_PAD_X * 2,
           bandHeight: (maxY - minY) + BAND_HEAD_H + BAND_PAD_BOTTOM,
@@ -290,6 +364,7 @@ export function DagCanvas({
     const itemNodes: DagNode[] = visibleItems.map(item => {
       const pos = visiblePositions.get(item.id) ?? { x: 0, y: 0 };
       const inLineage = !focusLineage || !lineage || lineage.upstream.has(item.id) || lineage.downstream.has(item.id);
+      const dimmed = !inLineage || !matchesFilter(item);
       return {
         id: item.id,
         type: 'dagTask',
@@ -299,16 +374,20 @@ export function DagCanvas({
         zIndex: item.id === selectedId ? 4 : 2,
         data: {
           item,
+          perspective,
           selected: item.id === selectedId,
-          dimmed: !inLineage,
+          dimmed,
           activeHandles: activeHandlesMap.get(item.id) ?? { top: false, bottom: false, left: false, right: false },
-          onSelect: id => onSelect(id),
-          onExpandStage: stageId => setCollapsedBands(prev => ({ ...prev, [stageId]: false })),
+          onSelect,
+          onExpandStage: expandBand,
         },
       };
     });
     return [...bandNodes, ...itemNodes];
-  }, [bandViews, visibleItems, visiblePositions, focusLineage, lineage, selectedId, activeHandlesMap, onSelect, toggleBandCollapse]);
+  }, [
+    bandViews, visibleItems, visiblePositions, focusLineage, lineage,
+    selectedId, perspective, matchesFilter, activeHandlesMap, onSelect, toggleBandCollapse, expandBand,
+  ]);
 
   const handleNodesChange = useCallback<OnNodesChange<AnyDagNode>>(changes => {
     const posUpdates: Record<string, { x: number; y: number }> = {};
@@ -339,19 +418,36 @@ export function DagCanvas({
     });
   }, [storageKey]);
 
+  // Fit view ONLY when run, layout mode, or task expansion explicitly changes — NEVER on polling!
   useEffect(() => {
     const timer = setTimeout(() => {
-      rf.fitView({ padding: 0.16, maxZoom: 0.96, duration: 260 });
+      rfRef.current.fitView({ padding: 0.08, minZoom: 0.56, maxZoom: 0.96, duration: 220 });
     }, 60);
     return () => clearTimeout(timer);
-  }, [taskItems.length, run?.id, layout.resolvedMode, rf]);
+  }, [run?.id, layout.resolvedMode, codingExpanded]);
 
   const handleFit = useCallback(() => {
-    rf.fitView({ padding: 0.16, maxZoom: 0.96, duration: 240 });
-  }, [rf]);
+    rfRef.current.fitView({ padding: 0.08, minZoom: 0.3, maxZoom: 0.96, duration: 220 });
+  }, []);
+
+  const activeTarget = useMemo(
+    () => visibleItems.find(i => i.status === 'running')
+      ?? visibleItems.find(i => i.status === 'waiting')
+      ?? visibleItems.find(i => i.status === 'failed')
+      ?? null,
+    [visibleItems],
+  );
+
+  const handleLocateActive = useCallback(() => {
+    if (!activeTarget) return;
+    const pos = visiblePositions.get(activeTarget.id);
+    if (!pos) return;
+    rfRef.current.setCenter(pos.x + NODE_WIDTH / 2, pos.y + NODE_HEIGHT / 2, { zoom: 0.95, duration: 260 });
+    onSelect(activeTarget.id);
+  }, [activeTarget, visiblePositions, onSelect]);
 
   return (
-    <div className="dag-canvas-shell">
+    <div className="dag-canvas-shell" data-testid="lifecycle-dag-canvas">
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -360,10 +456,10 @@ export function DagCanvas({
         nodesDraggable
         nodesConnectable={false}
         snapToGrid
-        snapGrid={[16, 16]}
+        snapGrid={[12, 12]}
         fitView
-        fitViewOptions={{ padding: 0.16, maxZoom: 0.96 }}
-        minZoom={0.35}
+        fitViewOptions={{ padding: 0.08, minZoom: 0.56, maxZoom: 0.96 }}
+        minZoom={0.28}
         maxZoom={1.75}
         proOptions={{ hideAttribution: true }}
         onNodesChange={handleNodesChange}
@@ -372,7 +468,7 @@ export function DagCanvas({
         onPaneClick={() => onSelect(null)}
         onMoveEnd={(_e, vp) => setZoomPct(Math.round(vp.zoom * 100))}
       >
-        <Background variant={BackgroundVariant.Dots} gap={20} size={1.2} color="#cbd5e1" />
+        <Background variant={BackgroundVariant.Dots} gap={20} size={1.1} color="#cbd5e1" />
         <MiniMap
           pannable
           zoomable
@@ -381,8 +477,9 @@ export function DagCanvas({
           nodeColor={n => {
             if (n.type === 'stageBand') return 'transparent';
             const item = (n.data as DagNodeData | undefined)?.item;
-            if (item?.status === 'passed') return '#16a34a';
-            if (item?.status === 'running') return '#4f46e5';
+            if (item?.status === 'passed') return '#0f766e';
+            if (item?.status === 'running') return '#4338ca';
+            if (item?.status === 'waiting') return '#d97706';
             if (item?.status === 'failed') return '#dc2626';
             return '#94a3b8';
           }}
@@ -390,11 +487,19 @@ export function DagCanvas({
       </ReactFlow>
 
       <div className="dag-zoom-bar" aria-label="画布缩放控制">
-        <button type="button" onClick={() => rf.zoomOut({ duration: 150 })} title="缩小"><Minus size={14} /></button>
+        <button type="button" onClick={() => rfRef.current.zoomOut({ duration: 140 })} title="缩小"><Minus size={14} /></button>
         <span>{zoomPct}%</span>
-        <button type="button" onClick={() => rf.zoomIn({ duration: 150 })} title="放大"><Plus size={14} /></button>
+        <button type="button" onClick={() => rfRef.current.zoomIn({ duration: 140 })} title="放大"><Plus size={14} /></button>
         <div className="dag-zoom-sep" />
         <button type="button" onClick={handleFit} title="居中适配全图"><Maximize2 size={14} /></button>
+        {activeTarget && (
+          <>
+            <div className="dag-zoom-sep" />
+            <button type="button" className="dag-locate-btn" onClick={handleLocateActive} title={`定位 ${activeTarget.title}`}>
+              <Crosshair size={13} /> 定位{activeTarget.status === 'failed' ? '异常' : activeTarget.status === 'waiting' ? '待确认' : '当前'}
+            </button>
+          </>
+        )}
         <div className="dag-zoom-sep dag-drag-sep" />
         <span className="dag-drag-tip"><Move size={11} /> 拖拽卡片可自由排版</span>
       </div>

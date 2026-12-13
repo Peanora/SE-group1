@@ -1,3 +1,4 @@
+@import "../styles/tokens.css";
 @import "./styles/base-shell.css";
 @import "./styles/requirements-spec.css";
 @import "./styles/dag-canvas.css";
@@ -6,5 +7,4 @@
 @import "./styles/whitebox-workflow.css";
 @import "./styles/studio-workspace.css";
 @import "./styles/node-records.css";
-@import "./styles/execution-map.css";
 @import "./styles/requirements-baseline.css";

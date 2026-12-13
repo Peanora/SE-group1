@@ -1,35 +1,37 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
 import {
+  Activity,
   ArrowDownUp,
   ArrowLeftRight,
   BarChart3,
   Clock,
   Download,
   FileText,
+  Flame,
   Focus,
   GitBranch,
+  Layers,
   List,
+  Play,
   RotateCcw,
-  Sparkles,
-  Workflow,
+  SlidersHorizontal,
 } from 'lucide-react';
-import { renderMarkdownHtml } from './api';
+import { formatDuration, renderMarkdownHtml } from './api';
 import { WorkflowEditorPanel } from './WorkflowEditorPanel';
 import type {
   AutomaticDeliveryStatus,
   PlanSchedule,
   RunArtifact,
   RunRecord,
-  TaskCpmMetrics,
   WorkflowVersionRecord,
 } from './types';
-import type { GraphItem, LayoutMode, TaskStatusKind } from './dag/types';
+import type { DagFilterMode, DagPerspective, LayoutMode } from './dag/types';
 import {
-  computeTaskLayout,
+  buildFullLifecycleGraph,
+  computeLifecycleLayout,
   deriveClientSchedule,
 } from './dag/layout';
-import { ExecutionMap } from './dag/ExecutionMap';
 import { DagCanvas } from './dag/DagCanvas';
 import { DagInspectorDrawer } from './dag/DagInspectorDrawer';
 import { CpmSummaryBar, GanttView } from './dag/GanttView';
@@ -55,8 +57,11 @@ export function TaskDagView({
   onLaunchVersion?: (version: WorkflowVersionRecord) => Promise<void>;
   onToast?: (msg: string) => void;
 }) {
-  const [subMode, setSubMode] = useState<'flow' | 'graph' | 'gantt' | 'list' | 'docs' | 'editor'>('flow');
-  const [layoutMode, setLayoutMode] = useState<LayoutMode>('smart');
+  const [subMode, setSubMode] = useState<'graph' | 'gantt' | 'list' | 'docs' | 'editor'>('graph');
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>('vertical');
+  const [perspective, setPerspective] = useState<DagPerspective>('execution');
+  const [filterMode, setFilterMode] = useState<DagFilterMode>('all');
+  const [expandTasks, setExpandTasks] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<'detail' | 'logs'>('detail');
   const [onlyIssueLogs, setOnlyIssueLogs] = useState(false);
@@ -69,78 +74,77 @@ export function TaskDagView({
     () => run?.schedule ?? automatic?.schedule ?? deriveClientSchedule(tasks),
     [run?.schedule, automatic?.schedule, tasks],
   );
-  const schedTaskMap = useMemo(() => new Map((schedule?.tasks ?? []).map(t => [t.id, t])), [schedule]);
   const criticalEdgeSet = useMemo(() => new Set(schedule?.criticalEdges ?? []), [schedule]);
   const taskStatusMap = useMemo(() => (automatic?.taskStatuses ?? run?.taskStatuses ?? {}), [automatic?.taskStatuses, run?.taskStatuses]);
+  const layerCommits = useMemo(() => (automatic?.layerCommits ?? run?.layerCommits ?? []), [automatic?.layerCommits, run?.layerCommits]);
 
-  const taskItems = useMemo<GraphItem[]>(() => tasks.map(t => {
-    const sc = schedTaskMap.get(t.id);
-    const liveTask = taskStatusMap[t.id];
-    const cpm: TaskCpmMetrics | undefined = t.cpm ?? (sc
-      ? {
-        expectedHours: sc.expectedHours, stdDevHours: sc.stdDevHours, es: sc.es, ef: sc.ef,
-        ls: sc.ls, lf: sc.lf, totalFloat: sc.totalFloat, freeFloat: sc.freeFloat,
-        isCritical: sc.isCritical, layer: sc.layer,
-      }
-      : undefined);
-    const liveStatus: TaskStatusKind = liveTask
-      ? (liveTask.status === 'passed' ? 'passed' : liveTask.status === 'running' ? 'running' : liveTask.status === 'failed' ? 'failed' : 'planned')
-      : 'planned';
-    const liveLabel = liveTask
-      ? (liveTask.status === 'passed' ? '开发通过' : liveTask.status === 'running' ? '编码中' : liveTask.status === 'failed' ? '失败' : '待执行')
-      : '暂无记录';
-    return {
-      id: t.id,
-      title: t.workflowModule?.name || t.title,
-      description: t.description,
-      phase: t.phase || t.workflowModule?.group || '工程任务',
-      owner: t.owner || '全栈',
-      dependsOn: [...(t.dependsOn ?? [])],
-      requirementIds: [...(t.requirementIds ?? [])],
-      acceptance: t.acceptance,
-      writePaths: t.writePaths ?? t.suggestedFiles,
-      kind: 'task',
-      status: liveStatus,
-      statusLabel: liveLabel,
-      commitSha: liveTask?.commitSha ?? null,
-      writtenFiles: liveTask?.writtenFiles ?? [],
-      sourceTask: t,
-      estimate: t.estimate ?? sc?.estimate,
-      cpm,
-      isCritical: Boolean(cpm?.isCritical),
-    };
-  }), [tasks, schedTaskMap, taskStatusMap]);
+  const isParallelExecution = Boolean(run?.parallelIntegration?.workers && run.parallelIntegration.workers.length > 1);
+  const isBatchedRun = layerCommits.length === 1 && (layerCommits[0]?.taskIds?.length ?? 0) > 1;
 
-  const selectedItem = useMemo(() => taskItems.find(i => i.id === selectedId) ?? null, [taskItems, selectedId]);
+  const graph = useMemo(
+    () => buildFullLifecycleGraph({
+      run,
+      automatic,
+      tasks,
+      schedule,
+      taskStatuses: taskStatusMap,
+      layerCommits,
+      expandTasks,
+    }),
+    [run, automatic, tasks, schedule, taskStatusMap, layerCommits, expandTasks],
+  );
+
   const layout = useMemo(
-    () => computeTaskLayout(taskItems, layoutMode),
-    [taskItems, layoutMode],
+    () => computeLifecycleLayout({
+      items: graph.items,
+      taskItems: graph.taskItems,
+      mode: layoutMode,
+      scheduleLayers: schedule?.layers,
+      codingExpanded: graph.codingExpanded,
+      isParallelExecution,
+      isBatchedRun,
+    }),
+    [graph.items, graph.taskItems, graph.codingExpanded, layoutMode, schedule?.layers, isParallelExecution, isBatchedRun],
+  );
+
+  const selectedItem = useMemo(
+    () => graph.items.find(i => i.id === selectedId) ?? null,
+    [graph.items, selectedId],
   );
 
   useEffect(() => {
-    if (focusTaskId && taskItems.some(i => i.id === focusTaskId)) {
+    if (focusTaskId && graph.items.some(i => i.id === focusTaskId)) {
       setSubMode('graph');
+      setExpandTasks(true);
       setSelectedId(focusTaskId);
       setInspectorTab('detail');
       onFocusConsumed?.();
     }
-  }, [focusTaskId, taskItems, onFocusConsumed]);
+  }, [focusTaskId, graph.items, onFocusConsumed]);
 
   useEffect(() => {
-    if (selectedId && !selectedId.startsWith('COLLAPSED-') && !taskItems.some(t => t.id === selectedId)) {
+    if (selectedId && !selectedId.startsWith('COLLAPSED-') && !graph.items.some(t => t.id === selectedId)) {
       setSelectedId(null);
     }
-  }, [taskItems, selectedId]);
+  }, [graph.items, selectedId]);
 
   const edgeCount = useMemo(() => {
-    const valid = new Set(taskItems.map(t => t.id));
-    return taskItems.reduce((sum, t) => sum + t.dependsOn.filter(d => valid.has(d) && d !== t.id).length, 0);
-  }, [taskItems]);
+    const valid = new Set(graph.items.map(t => t.id));
+    return graph.items.reduce((sum, t) => sum + t.dependsOn.filter(d => valid.has(d) && d !== t.id).length, 0) + graph.returnEdges.length;
+  }, [graph.items, graph.returnEdges.length]);
+
+  const passedTaskCount = useMemo(() => graph.taskItems.filter(t => t.status === 'passed').length, [graph.taskItems]);
+  const failedCount = useMemo(() => graph.items.filter(i => i.status === 'failed').length, [graph.items]);
+  const codingDurationMs = automatic?.nodeTraces?.coding?.durationMs ?? run?.nodeTraces?.coding?.durationMs ?? null;
 
   const downstreamOf = useCallback(
-    (id: string) => taskItems.filter(t => t.dependsOn.includes(id)).map(t => t.id),
-    [taskItems],
+    (id: string) => graph.items.filter(t => t.dependsOn.includes(id)).map(t => t.id),
+    [graph.items],
   );
+
+  const handleSelectNode = useCallback((id: string | null) => {
+    setSelectedId(id);
+  }, []);
 
   const runEvents = useMemo(() => {
     const list = run?.events ?? [];
@@ -152,21 +156,25 @@ export function TaskDagView({
   const taskDocArtifact: RunArtifact | undefined = run?.artifacts?.find(a => a.name === 'task.md');
   const scheduleArtifact: RunArtifact | undefined = run?.artifacts?.find(a => a.name === 'schedule-plan.md');
 
+  const executionModeBadge = !run
+    ? '标准 10 节点流程预览'
+    : isParallelExecution
+      ? '多 Worktree 并行执行'
+      : isBatchedRun
+        ? '整包集成提交'
+        : tasks.length > 0
+          ? '单 Dev 逐项增量提交'
+          : '全生命周期工作流';
+
   return (
     <div className="dag-view-root">
       <div className="dag-topbar">
         <div className="st-segmented" role="tablist" aria-label="任务编排视图模式">
-          <button type="button" role="tab" data-testid="dag-tab-flow" aria-selected={subMode === 'flow'} onClick={() => setSubMode('flow')}>
-            <Workflow size={14} /> 全流程执行图
-          </button>
           <button type="button" role="tab" data-testid="dag-tab-graph" aria-selected={subMode === 'graph'} onClick={() => setSubMode('graph')}>
-            <GitBranch size={14} /> 开发依赖 DAG
+            <GitBranch size={14} /> 全流程 DAG
           </button>
           <button type="button" role="tab" data-testid="dag-tab-gantt" aria-selected={subMode === 'gantt'} onClick={() => setSubMode('gantt')}>
             <BarChart3 size={14} /> 甘特图
-          </button>
-          <button type="button" role="tab" data-testid="dag-tab-editor" aria-selected={subMode === 'editor'} onClick={() => setSubMode('editor')}>
-            <Workflow size={14} /> 流程设计器
           </button>
           <button type="button" role="tab" data-testid="dag-tab-list" aria-selected={subMode === 'list'} onClick={() => setSubMode('list')}>
             <List size={14} /> 任务清单
@@ -174,20 +182,71 @@ export function TaskDagView({
           <button type="button" role="tab" data-testid="dag-tab-docs" aria-selected={subMode === 'docs'} onClick={() => setSubMode('docs')}>
             <FileText size={14} /> 项目文档
           </button>
+          <span className="dag-tab-sep" aria-hidden="true" />
+          <button type="button" role="tab" data-testid="dag-tab-editor" aria-selected={subMode === 'editor'} onClick={() => setSubMode('editor')}>
+            <SlidersHorizontal size={14} /> 流程设计器
+          </button>
         </div>
+
+        {!run && subMode === 'graph' && (
+          <button type="button" className="st-btn st-btn-primary st-btn-sm" onClick={onStartDelivery}>
+            <Play size={13} /> 启动工作流
+          </button>
+        )}
       </div>
-      {subMode === 'graph' && tasks.length > 0 && (
+
+      {subMode === 'graph' && (
         <div className="dag-topbar-right dag-graph-controls">
-          <span className="dag-count-meta">{layout.stageCount} 层 · {taskItems.length} 任务 · {edgeCount} 条依赖</span>
-          <span className="dag-plan-note">同层任务可并行，新建项目由单 Dev 逐项执行</span>
-          <div className="st-segmented st-segmented-sm" role="group" aria-label="编排方向">
-            <button type="button" aria-selected={layoutMode === 'smart'} onClick={() => setLayoutMode('smart')} title="智能布局">
-              <Sparkles size={12} /> 智能
+          <span className="dag-count-meta">
+            {layout.stageCount} 阶段 · {graph.items.length} 节点 · {edgeCount} 连线
+          </span>
+          <span className={`dag-exec-mode-pill${isParallelExecution ? ' is-parallel' : ''}`}>
+            {executionModeBadge}
+          </span>
+
+          <div className="dag-controls-spacer" />
+
+          {tasks.length > 0 && (
+            <button
+              type="button"
+              className={`st-btn st-btn-sm ${expandTasks ? 'st-btn-active' : 'st-btn-ghost'}`}
+              data-testid="toggle-coding-tasks"
+              onClick={() => setExpandTasks(v => !v)}
+              title="在全流程 DAG 中展开或收起开发子任务"
+            >
+              <Layers size={12} /> {expandTasks ? `展开开发任务 (${tasks.length})` : `收起开发任务 (${tasks.length})`}
             </button>
-            <button type="button" aria-selected={layoutMode === 'vertical'} onClick={() => setLayoutMode('vertical')} title="纵向分层">
+          )}
+
+          {tasks.length > 0 && (
+            <div className="st-segmented st-segmented-sm" role="group" aria-label="信息视角">
+              <button type="button" aria-selected={perspective === 'execution'} onClick={() => setPerspective('execution')}>
+                <Activity size={12} /> 实际执行
+              </button>
+              <button type="button" aria-selected={perspective === 'schedule'} onClick={() => setPerspective('schedule')}>
+                <Flame size={12} /> 关键路径
+              </button>
+            </div>
+          )}
+
+          {tasks.length > 0 && (
+            <div className="st-segmented st-segmented-sm" role="group" aria-label="节点筛选">
+              <button type="button" aria-selected={filterMode === 'all'} onClick={() => setFilterMode('all')}>全部</button>
+              <button type="button" aria-selected={filterMode === 'tasks'} onClick={() => setFilterMode('tasks')}>仅开发</button>
+              <button type="button" aria-selected={filterMode === 'critical'} onClick={() => setFilterMode('critical')}>CP</button>
+              {failedCount > 0 && (
+                <button type="button" aria-selected={filterMode === 'failed'} onClick={() => setFilterMode('failed')}>
+                  异常 ({failedCount})
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="st-segmented st-segmented-sm" role="group" aria-label="编排方向">
+            <button type="button" aria-selected={layoutMode !== 'horizontal'} onClick={() => setLayoutMode('vertical')} title="纵向阶段泳道">
               <ArrowDownUp size={12} /> 纵向
             </button>
-            <button type="button" aria-selected={layoutMode === 'horizontal'} onClick={() => setLayoutMode('horizontal')} title="横向展开">
+            <button type="button" aria-selected={layoutMode === 'horizontal'} onClick={() => setLayoutMode('horizontal')} title="横向全景展开">
               <ArrowLeftRight size={12} /> 横向
             </button>
           </div>
@@ -207,33 +266,39 @@ export function TaskDagView({
             type="button"
             className={`st-btn st-btn-sm ${focusLineage ? 'st-btn-active' : 'st-btn-ghost'}`}
             onClick={() => setFocusLineage(v => !v)}
-            title="选中节点时淡化无关连线"
+            title="选中节点时淡化无关节点和连线"
           >
             <Focus size={13} /> 聚焦链路
           </button>
         </div>
       )}
 
-      {subMode === 'flow' && <ExecutionMap run={run} automatic={automatic} onStageSelect={onStageSelect}
-        onSelectTask={id => { setSelectedId(id); setInspectorTab('detail'); setSubMode('graph'); }} onShowPlan={() => setSubMode('graph')} onStart={onStartDelivery} />}
-      {!tasks.length && ['graph', 'gantt', 'list'].includes(subMode) && <div className="st-empty">
-        <GitBranch size={26} /><h3>还没有开发任务</h3><p>任务拆解完成后会显示依赖与排期。</p>
-        <button type="button" className="tf-link" onClick={() => setSubMode('flow')}>查看全流程执行图</button>
-      </div>}
-      {schedule && (subMode === 'graph' || subMode === 'gantt') && <CpmSummaryBar schedule={schedule} />}
+      {schedule && (subMode === 'graph' || subMode === 'gantt') && (
+        <CpmSummaryBar
+          schedule={schedule}
+          passedCount={passedTaskCount}
+          totalCount={graph.taskItems.length}
+          commitCount={layerCommits.length}
+          actualDurationMs={codingDurationMs}
+        />
+      )}
 
-      {subMode === 'graph' && tasks.length > 0 && (
+      {subMode === 'graph' && (
         <div className="dag-stage-wrap">
           <ReactFlowProvider>
             <DagCanvas
-              taskItems={taskItems}
+              items={graph.items}
+              returnEdges={graph.returnEdges}
               criticalEdgeSet={criticalEdgeSet}
               run={run}
               layout={layout}
+              codingExpanded={graph.codingExpanded}
+              perspective={perspective}
+              filterMode={filterMode}
               selectedId={selectedId}
               focusLineage={focusLineage}
               resetTick={resetTick}
-              onSelect={id => setSelectedId(id)}
+              onSelect={handleSelectNode}
               onHasCustomChange={setHasCustomPos}
             />
           </ReactFlowProvider>
@@ -248,7 +313,7 @@ export function TaskDagView({
               onStageSelect={onStageSelect}
               runEvents={runEvents}
               downstreamOf={downstreamOf}
-              onSelect={id => setSelectedId(id)}
+              onSelect={handleSelectNode}
               onClose={() => setSelectedId(null)}
               onTabChange={setInspectorTab}
               onToggleOnlyIssueLogs={setOnlyIssueLogs}
@@ -257,11 +322,21 @@ export function TaskDagView({
         </div>
       )}
 
+      {!tasks.length && ['gantt', 'list'].includes(subMode) && (
+        <div className="st-empty">
+          <GitBranch size={26} />
+          <h3>还没有开发任务</h3>
+          <p>运行推进到任务拆解阶段后，会自动生成任务依赖清单与甘特排期图。</p>
+          <button type="button" className="tf-link" onClick={() => setSubMode('graph')}>返回全流程 DAG</button>
+        </div>
+      )}
+
       {subMode === 'gantt' && schedule && (
         <GanttView
           projectId={projectId}
           run={run}
           schedule={schedule}
+          taskStatuses={taskStatusMap}
           scheduleArtifact={scheduleArtifact}
           onSelectTask={id => { setSelectedId(id); setSubMode('graph'); }}
         />
@@ -273,25 +348,27 @@ export function TaskDagView({
             <table className="st-table">
               <thead>
                 <tr>
+                  <th>提交序</th>
                   <th>编号</th>
                   <th>任务名称</th>
                   <th>阶段</th>
-                  <th>负责角色</th>
                   <th>前置依赖</th>
-                  <th>需求覆盖</th>
+                  <th>实测耗时</th>
+                  <th>Commit</th>
                   <th>状态</th>
                 </tr>
               </thead>
               <tbody>
-                {tasks.map((t, index) => (
-                  <tr key={t.id} onClick={() => { setSelectedId(t.id); setSubMode('graph'); }} className="st-row-click">
-                    <td><code>{t.id}</code></td>
-                    <td className="st-cell-strong">{t.workflowModule?.name || t.title}</td>
-                    <td>{t.phase || t.workflowModule?.group || '—'}</td>
-                    <td>{t.owner || '全栈'}</td>
-                    <td>{(t.dependsOn ?? []).length ? (t.dependsOn ?? []).join(', ') : '—'}</td>
-                    <td>{(t.requirementIds ?? []).join(', ') || '—'}</td>
-                    <td><span className={`dag-pill dag-pill-${taskItems[index].status}`}>{taskItems[index].statusLabel}</span></td>
+                {graph.taskItems.map(item => (
+                  <tr key={item.id} onClick={() => { setSelectedId(item.id); setSubMode('graph'); }} className="st-row-click">
+                    <td>{item.commitSeq != null ? <span className="dag-seq-badge">#{item.commitSeq}</span> : <span className="dag-muted">—</span>}</td>
+                    <td><code>{item.id}</code></td>
+                    <td className="st-cell-strong">{item.title}</td>
+                    <td>{item.phase || '工程任务'}</td>
+                    <td>{item.dependsOn.length ? item.dependsOn.join(', ') : '—'}</td>
+                    <td>{item.durationMs != null ? formatDuration(item.durationMs) : '—'}</td>
+                    <td>{item.commitSha ? <code>{item.commitSha.slice(0, 7)}</code> : '—'}</td>
+                    <td><span className={`dag-pill dag-pill-${item.status}`}>{item.statusLabel}</span></td>
                   </tr>
                 ))}
               </tbody>
@@ -301,7 +378,7 @@ export function TaskDagView({
       )}
 
       {subMode === 'editor' && (
-        <div className="st-scroll-pane">
+        <div className="wf-editor-host">
           <WorkflowEditorPanel projectId={projectId} onLaunchVersion={onLaunchVersion} onToast={onToast} />
         </div>
       )}

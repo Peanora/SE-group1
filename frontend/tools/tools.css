@@ -1,24 +1,27 @@
+@import "../styles/tokens.css";
+
 body[data-taskflow-tool] {
-  --tool-bg: #f8fafc;
-  --tool-paper: #ffffff;
-  --tool-ink: #0f172a;
-  --tool-muted: #64748b;
-  --tool-line: #e2e8f0;
-  --tool-line-strong: #cbd5e1;
-  --tool-accent: #4f46e5;
-  --tool-accent-dark: #4338ca;
-  --tool-tint: #eef2ff;
-  --tool-accent-line: #c7d2fe;
-  --tool-warning: #b45309;
-  --tool-amber: #fffbeb;
-  --tool-error: #dc2626;
-  --tool-rose: #fef2f2;
-  --tool-header-height: 54px;
+  --tool-bg: var(--tf-canvas);
+  --tool-paper: var(--tf-surface);
+  --tool-ink: var(--tf-ink);
+  --tool-muted: var(--tf-ink-muted);
+  --tool-line: var(--tf-border);
+  --tool-line-strong: var(--tf-border-strong);
+  --tool-accent: var(--tf-accent);
+  --tool-accent-dark: var(--tf-accent-hover);
+  --tool-tint: var(--tf-accent-soft);
+  --tool-accent-line: var(--tf-accent-line);
+  --tool-warning: var(--tf-warn);
+  --tool-amber: var(--tf-warn-soft);
+  --tool-error: var(--tf-fail);
+  --tool-rose: var(--tf-fail-soft);
+  --tool-header-height: 56px;
   margin: 0;
   min-block-size: 100vh;
   color: var(--tool-ink);
   background: var(--tool-bg);
-  font: 13.5px/1.55 "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
+  font: 13.5px/1.55 var(--tf-font-sans);
+  font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
 }
 

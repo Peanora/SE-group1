@@ -5,10 +5,11 @@ import {
   Activity,
   BookOpenCheck,
   Cable,
+  Check,
   ChevronRight,
+  ChevronsUpDown,
   Command,
   Download,
-  ExternalLink,
   FileText,
   GitBranch,
   History,
@@ -115,12 +116,26 @@ export function StudioApp() {
     setLaunchVersion(null);
   };
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+  const [projectFilter, setProjectFilter] = useState('');
+  const projectMenuRef = useRef<HTMLDivElement>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
   const [focusTaskId, setFocusTaskId] = useState<string | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
   const [sseEvents, setSseEvents] = useState<SseEventFrame[]>([]);
   const toastTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!projectMenuOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (projectMenuRef.current && !projectMenuRef.current.contains(e.target as Node)) {
+        setProjectMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onOutside);
+    return () => document.removeEventListener('mousedown', onOutside);
+  }, [projectMenuOpen]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -598,17 +613,47 @@ export function StudioApp() {
     && (health?.agenticDelivery?.ready === true || (health?.automaticDelivery?.ready === true && health?.automaticDelivery?.available === true)),
   );
 
-  const navItems: { id: StudioViewId; step?: string; label: string; icon: typeof FileText; badge?: string | number }[] = [
-    { id: 'execution', step: 'coding', label: '运行总览', icon: Workflow },
-    { id: 'requirements', step: 'source', label: '需求原文', icon: FileText },
-    { id: 'meeting', step: 'meeting', label: '需求会议', icon: MessagesSquare, badge: activeRunStatus === 'awaiting_prd_approval' ? '待确认' : undefined },
-    { id: 'prd', step: 'prd', label: '需求规格', icon: BookOpenCheck },
-    { id: 'spec', step: 'spec', label: '设计规格', icon: NotebookTabs },
-    { id: 'tasks', step: 'plan', label: '任务编排图', icon: GitBranch, badge: currentRun?.tasks?.length || undefined },
-    { id: 'testing', step: 'testing', label: '测试与审查', icon: TestTube2 },
-    { id: 'delivery', step: 'delivery', label: '版本交付', icon: PackageCheck },
-    { id: 'trace', label: '运行复盘', icon: Activity },
+  const navGroups: {
+    groupLabel: string;
+    items: { id: StudioViewId; step?: string; label: string; icon: typeof FileText; badge?: string | number; badgeTone?: 'warn' | 'accent' }[];
+  }[] = [
+    {
+      groupLabel: '需求与设计',
+      items: [
+        { id: 'requirements', step: 'source', label: '需求原文', icon: FileText },
+        { id: 'meeting', step: 'meeting', label: '需求会议', icon: MessagesSquare, badge: activeRunStatus === 'awaiting_prd_approval' ? '待确认' : undefined, badgeTone: 'warn' },
+        { id: 'prd', step: 'prd', label: '需求规格', icon: BookOpenCheck },
+        { id: 'spec', step: 'spec', label: '设计规格', icon: NotebookTabs },
+      ],
+    },
+    {
+      groupLabel: '编排与执行',
+      items: [
+        { id: 'execution', step: 'coding', label: '运行总览', icon: Workflow },
+        { id: 'tasks', step: 'plan', label: '任务编排图', icon: GitBranch, badge: currentRun?.tasks?.length || undefined },
+      ],
+    },
+    {
+      groupLabel: '验收与交付',
+      items: [
+        { id: 'testing', step: 'testing', label: '测试与审查', icon: TestTube2 },
+        { id: 'delivery', step: 'delivery', label: '版本交付', icon: PackageCheck },
+        { id: 'trace', label: '运行复盘', icon: Activity },
+      ],
+    },
   ];
+  const navItems = navGroups.flatMap(g => g.items);
+  const currentRunIdx = currentRun ? sortedRuns.findIndex(r => r.id === currentRun.id) : -1;
+  const currentRunNum = currentRunIdx >= 0 ? sortedRuns.length - currentRunIdx : null;
+  const topStatusTone = activeRunStatus === 'completed' || activeRunStatus === 'succeeded'
+    ? 'is-pass'
+    : activeRunStatus === 'failed' || activeRunStatus === 'interrupted'
+      ? 'is-fail'
+      : awaiting || activeRunStatus === 'paused'
+        ? 'is-warn'
+        : isRunActive
+          ? 'is-live'
+          : 'is-idle';
 
   const paletteCommands = useMemo(() => {
     const list: { group: string; label: string; hint?: string; run: () => void }[] = [
@@ -655,58 +700,110 @@ export function StudioApp() {
           </button>
         </div>
 
-        <div className="st-sidebar-section">
+        {/* Modern Compact Project Switcher Dropdown */}
+        <div className="st-sidebar-section st-project-switcher" ref={projectMenuRef}>
           <div className="st-sec-head">
-            <span>项目</span>
+            <span>当前项目 ({projects.length})</span>
             <button type="button" id="new-project" className="st-tiny-btn" onClick={() => setNewProjectOpen(true)}>
               <Plus size={13} /> 新建
             </button>
           </div>
-          <div className="st-project-list" aria-label="选择项目">
-            {projects.map(p => (
-              <div key={p.id} className={`st-project-item${p.id === project?.id ? ' is-active' : ''}`}>
-                <button
-                  type="button"
-                  className="st-project-btn"
-                  onClick={() => { void loadProject(p.id); setMobileNavOpen(false); }}
-                >
-                  <span className="st-project-name">{p.name}</span>
-                </button>
-                <button
-                  type="button"
-                  className="st-project-del"
-                  title={`删除 ${p.name}`}
-                  aria-label={`删除 ${p.name}`}
-                  onClick={() => void handleDeleteProject(p)}
-                >
-                  <Trash2 size={12} />
-                </button>
+          <button
+            type="button"
+            className={`st-proj-trigger${projectMenuOpen ? ' is-open' : ''}`}
+            aria-expanded={projectMenuOpen}
+            aria-haspopup="listbox"
+            onClick={() => { setProjectMenuOpen(v => !v); setProjectFilter(''); }}
+          >
+            <span className="st-proj-avatar" aria-hidden="true">
+              {(project?.name || 'T').slice(0, 1).toUpperCase()}
+            </span>
+            <span className="st-proj-trigger-text">
+              <strong>{project?.name || '选择或新建项目'}</strong>
+              <small>{project ? `${sortedRuns.length} 次运行` : '点击创建项目'}</small>
+            </span>
+            <ChevronsUpDown size={14} className="st-proj-chev" />
+          </button>
+
+          {projectMenuOpen && (
+            <div className="st-proj-popover" role="listbox" aria-label="切换项目">
+              {projects.length > 4 && (
+                <div className="st-proj-search">
+                  <Search size={12} />
+                  <input
+                    autoFocus
+                    type="text"
+                    placeholder="筛选项目…"
+                    value={projectFilter}
+                    onChange={e => setProjectFilter(e.target.value)}
+                  />
+                </div>
+              )}
+              <div className="st-proj-popover-list">
+                {projects
+                  .filter(p => !projectFilter.trim() || p.name.toLowerCase().includes(projectFilter.trim().toLowerCase()))
+                  .map(p => (
+                    <div key={p.id} className={`st-project-item${p.id === project?.id ? ' is-active' : ''}`}>
+                      <button
+                        type="button"
+                        className="st-project-btn"
+                        onClick={() => {
+                          void loadProject(p.id);
+                          setProjectMenuOpen(false);
+                          setMobileNavOpen(false);
+                        }}
+                      >
+                        <span className="st-project-name">{p.name}</span>
+                        {p.id === project?.id && <Check size={13} className="st-proj-check" />}
+                      </button>
+                      <button
+                        type="button"
+                        className="st-project-del"
+                        title={`删除 ${p.name}`}
+                        aria-label={`删除 ${p.name}`}
+                        onClick={() => { setProjectMenuOpen(false); void handleDeleteProject(p); }}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  ))}
+                {projects.length === 0 && <div className="st-sidebar-empty">暂无项目，点击下方新建</div>}
               </div>
-            ))}
-            {projects.length === 0 && <div className="st-sidebar-empty">暂无项目，点击右上角新建</div>}
-          </div>
+              <button
+                type="button"
+                className="st-proj-popover-add"
+                onClick={() => { setProjectMenuOpen(false); setNewProjectOpen(true); }}
+              >
+                <Plus size={13} /> 新建项目
+              </button>
+            </div>
+          )}
         </div>
 
         {project && (
-          <nav className="st-sidebar-section" aria-label="工作区视图">
-            <div className="st-sec-head"><span>工作区</span></div>
-            <div className="st-nav-list">
-              {navItems.map(({ id, step, label, icon: Icon, badge }) => (
-                <button
-                  key={id}
-                  type="button"
-                  data-workspace-view={id === 'requirements' ? 'source' : id}
-                  data-delivery-step={step}
-                  aria-current={view === id ? 'page' : undefined}
-                  className={`st-nav-item${view === id ? ' is-active' : ''}`}
-                  onClick={() => { setView(id); setMobileNavOpen(false); }}
-                >
-                  <Icon size={17} strokeWidth={1.75} />
-                  <span>{label}</span>
-                  {badge ? <em className="st-nav-badge">{badge}</em> : null}
-                </button>
-              ))}
-            </div>
+          <nav className="st-sidebar-nav" aria-label="工作区视图">
+            {navGroups.map(group => (
+              <div key={group.groupLabel} className="st-sidebar-section">
+                <div className="st-sec-head"><span>{group.groupLabel}</span></div>
+                <div className="st-nav-list">
+                  {group.items.map(({ id, step, label, icon: Icon, badge, badgeTone }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      data-workspace-view={id === 'requirements' ? 'source' : id}
+                      data-delivery-step={step}
+                      aria-current={view === id ? 'page' : undefined}
+                      className={`st-nav-item${view === id ? ' is-active' : ''}`}
+                      onClick={() => { setView(id); setMobileNavOpen(false); }}
+                    >
+                      <Icon size={16} strokeWidth={1.85} />
+                      <span>{label}</span>
+                      {badge ? <em className={`st-nav-badge${badgeTone ? ` is-${badgeTone}` : ''}`}>{badge}</em> : null}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
           </nav>
         )}
 
@@ -743,14 +840,22 @@ export function StudioApp() {
 
       {/* Main Content Area */}
       <div className="st-main-col">
-        {/* Compact 52px Single Top Header */}
+        {/* Compact 56px Single Top Header */}
         <header className="st-topbar">
           <div className="st-topbar-left">
             <button type="button" className="st-icon-btn st-mobile-only" onClick={() => setMobileNavOpen(true)} aria-label="打开导航">
               <Menu size={17} />
             </button>
             <h1 className="st-topbar-title">{project?.name || '项目工作台'}</h1>
-            {project && <span className="tf-crumb"><ChevronRight size={15} />{navItems.find(n => n.id === view)?.label}</span>}
+            {project && <span className="tf-crumb"><ChevronRight size={14} />{navItems.find(n => n.id === view)?.label}</span>}
+            {currentRun && (
+              <span className={`st-run-chip ${topStatusTone}`} title={`运行 ${currentRun.id}`}>
+                <i aria-hidden="true" />
+                {currentRunNum ? `#${currentRunNum} · ` : ''}
+                {runStatusText(currentRun, automatic)}
+                {isRunActive && sseConnected ? ' · SSE' : ''}
+              </span>
+            )}
           </div>
 
           <div className="st-topbar-right">

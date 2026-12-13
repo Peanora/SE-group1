@@ -1,13 +1,22 @@
 import type { Edge, Node } from '@xyflow/react';
-import type { PlanTask, TaskCpmMetrics, TaskEstimate } from '../types';
+import type { NodeTrace, PlanTask, TaskCpmMetrics, TaskEstimate } from '../types';
 
-export type TaskStatusKind = 'passed' | 'running' | 'failed' | 'planned';
-export type NodeSemanticKind = 'task' | 'collapsed_stage';
+export type TaskStatusKind = 'passed' | 'running' | 'failed' | 'waiting' | 'skipped' | 'planned';
+export type NodeSemanticKind = 'stage' | 'task' | 'collapsed_stage';
 export type LayoutMode = 'smart' | 'vertical' | 'horizontal';
-export type ResolvedLayout = 'tb' | 'folded' | 'lr';
+export type ResolvedLayout = 'tb' | 'lr';
+export type DagPerspective = 'execution' | 'schedule';
+export type DagFilterMode = 'all' | 'critical' | 'failed' | 'tasks';
+
+export type SeatProposalBadge = {
+  seatId: string;
+  label: string;
+  count: number;
+};
 
 export type GraphItem = {
   id: string;
+  stageId?: string;
   title: string;
   description?: string;
   phase?: string;
@@ -19,18 +28,39 @@ export type GraphItem = {
   kind: NodeSemanticKind;
   status: TaskStatusKind;
   statusLabel: string;
+  levelBadge?: string;
+  metricText?: string;
+  seats?: SeatProposalBadge[];
   sourceTask?: PlanTask;
+  nodeTrace?: NodeTrace;
+  artifactNames?: string[];
   estimate?: TaskEstimate;
   cpm?: TaskCpmMetrics;
   isCritical?: boolean;
+  isFallbackEstimate?: boolean;
+  layerIndex?: number | null;
+  commitSeq?: number | null;
   commitSha?: string | null;
+  isBatchedCommit?: boolean;
+  durationMs?: number | null;
+  modelCalls?: number | null;
+  codingRounds?: number | null;
+  changedLoc?: number | null;
   writtenFiles?: string[];
   collapsedStageId?: string;
   collapsedCount?: number;
 };
 
+export type DagReturnEdgeSpec = {
+  id: string;
+  source: string;
+  target: string;
+  label: string;
+};
+
 export type DagNodeData = {
   item: GraphItem;
+  perspective: DagPerspective;
   selected: boolean;
   dimmed: boolean;
   activeHandles: { top: boolean; bottom: boolean; left: boolean; right: boolean };
@@ -42,9 +72,11 @@ export type StageBandData = {
   bandId: string;
   index: number;
   title: string;
+  subtitle?: string;
   doneCount: number;
   totalCount: number;
   parallel: boolean;
+  isCodingZone?: boolean;
   collapsed: boolean;
   bandWidth: number;
   bandHeight: number;
@@ -56,12 +88,14 @@ export type StageBandNode = Node<StageBandData, 'stageBand'>;
 export type AnyDagNode = DagNode | StageBandNode;
 
 export type DagEdgeData = {
-  routeKind: 'bezier' | 'step' | 'skip-h' | 'skip-v';
+  routeKind: 'bezier' | 'smoothstep' | 'skip-h' | 'skip-v' | 'return';
   rankSpan?: number;
   arcDir?: 1 | -1;
+  laneOffset?: number;
   labelText?: string;
   labelTone?: 'indigo' | 'green' | 'teal' | 'amber' | 'red';
   isCritical?: boolean;
+  isReturn?: boolean;
 };
 
 export type DagEdge = Edge<DagEdgeData, 'dagEdge'>;
@@ -70,8 +104,10 @@ export type BandSpec = {
   id: string;
   index: number;
   title: string;
+  subtitle?: string;
   itemIds: string[];
   parallel: boolean;
+  isCodingZone?: boolean;
 };
 
 export type LayoutResult = {
@@ -88,19 +124,27 @@ export const NODE_WIDTH = 276;
 export const NODE_HEIGHT = 152;
 export const BAND_PAD_X = 18;
 export const BAND_HEAD_H = 42;
-export const BAND_PAD_BOTTOM = 14;
-export const FOLD_COLS = 3;
+export const BAND_PAD_BOTTOM = 16;
 
 export const STAGE_LABELS: Record<string, string> = {
-  intake: '需求录入',
+  intake: '原始需求',
+  meeting: '需求会议',
+  prd: '需求规格',
   spec: '设计规格',
+  planning: '任务拆解',
+  design_review: '设计评审',
+  coding: '开发自测',
+  api_test: '接口测试',
+  e2e_test: '端到端',
+  review: '代码审查',
+  release: '交付复验',
   architecture: '架构设计',
   tasks: '任务编排',
-  review: '计划核对',
   export: '编码与交付',
 };
 
 export const KIND_LABELS: Record<NodeSemanticKind, string> = {
-  task: '执行任务',
+  stage: '流程阶段',
+  task: '开发任务',
   collapsed_stage: '已折叠阶段',
 };

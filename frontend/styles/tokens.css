@@ -1,0 +1,102 @@
+/* Taskflow Flagship AI Engineering Workbench — Unified Design Tokens
+ * Shared across Studio, Settings, and Tools pages.
+ */
+:root {
+  /* Surfaces & Neutrals */
+  --tf-canvas: #f4f6fa;
+  --tf-rail: #fafbfd;
+  --tf-surface: #ffffff;
+  --tf-subtle: #f1f4f9;
+  --tf-hover: #eaeef6;
+  --tf-active: #e2e8f4;
+
+  /* Borders & Dividers */
+  --tf-border: #e2e8f0;
+  --tf-border-strong: #cbd5e1;
+  --tf-border-subtle: #eef2f6;
+
+  /* Typography / Ink */
+  --tf-ink: #0f172a;
+  --tf-ink-secondary: #334155;
+  --tf-ink-muted: #64748b;
+  --tf-ink-faint: #94a3b8;
+
+  /* Brand Accent — Refined Indigo-Cobalt (harmonized with DAG role tones) */
+  --tf-accent: #4338ca;
+  --tf-accent-hover: #3730a3;
+  --tf-accent-soft: #eef2ff;
+  --tf-accent-line: #c7d2fe;
+  --tf-focus-ring: rgba(67, 56, 202, 0.18);
+
+  /* Semantic Status Palette */
+  --tf-pass: #0f766e;
+  --tf-pass-hover: #115e59;
+  --tf-pass-soft: #f0fdfa;
+  --tf-pass-line: #99f6e4;
+
+  --tf-warn: #b45309;
+  --tf-warn-soft: #fffbeb;
+  --tf-warn-line: #fde68a;
+
+  --tf-fail: #be123c;
+  --tf-fail-soft: #fff1f2;
+  --tf-fail-line: #fecdd3;
+
+  --tf-critical: #c2410c;
+  --tf-critical-soft: #fff7ed;
+  --tf-critical-line: #fed7aa;
+
+  /* Elevation */
+  --tf-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --tf-shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.05), 0 4px 12px -6px rgba(15, 23, 42, 0.08);
+  --tf-shadow-md: 0 8px 22px -8px rgba(15, 23, 42, 0.12), 0 2px 6px -2px rgba(15, 23, 42, 0.05);
+  --tf-shadow-lg: 0 20px 44px -14px rgba(15, 23, 42, 0.18), 0 4px 14px -4px rgba(15, 23, 42, 0.07);
+
+  /* Geometry */
+  --tf-radius-xs: 5px;
+  --tf-radius-sm: 6px;
+  --tf-radius-md: 9px;
+  --tf-radius-lg: 13px;
+  --tf-radius-xl: 16px;
+
+  /* Typography */
+  --tf-font-sans: "Inter", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Hiragino Sans GB", sans-serif;
+  --tf-font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  /* Backward-compatible Studio & legacy variable aliases */
+  --bg-app: var(--tf-canvas);
+  --bg-sidebar: var(--tf-rail);
+  --bg-surface: var(--tf-surface);
+  --bg-subtle: var(--tf-subtle);
+  --bg-hover: var(--tf-hover);
+  --border: var(--tf-border);
+  --border-strong: var(--tf-border-strong);
+  --ink: var(--tf-ink);
+  --ink-secondary: var(--tf-ink-secondary);
+  --ink-muted: var(--tf-ink-muted);
+  --accent: var(--tf-accent);
+  --accent-hover: var(--tf-accent-hover);
+  --blue: var(--tf-accent);
+  --blue-soft: var(--tf-accent-soft);
+  --emerald: var(--tf-pass);
+  --emerald-soft: var(--tf-pass-soft);
+  --teal: var(--tf-pass);
+  --teal-soft: var(--tf-pass-soft);
+  --amber: var(--tf-warn);
+  --amber-soft: var(--tf-warn-soft);
+  --red: var(--tf-fail);
+  --red-soft: var(--tf-fail-soft);
+  --radius-sm: var(--tf-radius-sm);
+  --radius-md: var(--tf-radius-md);
+  --radius-lg: var(--tf-radius-lg);
+  --font-sans: var(--tf-font-sans);
+  --font-mono: var(--tf-font-mono);
+
+  /* Legacy aliases */
+  --st-text: var(--tf-ink);
+  --st-muted: var(--tf-ink-muted);
+  --st-surface: var(--tf-surface);
+  --st-border: var(--tf-border);
+  --text-muted: var(--tf-ink-muted);
+  --surface-subtle: var(--tf-subtle);
+}

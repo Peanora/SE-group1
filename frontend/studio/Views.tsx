@@ -560,14 +560,28 @@ export function ExecutionView({
   const info = run.executionMode === 'brownfield' ? '已有仓库' : ad?.workflowTemplate === 'fast' ? '快速流程' : '标准流程';
   const activeTasks = Object.values(ad?.taskStatuses ?? run.taskStatuses ?? {});
   const doneTasks = activeTasks.filter(t => t.status === 'passed').length;
+  const tracesList = Object.values(ad?.nodeTraces ?? run.nodeTraces ?? {}).filter(n => n.status !== 'skipped');
+  const passedStages = tracesList.filter(n => n.status === 'passed').length;
+  const stageTotal = Math.max(tracesList.length, 1);
+  const progressPct = Math.round((passedStages / stageTotal) * 100);
   const selectedCheckpoint = checkpoints.find(c => c.id === checkpointId) ?? checkpoints[0];
   return (
     <div className="st-scroll-pane tf-execution">
       {(!detailOnly || previewActive) && <section className={'tf-run-head is-' + state}>
         <div className="tf-run-main">
-          <StatusIcon size={25} className={isRunning ? 'st-spin' : ''} strokeWidth={1.8} />
-          <div>
-            <h2>{headline}</h2>
+          <span className="tf-run-medallion" aria-hidden="true">
+            <StatusIcon size={21} className={isRunning ? 'st-spin' : ''} strokeWidth={2} />
+          </span>
+          <div className="tf-run-main-text">
+            <div className="tf-run-title-row">
+              <h2>{headline}</h2>
+              {tracesList.length > 0 && (
+                <span className="tf-run-progress-pill">
+                  <i style={{ width: `${progressPct}%` }} />
+                  <b>{passedStages}/{tracesList.length} 阶段</b>
+                </span>
+              )}
+            </div>
             <div className="tf-meta">
               <span>{info} {run.workflowVersionTag}</span>
               {activeTasks.length > 0 && <span>任务 {doneTasks} / {activeTasks.length}</span>}

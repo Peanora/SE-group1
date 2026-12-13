@@ -1,36 +1,39 @@
+@import "../styles/tokens.css";
+
 .settings-page {
-  --st-bg: #f8fafc;
-  --st-surface: #ffffff;
-  --st-subtle: #f1f5f9;
-  --st-hover: #eaeef5;
-  --st-line: #e2e8f0;
-  --st-line-strong: #cbd5e1;
-  --st-ink: #0f172a;
-  --st-ink-sec: #334155;
-  --st-muted: #64748b;
-  --st-accent: #4f46e5;
-  --st-accent-hover: #4338ca;
-  --st-accent-soft: #eef2ff;
-  --st-accent-line: #c7d2fe;
-  --st-green: #16a34a;
-  --st-green-soft: #ecfdf5;
-  --st-green-line: #bbf7d0;
-  --st-teal: #0d9488;
-  --st-teal-soft: #f0fdfa;
-  --st-amber: #d97706;
-  --st-amber-soft: #fffbeb;
-  --st-amber-line: #fde68a;
-  --st-red: #dc2626;
-  --st-red-soft: #fef2f2;
-  --st-red-line: #fecaca;
-  --st-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
-  --st-font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Consolas, monospace;
+  --st-bg: var(--tf-canvas);
+  --st-surface: var(--tf-surface);
+  --st-subtle: var(--tf-subtle);
+  --st-hover: var(--tf-hover);
+  --st-line: var(--tf-border);
+  --st-line-strong: var(--tf-border-strong);
+  --st-ink: var(--tf-ink);
+  --st-ink-sec: var(--tf-ink-secondary);
+  --st-muted: var(--tf-ink-muted);
+  --st-accent: var(--tf-accent);
+  --st-accent-hover: var(--tf-accent-hover);
+  --st-accent-soft: var(--tf-accent-soft);
+  --st-accent-line: var(--tf-accent-line);
+  --st-green: var(--tf-pass);
+  --st-green-soft: var(--tf-pass-soft);
+  --st-green-line: var(--tf-pass-line);
+  --st-teal: var(--tf-pass);
+  --st-teal-soft: var(--tf-pass-soft);
+  --st-amber: var(--tf-warn);
+  --st-amber-soft: var(--tf-warn-soft);
+  --st-amber-line: var(--tf-warn-line);
+  --st-red: var(--tf-fail);
+  --st-red-soft: var(--tf-fail-soft);
+  --st-red-line: var(--tf-fail-line);
+  --st-font-sans: var(--tf-font-sans);
+  --st-font-mono: var(--tf-font-mono);
 
   margin: 0;
   color-scheme: light;
   color: var(--st-ink);
   background: var(--st-bg);
   font: 13.5px/1.55 var(--st-font-sans);
+  font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
 }
 

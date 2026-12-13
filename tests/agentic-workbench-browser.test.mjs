@@ -38,10 +38,9 @@ async function verifyDesktopWorkbenchFlow(page, startBtn) {
     assert.equal(await page.locator(`[data-delivery-step="${stepId}"]`).count(), 1, `Missing workflow step ${stepId}`);
   }
 
-  // The run map and the draggable PM plan answer different questions.
+  // Unified Full-Lifecycle DAG presents all real workflow stages + expanded coding sub-tasks.
   await page.locator('[data-delivery-step="plan"]').click();
-  await verifyExecutionMap(page);
-  await page.getByTestId('dag-tab-graph').click();
+  await verifyLifecycleDag(page);
   const task1 = page.locator('[data-task="TASK-001"]').first();
   await task1.waitFor({ state: 'visible', timeout: 10_000 });
   await page.getByTestId('cpm-summary-bar').waitFor({ state: 'visible' });
@@ -218,15 +217,17 @@ async function verifyCoverageFilters(page) {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
 }
 
-async function verifyExecutionMap(page) {
-  const openMap = () => page.locator('[data-delivery-step="plan"]').click();
-  const map = page.getByTestId('execution-map');
-  assert.ok(await map.isVisible(), 'Open the actual execution map before the PM dependency plan');
-  assert.deepEqual(await map.locator('[data-flow-step]').evaluateAll(nodes => nodes.map(n => n.dataset.flowStep)), [
-    'intake', 'meeting', 'prd', 'spec', 'planning', 'design_review', 'coding', 'api_test', 'e2e_test', 'review', 'release',
-  ]);
-  assert.equal(await map.locator('[data-seat]').count(), 3);
-  await map.locator('[data-flow-step="prd"]').click();
+async function verifyLifecycleDag(page) {
+  const openDag = () => page.locator('[data-delivery-step="plan"]').click();
+  const canvas = page.getByTestId('lifecycle-dag-canvas');
+  await canvas.waitFor({ state: 'visible', timeout: 10_000 });
+  const stageSteps = await canvas.locator('[data-flow-step]').evaluateAll(nodes => nodes.map(n => n.dataset.flowStep));
+  for (const id of ['intake', 'meeting', 'prd', 'spec', 'planning', 'design_review', 'api_test', 'e2e_test', 'review', 'release']) {
+    assert.ok(stageSteps.includes(id), `Unified DAG missing stage node ${id}`);
+  }
+  assert.equal(await canvas.locator('[data-seat]').count(), 3);
+  await canvas.locator('[data-flow-step="prd"]').click();
+  await page.getByTestId('dag-open-stage-detail').click();
   const prd = page.getByTestId('requirements-baseline');
   assert.match(await prd.innerText(), /功能需求/u);
   assert.match(await prd.innerText(), /验收标准/u);
@@ -241,15 +242,22 @@ async function verifyExecutionMap(page) {
   await page.getByTestId('derive-design').click();
   await prd.getByRole('button', { name: '查看设计规格' }).click();
   assert.match(await page.getByTestId('inspector-artifacts-pane').textContent(), /设计规格/u);
-  await openMap();
-  await page.getByTestId('toggle-increments').click();
-  assert.ok(await map.getByText('TASK-001', { exact: true }).isVisible());
+  await openDag();
+  await canvas.waitFor({ state: 'visible', timeout: 10_000 });
+  assert.ok(await canvas.locator('[data-task="TASK-001"]').isVisible());
+  // Toggle collapse/expand coding sub-tasks inside the unified DAG
+  await page.getByTestId('toggle-coding-tasks').click();
+  await canvas.locator('[data-flow-step="coding"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await page.getByTestId('toggle-coding-tasks').click();
+  await canvas.locator('[data-task="TASK-001"]').waitFor({ state: 'visible', timeout: 5_000 });
   for (const [id, label] of [['api_test', /HTTP/u], ['e2e_test', /Playwright/u], ['review', /审查结论/u], ['release', /交付凭据/u]]) {
-    await map.locator('[data-flow-step="' + id + '"]').click();
+    await canvas.locator('[data-flow-step="' + id + '"]').click();
+    await page.getByTestId('dag-open-stage-detail').click();
     assert.match(await page.getByTestId('whitebox-node-inspector').innerText(), label);
-    await openMap();
+    await openDag();
+    await canvas.waitFor({ state: 'visible', timeout: 10_000 });
   }
-  assert.equal(await map.locator('[data-return-path]').count(), 0);
+  assert.equal(await canvas.locator('[data-return-path]').count(), 0);
 }
 
 test('workbench UI supports starting, observing, and downloading an Agentic delivery run on Desktop (1440px) and Narrow (390px) Edge', async () => {
@@ -316,9 +324,10 @@ test('workbench UI supports starting, observing, and downloading an Agentic deli
         const downloadLink = page.locator('#automatic-download');
         await downloadLink.waitFor({ state: 'visible', timeout: 10_000 });
         await page.locator('.st-mobile-tabs button', { hasText: '任务编排图' }).click();
-        assert.ok(await page.getByTestId('execution-map').isVisible());
+        await page.getByTestId('lifecycle-dag-canvas').waitFor({ state: 'visible', timeout: 10_000 });
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
         await page.locator('[data-flow-step="prd"]').click();
+        await page.getByTestId('dag-open-stage-detail').click();
         assert.ok(await page.getByTestId('requirements-baseline').isVisible());
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
         await page.locator('.st-mobile-tabs button', { hasText: '任务编排图' }).click();

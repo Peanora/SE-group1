@@ -16,7 +16,7 @@
 .tf-people button .tf-avatar { width: 26px; height: 26px; font-size: 12px; }
 .tf-vote-filter { align-self: flex-start; margin: 0 0 6px; gap: 12px; }
 .tf-vote-filter button { border: 0; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 560; padding: 7px 10px; background: transparent; color: var(--ink-muted); }
-.tf-vote-filter button[aria-pressed=true], .tf-vote-filter button:hover { color: var(--accent); background: #eef1ff; }
+.tf-vote-filter button[aria-pressed=true], .tf-vote-filter button:hover { color: var(--tf-accent); background: var(--tf-accent-soft); }
 @media (max-width: 590px) {
   .tf-people { width: 100%; justify-content: space-between; gap: 4px; }
   .tf-people button { font-size: 12px; gap: 5px; }
@@ -38,7 +38,7 @@
 .tf-scope-row > summary b { font-weight: 600; font-size: 14.5px; }
 .tf-scope-row > summary small { font-size: 12px; margin-left: 12px; display: inline-block; }
 .tf-scope-row > summary .tf-vote { margin-left: auto; }
-.tf-inset { background: #f6f8fc; font-size: 14px; margin: 0 0 13px 24px; padding: 11px 19px; border-radius: 9px; }
+.tf-inset { background: var(--tf-rail); border: 1px solid var(--tf-border-subtle); font-size: 14px; margin: 0 0 13px 24px; padding: 11px 18px; border-radius: var(--tf-radius-md); }
 .tf-inset section, .tf-fold section { margin-block: 13px; }
 .tf-inset p { margin-block: 6px; color: var(--ink-secondary); }
 .tf-ballots { list-style: none; padding: 0; margin: 12px 0; }
@@ -46,14 +46,14 @@
 .tf-source-links { margin: 7px 0; }
 .tf-source-links summary, .tf-history summary { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); font-size: 13px; }
 .tf-source-links summary { padding-block: 4px; }
-.tf-tab-content blockquote { margin: 10px 0; padding: 5px 0 5px 12px; color: var(--ink-secondary); line-height: 1.75; border-left: 3px solid #cdd4f8; white-space: pre-wrap; }
+.tf-tab-content blockquote { margin: 10px 0; padding: 5px 0 5px 12px; color: var(--ink-secondary); line-height: 1.75; border-left: 3px solid var(--tf-accent-line); white-space: pre-wrap; }
 .tf-discussion .tf-heading-line { margin: 25px 0 8px; }
 .tf-critique > summary { align-items: flex-start; flex-direction: column; gap: 6px; position: relative; padding-right: 30px; }
 .tf-critique > summary > span:first-child { display: inline-flex; align-items: center; gap: 9px; font-size: 13px; color: var(--accent); }
 .tf-critique > summary > svg { position: absolute; right: 0; top: 45%; }
-.tf-avatar { display: inline-grid; place-items: center; flex: none; width: 36px; height: 36px; font-weight: 600; border-radius: 50%; color: #454dba; background: #e5e7ff; }
-.tf-avatar.is-architect { color: var(--emerald); background: #def5ee; }
-.tf-avatar.is-qa_engineer { color: #944915; background: #ffe8d2; }
+.tf-avatar { display: inline-grid; place-items: center; flex: none; width: 34px; height: 34px; font-weight: 640; border-radius: 50%; color: var(--tf-accent); background: var(--tf-accent-soft); }
+.tf-avatar.is-architect { color: var(--tf-pass); background: var(--tf-pass-soft); }
+.tf-avatar.is-qa_engineer { color: var(--tf-warn); background: var(--tf-warn-soft); }
 .tf-seat summary > span:nth-child(2) { flex: none; min-width: 86px; }
 .tf-seat small, .tf-decision small { display: block; }
 .tf-position { display: -webkit-box; overflow: hidden; color: var(--ink-muted); font-size: 13px; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
@@ -62,7 +62,7 @@
 .tf-fold { border-bottom: 1px solid var(--border); }
 .tf-fold[open] { padding-bottom: 14px; }
 .tf-fold > summary { padding: 14px 0; font-size: 14px; font-weight: 560; }
-.tf-decision { position: sticky; top: 0; align-self: start; border: 1px solid #dbe2ee; border-radius: 12px; background: #f8faff; padding: 20px; }
+.tf-decision { position: sticky; top: 0; align-self: start; border: 1px solid var(--tf-border); border-radius: var(--tf-radius-lg); background: var(--tf-rail); padding: 18px; box-shadow: var(--tf-shadow-xs); }
 .tf-decision h3 { display: inline-flex; align-items: center; gap: 6px; }
 .tf-decision [data-testid=prd-approved-badge] h3 { color: var(--emerald); }
 .tf-decision p { font-size: 13.5px; color: var(--ink-secondary); line-height: 1.7; }
@@ -76,7 +76,7 @@
 .tf-decision-links button:hover { text-decoration: underline; }
 .tf-history { padding: 12px 0 0; }
 
-.tf-test-stats, .tf-review-metrics { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 26px; background: #f5f8fc; padding: 15px 18px; border-radius: 10px; margin: 16px 0 8px; }
+.tf-test-stats, .tf-review-metrics { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; background: var(--tf-rail); border: 1px solid var(--tf-border); padding: 14px 18px; border-radius: 10px; margin: 14px 0 8px; }
 .tf-test-stats > span { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; }
 .tf-test-stats > span:first-child, .tf-samples .is-ok summary > svg:first-child, .tf-verification .is-ok > svg, .tf-log .is-success { color: var(--emerald); }
 .tf-tab-content .is-bad, .tf-log .is-error { color: var(--red); }

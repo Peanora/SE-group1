@@ -70,11 +70,27 @@ export interface RunSpec {
   designBasis?: { sha256: string; links: { prdId: string; moduleId: string; requirementIds: string[] }[] };
 }
 
+export interface TaskEstimateMetric {
+  source?: 'provided' | 'delphi' | 'omitted' | string;
+  optimistic?: number;
+  mostLikely?: number;
+  pessimistic?: number;
+  expected?: number;
+  stdDev?: number;
+}
+
 export interface TaskEstimate {
   optimisticHours: number;
   mostLikelyHours: number;
   pessimisticHours: number;
-  storyPoints: number;
+  hoursSource?: 'provided' | 'duration' | 'fallback' | string;
+  storyPoints?: number;
+  storyPointsProvided?: boolean;
+  metrics?: {
+    modelCalls?: TaskEstimateMetric;
+    codingRounds?: TaskEstimateMetric;
+    changedLoc?: TaskEstimateMetric;
+  };
 }
 
 export interface TaskCpmMetrics {
@@ -619,6 +635,9 @@ export interface TaskExecutionStatus {
   commitSha?: string | null;
   writtenFiles?: string[];
   durationMs?: number | null;
+  modelCalls?: number | null;
+  codingRounds?: number | null;
+  changedLoc?: number | null;
 }
 
 export interface LayerCommitRecord {
