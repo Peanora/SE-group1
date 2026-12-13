@@ -420,7 +420,7 @@ export function StartDeliveryModal({
                   ? '一个开发 Agent 按任务逐项提交。接口与浏览器分开测试，独立审查后再解包复验。'
                   : '保留开发自测、独立接口测试、浏览器验收、代码审查和解包复验。'}</p>
                 <small>{standard && executionMode !== 'brownfield'
-                  ? '多任务开发每项最多 ' + (budget?.maxCoderTurnsPerTask ?? 48) + ' 步，验收与返工另计。'
+                  ? '按每个开发任务 ' + (budget?.maxCoderTurnsPerTask ?? 48) + ' 步分配，联调可用前面剩余的步数。验收与返工另计。'
                   : '用量随实际调用和返工次数变化。'}用量按模型服务回执统计。</small>
               </> : '旧版流程按已配置的模型服务和预算执行。'}
             </div>

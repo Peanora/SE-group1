@@ -202,6 +202,7 @@ export interface SessionTiming {
 }
 
 export interface SessionSwitchEvidence {
+  replayed?: boolean;
   windows?: { overlap: SessionTiming; gap?: SessionTiming };
   returnDelayedReads?: number;
   ok: boolean;
@@ -444,6 +445,8 @@ export interface UsageSummary {
 
 export interface ReleaseVerification {
   archiveHash?: string;
+  sourceHash?: string;
+  candidateCommit?: string;
   status: string;
   coldStart?: {
     passed?: boolean;

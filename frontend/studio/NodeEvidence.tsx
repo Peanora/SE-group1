@@ -14,6 +14,7 @@ function SessionSwitchCheck({ check }: { check: SessionSwitchEvidence }) {
       {check.ok ? '通过' : '待修复'}
     </span></summary>
     <p className="tf-note">真实浏览器 {viewport}。先核对登录身份，提交写入并立即退出，再核对第二个用户和页面反馈。</p>
+    {check.replayed && <p className="tf-note">代码修改后，已用新数据库重新执行相同操作。</p>}
     {!!check.initialDelayMs && <p className="tf-note">首次会话响应延迟 {check.initialDelayMs} ms，
       {check.initialOverlap ? '登录发生在旧响应返回前。' : '首次查询完成后登录。'}</p>}
     {check.windows && <div className="tf-check-windows">{(['overlap', 'gap'] as const).map(key => {
@@ -34,7 +35,36 @@ function SessionSwitchCheck({ check }: { check: SessionSwitchEvidence }) {
   </details>;
 }
 
-export function TestEvidence({ suite, openDocument, script }: { suite: NodeTestSuite; script?: string } & ShowDocument) {
+function verifiedArchiveTests(ad: AutomaticDeliveryStatus | null, kind: string) {
+  const zip = ad?.delivery;
+  const check = ad?.releaseVerification;
+  if (!zip?.sha256 || !zip.candidateCommit || !zip.sourceHash || !check || zip.sha256 !== check.archiveHash
+    || zip.candidateCommit !== check.candidateCommit || zip.sourceHash !== check.sourceHash) return null;
+  const result = kind === 'api_http_sqlite' ? check.http : kind === 'e2e_browser_edge' ? check.browserSuite : null;
+  if (!result?.cases?.length) return null;
+  return { key: zip.sha256.slice(0, 12), data: { ...result, kind } };
+}
+
+type EvidenceProps = { suite: NodeTestSuite; script?: string } & ShowDocument;
+
+export function TestEvidence({ ad, archive, chooseArchive, ...props }: EvidenceProps & {
+  ad: AutomaticDeliveryStatus | null; archive: boolean; chooseArchive: (value: boolean) => void;
+}) {
+  const zip = verifiedArchiveTests(ad, props.suite.kind);
+  if (!zip) return <TestRun {...props} />;
+  return <>
+    <div className="tf-test-origin">
+      <div role="group" aria-label="测试记录来源">
+        <button type="button" aria-pressed={!archive} onClick={() => chooseArchive(false)}>独立验收</button>
+        <button type="button" aria-pressed={archive} onClick={() => chooseArchive(true)}>交付包复验</button>
+      </div>
+      {archive && <small data-testid="archive-evidence-key">解包后重新执行 · ZIP {zip.key}</small>}
+    </div>
+    {archive ? <TestRun key="archive" suite={zip.data} openDocument={props.openDocument} /> : <TestRun key="original" {...props} />}
+  </>;
+}
+
+function TestRun({ suite, openDocument, script }: EvidenceProps) {
   const [filter, setFilter] = useState<'all' | 'attention'>('all');
   const [query, setQuery] = useState('');
   const samples = suite.cases || [];

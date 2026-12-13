@@ -244,3 +244,9 @@
 .tf-check-windows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; margin-block: 15px; }
 .tf-check-windows > div { display: flex; align-items: flex-start; gap: 10px; }
 .tf-check-windows small { display: block; margin-top: 5px; line-height: 1.7; }
+
+.tf-test-origin { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; margin: 0 0 18px; }
+.tf-test-origin [role=group] { display: inline-flex; padding: 3px; background: #edf2f8; border-radius: 9px; }
+.tf-test-origin button { padding: 7px 14px; border: 0; border-radius: 7px; background: transparent; color: var(--ink-muted); font-weight: 550; }
+.tf-test-origin button[aria-pressed=true] { color: var(--accent); background: white; box-shadow: 0 1px 3px rgb(29 53 86 / 13%); }
+.tf-test-origin small { color: var(--ink-muted); font-variant-numeric: tabular-nums; }

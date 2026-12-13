@@ -113,6 +113,17 @@ async function verifyCoverageFilters(page) {
   await delivery.getByRole('button', { name: '查看接口测试用例' }).click({ timeout: 4000 });
   assert.equal(await page.locator('[data-delivery-step="testing"]').getAttribute('aria-current'), 'page');
   assert.equal(await page.locator('.st-mobile-tabs [aria-current="page"]').innerText(), '测试与审查');
+  const origin = page.getByRole('group', { name: '测试记录来源' });
+  const verification = origin.getByRole('button', { name: '交付包复验' });
+  const acceptance = origin.getByRole('button', { name: '独立验收' });
+  await verification.waitFor({ timeout: 3000 });
+  assert.equal(await verification.getAttribute('aria-pressed'), 'true');
+  assert.match(await page.getByTestId('archive-evidence-key').innerText(), /ZIP [a-f0-9]{12}/u);
+  assert.equal(await page.getByTestId('test-results').getByText('原始日志').count(), 0);
+  await acceptance.click();
+  assert.equal(await acceptance.getAttribute('aria-pressed'), 'true');
+  assert.ok(await page.getByTestId('test-results').getByText('原始日志').isVisible());
+  await verification.click();
   const find = page.getByLabel('搜索测试用例');
   await find.fill('case-that-does-not-exist', { timeout: 4000 });
   await page.getByText('没有匹配的用例').waitFor({ timeout: 4000 });

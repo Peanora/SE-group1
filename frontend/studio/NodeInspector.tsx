@@ -81,6 +81,7 @@ export function NodeInspector({ run, automatic, busy, onPrdDecision, view, pinne
   useEffect(() => setComment(''), [run.id, approval?.round, approval?.prdHash]);
   const [tab, setTab] = useState<Tab | null>(null);
   const [chosen, chooseFile] = useState('');
+  const [archiveStep, selectArchive] = useState('');
   const preferred = preferredStage(view, current, traces);
   const selected = pinnedStage || preferred;
   const node: NodeTrace = traces[selected] ?? { nodeId: selected, title: stageName(selected), agentRole: '', mode: '', attempt: 0, status: 'pending' };
@@ -91,6 +92,7 @@ export function NodeInspector({ run, automatic, busy, onPrdDecision, view, pinne
     && (ad?.engine === 'agentic' || run.executionMode === 'brownfield') && node.status !== 'pending' && node.status !== 'skipped';
   const select = (id: string) => {
     if (!stages.some(s => s.id === id)) return;
+    selectArchive('');
     onStageSelect(id);
     chooseFile('');
     setTab(null);
@@ -98,6 +100,7 @@ export function NodeInspector({ run, automatic, busy, onPrdDecision, view, pinne
   useEffect(() => {
     setTab(null);
     chooseFile('');
+    selectArchive(step => step === selected ? step : '');
   }, [selected, view, approval?.round]);
   const openDocument = (name: string) => {
     chooseFile(name);
@@ -132,9 +135,13 @@ export function NodeInspector({ run, automatic, busy, onPrdDecision, view, pinne
         {active === 'context' && <ContextPane key={run.id + selected} run={run} node={node} traces={traces} select={select} />}
         {active === 'artifacts' && <Documents run={run} files={files} chosen={chosen} onChoose={chooseFile} />}
         {active === 'evidence' && <div data-testid="inspector-evidence-pane">
-          {node.testSuite && <TestEvidence key={selected} suite={node.testSuite} script={files.find(f => f.name === node.testSuite?.scriptArtifact)?.content ?? undefined} openDocument={openDocument} />}
+          {node.testSuite && <TestEvidence key={selected} ad={ad} archive={archiveStep === selected} chooseArchive={value => selectArchive(value ? selected : '')}
+            suite={node.testSuite} script={files.find(f => f.name === node.testSuite?.scriptArtifact)?.content ?? undefined} openDocument={openDocument} />}
           {node.reviewSeats && <ReviewEvidence review={node.reviewSeats} openDocument={openDocument} />}
-          {selected === 'release' && <ReleaseEvidence run={run} ad={ad} openDocument={openDocument} select={select} />}
+          {selected === 'release' && <ReleaseEvidence run={run} ad={ad} openDocument={openDocument} select={id => {
+            select(id);
+            if (id === 'api_test' || id === 'e2e_test') selectArchive(id);
+          }} />}
         </div>}
         {node.status === 'pending' && selected !== current && <button type="button" className="tf-link" onClick={() => select(current)}>
           查看当前进度 <ChevronRight size={15} />
