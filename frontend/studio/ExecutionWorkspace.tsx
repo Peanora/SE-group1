@@ -482,7 +482,7 @@ function RunCommandHeader({
 }
 
 export function ExecutionView({
-  view, pinnedStage, onStageSelect, onRetryNode, project, run, automatic, busy,
+  view, pinnedStage, preferredInspectorTab = null, onStageSelect, onRetryNode, project, run, automatic, busy,
   sseConnected = false, sseEvents = [], prdDraft, onPrdDraftChange, onConfirm,
   onStartDelivery, onPauseRun, onResumeRun, onHumanDecision, onRollbackCheckpoint,
   onMergeBranch, onRetryArchive, onTogglePreview, onIterate, onPrdDecision, onToast,
@@ -499,6 +499,7 @@ export function ExecutionView({
   onStartDelivery: () => void;
   view: StudioViewId;
   pinnedStage: string;
+  preferredInspectorTab?: 'logs' | 'artifacts' | 'context' | 'evidence' | 'discussion' | null;
   onStageSelect: (id: string) => void;
   onRetryNode: (nodeId: string, feedback: string) => Promise<void>;
   onPauseRun?: () => void;
@@ -601,6 +602,7 @@ export function ExecutionView({
         automatic={ad}
         view={view}
         pinnedStage={pinnedStage}
+        preferredInspectorTab={preferredInspectorTab}
         onStageSelect={onStageSelect}
         busy={busy}
         prdDraft={prdDraft}

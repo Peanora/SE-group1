@@ -77,7 +77,7 @@ export function useStudioActions({
       ctx.setProjects(list);
       closeNewProject();
       await ctx.loadProject(created.id);
-      setView('requirements');
+      setView('overview');
       showToast(`已创建项目「${created.name}」`);
     }, { rethrow: true });
   }, [ctx, runMutation, closeNewProject, setView, showToast]);

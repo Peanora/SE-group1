@@ -988,4 +988,4 @@ export interface ProjectDetail extends ProjectSummary {
 }
 
 export type WorkspaceId = 'design' | 'orchestration' | 'verification' | 'delivery';
-export type StudioViewId = 'requirements' | 'meeting' | 'prd' | 'spec' | 'tasks' | 'workflow' | 'execution' | 'testing' | 'delivery' | 'trace';
+export type StudioViewId = 'overview' | 'requirements' | 'meeting' | 'prd' | 'spec' | 'tasks' | 'workflow' | 'execution' | 'testing' | 'delivery' | 'trace';
