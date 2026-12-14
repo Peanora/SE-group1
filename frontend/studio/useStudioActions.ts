@@ -3,6 +3,7 @@ import { studioApi } from './api';
 import type { ConfirmOptions } from './ConfirmModal';
 import type { RunContextValue } from './RunContext';
 import type {
+  AppProfile,
   AutomaticDeliveryStatus,
   ExecutionMode,
   HumanDecisionAction,
@@ -70,7 +71,7 @@ export function useStudioActions({
 }) {
   const ad = ctx.automatic ?? ctx.currentRun?.automaticDelivery ?? null;
 
-  const handleCreateProject = useCallback(async (payload: { name?: string; filename: string; content?: string; fileBase64?: string }) => {
+  const handleCreateProject = useCallback(async (payload: { name?: string; filename: string; content?: string; fileBase64?: string; appProfile?: AppProfile }) => {
     await runMutation(async () => {
       const { project: created } = await studioApi.createProject(payload);
       const { projects: list } = await studioApi.listProjects();

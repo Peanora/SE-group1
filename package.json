@@ -19,6 +19,7 @@
     "model:check": "node scripts/check-model.mjs",
     "postcheck": "node scripts/check-doc-links.mjs",
     "factory:install": "node scripts/install-factory.mjs",
+    "runtime:setup": "node scripts/setup-runtime.mjs",
     "ui:build": "vite build",
     "ui:typecheck": "tsc --noEmit",
     "ui:watch": "vite build --watch",

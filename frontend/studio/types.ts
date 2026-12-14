@@ -47,6 +47,103 @@ export interface HealthInfo {
   teamAccess?: {
     enabled: boolean;
   };
+  multiStack?: {
+    enabled: boolean;
+    dualMode: boolean;
+    defaultArchetypeId: string;
+    defaultStackId: string;
+    archetypeCount: number;
+    stackCount: number;
+  };
+}
+
+export interface AppProfile {
+  archetypeId: string;
+  stackId: string;
+  runtimeMode: 'auto' | 'native' | 'docker';
+  effectiveRuntimeMode?: 'native' | 'docker';
+}
+
+export interface VerificationEngineInfo {
+  id: string;
+  label: string;
+  description: string;
+}
+
+export interface AppArchetypeItem {
+  id: string;
+  name: string;
+  shortLabel: string;
+  category: string;
+  description: string;
+  verificationEngines: string[];
+  previewKind: string;
+  defaultStackId: string;
+  sampleName: string;
+  sampleRequirement: string;
+}
+
+export interface StackCatalogItem {
+  id: string;
+  name: string;
+  shortName: string;
+  language: string;
+  ecosystem: string;
+  archetypes: string[];
+  defaultArchetype: string;
+  supportsNative: boolean;
+  requiresDocker: boolean;
+  dockerBaseId: string;
+  runtimeAdapter: string;
+  summary: string;
+}
+
+export interface DockerBaseImageStatus {
+  id: string;
+  tag: string;
+  upstream: string;
+  label: string;
+  ready?: boolean;
+  imageId?: string | null;
+}
+
+export interface StackCatalogSnapshot {
+  defaultArchetypeId: string;
+  defaultStackId: string;
+  verificationEngines: VerificationEngineInfo[];
+  archetypes: AppArchetypeItem[];
+  stacks: StackCatalogItem[];
+  dockerBaseImages: DockerBaseImageStatus[];
+}
+
+export interface RuntimeEnvironmentInfo {
+  checkedAt: string;
+  platform: string;
+  nodeVersion: string;
+  dualModeStatus: 'docker_ready' | 'native_only_docker_stopped' | 'native_only_docker_missing';
+  nativeMode: {
+    ready: boolean;
+    sandboxSupported: boolean;
+    sandboxConfigured: boolean;
+    description: string;
+  };
+  dockerMode: {
+    installed: boolean;
+    version: string | null;
+    daemonRunning: boolean;
+    error: string | null;
+    wingetAvailable: boolean;
+    readyImageCount: number;
+    totalImageCount: number;
+    baseImages: DockerBaseImageStatus[];
+    installPlan: {
+      platform: string;
+      automatedTriggerAvailable: boolean;
+      command: string;
+      requiresManualApproval: boolean;
+      notes: string[];
+    };
+  };
 }
 
 export interface SpecRequirement {
@@ -975,6 +1072,7 @@ export interface ProjectSummary {
   name: string;
   createdAt: string;
   updatedAt?: string;
+  appProfile?: AppProfile;
   runCount?: number;
   latestRunStatus?: string;
   source?: { filename?: string; content?: string; text?: string };

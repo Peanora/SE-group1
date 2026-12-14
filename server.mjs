@@ -14,6 +14,7 @@ import { createAgenticLlm } from './lib/agentic/llm.mjs';
 import { createWorkflowEngine } from './lib/agentic/workflow-engine.mjs';
 import { loadEnv as loadEnvFile, respond, responseRedactors, serveStatic } from './lib/server/http-utils.mjs';
 import { createSettingsAndToolsRouter } from './lib/server/routes-settings-tools.mjs';
+import { createRuntimeAndStacksRouter } from './lib/server/routes-runtime.mjs';
 import { createProjectsRouter } from './lib/server/routes-projects.mjs';
 import { createAgenticRouter } from './lib/server/routes-agentic.mjs';
 import { createSseBroker } from './lib/server/sse-broker.mjs';
@@ -60,6 +61,7 @@ async function routeApiRequest(ctx, routers) {
   if (routers.settingsTools.handleHealth({ response, segments, method })) return;
   routers.settingsTools.enforceTeamGuard({ request, response, url, method });
   if (await routers.settingsTools.handleSettingsAndMcp(reqCtx)) return;
+  if (await routers.runtimeStacks.handle(reqCtx)) return;
   if (segments[1] === 'projects' && segments[2] && segments[3] === 'factory') {
     if (await routers.settingsTools.handleFactory({ ...reqCtx, projectId: segments[2] })) return;
   }
@@ -157,6 +159,7 @@ export async function createApp(options = {}) {
       server, store, teamAccess, agentSettings, mcpStore, factoryWorkbench, agenticDelivery,
       isClosing: () => Boolean(closing), factoryDeletionLocks, options,
     }),
+    runtimeStacks: createRuntimeAndStacksRouter({ server, store, teamAccess, options }),
     projects: createProjectsRouter({
       store, sourceChangeService, factoryWorkbench, factoryDeletionLocks, projectSourceVersion,
     }),

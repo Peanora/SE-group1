@@ -3,6 +3,7 @@ import { ArrowLeft, ChevronRight, Download, Menu, Play, Plus, RefreshCw, Search,
 import { formatTime, studioApi } from './api';
 import { canDownload } from './delivery';
 import { NewProjectModal, StartDeliveryModal } from './Modals';
+import { RuntimeEnvModal } from './RuntimeEnvModal';
 import { ConfirmModal, useConfirmDialog } from './ConfirmModal';
 import { CommandPalette, type PaletteCommand } from './CommandPalette';
 import { BrandMark, Sidebar, runStatusText } from './Sidebar';
@@ -196,6 +197,7 @@ function StudioShell({
   const { busy, runMutation } = useRunMutation(showToast);
   const { confirmState, confirm, settleConfirm } = useConfirmDialog();
   const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [runtimeEnvOpen, setRuntimeEnvOpen] = useState(false);
   const [deliveryModalOpen, setDeliveryModalOpen] = useState(false);
   const [launchVersion, setLaunchVersion] = useState<WorkflowVersionRecord | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -268,6 +270,7 @@ function StudioShell({
 
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
     const list: PaletteCommand[] = [
+      { group: '环境', label: '打开「双模式运行环境」面板（本机 / Docker）', hint: '环境配置', run: () => setRuntimeEnvOpen(true) },
       ...(Object.entries(ALL_VIEW_LABELS) as [StudioViewId, string][]).map(([id, label]) => ({
         group: '视图', label: `前往「${label}」`, hint: id === 'overview' ? '外层画布' : '工作区', run: () => setView(id),
       })),
@@ -292,7 +295,14 @@ function StudioShell({
 
   const sharedOverlays = (
     <>
-      <NewProjectModal open={newProjectOpen} busy={busy} onClose={() => setNewProjectOpen(false)} onCreate={actions.handleCreateProject} />
+      <NewProjectModal
+        open={newProjectOpen}
+        busy={busy}
+        onClose={() => setNewProjectOpen(false)}
+        onOpenRuntimeEnv={() => setRuntimeEnvOpen(true)}
+        onCreate={actions.handleCreateProject}
+      />
+      <RuntimeEnvModal open={runtimeEnvOpen} onClose={() => setRuntimeEnvOpen(false)} onToast={showToast} />
       <StartDeliveryModal open={deliveryModalOpen} busy={busy} health={ctx.health} projectId={ctx.project?.id} launchVersion={launchVersion} onClose={closeDeliveryModal} onStart={actions.handleStartDelivery} />
       <ConfirmModal options={confirmState} onResolve={settleConfirm} />
       <CommandPalette open={paletteOpen} query={paletteQuery} commands={paletteCommands} onQueryChange={setPaletteQuery} onClose={() => { setPaletteOpen(false); setPaletteQuery(''); }} />
@@ -361,6 +371,7 @@ function StudioShell({
         onDeleteProject={p => void actions.handleDeleteProject(p)}
         onSelectWorkspace={handleSelectWorkspace}
         onOpenWorkflowConfig={() => setView('workflow')}
+        onOpenRuntimeEnv={() => setRuntimeEnvOpen(true)}
         onSelectRun={id => {
           setMobileNavOpen(false);
           void ctx.selectRun(id).then(r => { if (r) setView(defaultViewForRun(r)); }).catch(e => setError(e instanceof Error ? e.message : '读取运行失败'));
@@ -378,6 +389,11 @@ function StudioShell({
               <ArrowLeft size={13} /> 主流程图
             </button>
             <h1 className="st-topbar-title">{ctx.project?.name || '项目工作台'}</h1>
+            {ctx.project?.appProfile && (
+              <span className="st-stack-tag" title={`应用形态: ${ctx.project.appProfile.archetypeId} · 运行模式: ${ctx.project.appProfile.effectiveRuntimeMode || ctx.project.appProfile.runtimeMode}`}>
+                {ctx.project.appProfile.stackId}
+              </span>
+            )}
             {ctx.project && <span className="tf-crumb"><ChevronRight size={14} />{ALL_VIEW_LABELS[view]}</span>}
             {ctx.currentRun && (
               <span className={`st-run-chip ${statusChipTone(ctx.activeRunStatus, downloadReady, ctx.awaiting, ctx.isRunActive)}`} title={`运行 ${ctx.currentRun.id}`}>

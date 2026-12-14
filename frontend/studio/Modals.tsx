@@ -1,7 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
-import { CloudUpload, FolderGit2, FolderPlus, Play, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { CloudUpload, Container, FolderGit2, FolderPlus, Play, X } from 'lucide-react';
 import { studioApi } from './api';
-import type { ExecutionMode, GitRepoInspection, HealthInfo, WorkflowVersionRecord } from './types';
+import type {
+  AppProfile,
+  ExecutionMode,
+  GitRepoInspection,
+  HealthInfo,
+  RuntimeEnvironmentInfo,
+  StackCatalogSnapshot,
+  WorkflowVersionRecord,
+} from './types';
 
 const SAMPLE_REQUIREMENT = `# 个人任务管理系统
 
@@ -16,25 +24,73 @@ export function NewProjectModal({
   open,
   busy,
   onClose,
+  onOpenRuntimeEnv,
   onCreate,
 }: {
   open: boolean;
   busy: boolean;
   onClose: () => void;
-  onCreate: (payload: { name?: string; filename: string; content?: string; fileBase64?: string }) => Promise<void>;
+  onOpenRuntimeEnv?: () => void;
+  onCreate: (payload: { name?: string; filename: string; content?: string; fileBase64?: string; appProfile?: AppProfile }) => Promise<void>;
 }) {
   const [name, setName] = useState('');
   const [content, setContent] = useState('');
   const [filename, setFilename] = useState('requirements.md');
   const [fileBase64, setFileBase64] = useState<string | null>(null);
+  const [catalog, setCatalog] = useState<StackCatalogSnapshot | null>(null);
+  const [runtimeEnv, setRuntimeEnv] = useState<RuntimeEnvironmentInfo | null>(null);
+  const [archetypeId, setArchetypeId] = useState('web-fullstack');
+  const [stackId, setStackId] = useState('node-zero-dep-web');
   const [error, setError] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (open) setError('');
+    if (!open) return;
+    setError('');
+    let cancelled = false;
+    void Promise.all([
+      studioApi.getStacks().catch(() => null),
+      studioApi.getRuntimeEnvironment().then(r => r.environment).catch(() => null),
+    ]).then(([stacksData, envData]) => {
+      if (cancelled) return;
+      if (stacksData) setCatalog(stacksData);
+      if (envData) setRuntimeEnv(envData);
+    });
+    return () => { cancelled = true; };
   }, [open]);
 
+  const activeArchetype = useMemo(
+    () => catalog?.archetypes.find(a => a.id === archetypeId) ?? null,
+    [catalog, archetypeId],
+  );
+  const compatibleStacks = useMemo(
+    () => (catalog?.stacks ?? []).filter(s => s.archetypes.includes(archetypeId)),
+    [catalog, archetypeId],
+  );
+  const activeStack = useMemo(
+    () => compatibleStacks.find(s => s.id === stackId) ?? compatibleStacks[0] ?? null,
+    [compatibleStacks, stackId],
+  );
+
   if (!open) return null;
+
+  const handleSelectArchetype = (nextId: string) => {
+    setArchetypeId(nextId);
+    const nextArch = catalog?.archetypes.find(a => a.id === nextId);
+    const nextStacks = (catalog?.stacks ?? []).filter(s => s.archetypes.includes(nextId));
+    if (nextArch && nextStacks.some(s => s.id === nextArch.defaultStackId)) {
+      setStackId(nextArch.defaultStackId);
+    } else if (nextStacks[0]) {
+      setStackId(nextStacks[0].id);
+    }
+  };
+
+  const handleFillSample = () => {
+    setFileBase64(null);
+    setFilename('requirements.md');
+    setContent(activeArchetype?.sampleRequirement || SAMPLE_REQUIREMENT);
+    if (!name.trim()) setName(activeArchetype?.sampleName || '个人任务管理系统');
+  };
 
   const handleFile = async (file: File | null) => {
     if (!file) return;
@@ -61,20 +117,30 @@ export function NewProjectModal({
       setError('请输入需求内容，或上传 .md / .txt / .docx 文档。');
       return;
     }
+    const chosenStackId = activeStack?.id || stackId;
     try {
       await onCreate({
         name: name.trim() || undefined,
         filename,
         ...(fileBase64 ? { fileBase64 } : { content }),
+        appProfile: {
+          archetypeId,
+          stackId: chosenStackId,
+          runtimeMode: 'auto',
+        },
       });
       setName('');
       setContent('');
       setFileBase64(null);
       setFilename('requirements.md');
+      setArchetypeId('web-fullstack');
+      setStackId('node-zero-dep-web');
     } catch (err) {
       setError(err instanceof Error ? err.message : '创建项目失败');
     }
   };
+
+  const needsDockerWarning = Boolean(activeStack?.requiresDocker && runtimeEnv && !runtimeEnv.dockerMode.daemonRunning);
 
   return (
     <div className="st-modal-backdrop" role="presentation" onClick={e => { if (e.target === e.currentTarget && !busy) onClose(); }}>
@@ -88,6 +154,73 @@ export function NewProjectModal({
         </div>
         <form id="project-form" onSubmit={handleSubmit}>
           <div className="st-modal-body">
+            {catalog && (
+              <div className="st-field">
+                <div className="st-field-row">
+                  <span>应用类型 <small>支持 9 类形态</small></span>
+                  {activeArchetype && <small className="st-arch-hint">{activeArchetype.description}</small>}
+                </div>
+                <div className="st-archetype-grid" role="radiogroup" aria-label="应用类型">
+                  {catalog.archetypes.map(item => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-archetype-id={item.id}
+                      className={`st-archetype-pill${archetypeId === item.id ? ' is-selected' : ''}`}
+                      onClick={() => handleSelectArchetype(item.id)}
+                    >
+                      {item.shortLabel}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {compatibleStacks.length > 0 && (
+              <div className="st-field">
+                <div className="st-field-row">
+                  <span>技术栈与运行模式</span>
+                  {onOpenRuntimeEnv && (
+                    <button type="button" className="st-link-btn" onClick={onOpenRuntimeEnv}>
+                      <Container size={12} /> 检测双模式环境
+                    </button>
+                  )}
+                </div>
+                <div className="st-stack-list" role="radiogroup" aria-label="技术栈">
+                  {compatibleStacks.map(item => {
+                    const selected = (activeStack?.id || stackId) === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        data-stack-id={item.id}
+                        className={`st-stack-option${selected ? ' is-selected' : ''}`}
+                        onClick={() => setStackId(item.id)}
+                      >
+                        <div className="st-stack-option-head">
+                          <strong>{item.name}</strong>
+                          <span className={`st-mode-badge ${item.supportsNative ? 'is-native' : 'is-docker'}`}>
+                            {item.supportsNative ? '免 Docker' : 'Docker 沙盒'}
+                          </span>
+                        </div>
+                        <small>{item.summary}</small>
+                      </button>
+                    );
+                  })}
+                </div>
+                {needsDockerWarning && (
+                  <div className="st-docker-hint">
+                    <span>
+                      当前本机 Docker {runtimeEnv?.dockerMode.installed ? '未启动' : '未安装'}；仍可先创建项目，运行前在「运行环境」一键配置 Docker 即可。
+                    </span>
+                    {onOpenRuntimeEnv && (
+                      <button type="button" className="st-link-btn" onClick={onOpenRuntimeEnv}>去配置</button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             <label className="st-field">
               <span>项目名称 <small>选填</small></span>
               <input
@@ -96,14 +229,14 @@ export function NewProjectModal({
                 maxLength={100}
                 value={name}
                 onChange={e => setName(e.target.value)}
-                placeholder="例如：实验室设备预约系统"
+                placeholder={activeArchetype ? `例如：${activeArchetype.sampleName}` : '例如：实验室设备预约系统'}
               />
             </label>
             <div className="st-field">
               <div className="st-field-row">
                 <span>需求描述</span>
                 <div className="st-field-actions">
-                  <button type="button" className="st-link-btn" onClick={() => { setFileBase64(null); setFilename('requirements.md'); setContent(SAMPLE_REQUIREMENT); if (!name.trim()) setName('个人任务管理系统'); }}>
+                  <button type="button" className="st-link-btn" onClick={handleFillSample}>
                     填入示例
                   </button>
                   <button type="button" className="st-link-btn" onClick={() => fileInputRef.current?.click()}>
@@ -127,7 +260,7 @@ export function NewProjectModal({
               ) : (
                 <textarea
                   id="source-input"
-                  rows={8}
+                  rows={6}
                   value={content}
                   onChange={e => setContent(e.target.value)}
                   placeholder="直接粘贴你的业务需求、核心功能、数据与验收要求…"

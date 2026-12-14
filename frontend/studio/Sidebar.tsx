@@ -3,6 +3,7 @@ import {
   Cable,
   Check,
   ChevronsUpDown,
+  Container,
   History,
   Plus,
   Search,
@@ -72,6 +73,7 @@ export function Sidebar({
   onDeleteProject,
   onSelectWorkspace,
   onOpenWorkflowConfig,
+  onOpenRuntimeEnv,
   onSelectRun,
 }: {
   projects: ProjectSummary[];
@@ -88,6 +90,7 @@ export function Sidebar({
   onDeleteProject: (target: ProjectSummary) => void;
   onSelectWorkspace: (ws: WorkspaceId) => void;
   onOpenWorkflowConfig: () => void;
+  onOpenRuntimeEnv?: () => void;
   onSelectRun: (runId: string) => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -137,7 +140,11 @@ export function Sidebar({
           </span>
           <span className="st-proj-trigger-text">
             <strong>{project?.name || '选择或新建项目'}</strong>
-            <small>{project ? `${sortedRuns.length} 次运行` : '点击创建项目'}</small>
+            <small>
+              {project
+                ? `${project.appProfile?.stackId || 'node-zero-dep-web'} · ${sortedRuns.length} 次运行`
+                : '点击创建项目'}
+            </small>
           </span>
           <ChevronsUpDown size={14} className="st-proj-chev" />
         </button>
@@ -250,6 +257,11 @@ export function Sidebar({
       )}
 
       <div className="st-sidebar-foot">
+        {onOpenRuntimeEnv && (
+          <button type="button" id="open-runtime-env" className="st-foot-btn" onClick={() => { onOpenRuntimeEnv(); onCloseMobile(); }}>
+            <Container size={14} /> 运行环境
+          </button>
+        )}
         <a href="/agent-settings.html"><Settings2 size={14} /> Agent 角色</a>
         <a href="/api-settings.html"><Settings2 size={14} /> API 服务</a>
         <a href="/factory.html?view=mcp"><Cable size={14} /> MCP 工具</a>
