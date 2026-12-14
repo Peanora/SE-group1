@@ -352,7 +352,7 @@ export function buildFullLifecycleGraph({
     const statusLabel = step.id === 'prd' ? baseline.label : (stateName[rawStatus] || rawStatus);
     const proposals = trace?.meetingAudit?.proposals ?? [];
     const seats: SeatProposalBadge[] | undefined = step.id === 'meeting' && proposals.length
-      ? proposals.map(p => ({ seatId: p.seatId, label: SEAT_SHORT[p.seatId] ?? p.title, count: p.proposals?.length ?? 0 }))
+      ? proposals.map(p => ({ seatId: p.seatId, label: SEAT_SHORT[p.seatId] ?? p.title, count: p.proposalCount ?? p.proposals?.length ?? 0 }))
       : undefined;
 
     // Resolve dependencies: respect custom workflowGraph deps when present, else linear pipeline order

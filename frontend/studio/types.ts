@@ -167,8 +167,10 @@ export interface RunArtifact {
   kind?: string;
   tier?: 'summary' | 'appendix' | 'evidence' | string;
   sha256?: string;
+  blobRef?: string;
   bytes?: number;
-  content: string;
+  contentOmitted?: boolean;
+  content?: string;
 }
 
 export interface NodeTraceLog {
@@ -311,8 +313,9 @@ export interface NodeReviewSeats {
 export interface SeatProposal {
   seatId: string;
   title: string;
-  stanceSummary: string;
-  proposals: { topic: string; detail: string; sourceBasis?: string; sourceIds?: string[] }[];
+  stanceSummary?: string;
+  proposalCount?: number;
+  proposals?: { topic: string; detail: string; sourceBasis?: string; sourceIds?: string[] }[];
   risksAndQuestions?: { issue: string; recommendation?: string; severity: string }[];
   nonGoals?: string[];
 }
@@ -450,6 +453,8 @@ export interface NodeTrace {
   promptsSent?: NodePromptEntry[];
   handoffToNext?: NodeHandoffContract | null;
   logs?: NodeTraceLog[];
+  logCount?: number;
+  traceCompacted?: boolean;
   artifacts?: { name: string; title?: string; kind?: string; sha256?: string; bytes?: number }[];
   testSuite?: NodeTestSuite | null;
   testSuiteCurrent?: boolean;
@@ -704,6 +709,8 @@ export interface ContextTelemetry {
   totalCalls?: number;
   totalEstimatedInputTokens?: number;
   totalActualInputTokens?: number;
+  totalCachedInputTokens?: number | null;
+  cacheHitRatio?: number | null;
   peakCallTokens?: number;
   compactedCount?: number;
   shardedCalls?: number;
@@ -734,6 +741,8 @@ export interface DeliverySummary {
     llmCalls: number;
     unknownUsageCalls: number;
     inputTokens: number | null;
+    cachedInputTokens?: number | null;
+    cacheHitRatio?: number | null;
     outputTokens: number | null;
     peakCallTokens: number | null;
     compactedCalls: number;
@@ -941,6 +950,8 @@ export interface RunRecord {
   planRevision?: string;
   createdAt: string;
   updatedAt?: string;
+  summaryOnly?: boolean;
+  releaseReceipt?: Record<string, unknown> | null;
   stages?: RunStage[];
   nodeTraces?: Record<string, NodeTrace> | null;
   spec?: RunSpec | null;

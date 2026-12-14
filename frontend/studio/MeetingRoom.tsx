@@ -51,7 +51,7 @@ function Seat({ seat, audit }: { seat: SeatProposal; audit: MeetingAuditInfo }) 
   return <details className="tf-seat" tabIndex={-1} id={'meeting-seat-' + seat.seatId} data-testid={'meeting-seat-' + seat.seatId}>
     <summary>
       <span className={'tf-avatar is-' + seat.seatId}>{nameOf(seat.seatId).slice(0, 1)}</span>
-      <span><b>{nameOf(seat.seatId)}</b><small>{seat.proposals?.length || 0} 项提案</small></span>
+      <span><b>{nameOf(seat.seatId)}</b><small>{seat.proposalCount ?? seat.proposals?.length ?? 0} 项提案</small></span>
       <span className="tf-position">{seat.stanceSummary || seat.title}</span><ChevronRight size={16} />
     </summary>
     <div className="tf-inset">
@@ -192,7 +192,7 @@ export function MeetingRoom(props: Props) {
           {proposals.length > 0 && <span className="tf-people">
             {proposals.map(seat => <button type="button" key={seat.seatId}
               aria-label={'查看' + nameOf(seat.seatId) + '的提案'}
-              title={nameOf(seat.seatId) + ' · ' + seat.proposals.length + ' 项提案'}
+              title={nameOf(seat.seatId) + ' · ' + (seat.proposalCount ?? seat.proposals?.length ?? 0) + ' 项提案'}
               onClick={() => jump('meeting-seat-' + seat.seatId)}>
               <span aria-hidden="true" className={'tf-avatar is-' + seat.seatId}>{nameOf(seat.seatId).slice(0, 1)}</span>
               {nameOf(seat.seatId)}

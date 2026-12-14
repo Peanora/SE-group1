@@ -2,6 +2,7 @@ import { safeTrace } from '../../lib/agentic/diagnostics.mjs';
 import { useEffect, useState } from 'react';
 import { ArrowRight, Download, History } from 'lucide-react';
 import { studioApi, formatDuration, formatTime, renderMarkdownHtml } from './api';
+import { useArtifactContent } from './useArtifactContent';
 import type { NodePromptEntry, NodeHandoffContract, NodeTrace, RunArtifact, RunRecord } from './types';
 import { stageName } from './ExecutionFlowChart';
 
@@ -135,6 +136,7 @@ export function Documents({ run, files, chosen, onChoose }: {
 }) {
   const { latest, previous } = classify(files);
   const file = files.find(f => f.name === chosen) ?? latest.find(f => f.name.endsWith('.md')) ?? latest[0] ?? previous[0];
+  const body = useArtifactContent(run.projectId, run.id, file, Boolean(file));
   if (!file) return <p className="tf-note" data-testid="inspector-artifacts-pane">此节点尚未提交文件。</p>;
   const option = (f: RunArtifact) => <option key={f.name} value={f.name}>{f.title || f.name}</option>;
   return <div className="tf-files" data-testid="inspector-artifacts-pane">
@@ -150,7 +152,9 @@ export function Documents({ run, files, chosen, onChoose }: {
     </div>
     <div className="tf-meta"><span>{file.name}</span>{file.sha256 && <span title={file.sha256}>SHA-256　{file.sha256.slice(0, 12)}</span>}
       {previous.includes(file) && <span><History size={13} /> 历史版本</span>}</div>
-    {file.name.endsWith('.md') ? <article className="st-md tf-document" dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(file.content || '') }} />
-      : <pre className="tf-code tf-source">{file.content || '该文件没有可预览的内容。'}</pre>}
+    {body.loading ? <p className="tf-note">正在按需加载文件内容…</p> :
+      body.error ? <p className="tf-note" role="alert">{body.error}</p> :
+      file.name.endsWith('.md') ? <article className="st-md tf-document" dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(body.content || '') }} />
+      : <pre className="tf-code tf-source">{body.content || '该文件没有可预览的内容。'}</pre>}
   </div>;
 }

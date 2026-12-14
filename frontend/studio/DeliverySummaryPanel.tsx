@@ -3,6 +3,7 @@ import { CheckCircle2, Clock, Cpu, Download, FileStack, FileText, FolderArchive,
 import { formatDuration, renderMarkdownHtml } from './api';
 import { deriveDiagnostics } from './DiagnosticActionCard';
 import { analyzeRunDiagnosis } from './failure-diagnosis';
+import { useArtifactContent } from './useArtifactContent';
 import './failure-diagnosis.css';
 import type { AutomaticDeliveryStatus, ContextTelemetry, DeliverySummary, RunArtifact, RunRecord } from './types';
 
@@ -57,6 +58,8 @@ export function ContextGovernanceCard({
   const llmCalls = gov?.llmCalls ?? calls ?? 0;
   const unknownUsage = gov?.unknownUsageCalls ?? unknownCalls ?? 0;
   const inTok = gov?.inputTokens ?? inputTokens ?? telemetry?.totalActualInputTokens ?? null;
+  const cachedTok = gov?.cachedInputTokens ?? telemetry?.totalCachedInputTokens ?? null;
+  const cacheHitRatio = gov?.cacheHitRatio ?? telemetry?.cacheHitRatio ?? null;
   const outTok = gov?.outputTokens ?? outputTokens ?? null;
   const peakTok = gov?.peakCallTokens ?? telemetry?.peakCallTokens ?? null;
   const compacted = gov?.compactedCalls ?? telemetry?.compactedCount ?? 0;
@@ -80,7 +83,10 @@ export function ContextGovernanceCard({
         <div className="tf-gov-metric">
           <span>Token 消耗（入 / 出）</span>
           <strong>{formatNum(inTok)} / {formatNum(outTok)}</strong>
-          <small>单次峰值 {formatNum(peakTok)} tokens</small>
+          <small>
+            单次峰值 {formatNum(peakTok)} tokens
+            {cachedTok != null ? ` · 缓存命中 ${formatNum(cachedTok)}${cacheHitRatio != null ? ` (${Math.round(cacheHitRatio * 100)}%)` : ''}` : ''}
+          </small>
         </div>
         <div className="tf-gov-metric">
           <span>上下文压缩与分片</span>
@@ -144,6 +150,9 @@ export function DeliverySummaryPanel({
     return q ? evidenceFiles.filter(f => `${f.name} ${f.title || ''}`.toLowerCase().includes(q)) : evidenceFiles;
   }, [evidenceFiles, evidenceFilter]);
   const activeEvidenceFile = evidenceFiles.find(f => f.name === previewEvidence) ?? null;
+  const summaryBody = useArtifactContent(run.projectId, run.id, summaryDoc, showSummaryMd);
+  const appendixBody = useArtifactContent(run.projectId, run.id, selectedAppendix?.artifact, showAppendixBody);
+  const evidenceBody = useArtifactContent(run.projectId, run.id, activeEvidenceFile, Boolean(activeEvidenceFile));
 
   const artifactHref = (name: string) =>
     `/api/projects/${encodeURIComponent(run.projectId)}/runs/${encodeURIComponent(run.id)}/artifacts/${encodeURIComponent(name)}?download=1`;
@@ -215,9 +224,11 @@ export function DeliverySummaryPanel({
           )}
 
           {showSummaryMd && summaryDoc && (
+            summaryBody.loading ? <p className="st-mono-muted">正在加载总览原文…</p> :
+            summaryBody.error ? <p className="st-error-inline" role="alert">{summaryBody.error}</p> :
             <article
               className="st-md st-ni-md tf-summary-md"
-              dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(summaryDoc.content) }}
+              dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(summaryBody.content) }}
             />
           )}
         </section>
@@ -272,9 +283,11 @@ export function DeliverySummaryPanel({
             </div>
           </header>
           {showAppendixBody && (
+            appendixBody.loading ? <p className="st-mono-muted">正在按需加载附录正文…</p> :
+            appendixBody.error ? <p className="st-error-inline" role="alert">{appendixBody.error}</p> :
             <article
               className="st-md st-ni-md"
-              dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(selectedAppendix.artifact.content) }}
+              dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(appendixBody.content) }}
             />
           )}
         </section>
@@ -335,13 +348,17 @@ export function DeliverySummaryPanel({
                 <span><FileStack size={13} /> <code>{activeEvidenceFile.name}</code></span>
                 <button type="button" className="st-btn st-btn-sm st-btn-ghost" onClick={() => setPreviewEvidence('')}>收起</button>
               </div>
-              {activeEvidenceFile.name.endsWith('.md') ? (
+              {evidenceBody.loading ? (
+                <p className="st-mono-muted">正在按需加载证据文件…</p>
+              ) : evidenceBody.error ? (
+                <p className="st-error-inline" role="alert">{evidenceBody.error}</p>
+              ) : activeEvidenceFile.name.endsWith('.md') ? (
                 <article
                   className="st-md st-ni-md"
-                  dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(activeEvidenceFile.content) }}
+                  dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(evidenceBody.content) }}
                 />
               ) : (
-                <pre className="st-file-code">{activeEvidenceFile.content}</pre>
+                <pre className="st-file-code">{evidenceBody.content}</pre>
               )}
             </div>
           )}

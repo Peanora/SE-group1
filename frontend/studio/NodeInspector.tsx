@@ -10,6 +10,8 @@ import { MeetingRoom } from './MeetingRoom';
 import { ReleaseEvidence, ReviewEvidence, TestEvidence } from './NodeEvidence';
 import { ContextPane, Documents, NodeLogs } from './NodeRecords';
 import { isRetryableNodeForRun, isStaleTestSuite } from './failure-diagnosis';
+import { useArtifactContent } from './useArtifactContent';
+import { useNodeTrace } from './useNodeTrace';
 import type { AutomaticDeliveryStatus, NodeTrace, RunArtifact, RunRecord, StudioViewId } from './types';
 
 type Tab = 'logs' | 'artifacts' | 'context' | 'evidence' | 'discussion';
@@ -107,7 +109,7 @@ export function NodeInspector({
   const activeStep = steps.find(s => s.id === selected);
   const resolvedTitle = activeStep?.label || stageNameForRun(selected, run, ad);
   const currentLabel = steps.find(s => s.id === current)?.label || stageNameForRun(current, run, ad);
-  const trace = traces[selected] ?? {
+  const rawTrace = traces[selected] ?? {
     nodeId: selected,
     title: resolvedTitle,
     agentRole: activeStep?.kind === 'human_gate' ? '人工审批门禁' : '',
@@ -115,6 +117,9 @@ export function NodeInspector({
     attempt: 0,
     status: 'pending',
   };
+  const traceVersionKey = `${run.updatedAt ?? ''}:${rawTrace.attempt ?? 0}:${rawTrace.status ?? ''}`;
+  const hydrated = useNodeTrace(run.projectId, run.id, selected, rawTrace, traceVersionKey, Boolean(traces[selected]));
+  const trace = hydrated.trace ?? rawTrace;
   const node: NodeTrace = {
     ...trace,
     title: trace.title?.trim() || resolvedTitle,
@@ -162,6 +167,20 @@ export function NodeInspector({
     chooseFile(name);
     setTab('artifacts');
   };
+  const prdArtifact = files.find(f => f.name === 'prd.md') ?? null;
+  const scriptArtifact = node.testSuite?.scriptArtifact ? (files.find(f => f.name === node.testSuite?.scriptArtifact) ?? null) : null;
+  const logArtifact = node.testSuite?.logArtifact ? (files.find(f => f.name === node.testSuite?.logArtifact) ?? null) : null;
+  const prdBody = useArtifactContent(run.projectId, run.id, prdArtifact, active === 'discussion' && Boolean(prdArtifact));
+  const scriptBody = useArtifactContent(run.projectId, run.id, scriptArtifact, active === 'evidence' && Boolean(scriptArtifact));
+  const logBody = useArtifactContent(
+    run.projectId,
+    run.id,
+    logArtifact,
+    active === 'evidence' && Boolean(logArtifact) && !node.testSuite?.rawLog,
+  );
+  const hydratedSuite = node.testSuite && !node.testSuite.rawLog && logBody.content
+    ? { ...node.testSuite, rawLog: logBody.content }
+    : node.testSuite;
   return <section className="tf-inspector" data-testid="whitebox-node-inspector">
     <ExecutionFlowChart steps={steps} selected={selected} onSelect={select} baseline={baseline} />
     {selected === 'prd' ? <RequirementsBaseline key={baseline.hash || baseline.round} run={run} ad={ad} baseline={baseline} select={select} /> :
@@ -195,14 +214,14 @@ export function NodeInspector({
       </div>
       <div className="tf-tab-content">
         {active === 'discussion' && node.meetingAudit && <MeetingRoom key={approval?.prdHash ?? node.meetingAudit.round}
-          prdContent={files.find(f => f.name === 'prd.md')?.content} comment={comment} setComment={setComment}
+          prdContent={prdBody.content || undefined} comment={comment} setComment={setComment}
           audit={node.meetingAudit} approval={approval} busy={busy} waiting={waiting} onDecision={onPrdDecision} openDocument={openDocument} />}
         {active === 'logs' && <NodeLogs node={node} />}
         {active === 'context' && <ContextPane key={run.id + selected} run={run} node={node} traces={traces} select={select} />}
         {active === 'artifacts' && <Documents run={run} files={files} chosen={chosen} onChoose={chooseFile} />}
         {active === 'evidence' && <div data-testid="inspector-evidence-pane">
-          {node.testSuite && <TestEvidence key={selected} ad={ad} archive={archiveStep === selected} chooseArchive={value => selectArchive(value ? selected : '')}
-            suite={node.testSuite} script={files.find(f => f.name === node.testSuite?.scriptArtifact)?.content ?? undefined}
+          {hydratedSuite && <TestEvidence key={selected} ad={ad} archive={archiveStep === selected} chooseArchive={value => selectArchive(value ? selected : '')}
+            suite={hydratedSuite} script={scriptBody.content || undefined}
             historicalNotice={staleTestSuite ? { sourceRound: node.testSuiteAttempt, running: node.status === 'running' } : null}
             openDocument={openDocument} />}
           {node.reviewSeats && <ReviewEvidence review={node.reviewSeats} isHistoricalPriorRound={isHistoricalPriorReview} openDocument={openDocument} />}

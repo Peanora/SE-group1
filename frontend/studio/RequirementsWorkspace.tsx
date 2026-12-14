@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import { Download, Edit3, FileDiff, FileText, Plus, ShieldCheck, X } from 'lucide-react';
 import { renderMarkdownHtml } from './api';
+import { useArtifactContent } from './useArtifactContent';
+import { useNodeTrace } from './useNodeTrace';
 import { EvidenceStatusBadge } from './EvidenceComparison';
 import {
   formatEvidenceSummaryParts,
@@ -173,8 +175,17 @@ function SpecPane({
 }) {
   const [specTab, setSpecTab] = useState<'doc' | 'clauses'>('doc');
   const specArtifact = run?.artifacts?.find(a => a.name === 'spec.md');
+  const specBody = useArtifactContent(project.id, run?.id, specArtifact, specTab === 'doc' && Boolean(specArtifact));
   const clauses = run?.spec?.requirements ?? [];
-  const meetingAudit = run?.nodeTraces?.meeting?.meetingAudit ?? null;
+  const meetingTrace = useNodeTrace(
+    project.id,
+    run?.id,
+    'meeting',
+    run?.nodeTraces?.meeting ?? null,
+    `${run?.updatedAt ?? ''}:${run?.nodeTraces?.meeting?.attempt ?? 0}`,
+    Boolean(run?.nodeTraces?.meeting?.traceCompacted),
+  );
+  const meetingAudit = meetingTrace.trace?.meetingAudit ?? null;
   const prdById = useMemo(
     () => new Map((meetingAudit?.prd?.inScope ?? []).map(item => [item.id, item])),
     [meetingAudit],
@@ -235,8 +246,12 @@ function SpecPane({
               );
             })}
           </div>
+        ) : specBody.loading ? (
+          <p className="st-mono-muted">正在加载设计规格正文…</p>
+        ) : specBody.error ? (
+          <p className="st-error-inline" role="alert">{specBody.error}</p>
         ) : (
-          <article className="st-md artifact-content" dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(specArtifact?.content || '') }} />
+          <article className="st-md artifact-content" dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(specBody.content || '') }} />
         )}
       </div>
     </section>
@@ -273,7 +288,15 @@ export function RequirementsSpecView({
   const [saving, setSaving] = useState(false);
   const [readMode, setReadMode] = useState<'doc' | 'segments'>('doc');
   const sourceBlocks = useMemo(() => parseSourceBlocks(sourceText), [sourceText]);
-  const meetingAudit = run?.nodeTraces?.meeting?.meetingAudit ?? null;
+  const meetingTrace = useNodeTrace(
+    project.id,
+    run?.id,
+    'meeting',
+    run?.nodeTraces?.meeting ?? null,
+    `${run?.updatedAt ?? ''}:${run?.nodeTraces?.meeting?.attempt ?? 0}`,
+    Boolean(run?.nodeTraces?.meeting?.traceCompacted),
+  );
+  const meetingAudit = meetingTrace.trace?.meetingAudit ?? null;
   const evidenceSummary = useMemo(
     () => (meetingAudit?.prd?.inScope?.length ? summarizeEvidenceAudit(meetingAudit.prd.inScope, meetingAudit) : null),
     [meetingAudit],

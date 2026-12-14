@@ -168,7 +168,7 @@ export function ReviewEvidence({
       <div><dt>未解决阻塞</dt><dd>{review.openBlockingIssues ?? '—'}</dd></div>
       <div><dt>缺陷密度 DD</dt><dd>{metrics.defectDensity}<small> / KLOC</small></dd></div>
     </dl>}
-    {review.seats.map(seat => <article key={seat.seatId} className="st-ni-seat-card">
+    {(review.seats ?? []).map(seat => <article key={seat.seatId} className="st-ni-seat-card">
       <div className="tf-heading-line"><strong>{seat.title}</strong>
         <span className={'tf-state is-' + (seat.verdict === 'pass' ? 'passed' : 'failed')}>
           {seat.verdict === 'pass' ? '通过' : seat.verdict}　{seat.blockingCount ?? 0} 项阻塞

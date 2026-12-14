@@ -2,9 +2,13 @@
 
 ## 当前基线
 
-当前分支 `codex/se-evidence-integrity` 从 `feat/se-audit-remediation` 的 `8e82747` 开始整改。此前 `main` 基线为 `fc344a6`，下节保留历史验证记录。本轮覆盖会议证据核验、审批与版本绑定、工作流执行、存量项目回滚重测、测试矩阵与断言保护、预算恢复与并发预留、审查分片和历史包复验。
+当前分支 `feat/root-context-report-governance` 从 `main` 的 `0fe787b` 开始，围绕上下文治理、语义保真压缩、报告一致性、存储瘦身与事实库统一进行了根因治理：
+- **报告投影与终态一致性**：新增统一投影层 [reports/projector.mjs](../lib/agentic/reports/projector.mjs)，归档复验（[preview-service.mjs](../lib/agentic/delivery/preview-service.mjs)）失败或通过后同步刷新 `DELIVERY-SUMMARY.md`、`integration-test-report.md`、`appendix-verification-rtm.md`、`RELEASE-RECEIPT.json` 及 SQLite 事实台账；存量模式发布（[brownfield-nodes.mjs](../lib/agentic/workflow/brownfield-nodes.mjs)）补齐 1+3 附录与 `RELEASE-RECEIPT.json`。
+- **语义保真需求压缩与原始条款覆盖检查**：新增 [requirement-compaction.mjs](../lib/agentic/requirement-compaction.mjs) 与 [requirement-coverage.mjs](../lib/agentic/requirement-coverage.mjs)，识别强制规则与普通自然语言业务条件（如超时自动关单、默认筛选导出等），压缩时保真保留中部条款，并在规格生成后核对原始条款对 `spec.requirements` / `prd.inScope` 的语义与数值覆盖率，未覆盖条款透出到 `spec.md`、`DELIVERY-SUMMARY.md`、SQLite `project_facts` 及研发/验收提示词；全链路接入全部 9 档 `CONTEXT_BUDGETS` 与存量预算守卫。
+- **Prompt Caching、工具窗控、进展止损与跨进程增量审查**：[llm.mjs](../lib/agentic/llm.mjs) 与 [context-budget.mjs](../lib/agentic/context-budget.mjs) 采集 `cachedInputTokens` / `cacheHitRatio` 并透出到 `DELIVERY-SUMMARY.md` 与工作台；编码循环保持 `[system, initialUser]` 前缀不可变，[tool-handlers.mjs](../lib/agentic/coder/tool-handlers.mjs) 为 `read_file` 施加 240 行 / 14K 字符窗口上限并新增 `grep_search` 与 `query_facts`；编码与 Playwright 自愈循环接入进展感知止损；默认单审查员在较大仓库（≥ 4,000 tokens）的第 2+ 轮自动切换增量审查并附带直接依赖 `relatedContracts`，新增 [snapshot-store.mjs](../lib/agentic/review/snapshot-store.mjs) 持久化内容寻址审查快照以支持跨进程恢复与 `parentRunId` 迭代复用。
+- **内容寻址 Blob 存储、报告与交付包去重、节点追踪按需加载与统一事实表**：新增 [artifact-blobs.mjs](../lib/core/artifact-blobs.mjs)、[run-projection.mjs](../lib/core/run-projection.mjs) 与 [fact-store.mjs](../lib/agentic/fact-store.mjs)；持久化 `runs/<runId>.json` 脱水大产物并去除 `nodeTraces` 冗余正文；交付 ZIP（[archive.mjs](../lib/agentic/delivery/archive.mjs)）中 `docs/appendix-*.md` 改为 SHA-256 跨链索引避免重复打包同类正文；SQLite 升级至 schema v2 新增 `project_facts` 事实表；新增 `GET /api/projects/:id?compact=1`、`GET /api/projects/:id/runs/:runId?compactArtifacts=1&compactTraces=1`、`GET /api/projects/:id/runs/:runId/nodes/:nodeId` 及 `GET /api/projects/:id/runs/:runId/facts`，工作台前端（[useArtifactContent.ts](../frontend/studio/useArtifactContent.ts)、[useNodeTrace.ts](../frontend/studio/useNodeTrace.ts)）按需拉取正文与节点详情。
 
-可在无模型凭据的干净检出中运行 `npm run check`、`npm run lint` 和 `npm test`，按提交号记录构建、测试和跳过项。离线回放只能验证流程和证据处理。纠正首次生成的静态控件文案要求需求原文与页面快照一致，已保存用例和操作后结果保持原断言。历史包复验不代表本版本已完成新的真实模型交付。
+此前 `main` 基线为 `0fe787b`（更早为 `fc344a6`），下节保留历史验证记录。可在无模型凭据的干净检出中运行 `npm run check`、`npm run lint` 和 `npm test`，按提交号记录构建、测试和跳过项。离线回放只能验证流程和证据处理。历史包复验不代表本版本已完成新的真实模型交付。
 
 | 当前入口 | 实现位置 |
 | --- | --- |
@@ -12,9 +16,9 @@
 | 需求证据语义与审批绑定 | [证据核验](../lib/agentic/evidence-grounding.mjs)、[语义提取](../lib/agentic/evidence-semantics.mjs)、[需求上下文](../lib/agentic/requirements-context.mjs)、[审批绑定](../lib/agentic/delivery/approval-guard.mjs)、[PRD 与门禁审批](../lib/agentic/delivery/prd-approval.mjs) |
 | 可执行工作流、节点注册表与自定义门禁 | [节点注册表](../lib/agentic/workflow/node-registry.mjs)、[绿地编译器](../lib/agentic/workflow/greenfield-compiler.mjs)、[自定义门禁节点](../lib/agentic/nodes/human-gate.mjs)、[编排](../lib/agentic/delivery.mjs)、[工作流引擎](../lib/agentic/workflow-engine.mjs) |
 | 存量回滚与验证证据绑定 | [存量验证绑定](../lib/agentic/workflow/brownfield-verification.mjs)、[运行控制与回滚](../lib/agentic/workflow/controls.mjs) |
-| 预算恢复、并发预留与审查分片 | [上下文预算](../lib/agentic/context-budget.mjs)、[用量日志恢复](../lib/agentic/delivery/usage-journal.mjs)、[审查分片](../lib/agentic/review/sharding.mjs)、[仓库接口映射](../lib/agentic/coder/interface-index.mjs) |
-| 1+3 交付汇总、矩阵核验与过程报告 | [报告门面](../lib/agentic/reports.mjs)、[总览与诊断](../lib/agentic/reports/summary.mjs)、[RTM](../lib/agentic/reports/rtm.mjs)、[矩阵核验](../lib/agentic/reports/matrix-verification.mjs)、[PSP](../lib/agentic/reports/psp.mjs) |
-| 项目存储、SQLite 台账与角色凭据 | [项目存储](../lib/core/store.mjs)、[SQLite 台账](../lib/core/sqlite-store.mjs)、[角色设置](../lib/core/agent-settings.mjs) |
+| 预算恢复、语义压缩、覆盖核对、增量快照与事实库 | [上下文预算](../lib/agentic/context-budget.mjs)、[语义保真压缩](../lib/agentic/requirement-compaction.mjs)、[原始条款覆盖核对](../lib/agentic/requirement-coverage.mjs)、[运行事实库](../lib/agentic/fact-store.mjs)、[审查快照存储](../lib/agentic/review/snapshot-store.mjs)、[用量日志恢复](../lib/agentic/delivery/usage-journal.mjs)、[审查分片](../lib/agentic/review/sharding.mjs)、[仓库接口映射](../lib/agentic/coder/interface-index.mjs) |
+| 1+3 交付汇总、统一投影与过程报告 | [报告门面](../lib/agentic/reports.mjs)、[报告投影器](../lib/agentic/reports/projector.mjs)、[总览与诊断](../lib/agentic/reports/summary.mjs)、[RTM](../lib/agentic/reports/rtm.mjs)、[矩阵核验](../lib/agentic/reports/matrix-verification.mjs)、[PSP](../lib/agentic/reports/psp.mjs) |
+| 项目存储、Blob 脱水、SQLite 台账与角色凭据 | [项目存储](../lib/core/store.mjs)、[产物 Blob 存储](../lib/core/artifact-blobs.mjs)、[运行投影](../lib/core/run-projection.mjs)、[SQLite 台账](../lib/core/sqlite-store.mjs)、[角色设置](../lib/core/agent-settings.mjs) |
 | 沙盒、语义冻结护栏与历史包复验 | [平台选择](../lib/runtime/sandbox-platform.mjs)、[HTTP AST 护栏](../lib/agentic/acceptance/http-ast-guard.mjs)、[HTTP 语义冻结](../lib/agentic/acceptance/http-semantic-freeze.mjs)、[Playwright 语义冻结](../lib/agentic/acceptance/playwright-semantic-freeze.mjs)、[归档复验](../lib/agentic/delivery/archive.mjs)、[外壳变体](../lib/runtime/web-shell-variants.mjs) |
 | 前端实际入口（[Vite 配置](../vite.config.mjs)） | 主工作台 [studio/index.tsx](../frontend/studio/index.tsx)（[index.html](../public/index.html) → [App.tsx](../frontend/studio/App.tsx)）、设置页 [settings/index.tsx](../frontend/settings/index.tsx)（`/api-settings.html`、`/agent-settings.html`）、工具页 [tools/index.tsx](../frontend/tools/index.tsx)（`/factory.html`、`/team.html`） |
 

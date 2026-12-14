@@ -15,7 +15,7 @@ type Props = {
 };
 
 function readSource({ file, prd, round, hash, audit }: Props['baseline']) {
-  if (file) {
+  if (file?.content) {
     try {
       const data = JSON.parse(file.content);
       if (data?.schema !== 'taskflow.srs.v1' || !Array.isArray(data.functional) ||

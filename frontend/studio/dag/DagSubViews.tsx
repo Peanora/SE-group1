@@ -13,6 +13,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { formatDuration, renderMarkdownHtml } from '../api';
+import { useArtifactContent } from '../useArtifactContent';
 import type { RunArtifact, RunRecord } from '../types';
 import type { DagFilterMode, DagPerspective, GraphItem, LayoutMode } from './types';
 
@@ -293,6 +294,36 @@ export function DagTaskListTable({
   );
 }
 
+function DagDocCard({ projectId, run, art }: { projectId: string; run: RunRecord | null; art: RunArtifact }) {
+  const body = useArtifactContent(projectId, run?.id, art, Boolean(art));
+  return (
+    <section className="st-doc-card">
+      <header className="st-doc-head">
+        <div>
+          <strong>{art.title || art.name}</strong>
+          <code>{art.name}</code>
+        </div>
+        {run && (
+          <a
+            className="st-btn st-btn-sm st-btn-ghost"
+            href={`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(run.id)}/artifacts/${encodeURIComponent(art.name)}?download=1`}
+            download={art.name}
+          >
+            <Download size={13} /> 下载
+          </a>
+        )}
+      </header>
+      {body.loading ? (
+        <p className="st-mono-muted">正在按需加载文档正文…</p>
+      ) : body.error ? (
+        <p className="st-error-inline" role="alert">{body.error}</p>
+      ) : (
+        <article className="st-md" dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(body.content) }} />
+      )}
+    </section>
+  );
+}
+
 export function DagDocsGrid({
   projectId,
   run,
@@ -306,24 +337,7 @@ export function DagDocsGrid({
     <div className="st-scroll-pane">
       <div className="st-doc-grid">
         {artifacts.map(art => (
-          <section key={art.name} className="st-doc-card">
-            <header className="st-doc-head">
-              <div>
-                <strong>{art.title || art.name}</strong>
-                <code>{art.name}</code>
-              </div>
-              {run && (
-                <a
-                  className="st-btn st-btn-sm st-btn-ghost"
-                  href={`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(run.id)}/artifacts/${encodeURIComponent(art.name)}?download=1`}
-                  download={art.name}
-                >
-                  <Download size={13} /> 下载
-                </a>
-              )}
-            </header>
-            <article className="st-md" dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(art.content) }} />
-          </section>
+          <DagDocCard key={art.name} projectId={projectId} run={run} art={art} />
         ))}
         {artifacts.length === 0 && (
           <div className="st-empty-inline"><Clock size={18} /> 暂无架构与任务文档产物。</div>

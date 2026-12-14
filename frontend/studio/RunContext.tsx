@@ -351,13 +351,22 @@ export function RunProvider({
     const { project: full } = await studioApi.getProject(projectId);
     if (selectionRef.current !== request) return null;
     const runs = [...(full.runs ?? [])].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    const targetRun = runs.find(r => r.id === preferredRunId) ?? runs[0] ?? null;
+    const initialTarget = runs.find(r => r.id === preferredRunId) ?? runs[0] ?? null;
+    let targetRun = initialTarget;
+    if (initialTarget?.summaryOnly) {
+      const hydrated = await studioApi.getRun(full.id, initialTarget.id).catch(() => null);
+      if (selectionRef.current !== request) return null;
+      if (hydrated?.run) targetRun = hydrated.run;
+    }
     const status = targetRun?.automaticDelivery
       ? await studioApi.getAutomaticStatus(full.id, targetRun.id).catch(() => targetRun.automaticDelivery)
       : null;
     if (selectionRef.current !== request) return null;
+    const mergedProject = targetRun && targetRun !== initialTarget
+      ? { ...full, runs: (full.runs ?? []).map(r => (r.id === targetRun.id ? targetRun : r)) }
+      : full;
     setLoadedSelection(request);
-    setProject(full);
+    setProject(mergedProject);
     setSelectedRunId(targetRun?.id ?? '');
     setAutomatic(mergeDelivery(targetRun, status));
     clearSseEvents();

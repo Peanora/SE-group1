@@ -9,6 +9,7 @@ import type {
   HealthInfo,
   HumanDecisionRequest,
   NodePromptEntry,
+  NodeTrace,
   ProjectDetail,
   ProjectSummary,
   RetryNodeRequest,
@@ -19,10 +20,33 @@ import type {
   WorkflowVersionRecord,
 } from './types';
 
+const artifactTextCache = new Map<string, string>();
+const MAX_ARTIFACT_CACHE = 48;
+const nodeTraceCache = new Map<string, NodeTrace>();
+const MAX_NODE_TRACE_CACHE = 48;
+
+function rememberArtifactText(key: string, value: string) {
+  if (artifactTextCache.has(key)) artifactTextCache.delete(key);
+  artifactTextCache.set(key, value);
+  if (artifactTextCache.size > MAX_ARTIFACT_CACHE) {
+    const oldest = artifactTextCache.keys().next().value;
+    if (oldest !== undefined) artifactTextCache.delete(oldest);
+  }
+}
+
+function rememberNodeTrace(key: string, value: NodeTrace) {
+  if (nodeTraceCache.has(key)) nodeTraceCache.delete(key);
+  nodeTraceCache.set(key, value);
+  if (nodeTraceCache.size > MAX_NODE_TRACE_CACHE) {
+    const oldest = nodeTraceCache.keys().next().value;
+    if (oldest !== undefined) nodeTraceCache.delete(oldest);
+  }
+}
+
 export const studioApi = {
   health: () => requestJson<HealthInfo>('/api/health', { cache: 'no-store' }),
   listProjects: () => requestJson<{ projects: ProjectSummary[] }>('/api/projects', { cache: 'no-store' }),
-  getProject: (id: string) => requestJson<{ project: ProjectDetail }>(`/api/projects/${encodeURIComponent(id)}`, { cache: 'no-store' }),
+  getProject: (id: string) => requestJson<{ project: ProjectDetail }>(`/api/projects/${encodeURIComponent(id)}?compact=1`, { cache: 'no-store' }),
   createProject: (payload: { name?: string; filename: string; content?: string; fileBase64?: string }) =>
     requestJson<{ project: ProjectDetail }>('/api/projects', { method: 'POST', body: JSON.stringify(payload) }),
   deleteProject: (id: string, confirmationName: string) =>
@@ -147,7 +171,46 @@ export const studioApi = {
       },
     ),
   getRun: (projectId: string, runId: string) =>
-    requestJson<{ run: RunRecord }>(`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}`, { cache: 'no-store' }),
+    requestJson<{ run: RunRecord }>(
+      `/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}?compactArtifacts=1&compactTraces=1`,
+      { cache: 'no-store' },
+    ),
+  getNodeTrace: async (
+    projectId: string,
+    runId: string,
+    nodeId: string,
+    versionKey = '',
+    signal?: AbortSignal,
+  ): Promise<NodeTrace> => {
+    const cacheKey = `${projectId}:${runId}:${nodeId}:${versionKey}`;
+    const cached = nodeTraceCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+    const { trace } = await requestJson<{ nodeId: string; trace: NodeTrace }>(
+      `/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/nodes/${encodeURIComponent(nodeId)}`,
+      { cache: 'no-store', signal },
+    );
+    rememberNodeTrace(cacheKey, trace);
+    return trace;
+  },
+  getArtifactText: async (
+    projectId: string,
+    runId: string,
+    name: string,
+    sha256 = '',
+    signal?: AbortSignal,
+  ): Promise<string> => {
+    const cacheKey = `${projectId}:${runId}:${name}:${sha256}`;
+    const cached = artifactTextCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+    const res = await fetch(
+      `/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(name)}`,
+      { cache: 'no-store', signal },
+    );
+    if (!res.ok) throw new Error(`读取产物 ${name} 失败（HTTP ${res.status}）`);
+    const text = await res.text();
+    rememberArtifactText(cacheKey, text);
+    return text;
+  },
   getPrompt: (projectId: string, runId: string, nodeId: string, index: number, signal: AbortSignal) =>
     requestJson<{ prompt: NodePromptEntry }>('/api/projects/' + encodeURIComponent(projectId) + '/runs/' + encodeURIComponent(runId) + '/prompts/' + encodeURIComponent(nodeId) + '/' + index, { cache: 'no-store', signal }),
   getAutomaticStatus: (projectId: string, runId: string) =>

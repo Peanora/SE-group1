@@ -448,7 +448,7 @@ function extractReviewStep(traces: Record<string, NodeTrace>, primaryStageId: st
   }
 
   const cleanAdvisories = advisoryIssues.filter(text => !blockingSeen.has(normalizeIssueKey(text)));
-  const seatSummary = seats.seats.map(s => safeTrace(s.summary)).filter(Boolean)[0] || '';
+  const seatSummary = (seats.seats ?? []).map(s => safeTrace(s.summary)).filter(Boolean)[0] || '';
   const summary = seats.routing === 'reverify_same_candidate'
     ? `未发现代码阻塞缺陷，需针对 ${seats.openBlockingIssues} 项验证缺口补测。`
     : seats.routing === 'rework_code'
