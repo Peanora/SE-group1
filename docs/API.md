@@ -4,7 +4,7 @@
 
 路由定义位于 `lib/server/routes-agentic.mjs`，核心服务与编排位于 `lib/agentic/delivery/service.mjs` 与 `lib/agentic/delivery.mjs`。`GET /api/health` 返回 `agenticDelivery:{engine:"agentic",ready,default:true,modelConfigured,sandboxConfigured,budget,workflowTemplates}`。通过 `npm start`、`npm run dev` 或 `node server.mjs` 启动时默认使用 10 节点 Agentic SE 白盒引擎。
 
-`POST /api/projects/:projectId/runs` 提交 `{mode:"model",executionMode?:"greenfield"|"brownfield",workflowVersionId?,targetRepoPath?,sourceCommit?,automaticDelivery:{modelUsageConfirmed:true,workflowTemplate?:"standard"|"fast",requirePrdApproval?:boolean}}` 启动运行：
+`POST /api/projects/:projectId/runs` 提交 `{mode:"model",executionMode?:"greenfield"|"brownfield",workflowVersionId?,targetRepoPath?,sourceCommit?,automaticDelivery:{modelUsageConfirmed:true,workflowTemplate?:"standard"|"fast",requirePrdApproval?:boolean,maxParallelDevs?:1|2|3|"auto"}}` 启动运行：
 
 - **`standard`（默认 · 10 节点标准 SE 工作流）**：
   1. `intake`（需求解析与项目冻结快照）
@@ -13,7 +13,7 @@
   3. `spec` 在有需求基线时先核对 `srs.json`（`taskflow.srs.v1`）与当前 PRD 轮次和内容。程序生成 `design-base.json`（`taskflow.design.v1`），再生成详细设计 `spec.md` 和 `spec.json`。`spec.designBasis.sha256` 标识逻辑设计文件，`links[]` 记录 `prdId`、`moduleId` 和 `requirementIds`。空数组表示尚未明确关联。新建项目的交付包按本轮实际产物收录到 `delivery/`。工作台本地转换复用同一程序，无需单独的生成接口。
   4. `planning`（`lib/agentic/planning.mjs` + `lib/agentic/schedule.mjs`：PM Agent 架构与无环任务 DAG 拆解 + 零 LLM 确定性 PERT 三点估算 `E=(O+4M+P)/6` & CPM 关键路径 `ES/EF/LS/LF/TF/FF` 与拓扑分层 `layers`，输出 `architecture.md`、`task.md`、`tasks.json`、`schedule-plan.md`）
   5. `design_review` 产出检查清单、`design-review-report.md`、`test-plan.md` 和 `risk-register.md`。标准流程允许一次针对阻塞项的自动规划修订，修订后要重新评审。阻塞未解除时停止进入开发。
-  6. `coding`（`lib/agentic/coder.mjs` + `lib/agentic/coder/workspace.mjs`：按 `schedule.layers` 逐项增量编码。开发 Agent 调用 `finish` 只需提供 `summary`。程序核对本任务实际改动、语法和可运行的单测，通过后逐项提交并记录 `taskStatuses` 与 `layerCommits`。最终集成与返工必须通过最新源码的完整自检）
+  6. `coding`（`lib/agentic/coder.mjs` + `lib/agentic/coder/parallel-layer.mjs` + `lib/agentic/coder/contract-check.mjs`：按 `schedule.layers` 执行增量编码。轻/中型项目默认单 Dev 串行；复杂任务或显式开启 `maxParallelDevs`（`2`–`3`）时采用钻石型拓扑：Layer 0 骨架层单 Dev 冻结、中间互斥模块层在轻量隔离目录并发执行并做确定性路径合并与零 LLM 跨模块契约对齐检查、失败 Worker 保留已成功兄弟产物并自动降级单 Dev 串行补完、最终集成层单 Dev 收口并跑完整自检）
   7. `api_test` 在冻结源码上按需求、接口和测试矩阵[划分 HTTP 批次](../lib/agentic/acceptance/batches.mjs)。模型直接输出 JavaScript。遇到 `length` 就丢弃截断片段，只拆分当前批次，最小批次仍截断时停止并报告。程序隔离同名函数，合并为 `http.test.mjs`。通过 [http-ast-guard.mjs](../lib/agentic/acceptance/http-ast-guard.mjs) 与 [http-semantic-freeze.mjs](../lib/agentic/acceptance/http-semantic-freeze.mjs)（及 [http-intent-policy.mjs](../lib/agentic/acceptance/http-intent-policy.mjs) 审查授权路由修正）做有界 AST 静态校验与反放宽检查，执行 HTTP、SQLite 重启测试并记录 `latencyStats`。
   8. `e2e_test` 通过 [Playwright Test Agents](../lib/agentic/acceptance/playwright-agents.mjs) 逐场景编写和调试用例，修订受 [playwright-semantic-freeze.mjs](../lib/agentic/acceptance/playwright-semantic-freeze.mjs) 静态反弱化约束。[Playwright Test](../lib/agentic/acceptance/playwright-native.mjs) 在 Edge 桌面 1280×800 串行执行，遇到首个失败即停止，后续条目记录为未执行。修订过程保留原始断言失败摘要和脚本指纹，交给审查员核对。最终按执行事件及 JSON 报告核验每个场景。
   9. `review` 默认每轮由一名独立审查员核对原始需求、冻结源码、API 和 E2E 脚本及执行记录，按 [review/sharding.mjs](../lib/agentic/review/sharding.mjs) 在 `review_shard` 预算内按行号/超长单行偏移切分审查（分片不全或截断时标为 `incomplete` 并输出 `unreviewedScope`），输出 `verdict`、`summary` 和 `issues`。代码缺陷退回开发，测试缺口在原提交上修正测试，文档建议不阻塞。程序保留[静态检查](../lib/agentic/static-audit.mjs)、执行结果和已核实缺陷的关闭校验，生成[独立审查报告](../lib/agentic/acceptance/review.mjs) `review-report-r{N}.md`。
@@ -23,7 +23,7 @@
 | 接口 | 说明 |
 | --- | --- |
 | `GET /api/projects/:projectId` | 获取项目详情。默认保持既有兼容返回；支持 `?compact=1` 仅返回运行摘要列表（`summaryOnly:true`）以减少首屏载荷，或 `?full=1` 显式请求全量。 |
-| `POST /api/projects/:projectId/runs` | 创建并启动一次 Agentic SE 交付运行；接受 `{mode:"model",executionMode?:"greenfield"|"brownfield",workflowVersionId?,targetRepoPath?,sourceCommit?,automaticDelivery:{modelUsageConfirmed:true,workflowTemplate?:"standard"|"fast",requirePrdApproval?:boolean}}`（带锁版时校验执行模式一致且绿地按锁版图校验），返回 `201 {run}`。 |
+| `POST /api/projects/:projectId/runs` | 创建并启动一次 Agentic SE 交付运行；接受 `{mode:"model",executionMode?:"greenfield"|"brownfield",workflowVersionId?,targetRepoPath?,sourceCommit?,automaticDelivery:{modelUsageConfirmed:true,workflowTemplate?:"standard"|"fast",requirePrdApproval?:boolean,maxParallelDevs?:1|2|3|"auto"}}`（带锁版时校验执行模式一致且绿地按锁版图校验），返回 `201 {run}`。 |
 | `GET /api/projects/:projectId/runs/:runId` | 获取持久化运行记录（含 `spec`、`requirementCoverage`、`tasks`、`schedule`、`rtm`、`integrationReport`、`psp`、`deliverySummary`、`releaseReceipt`、`contextTelemetry`、`taskStatuses`、`layerCommits`、`prdApproval`、`nodeTraces`、`artifacts`、`events`、`decisions`）。默认返回已水合产物正文与完整追踪；支持 `?compactArtifacts=1` 仅内联核心小产物（≤ 24 KB），支持 `?compactTraces=1` 仅返回节点状态/摘要/计数（`traceCompacted:true`），供工作台按需拉取单节点详情。 |
 | `GET /api/projects/:projectId/runs/:runId/nodes/:nodeId` | 按节点 ID 按需读取单节点完整追踪记录 `{nodeId,trace}`（含完整 `logs`、`promptIndex`、`testSuite.cases`、`reviewSeats.seats`、`meetingAudit` 与 `handoffToNext`）。 |
 | `GET /api/projects/:projectId/runs/:runId/artifacts/:name` | 按文件名读取单份运行产物（透明从内存或内容寻址 Blob 存储读取，如 `DELIVERY-SUMMARY.md`、`appendix-*.md`、`RELEASE-RECEIPT.json`、`prd.md`、`srs.json`、`design-base.json`、`schedule-plan.md`、`design-review-report.md`、`test-plan.md`、`risk-register.md`、`review-report.md`、`rtm-matrix.md`、`integration-test-report.md`、`psp-postmortem.md`），带 `?download=1` 触发附件下载。 |

@@ -29,6 +29,7 @@ const INTEGRATION_TESTS = new Set([
   'playwright-agents.test.mjs',
   'playwright-direct.test.mjs',
   'playwright-native.test.mjs',
+  'progressive-multi-dev-coder.test.mjs',
   'release-parent-delivery-handoff.test.mjs',
   'release-rtm-handoff.test.mjs',
   'se-b-workflow-consistency.test.mjs',
