@@ -6,7 +6,10 @@ import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runAgenticAcceptance } from '../lib/agentic/acceptance.mjs';
+import { parseGeneratedBatchOutput } from '../lib/agentic/acceptance/playwright-direct.mjs';
+import { executeReadOnlySourceTool } from '../lib/agentic/acceptance/playwright-healer.mjs';
 import { extractWhiteboxUiContext, formatDomSnapshot } from '../lib/agentic/acceptance/playwright-probe.mjs';
+import { extractSeedDataSummary, selectScenarioWhiteboxUi } from '../lib/agentic/acceptance/playwright-whitebox.mjs';
 import { createPipelineTracer } from '../lib/agentic/context.mjs';
 import { sealAgenticDeliveryArchive, verifyAgenticDeliveryArchive } from '../lib/agentic/delivery/archive.mjs';
 import { readWebArchiveEntries } from '../lib/runtime/web-archive.mjs';
@@ -233,7 +236,7 @@ test('Plan 1 default direct mode authors 2 E2E scenarios in 2 LLM calls with liv
           }),
         };
       }
-      assert.equal(purpose, 'independent_review');
+      assert.ok(['independent_review', 'failure_triage_review'].includes(purpose), `Unexpected purpose: ${purpose}`);
       return {
         content: JSON.stringify({
           verdict: 'pass',
@@ -345,7 +348,7 @@ test('Plan 1 captures failure-instant DOM & API snapshot and repairs only the br
           }),
         };
       }
-      assert.equal(purpose, 'independent_review');
+      assert.ok(['independent_review', 'failure_triage_review'].includes(purpose), `Unexpected purpose: ${purpose}`);
       return {
         content: JSON.stringify({
           verdict: 'pass',
@@ -473,7 +476,7 @@ test('Plan 1 resume repairs only the failed case from a frozen suite without rep
           assert.match(prompt, /data-testid="status-banner".*已创建：续跑测试/u);
           return { content: JSON.stringify({ action: 'patch', cause: 'selector', diagnosis: 'Use status-banner', code: fixed2 }) };
         }
-        assert.equal(purpose, 'independent_review');
+        assert.ok(['independent_review', 'failure_triage_review'].includes(purpose), `Unexpected purpose: ${purpose}`);
         return { content: JSON.stringify({ verdict: 'pass', summary: 'OK', issues: [], checklist: buildValidReviewChecklist('Resumed and passed.') }) };
       },
     },
@@ -483,4 +486,188 @@ test('Plan 1 resume repairs only the failed case from a frozen suite without rep
   assert.deepEqual(calls, ['playwright_healer', 'independent_review']);
   assert.equal(recovered.execution.http.reused, true);
   assert.equal(recovered.execution.browserSuite.passed, 2);
+});
+
+test('selectScenarioWhiteboxUi delivers unclipped core shell + matched module, typed controls, and clean seeds; parseGeneratedBatchOutput accepts pure ESM JS', () => {
+  const bigPad = '// filler line for large multi-module frontend\n'.repeat(420);
+  const candidateFiles = [
+    {
+      path: 'src/db.mjs',
+      content: [
+        'CREATE TABLE sessions (sid TEXT PRIMARY KEY, created_at DATETIME DEFAULT CURRENT_TIMESTAMP);',
+        'INSERT INTO sessions (sid, user_id) VALUES (?, ?);',
+        'const seedUsers = [{ username: "student", pass: "student123", role: "student", real_name: "张同学" }];',
+        'const seedDevs = [["DEV-1001", "示波器 DS1054Z", "available"]];',
+      ].join('\n'),
+    },
+    { path: 'public/index.html', content: '<section data-testid="auth-section"></section><button class="btn-demo" data-testid="demo-btn-student" data-username="student">学生</button>' },
+    { path: 'public/app.js', content: 'document.querySelectorAll(".btn-demo").forEach(btn => btn.addEventListener("click", () => { form.username.value = btn.dataset.username; }));\nfunction onLogout() { window.location.reload(); }\n' },
+    { path: 'public/ui_borrows.js', content: bigPad + '\n<select id="borrow-device-id" data-testid="borrow-device-id"></select>\n<input type="date" data-testid="borrow-start-date">\n' },
+    { path: 'public/ui_repairs.js', content: bigPad + '\n<textarea data-testid="repair-fault-desc"></textarea>\n' },
+    { path: 'public/ui_devices.js', content: bigPad + '\n<button data-testid="btn-add-device">新增设备</button>\n' },
+  ];
+
+  const scenario = { name: '[REQ-002] 师生提交借用申请并审批', steps: [{ perform: '在借用管理打开弹窗选择 DEV-1001 借用', expect: ['显示待审批记录'] }] };
+  const selected = selectScenarioWhiteboxUi(candidateFiles, scenario, { maxChars: 34_000 });
+  assert.match(selected, /window\.location\.reload\(\)/u, 'Core public/app.js must be unclipped');
+  assert.match(selected, /<select id="borrow-device-id" data-testid="borrow-device-id">/u, 'Matched ui_borrows.js must be unclipped');
+  assert.match(selected, /form-controls:.*select\[borrow-device-id\].*input:date\[borrow-start-date\]/u);
+  assert.match(selected, /Demo login note: demo buttons only fill/u);
+
+  const seeds = extractSeedDataSummary(candidateFiles);
+  assert.match(seeds, /student="张同学"/u);
+  assert.match(seeds, /DEV-1001/u);
+  assert.doesNotMatch(seeds, /INSERT INTO sessions|DEFAULT CURRENT_TIMESTAMP/u);
+
+  const rawSingle = `${HEADER}\ntest("S1", async ({ page }) => { await expect(page.getByTestId("a")).toBeVisible(); });`;
+  const parsedSingle = parseGeneratedBatchOutput({ content: '```js\n' + rawSingle + '\n```' }, [{ name: 'S1' }]);
+  assert.equal(parsedSingle.byName.get('S1'), rawSingle);
+
+  const rawMulti = [
+    '// === SCENARIO: Case A ===',
+    HEADER,
+    'test("Case A", async ({ page }) => { await expect(page.getByTestId("a")).toBeVisible(); });',
+    '// === SCENARIO: Case B ===',
+    HEADER,
+    'test("Case B", async ({ page }) => { await expect(page.getByTestId("b")).toBeVisible(); });',
+  ].join('\n');
+  const parsedMulti = parseGeneratedBatchOutput({ content: rawMulti }, [{ name: 'Case A' }, { name: 'Case B' }]);
+  assert.match(parsedMulti.byName.get('Case A'), /Case A/u);
+  assert.match(parsedMulti.byName.get('Case B'), /Case B/u);
+
+  const readOut = executeReadOnlySourceTool('read_file', { path: 'public/app.js', startLine: 1, endLine: 5 }, candidateFiles);
+  assert.match(readOut, /2: function onLogout\(\) \{ window\.location\.reload\(\); \}/u);
+  const grepOut = executeReadOnlySourceTool('grep_search', { pattern: 'borrow-device-id', pathPrefix: 'public/' }, candidateFiles);
+  assert.match(grepOut, /public\/ui_borrows\.js:\d+:/u);
+});
+
+test('Tool-driven healer inspects full source with read_file/grep_search, replays via run_playwright_case, and hands off business defects without aborting remaining scenarios', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'pw-tool-healer-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  const pad = '// modular padding\n'.repeat(1200);
+  const multiModuleFiles = [
+    ...CANDIDATE_FILES,
+    { path: 'public/ui_extra.js', content: pad + 'export const ok = true;\n' },
+  ];
+  const title1 = '[REQ-001] 工具查源码后自动修通';
+  const title2 = '[REQ-002] 确诊真实应用缺陷后不中断后续场景';
+  const title3 = '[REQ-003] 第三条独立场景继续执行通过';
+
+  const broken1 = `${HEADER}\ntest(${JSON.stringify(title1)}, async ({ page }) => {\n  await page.getByTestId("title-input").fill("工具诊断");\n  await page.getByTestId("submit-btn").click();\n  await expect(page.getByTestId("wrong-id")).toHaveText("已创建：工具诊断", { timeout: 900 });\n});`;
+  const fixed1 = broken1.replace('wrong-id', 'status-banner');
+  const broken2 = `${HEADER}\ntest(${JSON.stringify(title2)}, async ({ page }) => {\n  await expect(page.getByTestId("missing-feature-widget")).toBeVisible({ timeout: 900 });\n});`;
+  const good3 = `${HEADER}\ntest(${JSON.stringify(title3)}, async ({ page }) => {\n  await expect(page.getByTestId("submit-btn")).toBeVisible();\n});`;
+
+  const healerToolTraces = [];
+  let genCount = 0;
+  let healer1Turn = 0;
+  let sawReadFileResult = false;
+  let sawPureJsGeneratorMode = false;
+
+  const llm = {
+    async chat({ purpose, messages, tools, jsonMode }) {
+      const lastMsg = messages.at(-1);
+      const fullPrompt = messages.map(m => String(m.content || '')).join('\n');
+      if (purpose.startsWith('generate_http')) return { content: HTTP_TEST_CODE };
+      if (purpose === 'playwright_planner') {
+        return {
+          content: JSON.stringify({
+            overview: 'Three decoupled desktop scenarios',
+            suites: [{
+              name: 'Desktop',
+              tests: [
+                { name: title1, steps: [{ perform: '提交任务检查状态栏', expect: ['显示已创建'] }] },
+                { name: title2, steps: [{ perform: '检查缺失组件', expect: ['显示组件'] }] },
+                { name: title3, steps: [{ perform: '检查提交按钮', expect: ['提交按钮可见'] }] },
+              ],
+            }],
+          }),
+        };
+      }
+      if (purpose === 'playwright_generator') {
+        sawPureJsGeneratorMode = jsonMode === false;
+        genCount += 1;
+        if (genCount === 1) return { content: broken1 };
+        if (genCount === 2) return { content: broken2 };
+        return { content: good3 };
+      }
+      if (purpose === 'playwright_healer') {
+        assert.ok(Array.isArray(tools) && tools.some(x => x.function.name === 'read_file'), 'Healer must receive read_file/run_playwright_case tools');
+        if (fullPrompt.includes(title1)) {
+          healer1Turn += 1;
+          if (healer1Turn === 1) {
+            healerToolTraces.push('read_file+grep');
+            return {
+              content: '',
+              toolCalls: [
+                { id: 'c1', name: 'read_file', arguments: { path: 'public/app.js', startLine: 1, endLine: 75 }, argumentsText: '{"path":"public/app.js","startLine":1,"endLine":75}' },
+                { id: 'c2', name: 'grep_search', arguments: { pattern: 'status-banner', pathPrefix: 'public/' }, argumentsText: '{"pattern":"status-banner","pathPrefix":"public/"}' },
+              ],
+            };
+          }
+          sawReadFileResult = lastMsg?.role === 'tool' && String(lastMsg.content).includes('public/app.js');
+          healerToolTraces.push('run_playwright_case');
+          return {
+            content: '',
+            toolCalls: [{
+              id: 'c3',
+              name: 'run_playwright_case',
+              arguments: { cause: 'selector', diagnosis: 'Real banner testid in public/app.js is status-banner.', code: fixed1 },
+              argumentsText: JSON.stringify({ cause: 'selector', diagnosis: 'Real banner testid', code: fixed1 }),
+            }],
+          };
+        }
+        healerToolTraces.push('report_business_defect');
+        return {
+          content: '',
+          toolCalls: [{
+            id: 'c4',
+            name: 'report_business_defect',
+            arguments: {
+              summary: 'Missing required feature widget in UI',
+              failingAction: 'Render feature widget on home page',
+              requiredOutcome: 'Feature widget visible',
+              observedResult: 'Element missing in DOM and public/index.html',
+              evidenceFiles: ['public/index.html'],
+            },
+            argumentsText: JSON.stringify({ summary: 'Missing feature widget' }),
+          }],
+        };
+      }
+      assert.ok(['independent_review', 'failure_triage_review'].includes(purpose), `Unexpected purpose: ${purpose}`);
+      return {
+        content: JSON.stringify({
+          verdict: 'fail',
+          summary: 'Case 2 confirmed missing feature widget; route to coding rework.',
+          issues: [{
+            category: 'code_defect',
+            severity: 'blocking',
+            key: 'missing_widget',
+            title: 'Missing widget',
+            detail: 'public/index.html lacks required feature widget.',
+            target: 'public/index.html',
+          }],
+        }),
+      };
+    },
+  };
+
+  const result = await runAgenticAcceptance({
+    rootDir,
+    candidateCommit: CANDIDATE_COMMIT,
+    candidateFiles: multiModuleFiles,
+    requirements: '用户可以提交任务并查看组件。',
+    llm,
+    startRuntime: createDemoRuntime(),
+    runBrowser: true,
+    maxTestRounds: 1,
+  });
+
+  assert.equal(sawPureJsGeneratorMode, true, 'Multi-module generator must use jsonMode: false pure ESM JS');
+  assert.equal(genCount, 3, 'Multi-module app (>20KB UI) must generate 1 scenario per call with unclipped source');
+  assert.equal(sawReadFileResult, true, 'Healer must receive unclipped file/grep tool output');
+  assert.deepEqual(healerToolTraces, ['read_file+grep', 'run_playwright_case', 'report_business_defect']);
+  assert.equal(result.routing, 'rework_code', 'Confirmed business defect must flow into review -> rework_code instead of crashing');
+  assert.equal(result.execution.browserSuite.passed, 2, 'Case 1 (healed) and Case 3 (unaffected) must both pass');
+  assert.equal(result.execution.browserSuite.failed, 1, 'Only Case 2 business defect should fail');
 });
