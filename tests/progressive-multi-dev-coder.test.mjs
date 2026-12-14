@@ -13,6 +13,9 @@ import { runPostMergeContractCheck } from '../lib/agentic/coder/contract-check.m
 import { escapeControlCharsInJsonStrings, extractJsonObject } from '../lib/agentic/llm.mjs';
 import { parseModelJson, requestDirectRepairVerdict } from '../lib/agentic/acceptance/playwright-direct.mjs';
 import { extractFairWhiteboxUi } from '../lib/agentic/acceptance/playwright-whitebox.mjs';
+import { runDeclarativeBrowserProbe } from '../lib/agentic/coder/browser-probe.mjs';
+import { compactCoderMessages } from '../lib/agentic/coder/workspace.mjs';
+import { buildReworkFeedback } from '../lib/agentic/nodes/acceptance.mjs';
 import { missingDomIdHints } from '../lib/agentic/coder/probe-diagnostics.mjs';
 import { buildRescueUserPrompt, isRecoverableCodingStall } from '../lib/agentic/coder/rescue.mjs';
 import { selectIncrementalTestFiles } from '../lib/agentic/coder/stage-loop.mjs';
@@ -739,4 +742,57 @@ test('requestDirectRepairVerdict retries once when healer returns JS syntax erro
   assert.equal(calls, 2);
   assert.equal(verdict.action, 'patch');
   assert.equal(verdict.diagnosis, 'fixed syntax');
+});
+
+test('Rework feedback strips unverified root-cause guesses, probe_browser flags bad step args cleanly, and failed edit_file does not wipe prior read_file', async () => {
+  const feedback = buildReworkFeedback(1, {
+    review: {
+      blockingCodeDefects: [
+        { bugId: 'BUG-1', key: 'verified_bug', category: 'code_defect', severity: 'blocking', target: 'public/ui_borrows.js', evidenceStatus: 'verified', detail: 'Exact verified mismatch', rootCause: 'value="approve"' },
+        { bugId: 'BUG-2', key: 'guessed_debounce', category: 'code_defect', severity: 'blocking', target: 'public/ui_devices.js', evidenceStatus: 'unverified', symptom: 'devices-success-banner stayed hidden', detail: 'Speculative undefined debounce() call', rootCause: 'Missing debounce helper' },
+      ],
+    },
+    execution: { http: { passed: 25, failures: [] }, browserSuite: { failures: [] } },
+  });
+  assert.equal(feedback.blockingIssues[0].rootCause, 'value="approve"');
+  assert.equal(feedback.blockingIssues[1].evidenceStatus, 'unverified');
+  assert.equal(feedback.blockingIssues[1].symptom, 'devices-success-banner stayed hidden');
+  assert.equal(feedback.blockingIssues[1].rootCause, undefined);
+  assert.equal(feedback.blockingIssues[1].detail, undefined);
+  assert.match(feedback.blockingIssues[1].note, /NOT verified/u);
+
+  let runtimeBooted = false;
+  const badProbe = await runDeclarativeBrowserProbe({
+    workspace: '.',
+    steps: [{ action: '' }],
+    startRuntime: async () => { runtimeBooted = true; throw new Error('should not boot'); },
+  });
+  assert.equal(runtimeBooted, false);
+  assert.equal(badProbe.ok, false);
+  assert.equal(badProbe.invalidArguments, true);
+  assert.match(badProbe.error, /Supported actions:.*click.*fill/u);
+
+  const bigRead = JSON.stringify({ ok: true, path: 'public/ui_devices.js', startLine: 1, endLine: 200, content: 'const line = 1;\n'.repeat(120) });
+  const bigSearch = JSON.stringify({ ok: true, matches: Array.from({ length: 60 }, (_, idx) => ({ path: 'src/app.mjs', line: idx + 1, text: 'x'.repeat(220) })) });
+  const messagesWithFailedEdit = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'assignment' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'r1', type: 'function', function: { name: 'read_file', arguments: '{"path":"public/ui_devices.js"}' } }] },
+    { role: 'tool', tool_call_id: 'r1', content: bigRead },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'e1', type: 'function', function: { name: 'edit_file', arguments: '{"path":"public/ui_devices.js","target":"missing","replacement":"x"}' } }] },
+    { role: 'tool', tool_call_id: 'e1', content: JSON.stringify({ ok: false, error: 'Target string not found.' }) },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'g1', type: 'function', function: { name: 'grep_search', arguments: '{"pattern":"foo"}' } }] },
+    { role: 'tool', tool_call_id: 'g1', content: bigSearch },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'g2', type: 'function', function: { name: 'grep_search', arguments: '{"pattern":"bar"}' } }] },
+    { role: 'tool', tool_call_id: 'g2', content: bigSearch },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'g3', type: 'function', function: { name: 'grep_search', arguments: '{"pattern":"baz"}' } }] },
+    { role: 'tool', tool_call_id: 'g3', content: bigSearch },
+  ];
+  const compactedFailed = compactCoderMessages(messagesWithFailedEdit, 2, 20_000);
+  assert.match(compactedFailed[3].content, /const line = 1;/u, 'Failed edit_file must NOT erase prior read_file result');
+
+  const messagesWithSucceededEdit = structuredClone(messagesWithFailedEdit);
+  messagesWithSucceededEdit[5].content = JSON.stringify({ ok: true, path: 'public/ui_devices.js' });
+  const compactedSucceeded = compactCoderMessages(messagesWithSucceededEdit, 2, 20_000);
+  assert.match(compactedSucceeded[3].content, /omitted/u, 'Succeeded edit_file should still compact stale read_file result');
 });
