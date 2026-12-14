@@ -11,6 +11,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { runAgenticCoder } from '../lib/agentic/coder.mjs';
 import { runPostMergeContractCheck } from '../lib/agentic/coder/contract-check.mjs';
 import { missingDomIdHints } from '../lib/agentic/coder/probe-diagnostics.mjs';
+import { buildRescueUserPrompt, isRecoverableCodingStall } from '../lib/agentic/coder/rescue.mjs';
+import { selectIncrementalTestFiles } from '../lib/agentic/coder/stage-loop.mjs';
 import { updateProbeFailureCounters } from '../lib/agentic/coder/tool-handlers.mjs';
 import { runLayeredBrownfieldCoding } from '../lib/agentic/parallel-coder.mjs';
 import { buildCoderSystemPrompt } from '../lib/agentic/prompts/coder.mjs';
@@ -541,4 +543,121 @@ test('Stage 2: sandbox auth transport prompt and advisory post-merge authHints c
   updateProbeFailureCounters(probeState, { steps: failStep, alerts: [], responses: ['GET /api/auth/me 401'] }, 'hash-3');
   assert.equal(probeState.sameProbeStepCount, 2);
   assert.equal(probeState.probeFailCount, 4);
+});
+
+test('Layer 0 standalone unit tests run before src/app.mjs exists while deferring app.mjs tests', () => {
+  const files = [
+    { path: 'src/db.mjs', content: 'export const x = 1;' },
+    { path: 'tests/db_auth.test.mjs', content: 'import { x } from "../src/db.mjs";' },
+    { path: 'tests/app.test.mjs', content: 'import { createApp } from "../src/app.mjs";' },
+  ];
+  const selected = selectIncrementalTestFiles({ parallelWorker: false }, files);
+  assert.ok(selected);
+  assert.deepEqual(selected.map(f => f.path), ['src/db.mjs', 'tests/db_auth.test.mjs']);
+});
+
+test('Fresh-context stall rescue auto-injects imported dependency source and routes integration/rescue to tiered LLMs', async t => {
+  assert.equal(isRecoverableCodingStall('Coding agent stalled: code edits did not resolve recurring failure across 3 checks (x).'), true);
+  assert.equal(isRecoverableCodingStall('TASK-001 did not submit a verified change in 2 turns.'), false);
+  assert.equal(isRecoverableCodingStall('Coding agent stopped calling tools for 2 consecutive turns without finishing.'), false);
+
+  const previewPrompt = buildRescueUserPrompt({
+    task: { id: 'TASK-004', title: 'Backend closure', writePaths: ['src/app.mjs', 'tests/app.test.mjs'] },
+    error: 'Coding agent stalled: code edits did not resolve recurring failure across 3 checks',
+    failureReport: {
+      tests: {
+        failures: [{ file: 'tests/app.test.mjs', name: 'auth', location: 'tests/app.test.mjs:10', message: '401 !== 200' }],
+        diagnostics: ['[stdout] set-cookie=app_session=[object Object]'],
+      },
+    },
+    files: [
+      { path: 'src/auth.mjs', content: 'export function createSession() { return { sid: "abc" }; }\n' },
+      { path: 'src/app.mjs', content: 'import { createSession } from "./auth.mjs";\nexport const sid = createSession();\n' },
+      { path: 'tests/app.test.mjs', content: 'import { sid } from "../src/app.mjs";\n' },
+    ],
+  });
+  assert.match(previewPrompt, /--- FILE: src\/auth\.mjs ---/u);
+  assert.match(previewPrompt, /set-cookie=app_session=\[object Object\]/u);
+
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'tf-rescue-tier-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+
+  const taskPlan = {
+    planRevision: 'rev-rescue-1',
+    architecture: { overview: 'Rescue tier test' },
+    tasks: [
+      { id: 'TASK-001', title: 'Auth foundation', taskRole: 'foundation', dependsOn: [], requirementIds: ['REQ-001'], writePaths: ['src/auth.mjs'] },
+      { id: 'TASK-002', title: 'App integration', taskRole: 'integration', dependsOn: ['TASK-001'], requirementIds: ['REQ-001'], writePaths: ['src/app.mjs', 'tests/app.test.mjs'] },
+    ],
+  };
+  const layeredPlan = { layers: [{ layer: 0, taskIds: ['TASK-001'] }, { layer: 1, taskIds: ['TASK-002'] }] };
+
+  const tierCalls = { base: 0, integration: 0, rescue: 0 };
+  const authSrc = 'export function createSession() { return { sid: "ok-token" }; }\n';
+  const brokenApp = 'import { createSession } from "./auth.mjs";\nexport async function createApp() { return { async handle() { return { status: 200, headers: { "content-type": "text/html", "set-cookie": `app_session=${createSession()}` }, body: "<h1>OK</h1>" }; }, close() {} }; }\n';
+  const fixedApp = 'import { createSession } from "./auth.mjs";\nexport async function createApp() { return { async handle() { const { sid } = createSession(); return { status: 200, headers: { "content-type": "text/html", "set-cookie": `app_session=${sid}` }, body: "<h1>OK</h1>" }; }, close() {} }; }\n';
+  const appTest = 'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { createApp } from "../src/app.mjs";\ntest("cookie is token", async () => { const app = await createApp({ databasePath: ":memory:" }); const r = await app.handle({ method: "GET", path: "/", headers: {}, body: "" }); assert.equal(r.headers["set-cookie"], "app_session=ok-token"); app.close(); });\n';
+
+  const llm = {
+    async chat({ purpose }) {
+      tierCalls.base += 1;
+      return makeToolReply([
+        { name: 'write_file', arguments: { path: 'src/auth.mjs', content: authSrc } },
+        { name: 'finish', arguments: { summary: 'auth done' } },
+      ], purpose);
+    },
+  };
+  const integrationLlm = {
+    async chat({ purpose }) {
+      tierCalls.integration += 1;
+      if (tierCalls.integration === 1) {
+        return makeToolReply([
+          { name: 'write_file', arguments: { path: 'src/app.mjs', content: brokenApp } },
+          { name: 'write_file', arguments: { path: 'tests/app.test.mjs', content: appTest } },
+          { name: 'run_self_check', arguments: {} },
+        ], purpose);
+      }
+      // Make two ineffective edits that trigger ineffectiveEditCount >= 3 stall
+      return makeToolReply([
+        { name: 'edit_file', arguments: { path: 'src/app.mjs', target: '<h1>OK</h1>', replacement: `<h1>OK-${tierCalls.integration}</h1>` } },
+        { name: 'run_self_check', arguments: {} },
+      ], purpose);
+    },
+  };
+  let rescueSawAuthSource = false;
+  const rescueLlm = {
+    async chat({ messages, purpose }) {
+      tierCalls.rescue += 1;
+      if (tierCalls.rescue === 1) {
+        rescueSawAuthSource = String(messages[1]?.content ?? '').includes('return { sid: "ok-token" }');
+        return makeToolReply([
+          { name: 'write_file', arguments: { path: 'src/app.mjs', content: fixedApp } },
+          { name: 'run_self_check', arguments: {} },
+        ], purpose);
+      }
+      return makeToolReply([{ name: 'finish', arguments: { summary: 'rescued cookie destructuring' } }], purpose);
+    },
+  };
+
+  const result = await runAgenticCoder({
+    llm,
+    integrationLlm,
+    rescueLlm,
+    requirements: 'Auth cookie app',
+    taskPlan,
+    layeredPlan,
+    rootDir,
+    useSandbox: false,
+    startRuntime: createLocalMockRuntime(),
+    maxTurnsPerTask: 14,
+  });
+
+  assert.equal(result.status, 'completed', result.error || '');
+  assert.equal(tierCalls.base, 1);
+  assert.equal(tierCalls.integration, 3);
+  assert.equal(tierCalls.rescue, 2);
+  assert.equal(rescueSawAuthSource, true, 'Fresh-context rescue prompt must auto-include imported src/auth.mjs source');
+  assert.equal(result.rescueSummary?.length, 1);
+  assert.equal(result.rescueSummary[0].taskId, 'TASK-002');
+  assert.equal(result.rescueSummary[0].recovered, true);
 });
