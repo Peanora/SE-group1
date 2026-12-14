@@ -10,6 +10,8 @@ import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runAgenticCoder } from '../lib/agentic/coder.mjs';
 import { runPostMergeContractCheck } from '../lib/agentic/coder/contract-check.mjs';
+import { escapeControlCharsInJsonStrings, extractJsonObject } from '../lib/agentic/llm.mjs';
+import { parseModelJson } from '../lib/agentic/acceptance/playwright-direct.mjs';
 import { missingDomIdHints } from '../lib/agentic/coder/probe-diagnostics.mjs';
 import { buildRescueUserPrompt, isRecoverableCodingStall } from '../lib/agentic/coder/rescue.mjs';
 import { selectIncrementalTestFiles } from '../lib/agentic/coder/stage-loop.mjs';
@@ -660,4 +662,19 @@ test('Fresh-context stall rescue auto-injects imported dependency source and rou
   assert.equal(result.rescueSummary?.length, 1);
   assert.equal(result.rescueSummary[0].taskId, 'TASK-002');
   assert.equal(result.rescueSummary[0].recovered, true);
+});
+
+test('JSON control-char sanitizer recovers raw newlines/tabs inside JSON strings for extractJsonObject and parseModelJson', () => {
+  const brokenJson = '{\n  "tests": [\n    {\n      "name": "Case 1",\n      "code": "const a = 1;\n\tconst b = \\"ok\\";\u0007"\n    }\n  ]\n}';
+  assert.throws(() => JSON.parse(brokenJson), /Bad control character/u);
+  const sanitized = escapeControlCharsInJsonStrings(brokenJson);
+  const parsed = JSON.parse(sanitized);
+  assert.equal(parsed.tests[0].name, 'Case 1');
+  assert.equal(parsed.tests[0].code, 'const a = 1;\n\tconst b = "ok";\u0007');
+
+  const fromExtract = extractJsonObject('```json\n' + brokenJson + '\n```');
+  assert.equal(fromExtract.tests[0].name, 'Case 1');
+
+  const fromPlaywright = parseModelJson({ content: 'Here is JSON:\n' + brokenJson });
+  assert.equal(fromPlaywright.tests[0].code, 'const a = 1;\n\tconst b = "ok";\u0007');
 });
