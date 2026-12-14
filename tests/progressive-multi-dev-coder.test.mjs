@@ -11,7 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { runAgenticCoder } from '../lib/agentic/coder.mjs';
 import { runPostMergeContractCheck } from '../lib/agentic/coder/contract-check.mjs';
 import { escapeControlCharsInJsonStrings, extractJsonObject } from '../lib/agentic/llm.mjs';
-import { parseModelJson } from '../lib/agentic/acceptance/playwright-direct.mjs';
+import { parseModelJson, requestDirectRepairVerdict } from '../lib/agentic/acceptance/playwright-direct.mjs';
 import { extractFairWhiteboxUi } from '../lib/agentic/acceptance/playwright-whitebox.mjs';
 import { missingDomIdHints } from '../lib/agentic/coder/probe-diagnostics.mjs';
 import { buildRescueUserPrompt, isRecoverableCodingStall } from '../lib/agentic/coder/rescue.mjs';
@@ -712,4 +712,31 @@ test('E2E multi-module whitebox preserves all UI module testIds, seed hints, dem
   assert.equal(contract.eventHints.length, 1);
   assert.equal(contract.eventHints[0].event, 'open-borrow-modal');
   assert.equal(contract.eventHints[0].file, 'public/ui_devices.js');
+});
+
+test('requestDirectRepairVerdict retries once when healer returns JS syntax error in patch code', async () => {
+  let calls = 0;
+  const verdict = await requestDirectRepairVerdict({
+    input: {
+      requirements: 'Demo app',
+      candidateFiles: [],
+      async chat({ messages }) {
+        calls += 1;
+        if (calls === 1) {
+          return { content: JSON.stringify({ action: 'patch', cause: 'selector', diagnosis: 'fix', code: 'import { test } from "./fixtures.mjs";\ntest("a", async ({ page }) => { await page.click("x");' }) };
+        }
+        assert.match(messages.at(-1).content, /failed validation/u);
+        return { content: JSON.stringify({ action: 'patch', cause: 'selector', diagnosis: 'fixed syntax', code: 'import { test, expect } from "./fixtures.mjs";\ntest("a", async ({ page }) => { await expect(page.getByTestId("ok")).toBeVisible(); });' }) };
+      },
+    },
+    scenario: { name: 'a' },
+    code: 'import { test } from "./fixtures.mjs";\ntest("a", async () => {});',
+    observation: { signal: 'timeout', observed: 'timeout' },
+    failure: { message: 'timeout', snapshot: null },
+    whiteboxUi: '',
+    history: [],
+  });
+  assert.equal(calls, 2);
+  assert.equal(verdict.action, 'patch');
+  assert.equal(verdict.diagnosis, 'fixed syntax');
 });
