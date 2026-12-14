@@ -11,7 +11,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { runAgenticCoder } from '../lib/agentic/coder.mjs';
 import { runPostMergeContractCheck } from '../lib/agentic/coder/contract-check.mjs';
 import { escapeControlCharsInJsonStrings, extractJsonObject } from '../lib/agentic/llm.mjs';
-import { parseModelJson } from '../lib/agentic/acceptance/playwright-direct.mjs';
+import { parseModelJson, requestDirectRepairVerdict } from '../lib/agentic/acceptance/playwright-direct.mjs';
+import { extractFairWhiteboxUi } from '../lib/agentic/acceptance/playwright-whitebox.mjs';
+import { runDeclarativeBrowserProbe } from '../lib/agentic/coder/browser-probe.mjs';
+import { compactCoderMessages } from '../lib/agentic/coder/workspace.mjs';
+import { buildReworkFeedback } from '../lib/agentic/nodes/acceptance.mjs';
 import { missingDomIdHints } from '../lib/agentic/coder/probe-diagnostics.mjs';
 import { buildRescueUserPrompt, isRecoverableCodingStall } from '../lib/agentic/coder/rescue.mjs';
 import { selectIncrementalTestFiles } from '../lib/agentic/coder/stage-loop.mjs';
@@ -677,4 +681,118 @@ test('JSON control-char sanitizer recovers raw newlines/tabs inside JSON strings
 
   const fromPlaywright = parseModelJson({ content: 'Here is JSON:\n' + brokenJson });
   assert.equal(fromPlaywright.tests[0].code, 'const a = 1;\n\tconst b = "ok";\u0007');
+});
+
+test('E2E multi-module whitebox preserves all UI module testIds, seed hints, demo-submit note, and flags unwired CustomEvents', () => {
+  const pad = '/* padding */\n'.repeat(600);
+  const shortPad = '/* padding */\n'.repeat(150);
+  const candidateFiles = [
+    { path: 'src/db.mjs', content: 'const seedUsers = [{ username: "student", role: "student", real_name: "张同学" }];\nconst seedDevs = [{ code: "DEV-1001", name: "示波器" }];\n' },
+    { path: 'public/index.html', content: '<button data-testid="demo-btn-student">学生</button><button data-testid="btn-login-submit">登录</button>\n' + shortPad },
+    { path: 'public/app.js', content: 'document.querySelectorAll(".demo-btn").forEach(b => b.addEventListener("click", () => { usernameInput.value = b.dataset.username; }));\n' + shortPad },
+    { path: 'public/api.js', content: 'export const api = {};\n' + pad },
+    { path: 'public/ui_devices.js', content: pad + 'export function render() { return `<button data-testid="btn-borrow-${d.id}">借用</button>`; }\nwindow.dispatchEvent(new CustomEvent("open-borrow-modal"));\n' },
+    { path: 'public/ui_borrows.js', content: pad + 'export function render() { return `<div data-testid="borrow-modal"><input data-testid="borrow-start-date"></div>`; }\n' },
+    { path: 'public/ui_repairs.js', content: pad + 'export function render() { return `<button data-testid="btn-open-repair">报修</button>`; }\nwindow.dispatchEvent(new CustomEvent("wired-ev"));\n' },
+    { path: 'public/ui_dashboard.js', content: pad + 'window.addEventListener("wired-ev", () => {});\nexport function render() { return `<div data-testid="stat-total-devices"></div>`; }\n' },
+  ];
+
+  const wb = extractFairWhiteboxUi(candidateFiles, { maxChars: 12_000, focusText: 'borrow-modal btn-borrow' });
+  assert.match(wb, /public\/ui_devices\.js: data-testid=\[btn-borrow-\*\]/u);
+  assert.match(wb, /public\/ui_borrows\.js: data-testid=\[borrow-modal, borrow-start-date\]/u);
+  assert.match(wb, /public\/ui_repairs\.js: data-testid=\[btn-open-repair\]/u);
+  assert.match(wb, /public\/ui_dashboard\.js: data-testid=\[stat-total-devices\]/u);
+  assert.match(wb, /Demo login note: demo buttons only fill/u);
+  assert.match(wb, /WARNING \(unwired CustomEvent\): public\/ui_devices\.js dispatches "open-borrow-modal"/u);
+  assert.doesNotMatch(wb, /WARNING \(unwired CustomEvent\):.*wired-ev/u);
+  assert.match(wb, /student="张同学"/u);
+  assert.match(wb, /DEV-1001/u);
+  assert.match(wb, /### File: public\/ui_devices\.js/u);
+  assert.match(wb, /### File: public\/ui_borrows\.js/u);
+
+  const contract = runPostMergeContractCheck({ files: candidateFiles });
+  assert.equal(contract.ok, true);
+  assert.equal(contract.eventHints.length, 1);
+  assert.equal(contract.eventHints[0].event, 'open-borrow-modal');
+  assert.equal(contract.eventHints[0].file, 'public/ui_devices.js');
+});
+
+test('requestDirectRepairVerdict retries once when healer returns JS syntax error in patch code', async () => {
+  let calls = 0;
+  const verdict = await requestDirectRepairVerdict({
+    input: {
+      requirements: 'Demo app',
+      candidateFiles: [],
+      async chat({ messages }) {
+        calls += 1;
+        if (calls === 1) {
+          return { content: JSON.stringify({ action: 'patch', cause: 'selector', diagnosis: 'fix', code: 'import { test } from "./fixtures.mjs";\ntest("a", async ({ page }) => { await page.click("x");' }) };
+        }
+        assert.match(messages.at(-1).content, /failed validation/u);
+        return { content: JSON.stringify({ action: 'patch', cause: 'selector', diagnosis: 'fixed syntax', code: 'import { test, expect } from "./fixtures.mjs";\ntest("a", async ({ page }) => { await expect(page.getByTestId("ok")).toBeVisible(); });' }) };
+      },
+    },
+    scenario: { name: 'a' },
+    code: 'import { test } from "./fixtures.mjs";\ntest("a", async () => {});',
+    observation: { signal: 'timeout', observed: 'timeout' },
+    failure: { message: 'timeout', snapshot: null },
+    whiteboxUi: '',
+    history: [],
+  });
+  assert.equal(calls, 2);
+  assert.equal(verdict.action, 'patch');
+  assert.equal(verdict.diagnosis, 'fixed syntax');
+});
+
+test('Rework feedback strips unverified root-cause guesses, probe_browser flags bad step args cleanly, and failed edit_file does not wipe prior read_file', async () => {
+  const feedback = buildReworkFeedback(1, {
+    review: {
+      blockingCodeDefects: [
+        { bugId: 'BUG-1', key: 'verified_bug', category: 'code_defect', severity: 'blocking', target: 'public/ui_borrows.js', evidenceStatus: 'verified', detail: 'Exact verified mismatch', rootCause: 'value="approve"' },
+        { bugId: 'BUG-2', key: 'guessed_debounce', category: 'code_defect', severity: 'blocking', target: 'public/ui_devices.js', evidenceStatus: 'unverified', symptom: 'devices-success-banner stayed hidden', detail: 'Speculative undefined debounce() call', rootCause: 'Missing debounce helper' },
+      ],
+    },
+    execution: { http: { passed: 25, failures: [] }, browserSuite: { failures: [] } },
+  });
+  assert.equal(feedback.blockingIssues[0].rootCause, 'value="approve"');
+  assert.equal(feedback.blockingIssues[1].evidenceStatus, 'unverified');
+  assert.equal(feedback.blockingIssues[1].symptom, 'devices-success-banner stayed hidden');
+  assert.equal(feedback.blockingIssues[1].rootCause, undefined);
+  assert.equal(feedback.blockingIssues[1].detail, undefined);
+  assert.match(feedback.blockingIssues[1].note, /NOT verified/u);
+
+  let runtimeBooted = false;
+  const badProbe = await runDeclarativeBrowserProbe({
+    workspace: '.',
+    steps: [{ action: '' }],
+    startRuntime: async () => { runtimeBooted = true; throw new Error('should not boot'); },
+  });
+  assert.equal(runtimeBooted, false);
+  assert.equal(badProbe.ok, false);
+  assert.equal(badProbe.invalidArguments, true);
+  assert.match(badProbe.error, /Supported actions:.*click.*fill/u);
+
+  const bigRead = JSON.stringify({ ok: true, path: 'public/ui_devices.js', startLine: 1, endLine: 200, content: 'const line = 1;\n'.repeat(120) });
+  const bigSearch = JSON.stringify({ ok: true, matches: Array.from({ length: 60 }, (_, idx) => ({ path: 'src/app.mjs', line: idx + 1, text: 'x'.repeat(220) })) });
+  const messagesWithFailedEdit = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'assignment' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'r1', type: 'function', function: { name: 'read_file', arguments: '{"path":"public/ui_devices.js"}' } }] },
+    { role: 'tool', tool_call_id: 'r1', content: bigRead },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'e1', type: 'function', function: { name: 'edit_file', arguments: '{"path":"public/ui_devices.js","target":"missing","replacement":"x"}' } }] },
+    { role: 'tool', tool_call_id: 'e1', content: JSON.stringify({ ok: false, error: 'Target string not found.' }) },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'g1', type: 'function', function: { name: 'grep_search', arguments: '{"pattern":"foo"}' } }] },
+    { role: 'tool', tool_call_id: 'g1', content: bigSearch },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'g2', type: 'function', function: { name: 'grep_search', arguments: '{"pattern":"bar"}' } }] },
+    { role: 'tool', tool_call_id: 'g2', content: bigSearch },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'g3', type: 'function', function: { name: 'grep_search', arguments: '{"pattern":"baz"}' } }] },
+    { role: 'tool', tool_call_id: 'g3', content: bigSearch },
+  ];
+  const compactedFailed = compactCoderMessages(messagesWithFailedEdit, 2, 20_000);
+  assert.match(compactedFailed[3].content, /const line = 1;/u, 'Failed edit_file must NOT erase prior read_file result');
+
+  const messagesWithSucceededEdit = structuredClone(messagesWithFailedEdit);
+  messagesWithSucceededEdit[5].content = JSON.stringify({ ok: true, path: 'public/ui_devices.js' });
+  const compactedSucceeded = compactCoderMessages(messagesWithSucceededEdit, 2, 20_000);
+  assert.match(compactedSucceeded[3].content, /omitted/u, 'Succeeded edit_file should still compact stale read_file result');
 });
