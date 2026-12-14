@@ -9,7 +9,9 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runAgenticCoder } from '../lib/agentic/coder.mjs';
+import { runPostMergeContractCheck } from '../lib/agentic/coder/contract-check.mjs';
 import { runLayeredBrownfieldCoding } from '../lib/agentic/parallel-coder.mjs';
+import { buildCoderSystemPrompt } from '../lib/agentic/prompts/coder.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -485,4 +487,21 @@ test('Stage 3: runLayeredBrownfieldCoding executes multi-layer DAGs and recovers
   assert.equal(await gitCmd(repoDir, ['rev-parse', 'HEAD']), baseHead, 'Host repo HEAD must remain untouched');
   const idxAfter = await readFile(path.join(out.worktreePath, 'src/index.mjs'), 'utf8');
   assert.match(idxAfter, /export const integrated = true/u);
+});
+
+test('Stage 2: sandbox auth transport prompt and advisory post-merge authHints catch Authorization/Secure pitfalls', () => {
+  const sysPrompt = buildCoderSystemPrompt(null, false, { needsAuth: true });
+  assert.match(sysPrompt, /STRIPS `Authorization` headers/u);
+  assert.match(sysPrompt, /NEVER add the `Secure` cookie attribute/u);
+
+  const report = runPostMergeContractCheck({
+    files: [
+      { path: 'src/auth.mjs', content: 'export function cookieHeader(tok) { return `app_session=${tok}; HttpOnly; Path=/; Secure`; }\n' },
+      { path: 'public/api.js', content: 'export function apiFetch(url, tok) { return fetch(url, { headers: { Authorization: `Bearer ${tok}` } }); }\n' },
+    ],
+  });
+  assert.equal(report.ok, true, 'authHints must stay advisory and never block merges');
+  assert.equal(report.authHints.length, 2);
+  assert.ok(report.authHints.some(h => h.code === 'sandbox_strips_authorization_header' && h.file === 'public/api.js'));
+  assert.ok(report.authHints.some(h => h.code === 'cookie_secure_flag_on_http' && h.file === 'src/auth.mjs'));
 });
