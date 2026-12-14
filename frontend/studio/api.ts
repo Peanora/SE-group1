@@ -1,5 +1,6 @@
 import { requestJson } from '../shared/http';
 import type {
+  AppProfile,
   ArchiveManifest,
   AuditEventRecord,
   AutomaticDeliveryStatus,
@@ -15,6 +16,8 @@ import type {
   RetryNodeRequest,
   RollbackCheckpointRequest,
   RunRecord,
+  RuntimeEnvironmentInfo,
+  StackCatalogSnapshot,
   WorkflowDraftResponse,
   WorkflowGraphDraft,
   WorkflowVersionRecord,
@@ -45,9 +48,16 @@ function rememberNodeTrace(key: string, value: NodeTrace) {
 
 export const studioApi = {
   health: () => requestJson<HealthInfo>('/api/health', { cache: 'no-store' }),
+  getStacks: () => requestJson<StackCatalogSnapshot>('/api/stacks', { cache: 'no-store' }),
+  getRuntimeEnvironment: () => requestJson<{ environment: RuntimeEnvironmentInfo }>('/api/runtime/environment', { cache: 'no-store' }),
+  setupRuntime: (payload: { action: 'build-images' | 'install-docker'; baseIds?: string[]; dryRun?: boolean }) =>
+    requestJson<{ ok: boolean; code?: string; message?: string; error?: string; environment?: RuntimeEnvironmentInfo; results?: { id: string; tag: string; ok: boolean; error?: string | null }[] }>(
+      '/api/runtime/setup',
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
   listProjects: () => requestJson<{ projects: ProjectSummary[] }>('/api/projects', { cache: 'no-store' }),
   getProject: (id: string) => requestJson<{ project: ProjectDetail }>(`/api/projects/${encodeURIComponent(id)}?compact=1`, { cache: 'no-store' }),
-  createProject: (payload: { name?: string; filename: string; content?: string; fileBase64?: string }) =>
+  createProject: (payload: { name?: string; filename: string; content?: string; fileBase64?: string; appProfile?: AppProfile }) =>
     requestJson<{ project: ProjectDetail }>('/api/projects', { method: 'POST', body: JSON.stringify(payload) }),
   deleteProject: (id: string, confirmationName: string) =>
     requestJson<{ deleted: boolean }>(`/api/projects/${encodeURIComponent(id)}`, {
