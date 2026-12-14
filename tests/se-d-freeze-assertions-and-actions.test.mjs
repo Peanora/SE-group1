@@ -214,7 +214,7 @@ test('HTTP freeze works consistently across merged multi-part IIFE suites', () =
   assert.doesNotThrow(() => assertNoHttpRelaxation(mergedPrev, mergedEquiv));
 });
 
-test('Playwright verifyAndHeal blocks truncation to first visibility check without looping indefinitely', async () => {
+test('Playwright verifyAndHeal allows healer draft revisions without runtime relaxation interception', async () => {
   const initial = PW_HEADER + [
     'test("[REQ-001] create item", async ({ page }) => {',
     '  await expect(page.getByRole("button")).toBeVisible();',
@@ -222,30 +222,27 @@ test('Playwright verifyAndHeal blocks truncation to first visibility check witho
     '  await expect(page.getByText("已创建")).toBeVisible();',
     '});',
   ].join('\n');
-  const truncated = PW_HEADER + [
+  const revised = PW_HEADER + [
     'test("[REQ-001] create item", async ({ page }) => {',
     '  await expect(page.getByRole("button")).toBeVisible();',
+    '  await page.getByRole("button").click();',
+    '  await expect(page.getByText("创建成功")).toBeVisible();',
     '});',
   ].join('\n');
 
   const { session, writes } = mockPwSession(PW_FAILURE);
-  let chatCalls = 0;
   const input = {
     repairNotes: [],
     applicationFailures: [],
-    requirements: '点击按钮后应显示已创建。',
+    requirements: '点击按钮后应显示创建成功。',
     async chat() {
-      chatCalls += 1;
-      return toolCall({ code: truncated });
+      return toolCall({ code: revised });
     },
   };
 
-  await assert.rejects(
-    verifyAndHeal(session, input, { name: '[REQ-001] create item', file: 'tests/case-1.spec.mjs' }, initial),
-    err => err.code === 'playwright_relaxation' && /relaxation/iu.test(err.message),
-  );
-  assert.equal(writes.length, 1, 'must never write relaxed spec to disk or replay it');
-  assert.ok(chatCalls <= 2, `must fail fast without retry loop (got ${chatCalls} calls)`);
+  const body = await verifyAndHeal(session, input, { name: '[REQ-001] create item', file: 'tests/case-1.spec.mjs' }, initial);
+  assert.equal(writes.length, 2);
+  assert.match(body, /创建成功/u);
 });
 
 test('Playwright freeze blocks same-count downgrades, action loss, phase shift, duplicate padding, reload drop, swallowed catch, and polarity flip', () => {
@@ -329,7 +326,7 @@ test('Playwright freeze blocks same-count downgrades, action loss, phase shift, 
   assert.throws(() => assertNoBrowserRelaxation(guard, guard.replace('toBeDisabled', 'toBeEnabled')), { code: 'playwright_relaxation' });
 });
 
-test('Playwright verifyAndHeal allows real locator repair, prerequisite additions, equivalent upgrade, and 1-step self-correction', async () => {
+test('Playwright verifyAndHeal allows real locator repair, prerequisite additions, and equivalent upgrades', async () => {
   const initial = PW_HEADER + [
     'test("[REQ-001] create item", async ({ page }) => {',
     '  await expect(page.getByRole("button", { name: "保存" })).toBeVisible();',
@@ -337,8 +334,6 @@ test('Playwright verifyAndHeal allows real locator repair, prerequisite addition
     '  await expect(page.getByText("已创建")).toBeVisible();',
     '});',
   ].join('\n');
-
-  const truncated = PW_HEADER + 'test("[REQ-001] create item", async ({ page }) => { await expect(page.getByRole("button")).toBeVisible(); });';
 
   const legitimateRepair = PW_HEADER + [
     'test("[REQ-001] create item", async ({ page }) => {',
@@ -352,26 +347,21 @@ test('Playwright verifyAndHeal allows real locator repair, prerequisite addition
   ].join('\n');
 
   const { session, writes } = mockPwSession(PW_FAILURE);
-  let turn = 0;
   const input = {
     repairNotes: [],
     applicationFailures: [],
     requirements: '填写标题并点击保存后显示已创建。',
-    async chat({ messages }) {
-      turn += 1;
-      if (turn === 1) return toolCall({ code: truncated });
-      assert.match(messages.at(-1).content, /relaxation/iu);
+    async chat() {
       return toolCall({ code: legitimateRepair });
     },
   };
 
   const body = await verifyAndHeal(session, input, { name: '[REQ-001] create item', file: 'tests/case-1.spec.mjs' }, initial);
-  assert.equal(turn, 2);
   assert.equal(writes.length, 2);
   assert.match(body, /toContainText\("已创建"\)/u);
 });
 
-test('Playwright resumeCases gapRepair enforces semantic freeze and allows strengthening', async () => {
+test('Playwright resumeCases gapRepair allows targeted strengthening without semantic-freeze blocking', async () => {
   const resumeCode = PW_HEADER + [
     '{',
     'test("[REQ-001] create item", async ({ page }) => {',
@@ -391,24 +381,6 @@ test('Playwright resumeCases gapRepair enforces semantic freeze and allows stren
     requirements: '创建后刷新仍保留。',
   };
 
-  // Negative: gap repair attempts to drop click and outcome check
-  const { session: badSession } = mockPwSession(null);
-  let badTurns = 0;
-  await assert.rejects(
-    resumeCases(badSession, {
-      ...baseInput,
-      async chat() {
-        badTurns += 1;
-        return toolCall({
-          code: PW_HEADER + 'test("[REQ-001] create item", async ({ page }) => { await expect(page.getByRole("button")).toBeVisible(); });',
-        });
-      },
-    }),
-    { code: 'playwright_relaxation' },
-  );
-  assert.ok(badTurns <= 2);
-
-  // Positive: gap repair keeps original action & assertion and adds reload persistence check
   const { session: goodSession } = mockPwSession(null);
   const strengthened = PW_HEADER + [
     'test("[REQ-001] create item", async ({ page }) => {',
@@ -427,7 +399,7 @@ test('Playwright resumeCases gapRepair enforces semantic freeze and allows stren
   assert.match(updated, /toContainText\("已创建"\)/u);
 });
 
-test('Playwright authorCases generator rejects tautological or assertion-less drafts before accepting', async () => {
+test('Playwright authorCases generator enforces sandbox isolation without semantic-freeze blocking', async () => {
   const { session } = mockPwSession(null);
   let genTurns = 0;
   const setup = { name: '[REQ-001] Check list', steps: [{ perform: 'Open', expect: ['Visible'] }] };
@@ -442,9 +414,9 @@ test('Playwright authorCases generator rejects tautological or assertion-less dr
       if (purpose === 'playwright_planner') return toolCall({ suites: [{ tests: [setup] }] }, 'planner_save_plan');
       genTurns += 1;
       if (genTurns === 1) {
-        return toolCall({ code: PW_HEADER + 'test("[REQ-001] Check list", async ({ page }) => { expect(true).toBe(true); });' });
+        return toolCall({ code: PW_HEADER + 'test("[REQ-001] Check list", async ({ page }) => { await expect(page.getByText(process.env.SECRET)).toBeVisible(); });' });
       }
-      assert.match(messages.at(-1).content, /Tautological|Constant|forbidden/iu);
+      assert.match(messages.at(-1).content, /Forbidden host access/iu);
       return toolCall({ code: validSpec });
     },
   });

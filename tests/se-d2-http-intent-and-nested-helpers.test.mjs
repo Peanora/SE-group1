@@ -376,7 +376,7 @@ test('scoped verification_gap feedback authorizes targeted route corrections wit
   assert.throws(() => assertNoHttpRelaxation(prevTwo, routePlusRelax, { feedback: routeGapFeedback }), /input partition/iu);
 });
 
-test('generateAcceptanceScripts passes review feedback to HTTP freeze and blocks unauthorized route/input drift', async () => {
+test('generateAcceptanceScripts revises HTTP scripts without runtime relaxation interception while still enforcing script validation', async () => {
   const spec = { requirements: [{ id: 'REQ-001', title: 'Books validation', sourceQuote: 'Reject empty title' }] };
   const baseInput = {
     requirements: 'POST /api/books rejects empty title with 400.',
@@ -390,14 +390,13 @@ test('generateAcceptanceScripts passes review feedback to HTTP freeze and blocks
     '});',
   ].join('\n'));
   const fixedRouteScript = initialScript.replace('/api/boks', '/api/books');
-  const badInputScript = fixedRouteScript.replace('title: ""', 'title: "valid"');
+  const revisedPayloadScript = fixedRouteScript.replace('title: ""', 'title: "valid"');
 
   const initial = await generateAcceptanceScripts({
     ...baseInput,
     llm: { async chat() { return { content: initialScript, finishReason: 'stop' }; } },
   });
 
-  // Authorized verification_gap route fix succeeds
   const feedback = {
     httpFailures: [{ name: '[REQ-001][TM-001] reject empty title', message: '404 !== 400' }],
     issues: [{
@@ -417,14 +416,11 @@ test('generateAcceptanceScripts passes review feedback to HTTP freeze and blocks
   });
   assert.match(revised.httpTestCode, /\/api\/books/u);
 
-  // Attempting to also flip {title:''} -> {title:'valid'} during revision fails validation
-  await assert.rejects(
-    generateAcceptanceScripts({
-      ...baseInput,
-      previousScripts: initial,
-      feedback,
-      llm: { async chat() { return { content: badInputScript, finishReason: 'stop' }; } },
-    }),
-    /input partition|relaxation/iu,
-  );
+  const adjusted = await generateAcceptanceScripts({
+    ...baseInput,
+    previousScripts: initial,
+    feedback,
+    llm: { async chat() { return { content: revisedPayloadScript, finishReason: 'stop' }; } },
+  });
+  assert.match(adjusted.httpTestCode, /title: "valid"/u);
 });

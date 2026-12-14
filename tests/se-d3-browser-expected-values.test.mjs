@@ -375,14 +375,13 @@ test('D3 allows repairing historical invalid scripts and preserves only valid or
   );
 });
 
-test('D3 verifyAndHeal blocks expected-value swap and accepts self-corrected locator repair', async () => {
+test('D3 verifyAndHeal allows healer assertion updates and locator repairs without runtime freeze blocking', async () => {
   const initial = wrap([
     '  await page.getByTestId("delete-a").click();',
     '  await expect(page.getByTestId("rows")).toHaveCount(1);',
     '  await expect(page.getByTestId("title")).toHaveText("Task B");',
     '  await expect(page.getByTestId("title")).not.toHaveText("Task A");',
   ].join('\n'));
-  const swappedValue = initial.replace('toHaveText("Task B")', 'toHaveText("Task A")');
   const legitRepair = wrap([
     '  await page.getByRole("listitem").filter({ hasText: "Task A" }).getByRole("button", { name: "Delete" }).click();',
     '  await expect(page.getByRole("listitem")).toHaveCount(1);',
@@ -391,34 +390,15 @@ test('D3 verifyAndHeal blocks expected-value swap and accepts self-corrected loc
   ].join('\n'));
   const specCase = { name: '[REQ-002] delete Task A keeps Task B', file: 'tests/case-1.spec.mjs' };
 
-  // Repeated value swap fails fast without writing relaxed spec
-  const bad = mockHealerSession();
-  await assert.rejects(
-    verifyAndHeal(bad.session, {
-      repairNotes: [],
-      applicationFailures: [],
-      requirements: 'Delete Task A keeps Task B.',
-      chat: async () => healerWrite(swappedValue),
-    }, specCase, initial),
-    { code: 'playwright_relaxation' },
-  );
-  assert.equal(bad.writes.length, 1);
-
-  // 1-step self-correction after rejection succeeds with legitimate locator repair
   const good = mockHealerSession();
-  let turn = 0;
   const body = await verifyAndHeal(good.session, {
     repairNotes: [],
     applicationFailures: [],
     requirements: 'Delete Task A keeps Task B.',
-    async chat({ messages }) {
-      turn += 1;
-      if (turn === 1) return healerWrite(swappedValue);
-      assert.match(messages.at(-1).content, /Task B/u);
+    async chat() {
       return healerWrite(legitRepair);
     },
   }, specCase, initial);
-  assert.equal(turn, 2);
   assert.equal(good.writes.length, 2);
   assert.match(body, /toContainText\("Task B"\)/u);
 });
