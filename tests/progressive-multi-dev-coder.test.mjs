@@ -12,6 +12,7 @@ import { runAgenticCoder } from '../lib/agentic/coder.mjs';
 import { runPostMergeContractCheck } from '../lib/agentic/coder/contract-check.mjs';
 import { escapeControlCharsInJsonStrings, extractJsonObject } from '../lib/agentic/llm.mjs';
 import { parseModelJson } from '../lib/agentic/acceptance/playwright-direct.mjs';
+import { extractFairWhiteboxUi } from '../lib/agentic/acceptance/playwright-whitebox.mjs';
 import { missingDomIdHints } from '../lib/agentic/coder/probe-diagnostics.mjs';
 import { buildRescueUserPrompt, isRecoverableCodingStall } from '../lib/agentic/coder/rescue.mjs';
 import { selectIncrementalTestFiles } from '../lib/agentic/coder/stage-loop.mjs';
@@ -677,4 +678,38 @@ test('JSON control-char sanitizer recovers raw newlines/tabs inside JSON strings
 
   const fromPlaywright = parseModelJson({ content: 'Here is JSON:\n' + brokenJson });
   assert.equal(fromPlaywright.tests[0].code, 'const a = 1;\n\tconst b = "ok";\u0007');
+});
+
+test('E2E multi-module whitebox preserves all UI module testIds, seed hints, demo-submit note, and flags unwired CustomEvents', () => {
+  const pad = '/* padding */\n'.repeat(600);
+  const shortPad = '/* padding */\n'.repeat(150);
+  const candidateFiles = [
+    { path: 'src/db.mjs', content: 'const seedUsers = [{ username: "student", role: "student", real_name: "张同学" }];\nconst seedDevs = [{ code: "DEV-1001", name: "示波器" }];\n' },
+    { path: 'public/index.html', content: '<button data-testid="demo-btn-student">学生</button><button data-testid="btn-login-submit">登录</button>\n' + shortPad },
+    { path: 'public/app.js', content: 'document.querySelectorAll(".demo-btn").forEach(b => b.addEventListener("click", () => { usernameInput.value = b.dataset.username; }));\n' + shortPad },
+    { path: 'public/api.js', content: 'export const api = {};\n' + pad },
+    { path: 'public/ui_devices.js', content: pad + 'export function render() { return `<button data-testid="btn-borrow-${d.id}">借用</button>`; }\nwindow.dispatchEvent(new CustomEvent("open-borrow-modal"));\n' },
+    { path: 'public/ui_borrows.js', content: pad + 'export function render() { return `<div data-testid="borrow-modal"><input data-testid="borrow-start-date"></div>`; }\n' },
+    { path: 'public/ui_repairs.js', content: pad + 'export function render() { return `<button data-testid="btn-open-repair">报修</button>`; }\nwindow.dispatchEvent(new CustomEvent("wired-ev"));\n' },
+    { path: 'public/ui_dashboard.js', content: pad + 'window.addEventListener("wired-ev", () => {});\nexport function render() { return `<div data-testid="stat-total-devices"></div>`; }\n' },
+  ];
+
+  const wb = extractFairWhiteboxUi(candidateFiles, { maxChars: 12_000, focusText: 'borrow-modal btn-borrow' });
+  assert.match(wb, /public\/ui_devices\.js: data-testid=\[btn-borrow-\*\]/u);
+  assert.match(wb, /public\/ui_borrows\.js: data-testid=\[borrow-modal, borrow-start-date\]/u);
+  assert.match(wb, /public\/ui_repairs\.js: data-testid=\[btn-open-repair\]/u);
+  assert.match(wb, /public\/ui_dashboard\.js: data-testid=\[stat-total-devices\]/u);
+  assert.match(wb, /Demo login note: demo buttons only fill/u);
+  assert.match(wb, /WARNING \(unwired CustomEvent\): public\/ui_devices\.js dispatches "open-borrow-modal"/u);
+  assert.doesNotMatch(wb, /WARNING \(unwired CustomEvent\):.*wired-ev/u);
+  assert.match(wb, /student="张同学"/u);
+  assert.match(wb, /DEV-1001/u);
+  assert.match(wb, /### File: public\/ui_devices\.js/u);
+  assert.match(wb, /### File: public\/ui_borrows\.js/u);
+
+  const contract = runPostMergeContractCheck({ files: candidateFiles });
+  assert.equal(contract.ok, true);
+  assert.equal(contract.eventHints.length, 1);
+  assert.equal(contract.eventHints[0].event, 'open-borrow-modal');
+  assert.equal(contract.eventHints[0].file, 'public/ui_devices.js');
 });
