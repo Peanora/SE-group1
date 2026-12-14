@@ -451,7 +451,7 @@ test('independent acceptance runs real Edge Desktop browser verification cleanly
     llm, spec: { requirements }, requirements: 'List items', candidateFiles: SAMPLE_SQLITE_APP,
     testPlan: { testMatrix: [{ id: 'TM-API', reqId: 'REQ-001', viewport: 'api' },
       { id: 'TM-UI', reqId: 'REQ-001', viewport: 'mobile' }] },
-    candidateCommit: 'a'.repeat(40), rootDir, startRuntime: createLocalSqliteRuntime(), runBrowser: true,
+    candidateCommit: 'a'.repeat(40), rootDir, startRuntime: createLocalSqliteRuntime(), runBrowser: true, browserAuthoringMode: 'mcp',
   });
   assert.equal(result.status, 'passed', result.error);
   assert.equal(result.execution.http.passed, 3);

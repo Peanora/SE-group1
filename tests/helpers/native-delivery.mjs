@@ -31,16 +31,28 @@ export function withBrowserJourney(factory, label = 'Notes') {
         });
         const title = (label === 'Demo' ? '[REQ-002]' : '[REQ-001]') + ' Home page';
         const file = 'tests/home.spec.mjs';
+        const code = 'import { test, expect } from "./fixtures.mjs";\ntest("' + title +
+          '", async ({ page }) => { await expect(page.locator("main")).toContainText("' + label + '"); });';
+        const isMcp = Array.isArray(input.tools) && input.tools.length > 0;
         if (purpose === 'playwright_planner') {
-          return tool('planner_save_plan', { overview: 'Check the home page', name: label, fileName: 'specs/home.md',
+          const plan = { overview: 'Check the home page', name: label, fileName: 'specs/home.md',
             suites: [{ name: 'Home', seedFile: 'tests/seed.spec.mjs', tests: [{ name: title, file,
-              steps: [{ perform: 'Read main text', expect: [label] }] }] }] });
+              steps: [{ perform: 'Read main text', expect: [label] }] }] }] };
+          if (isMcp) return tool('planner_save_plan', plan);
+          return {
+            content: JSON.stringify(plan), finishReason: 'stop', toolCalls: [],
+            receipt: { role, purpose, model: 'mock-native', finishReason: 'stop', inputTokens: 40, outputTokens: 20, usageKnown: true, durationMs: 1 },
+          };
         }
         if (purpose === 'playwright_generator') {
-          if (!messages.some(m => m.tool_call_id === 'op-generator_read_log')) return tool('generator_read_log', {});
-          const code = 'import { test, expect } from "./fixtures.mjs";\ntest("' + title +
-            '", async ({ page }) => { await expect(page.locator("main")).toContainText("' + label + '"); });';
-          return tool('generator_write_test', { fileName: file, code });
+          if (isMcp) {
+            if (!messages.some(m => m.tool_call_id === 'op-generator_read_log')) return tool('generator_read_log', {});
+            return tool('generator_write_test', { fileName: file, code });
+          }
+          return {
+            content: JSON.stringify({ tests: [{ name: title, code }] }), finishReason: 'stop', toolCalls: [],
+            receipt: { role, purpose, model: 'mock-native', finishReason: 'stop', inputTokens: 40, outputTokens: 20, usageKnown: true, durationMs: 1 },
+          };
         }
         const response = await delegate.chat(input);
         if (purpose === 'meeting_moderator_converge') {

@@ -390,8 +390,8 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
     assert.equal(status.attempts[1].routing, 'accepted');
     assert.equal(status.releaseVerification.status, 'checks_passed');
     assert.equal(status.downloadReady, true);
-    // 18 workflow responses, 3 votes and 3 native Playwright planner / generator calls.
-    assert.equal(status.usage.calls, 24);
+    // 18 workflow responses, 3 votes and 2 direct Playwright planner / generator calls.
+    assert.equal(status.usage.calls, 23);
 
     await assertReworkDeliveryArtifacts(baseUrl, projectId, runId);
     await assertReworkZipAndVerify(baseUrl, projectId, runId);

@@ -27,6 +27,7 @@ const INTEGRATION_TESTS = new Set([
   'parallel-worktree-coder.test.mjs',
   'playwright-adapter.test.mjs',
   'playwright-agents.test.mjs',
+  'playwright-direct.test.mjs',
   'playwright-native.test.mjs',
   'release-parent-delivery-handoff.test.mjs',
   'release-rtm-handoff.test.mjs',

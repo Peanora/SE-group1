@@ -5,7 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runAgenticAcceptance, validateAcceptanceScript } from '../lib/agentic/acceptance.mjs';
+import { runAgenticAcceptance as runAcceptanceBase, validateAcceptanceScript } from '../lib/agentic/acceptance.mjs';
+
+const runAgenticAcceptance = options => runAcceptanceBase({ browserAuthoringMode: 'mcp', ...options });
 import { createPipelineTracer } from '../lib/agentic/context.mjs';
 import { sealAgenticDeliveryArchive, verifyAgenticDeliveryArchive } from '../lib/agentic/delivery/archive.mjs';
 import { startWebRuntime } from '../lib/runtime/web-runtime.mjs';

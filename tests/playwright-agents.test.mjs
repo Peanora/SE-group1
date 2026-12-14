@@ -125,7 +125,7 @@ test('E2E resume treats legacy scripts as evidence only, preserves API and perfo
   t.after(() => rm(rootDir, { recursive: true, force: true }));
   const calls = [], phases = [];
   const result = await runAgenticAcceptance({
-    ...example(), rootDir, startRuntime, llm: scriptedModel(calls), onProgress: p => phases.push(p.phase),
+    ...example(), rootDir, startRuntime, browserAuthoringMode: 'mcp', llm: scriptedModel(calls), onProgress: p => phases.push(p.phase),
   });
   assert.deepEqual(calls, ['playwright_planner', 'playwright_generator', 'playwright_generator', 'playwright_generator', 'independent_review']);
   assert.equal(phases.includes('execute_tests'), false);
