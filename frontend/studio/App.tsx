@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronRight, Download, Menu, Play, Plus, RefreshCw, Search, Square, X } from 'lucide-react';
+import { ArrowLeft, ChevronRight, Download, Menu, Play, Plus, RefreshCw, Search, Square, X } from 'lucide-react';
 import { formatTime, studioApi } from './api';
 import { canDownload } from './delivery';
 import { NewProjectModal, StartDeliveryModal } from './Modals';
@@ -9,6 +9,7 @@ import { BrandMark, Sidebar, runStatusText } from './Sidebar';
 import { RunProvider, useRunContext, type RunContextValue } from './RunContext';
 import { useRunMutation } from './useRunMutation';
 import { resolvePrdDraftToken, useStudioActions } from './useStudioActions';
+import { FluidFlowCanvas } from './FluidFlowCanvas';
 import { TaskDagView } from './TaskDagView';
 import { WorkflowEditorPanel } from './WorkflowEditorPanel';
 import { ExecutionView, RequirementsSpecView, TraceView } from './Views';
@@ -16,12 +17,14 @@ import { ALL_VIEW_LABELS, WORKSPACES, subTabsForView, viewForStage, workspaceFor
 import type { ConfirmOptions } from './ConfirmModal';
 import type { RunRecord, StudioViewId, WorkspaceId, WorkflowVersionRecord } from './types';
 
+type InspectorTabId = 'logs' | 'artifacts' | 'context' | 'evidence' | 'discussion';
+
 function defaultViewForRun(run: RunRecord | null): StudioViewId {
-  if (!run) return 'requirements';
+  if (!run) return 'overview';
   const st = run.automaticDelivery?.status ?? run.status;
   if (st === 'awaiting_prd_approval') return 'meeting';
-  if (st === 'completed' && canDownload(run.automaticDelivery)) return 'delivery';
-  return 'execution';
+  if (st === 'awaiting_human') return 'execution';
+  return 'overview';
 }
 
 function statusChipTone(status: string, canDl: boolean, awaiting: boolean, isActive: boolean): string {
@@ -49,6 +52,7 @@ function computeWorkspaceBadges(ctx: RunContextValue, downloadReady: boolean) {
 function WorkspaceMain({
   view,
   pinnedStage,
+  preferredInspectorTab,
   ctx,
   busy,
   focusTaskId,
@@ -64,6 +68,7 @@ function WorkspaceMain({
 }: {
   view: StudioViewId;
   pinnedStage: string;
+  preferredInspectorTab: InspectorTabId | null;
   ctx: RunContextValue;
   busy: boolean;
   focusTaskId: string | null;
@@ -138,6 +143,7 @@ function WorkspaceMain({
       key={ctx.currentRun?.id ?? ctx.project.id}
       view={view}
       pinnedStage={pinnedStage}
+      preferredInspectorTab={preferredInspectorTab}
       onStageSelect={selectStage}
       onRetryNode={actions.handleRetryNode}
       project={ctx.project}
@@ -173,12 +179,14 @@ function WorkspaceMain({
 }
 
 function StudioShell({
-  view, pinnedStage, setView, selectStage, toastMsg, showToast, error, setError,
+  view, pinnedStage, preferredInspectorTab, setView, selectStage, openLogs, toastMsg, showToast, error, setError,
 }: {
   view: StudioViewId;
   pinnedStage: string;
+  preferredInspectorTab: InspectorTabId | null;
   setView: (v: StudioViewId) => void;
   selectStage: (stageId: string) => void;
+  openLogs: (stageId?: string) => void;
   toastMsg: string;
   showToast: (msg: string) => void;
   error: string;
@@ -235,6 +243,7 @@ function StudioShell({
     }
     lastPrdTokenBySlotRef.current[prdDraftSlot] = prdDraftToken;
   }, [ctx.currentRun?.id, ctx.setPrdDraft, prdDraftSlot, prdDraftToken]);
+
   const downloadReady = canDownload(ad);
   const downloadUrl = ctx.project && ctx.currentRun && downloadReady
     ? `/api/projects/${encodeURIComponent(ctx.project.id)}/runs/${encodeURIComponent(ctx.currentRun.id)}/automatic-delivery/download`
@@ -252,10 +261,15 @@ function StudioShell({
     setView(ws === 'design' && ctx.activeRunStatus === 'awaiting_prd_approval' ? 'meeting' : def.defaultView);
   }, [ctx.activeRunStatus, setView]);
 
+  const openTaskDag = useCallback((taskId?: string) => {
+    setView('tasks');
+    if (taskId) setFocusTaskId(taskId);
+  }, [setView]);
+
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
     const list: PaletteCommand[] = [
       ...(Object.entries(ALL_VIEW_LABELS) as [StudioViewId, string][]).map(([id, label]) => ({
-        group: '视图', label: `前往「${label}」`, hint: '工作区', run: () => setView(id),
+        group: '视图', label: `前往「${label}」`, hint: id === 'overview' ? '外层画布' : '工作区', run: () => setView(id),
       })),
       ...(ctx.currentRun?.tasks ?? []).map(t => ({
         group: '任务节点', label: `${t.id} · ${t.workflowModule?.name || t.title}`, hint: t.phase || t.owner || '任务',
@@ -276,6 +290,60 @@ function StudioShell({
     return q ? list.filter(c => `${c.group} ${c.label} ${c.hint || ''}`.toLowerCase().includes(q)).slice(0, 14) : list.slice(0, 12);
   }, [ctx, paletteQuery, setView]);
 
+  const sharedOverlays = (
+    <>
+      <NewProjectModal open={newProjectOpen} busy={busy} onClose={() => setNewProjectOpen(false)} onCreate={actions.handleCreateProject} />
+      <StartDeliveryModal open={deliveryModalOpen} busy={busy} health={ctx.health} projectId={ctx.project?.id} launchVersion={launchVersion} onClose={closeDeliveryModal} onStart={actions.handleStartDelivery} />
+      <ConfirmModal options={confirmState} onResolve={settleConfirm} />
+      <CommandPalette open={paletteOpen} query={paletteQuery} commands={paletteCommands} onQueryChange={setPaletteQuery} onClose={() => { setPaletteOpen(false); setPaletteQuery(''); }} />
+      {toastMsg && <div className="st-toast" role="status">{toastMsg}</div>}
+    </>
+  );
+
+  // L1: Standalone Pure-White Fluid Main Flowchart Outer Layer
+  if (view === 'overview') {
+    return (
+      <>
+        <FluidFlowCanvas
+          projects={ctx.projects}
+          project={ctx.project}
+          sortedRuns={ctx.sortedRuns}
+          run={ctx.currentRun}
+          automatic={ctx.automatic}
+          busy={busy}
+          canStart={canStartAutomatic}
+          isRunActive={ctx.isRunActive}
+          awaiting={ctx.awaiting}
+          sseConnected={ctx.sseConnected}
+          sseEvents={ctx.sseEvents}
+          downloadUrl={downloadUrl}
+          onSelectProject={id => void ctx.loadProject(id)}
+          onNewProject={() => setNewProjectOpen(true)}
+          onDeleteProject={p => void actions.handleDeleteProject(p)}
+          onSelectRun={id => {
+            void ctx.selectRun(id).then(r => { if (r) setView(defaultViewForRun(r)); }).catch(e => setError(e instanceof Error ? e.message : '读取运行失败'));
+          }}
+          onCreateProject={actions.handleCreateProject}
+          onStartDelivery={() => setDeliveryModalOpen(true)}
+          onStopDelivery={() => void actions.handleStopDelivery()}
+          onSelectWorkspace={handleSelectWorkspace}
+          onOpenView={setView}
+          onOpenStage={selectStage}
+          onOpenLogs={openLogs}
+          onOpenTaskDag={openTaskDag}
+          onOpenPalette={() => { setPaletteOpen(true); setPaletteQuery(''); }}
+          onTogglePreview={start => void actions.handleRunControl(
+            () => (start ? studioApi.startPreview(ctx.project!.id, ctx.currentRun!.id) : studioApi.stopPreview(ctx.project!.id, ctx.currentRun!.id)),
+            start ? '受控在线预览已启动' : '已停止在线预览',
+            start ? '启动在线预览失败' : '停止预览失败',
+          )}
+        />
+        {sharedOverlays}
+      </>
+    );
+  }
+
+  // L2: 100% Original Unchanged Workbench UI (+ single ← 主流程图 return button)
   return (
     <div className="st-app">
       <Sidebar
@@ -305,6 +373,9 @@ function StudioShell({
           <div className="st-topbar-left">
             <button type="button" className="st-icon-btn st-mobile-only" onClick={() => setMobileNavOpen(true)} aria-label="打开导航">
               <Menu size={17} />
+            </button>
+            <button type="button" className="fl-return-btn" onClick={() => setView('overview')} title="返回纯白主流程图">
+              <ArrowLeft size={13} /> 主流程图
             </button>
             <h1 className="st-topbar-title">{ctx.project?.name || '项目工作台'}</h1>
             {ctx.project && <span className="tf-crumb"><ChevronRight size={14} />{ALL_VIEW_LABELS[view]}</span>}
@@ -370,6 +441,7 @@ function StudioShell({
           <WorkspaceMain
             view={view}
             pinnedStage={pinnedStage}
+            preferredInspectorTab={preferredInspectorTab}
             ctx={ctx}
             busy={busy}
             focusTaskId={focusTaskId}
@@ -386,23 +458,27 @@ function StudioShell({
         </main>
       </div>
 
-      <NewProjectModal open={newProjectOpen} busy={busy} onClose={() => setNewProjectOpen(false)} onCreate={actions.handleCreateProject} />
-      <StartDeliveryModal open={deliveryModalOpen} busy={busy} health={ctx.health} projectId={ctx.project?.id} launchVersion={launchVersion} onClose={closeDeliveryModal} onStart={actions.handleStartDelivery} />
-      <ConfirmModal options={confirmState} onResolve={settleConfirm} />
-      <CommandPalette open={paletteOpen} query={paletteQuery} commands={paletteCommands} onQueryChange={setPaletteQuery} onClose={() => { setPaletteOpen(false); setPaletteQuery(''); }} />
-      {toastMsg && <div className="st-toast" role="status">{toastMsg}</div>}
+      {sharedOverlays}
     </div>
   );
 }
 
 export function StudioApp() {
-  const [{ view, pinnedStage }, locate] = useState<{ view: StudioViewId; pinnedStage: string }>({ view: 'requirements', pinnedStage: '' });
+  const [{ view, pinnedStage, preferredInspectorTab }, locate] = useState<{
+    view: StudioViewId;
+    pinnedStage: string;
+    preferredInspectorTab: InspectorTabId | null;
+  }>({ view: 'overview', pinnedStage: '', preferredInspectorTab: null });
   const [error, setError] = useState('');
   const [toastMsg, setToastMsg] = useState('');
   const toastTimer = useRef<number | null>(null);
 
-  const setView = useCallback((v: StudioViewId) => locate({ view: v, pinnedStage: '' }), []);
-  const selectStage = useCallback((id: string) => locate({ view: viewForStage(id), pinnedStage: id }), []);
+  const setView = useCallback((v: StudioViewId) => locate({ view: v, pinnedStage: '', preferredInspectorTab: null }), []);
+  const selectStage = useCallback((id: string) => locate({ view: viewForStage(id), pinnedStage: id, preferredInspectorTab: null }), []);
+  const openLogs = useCallback((stageId?: string) => {
+    const target = !stageId || stageId === 'release' ? 'coding' : stageId;
+    locate({ view: 'execution', pinnedStage: target, preferredInspectorTab: 'logs' });
+  }, []);
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
@@ -412,7 +488,18 @@ export function StudioApp() {
 
   return (
     <RunProvider onBootstrapError={setError} onRunAutoLoaded={onRunAutoLoaded}>
-      <StudioShell view={view} pinnedStage={pinnedStage} setView={setView} selectStage={selectStage} toastMsg={toastMsg} showToast={showToast} error={error} setError={setError} />
+      <StudioShell
+        view={view}
+        pinnedStage={pinnedStage}
+        preferredInspectorTab={preferredInspectorTab}
+        setView={setView}
+        selectStage={selectStage}
+        openLogs={openLogs}
+        toastMsg={toastMsg}
+        showToast={showToast}
+        error={error}
+        setError={setError}
+      />
     </RunProvider>
   );
 }

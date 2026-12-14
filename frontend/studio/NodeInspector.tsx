@@ -20,6 +20,7 @@ type Props = {
   automatic: AutomaticDeliveryStatus | null;
   view: StudioViewId;
   pinnedStage: string;
+  preferredInspectorTab?: Tab | null;
   onStageSelect: (id: string) => void;
   busy: boolean;
   prdDraft?: string;
@@ -87,7 +88,7 @@ function filesForNode(node: NodeTrace, run: RunRecord) {
 }
 
 export function NodeInspector({
-  run, automatic, busy, prdDraft, onPrdDraftChange, onPrdDecision, view, pinnedStage, onStageSelect, onRetryNode,
+  run, automatic, busy, prdDraft, onPrdDraftChange, onPrdDecision, view, pinnedStage, preferredInspectorTab = null, onStageSelect, onRetryNode,
   suppressPrimaryRetryNodeId = null, suppressDuplicateErrorSummary = false,
 }: Props) {
   const ad = automatic ?? run.automaticDelivery ?? null;
@@ -100,7 +101,7 @@ export function NodeInspector({
   const [localComment, setLocalComment] = useState('');
   const comment = onPrdDraftChange ? (prdDraft ?? '') : localComment;
   const setComment = onPrdDraftChange ?? setLocalComment;
-  const [tab, setTab] = useState<Tab | null>(null);
+  const [tab, setTab] = useState<Tab | null>(preferredInspectorTab);
   const [chosen, chooseFile] = useState('');
   const [archiveStep, selectArchive] = useState('');
   const preferred = preferredStage(view, current, traces);
@@ -159,10 +160,10 @@ export function NodeInspector({
     setTab(null);
   };
   useEffect(() => {
-    setTab(null);
+    setTab(preferredInspectorTab ?? null);
     chooseFile('');
     selectArchive(step => step === selected ? step : '');
-  }, [selected, view, approval?.round]);
+  }, [selected, view, approval?.round, preferredInspectorTab]);
   const openDocument = (name: string) => {
     chooseFile(name);
     setTab('artifacts');

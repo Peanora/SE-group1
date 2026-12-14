@@ -79,6 +79,7 @@ export const WORKSPACE_SUBTABS: Record<WorkspaceId, SubTabDef[]> = {
 };
 
 export const ALL_VIEW_LABELS: Record<StudioViewId, string> = {
+  overview: '主流程图',
   requirements: '原始需求',
   meeting: '需求会议',
   prd: '需求规格',
@@ -96,8 +97,8 @@ export function workspaceForView(view: StudioViewId): WorkspaceId {
 }
 
 export function subTabsForView(view: StudioViewId): SubTabDef[] {
-  // 工作流配置是侧栏顶层独立入口，不重复显示执行编排子标签
-  if (view === 'workflow') return [];
+  // 主流程图与工作流配置是顶层独立视图，不重复显示二级子标签
+  if (view === 'workflow' || view === 'overview') return [];
   return WORKSPACE_SUBTABS[workspaceForView(view)];
 }
 
