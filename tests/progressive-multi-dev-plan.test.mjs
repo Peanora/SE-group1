@@ -72,6 +72,25 @@ test('Stage 0: analyzeParallelPlan identifies diamond-compliant parallel groups 
   assert.equal(unsafe.eligible, false);
   assert.ok(unsafe.warnings.some(w => w.code === 'shared_entry_in_parallel_layer'));
   assert.ok(unsafe.warnings.some(w => w.code === 'overlapping_write_paths'));
+
+  const doubleDiamond = analyzeParallelPlan({
+    tasks: [
+      { id: 'TASK-001', title: 'DB + Auth', taskRole: 'foundation', dependsOn: [], writePaths: ['src/db.mjs', 'src/auth.mjs', 'tests/db_auth.test.mjs'] },
+      { id: 'TASK-002', title: 'Devices BE', taskRole: 'module', dependsOn: ['TASK-001'], writePaths: ['src/devices.mjs', 'tests/devices.test.mjs'] },
+      { id: 'TASK-003', title: 'Repairs BE', taskRole: 'module', dependsOn: ['TASK-001'], writePaths: ['src/repairs.mjs', 'tests/repairs.test.mjs'] },
+      { id: 'TASK-004', title: 'Backend HTTP Closure', taskRole: 'integration', dependsOn: ['TASK-002', 'TASK-003'], writePaths: ['src/app.mjs', 'tests/app.test.mjs'] },
+      { id: 'TASK-005', title: 'Thin Frontend Shell', taskRole: 'foundation', dependsOn: ['TASK-004'], writePaths: ['public/index.html', 'public/styles.css', 'public/api.js'] },
+      { id: 'TASK-006', title: 'Devices UI', taskRole: 'module', dependsOn: ['TASK-005'], writePaths: ['public/devices.js'] },
+      { id: 'TASK-007', title: 'Repairs UI', taskRole: 'module', dependsOn: ['TASK-005'], writePaths: ['public/repairs.js'] },
+      { id: 'TASK-008', title: 'Thin App Entry', taskRole: 'integration', dependsOn: ['TASK-006', 'TASK-007'], writePaths: ['public/app.js'] },
+    ],
+  });
+  assert.equal(doubleDiamond.eligible, true);
+  assert.equal(doubleDiamond.diamondCompliant, true);
+  assert.equal(doubleDiamond.warnings.length, 0);
+  assert.equal(doubleDiamond.parallelEligibleGroups.length, 2);
+  assert.deepEqual(doubleDiamond.parallelEligibleGroups[0].taskIds, ['TASK-002', 'TASK-003']);
+  assert.deepEqual(doubleDiamond.parallelEligibleGroups[1].taskIds, ['TASK-006', 'TASK-007']);
 });
 
 test('Stage 0: isSharedEntryPath covers legacy and multi-stack manifests and normalizeMaxParallelDevs clamps safely', () => {

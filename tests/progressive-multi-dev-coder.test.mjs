@@ -11,6 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { runAgenticCoder } from '../lib/agentic/coder.mjs';
 import { runPostMergeContractCheck } from '../lib/agentic/coder/contract-check.mjs';
 import { missingDomIdHints } from '../lib/agentic/coder/probe-diagnostics.mjs';
+import { updateProbeFailureCounters } from '../lib/agentic/coder/tool-handlers.mjs';
 import { runLayeredBrownfieldCoding } from '../lib/agentic/parallel-coder.mjs';
 import { buildCoderSystemPrompt } from '../lib/agentic/prompts/coder.mjs';
 
@@ -507,11 +508,13 @@ test('Stage 2: sandbox auth transport prompt and advisory post-merge authHints c
   assert.ok(report.authHints.some(h => h.code === 'cookie_secure_flag_on_http' && h.file === 'src/auth.mjs'));
 
   const domHints = missingDomIdHints([
-    { path: 'public/index.html', content: '<input id="username-input" data-testid="login-username"><div id="view-login"></div>' },
+    { path: 'public/index.html', content: '<input id="username-input" data-testid="login-username"><button data-testid="login-submit">Go</button><div id="view-login"></div>' },
     {
       path: 'public/app.js',
       content: [
         'const ok1 = document.getElementById("username-input");',
+        'const okFallback = document.querySelector(\'[data-testid="login-submit"]\') || document.getElementById("login-submit");',
+        'const okIdFallback = document.getElementById("username-input") || document.getElementById("legacy-user");',
         'const bad1 = document.getElementById("login-username");',
         'const bad2 = document.getElementById("login-section");',
         'const dyn = `<div id="tab-${name}"></div>`;',
@@ -522,4 +525,20 @@ test('Stage 2: sandbox auth transport prompt and advisory post-merge authHints c
   assert.equal(domHints.length, 2);
   assert.match(domHints[0], /#login-username \(exists as data-testid, not id!\)/u);
   assert.match(domHints[1], /#login-section \(not found/u);
+
+  const probeState = {};
+  const failStep = [{ action: 'waitFor', target: 'tab-devices', ok: false, error: 'Timeout 5000ms' }];
+  updateProbeFailureCounters(probeState, { steps: failStep, alerts: ['用户名或密码错误'], responses: ['POST /api/auth/login 401'] }, 'hash-1');
+  assert.equal(probeState.sameProbeStepCount, 1);
+  // Same source & same cause increments counter
+  updateProbeFailureCounters(probeState, { steps: failStep, alerts: ['用户名或密码错误'], responses: ['POST /api/auth/login 401'] }, 'hash-1');
+  assert.equal(probeState.sameProbeStepCount, 2);
+  // Source changed AND root diagnostic cause changed -> resets sameProbeStepCount while keeping probeFailCount
+  updateProbeFailureCounters(probeState, { steps: failStep, alerts: [], responses: ['GET /api/auth/me 401'] }, 'hash-2');
+  assert.equal(probeState.sameProbeStepCount, 1);
+  assert.equal(probeState.probeFailCount, 3);
+  // Source changed but exact same root cause still increments
+  updateProbeFailureCounters(probeState, { steps: failStep, alerts: [], responses: ['GET /api/auth/me 401'] }, 'hash-3');
+  assert.equal(probeState.sameProbeStepCount, 2);
+  assert.equal(probeState.probeFailCount, 4);
 });
