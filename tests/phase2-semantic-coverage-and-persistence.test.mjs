@@ -412,3 +412,62 @@ test('Matrix ID extraction recognizes structured leading prefixes without matchi
   assert.deepEqual(bareProse.matrixIds, []);
   assert.deepEqual(bareProse.reqIds, []);
 });
+
+test('Release quality gate does not deadlock on non-remediable NFR disclaimers when the linked test passed', async () => {
+  const { appendNfrRowsToRtm } = await import('../lib/agentic/design-review.mjs');
+  const { buildIntegrationTestReport, buildRtmMatrix } = await import('../lib/agentic/reports.mjs');
+  const spec = {
+    title: 'Event Reg',
+    requirements: [{ id: 'REQ-001', prdId: 'PRD-001', title: 'Register', priority: 'P0' }],
+    nonFunctionalRequirements: [
+      { id: 'NFR-003', category: 'performance', requirement: '并发安全', testableClause: '高并发抢报下正选名额严禁超限' },
+    ],
+  };
+  const testPlan = {
+    testMatrix: [
+      { id: 'TM-001', reqId: 'REQ-001', viewport: 'api', inputType: 'positive', scenario: '正常报名' },
+      { id: 'TM-016', reqId: 'NFR-003', viewport: 'api', inputType: 'boundary', scenario: '模拟并发抢报' },
+    ],
+  };
+  const attempts = [{
+    attemptId: 'attempt-1',
+    selfCheck: { ok: true, testsPassed: 2, testsFailed: 0, smokeOk: true },
+    http: {
+      ok: true,
+      passed: 2,
+      failed: 0,
+      cases: [
+        { name: '[REQ-001] [TM-001] 正常报名', passed: true, recordedRequests: 2, requestDurationsMs: [12, 15] },
+        { name: '[REQ-001] [TM-016] 并发抢报一致性', passed: true, recordedRequests: 6, requestDurationsMs: [20, 22] },
+      ],
+    },
+    browser: { ok: true, skipped: false, passed: 1, failed: 0, cases: [{ name: '[REQ-001] ui', project: 'desktop', passed: true }] },
+    review: { verdict: 'pass', openBlockingIssues: 0 },
+  }];
+  const baseRtm = buildRtmMatrix({
+    spec,
+    tasks: [{ id: 'T1', requirementIds: ['REQ-001'], writePaths: ['src/app.mjs'] }],
+    candidateFiles: [{ path: 'src/app.mjs' }],
+    testPlan,
+    attempts,
+    review: { verdict: 'pass', openBlockingIssues: 0 },
+  });
+  const rtm = appendNfrRowsToRtm(baseRtm, { spec, testPlan, attempts });
+  assert.equal(rtm.nfrRows[0].status, 'untested', 'RTM still honestly annotates non-remediable NFR disclaimer');
+
+  const integration = buildIntegrationTestReport({
+    spec,
+    testPlan,
+    rtm,
+    attempts,
+    review: { verdict: 'pass', openBlockingIssues: 0 },
+    releaseVerification: {
+      status: 'checks_passed',
+      coldStart: { passed: true, skipped: false, httpStatus: 200, exitCode: 0, terminationConfirmed: true },
+      http: { ok: true, passed: 2, failed: 0 },
+      browserSuite: { ok: true, passed: 1, failed: 0 },
+    },
+  });
+  assert.equal(integration.exitCriteria.p0_verified, true);
+  assert.equal(integration.overallPassed, true);
+});
