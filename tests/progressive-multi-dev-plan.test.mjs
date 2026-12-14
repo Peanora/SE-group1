@@ -11,7 +11,7 @@ import {
 } from '../lib/agentic/coder/parallel-plan.mjs';
 import { buildPlanReview, generatePmTaskPlan } from '../lib/agentic/planning.mjs';
 import { runPostMergeContractCheck } from '../lib/agentic/coder/contract-check.mjs';
-import { buildRepoMap } from '../lib/agentic/coder/interface-index.mjs';
+import { buildRepoMap, implementedReturnIndex } from '../lib/agentic/coder/interface-index.mjs';
 import { resolveWorktreeAllocation, WIN_MAX_WORKTREE_GIT_DIR_BYTES } from '../lib/runtime/git-worktree.mjs';
 import {
   createAsyncSemaphore,
@@ -174,6 +174,26 @@ test('Stage 2: buildRepoMap summarizes TS, Python, Go, Rust, and Java modules al
   assert.match(map, /internal\/handler\.go.*exports:\[HandleOrders\]/u);
   assert.match(map, /src\/lib\.rs.*pub:\[Engine,start_engine\]/u);
   assert.match(map, /OrderController\.java.*types:\[OrderController\].*routes:\[\/api\/items\]/u);
+
+  const pubFiles = [
+    { path: 'src/auth.mjs', content: 'export function login() { return { user: { id: 1 } }; }\n' },
+    {
+      path: 'public/analytics.js',
+      content: [
+        'export function createAnalyticsController() {',
+        '  async function refresh() { return { ok: true }; }',
+        '  return { refresh, renderSummary };',
+        '}',
+        'export const analyticsMeta = { tabId: "analytics", pollMs: 5000 };',
+      ].join('\n'),
+    },
+  ];
+  const retIdx = implementedReturnIndex(pubFiles);
+  assert.match(retIdx, /src\/auth\.mjs:\d+ login → \{user\}/u);
+  assert.match(retIdx, /public\/analytics\.js:\d+ createAnalyticsController → \{refresh, renderSummary\}/u);
+  assert.match(retIdx, /public\/analytics\.js:\d+ analyticsMeta → \{tabId, pollMs\}/u);
+  const pubMap = buildRepoMap(pubFiles);
+  assert.match(pubMap, /public\/analytics\.js.*returns:\[createAnalyticsController:\{refresh,renderSummary\};analyticsMeta:\{tabId,pollMs\}\]/u);
 });
 
 test('Stage 3: resolveWorktreeAllocation enforces Windows 215-byte GIT_DIR limit for deep and CJK paths', () => {
