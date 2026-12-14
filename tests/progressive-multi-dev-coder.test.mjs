@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runAgenticCoder } from '../lib/agentic/coder.mjs';
 import { runPostMergeContractCheck } from '../lib/agentic/coder/contract-check.mjs';
+import { missingDomIdHints } from '../lib/agentic/coder/probe-diagnostics.mjs';
 import { runLayeredBrownfieldCoding } from '../lib/agentic/parallel-coder.mjs';
 import { buildCoderSystemPrompt } from '../lib/agentic/prompts/coder.mjs';
 
@@ -504,4 +505,21 @@ test('Stage 2: sandbox auth transport prompt and advisory post-merge authHints c
   assert.equal(report.authHints.length, 2);
   assert.ok(report.authHints.some(h => h.code === 'sandbox_strips_authorization_header' && h.file === 'public/api.js'));
   assert.ok(report.authHints.some(h => h.code === 'cookie_secure_flag_on_http' && h.file === 'src/auth.mjs'));
+
+  const domHints = missingDomIdHints([
+    { path: 'public/index.html', content: '<input id="username-input" data-testid="login-username"><div id="view-login"></div>' },
+    {
+      path: 'public/app.js',
+      content: [
+        'const ok1 = document.getElementById("username-input");',
+        'const bad1 = document.getElementById("login-username");',
+        'const bad2 = document.getElementById("login-section");',
+        'const dyn = `<div id="tab-${name}"></div>`;',
+        'const okDyn = document.getElementById("tab-devices");',
+      ].join('\n'),
+    },
+  ]);
+  assert.equal(domHints.length, 2);
+  assert.match(domHints[0], /#login-username \(exists as data-testid, not id!\)/u);
+  assert.match(domHints[1], /#login-section \(not found/u);
 });
