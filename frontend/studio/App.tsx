@@ -293,7 +293,7 @@ function StudioShell({
   const sharedOverlays = (
     <>
       <NewProjectModal open={newProjectOpen} busy={busy} onClose={() => setNewProjectOpen(false)} onCreate={actions.handleCreateProject} />
-      <StartDeliveryModal open={deliveryModalOpen} busy={busy} health={ctx.health} projectId={ctx.project?.id} launchVersion={launchVersion} onClose={closeDeliveryModal} onStart={actions.handleStartDelivery} />
+      <StartDeliveryModal requirements={ctx.project?.source?.content ?? ctx.project?.source?.text ?? ''} open={deliveryModalOpen} busy={busy} health={ctx.health} projectId={ctx.project?.id} launchVersion={launchVersion} onClose={closeDeliveryModal} onStart={actions.handleStartDelivery} />
       <ConfirmModal options={confirmState} onResolve={settleConfirm} />
       <CommandPalette open={paletteOpen} query={paletteQuery} commands={paletteCommands} onQueryChange={setPaletteQuery} onClose={() => { setPaletteOpen(false); setPaletteQuery(''); }} />
       {toastMsg && <div className="st-toast" role="status">{toastMsg}</div>}

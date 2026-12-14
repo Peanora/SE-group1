@@ -1,3 +1,4 @@
+import { suggestWorkflow } from '../../lib/agentic/spec/scope-profile.mjs';
 import { useEffect, useRef, useState } from 'react';
 import { CloudUpload, FolderGit2, FolderPlus, Play, X } from 'lucide-react';
 import { studioApi } from './api';
@@ -149,6 +150,7 @@ export function NewProjectModal({
 }
 
 export function StartDeliveryModal({
+  requirements,
   open,
   busy,
   health,
@@ -161,6 +163,7 @@ export function StartDeliveryModal({
   busy: boolean;
   health: HealthInfo | null;
   projectId?: string;
+  requirements: string;
   launchVersion?: WorkflowVersionRecord | null;
   onClose: () => void;
   onStart: (opts: {
@@ -228,6 +231,7 @@ export function StartDeliveryModal({
   if (!open) return null;
 
   const budget = health?.agenticDelivery?.budget;
+  const suggestion = open && requirements ? suggestWorkflow(requirements) : null;
   const standard = template === 'standard';
   const locked = lockedVersions.find(v => v.id === selectedVersionId);
   const meeting = locked?.graph.nodes.find(n => n.id === 'meeting' && n.enabled !== false);
@@ -372,6 +376,12 @@ export function StartDeliveryModal({
                     <option value="standard">{locked ? '按锁定版本执行' : executionMode === 'brownfield' ? '使用流程设计器中的草稿' : '标准流程 · 先讨论需求，再分步开发'}</option>
                     <option value="fast">快速流程 · 直接设计与开发</option>
                   </select>
+                  {suggestion && !selectedVersionId && executionMode === 'greenfield' && (
+                    <div className="st-callout" data-testid="workflow-suggestion">
+                      <strong>建议使用{suggestion.template === 'fast' ? '快速' : '标准'}流程。</strong>
+                      {suggestion.reason} 实际按上方选择执行。
+                    </div>
+                  )}
                 </div>
 
                 <label id="automatic-prd-gate-option" className="st-check">

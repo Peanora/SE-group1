@@ -72,3 +72,28 @@ test('an unavailable ledger cannot cause a second request or discard a successfu
   assert.equal((await ctx.guardedLlm('review').chat({})).content, 'paid reply');
   assert.deepEqual([writes, calls, ctx.allReceipts.length], [1, 1, 1]);
 });
+
+test('uncheckpointed estimated input survives journal recovery and still consumes the input budget', async t => {
+  const dir = await folder(t);
+  recordUsage(dir, 1, { role: 'spec', purpose: 'meeting_vote_pm', estimatedInputTokens: 300, inputTokens: null });
+  const restored = recoverUsage(dir, { priorReceipts: [] });
+  const ctx = await createDeliveryContext({
+    rootDir: dir, requirements: 'demo', resumeFrom: restored, budget: { maxTotalInputTokens: 300 },
+    llmForRole: () => ({ chat: async () => assert.fail('over-budget call reached provider') }),
+  });
+  t.after(() => cleanupDeliveryContext(ctx));
+  assert.equal(summarizeReceipts(ctx.allReceipts).inputTokens, null);
+  assert.equal(ctx.contextTelemetry.exportLedgerState().totalEffectiveInputTokens, 300);
+  await assert.rejects(ctx.guardedLlm('spec').chat({ messages: [{ role: 'user', content: 'hello' }] }), /budget/i);
+});
+
+test('recovery preserves cache hits but never counts them twice in stage token shares', async t => {
+  const dir = await folder(t);
+  recordUsage(dir, 1, { ...record, cachedInputTokens: 6 });
+  recordUsage(dir, 2, { ...record, role: 'coding', cachedInputTokens: 0 });
+  const usage = summarizeReceipts(recoverUsage(dir, { priorReceipts: [] }).priorReceipts);
+  assert.equal(usage.cachedInputTokens, 6);
+  assert.equal(usage.byRole.review.cachedInputTokens, 6);
+  assert.equal(usage.inputTokens, 14);
+  assert.deepEqual(usage.byStage.map(row => row.sharePct), [50, 50]);
+});
