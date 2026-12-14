@@ -355,3 +355,41 @@ test('P4: persisted review snapshots support cross-process resume, cross-run par
   const corrupted = await loadReviewSnapshot(reviewDataDir, { runId: 'run-parent' });
   assert.equal(corrupted, null);
 });
+
+test('P2 resilience: llm.mjs retries transient HTTP 429 rate-limit using Retry-After but fails fast on insufficient_quota', async () => {
+  const { createAgenticLlm } = await import('../lib/agentic/llm.mjs');
+  let transientCalls = 0;
+  const transientLlm = createAgenticLlm({
+    config: { baseUrl: 'https://api.example.com/v1', model: 'gpt-test', apiKey: 'sk-test' },
+    fetchImpl: async () => {
+      transientCalls += 1;
+      if (transientCalls === 1) {
+        return new Response(JSON.stringify({ error: { code: 'rate_limit_exceeded', message: 'Rate limit reached for TPM' } }), {
+          status: 429,
+          headers: { 'content-type': 'application/json', 'retry-after': '0' },
+        });
+      }
+      return new Response(JSON.stringify({
+        choices: [{ finish_reason: 'stop', message: { content: '{"ok":true}' } }],
+        usage: { prompt_tokens: 100, completion_tokens: 10 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+  });
+  const okRes = await transientLlm.chat({ messages: [{ role: 'user', content: 'hi' }], role: 'coding', purpose: 'retry_429' });
+  assert.equal(transientCalls, 2);
+  assert.equal(okRes.receipt.transportAttempts, 2);
+
+  let quotaCalls = 0;
+  const quotaLlm = createAgenticLlm({
+    config: { baseUrl: 'https://api.example.com/v1', model: 'gpt-test', apiKey: 'sk-test' },
+    fetchImpl: async () => {
+      quotaCalls += 1;
+      return new Response(JSON.stringify({ error: { code: 'insufficient_quota', message: 'You exceeded your current quota' } }), {
+        status: 429,
+        headers: { 'content-type': 'application/json', 'retry-after': '0' },
+      });
+    },
+  });
+  await assert.rejects(() => quotaLlm.chat({ messages: [{ role: 'user', content: 'hi' }], role: 'coding', purpose: 'quota_429' }), err => err?.httpStatus === 429);
+  assert.equal(quotaCalls, 1, 'Quota exhaustion 429 must fail fast without retrying');
+});

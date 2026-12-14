@@ -10,6 +10,13 @@
 
 此前 `main` 基线为 `0fe787b`（更早为 `fc344a6`），下节保留历史验证记录。可在无模型凭据的干净检出中运行 `npm run check`、`npm run lint` 和 `npm test`，按提交号记录构建、测试和跳过项。离线回放只能验证流程和证据处理。历史包复验不代表本版本已完成新的真实模型交付。
 
+### 本分支真实 GPT 对比验证记录（`feat/root-context-report-governance`，同需求“活动报名系统” + 真实 Windows MXC 沙盒）
+
+- **对比基线（改前 `0816a758`，2026-12-13）**：`spec`/`engineering`=`gpt-5.4-mini`，`coding`/`verification`/`review`=`gpt-5.4`；`status=completed`，调用 `253` 次（未知用量 `3` 次），总输入 `2,853,949` tokens（未采集缓存命中），总输出 `149,621` tokens，2 轮尝试（返工 1 轮），耗时 `42m 25s`，落盘 `run.json` `1,539,149 B`，交付 ZIP `433,375 B`（`SHA-256 e65693d11092…`）。
+- **试跑 A（`0a6318c9`，提交 `88f334a`）**：累计 `80` 次调用（未知用量 `0` 次），总输入 `806,146` tokens，**真实 Prompt Cache 命中 `547,072` tokens（整体 `67.9%` / coding `71.9%`）**，单次峰值 `19,604` tokens，压缩 `44` 次，落盘 `run.json` `520,970 B`（`blobs/` 17 文件 `194 KB`），compact API `225 KB` vs 全量 `773 KB`（-70.9%）；在 `coding` 第 63 轮暴露 `compactCoderMessages` 34K 前缀挤占 `allowance` 导致连续读文件 10 轮止损（`status=failed`），以及单段含分号需求未拆句导致覆盖率误报 `50%`，均已于 `7b10e4b` 修复。
+- **试跑 B（`8bfc0605`，提交 `7b10e4b`）**：累计 `67` 次调用（未知用量 `1` 次，为终态 429 失败请求），总输入 `717,881` tokens，**真实缓存命中 `464,896` tokens（整体 `64.8%` / coding `68.4%`）**，单次峰值 `21,013` tokens，压缩降至 `26` 次（0 次读循环止损），`requirementCoverage` 准确拆出 2 条条款并全部覆盖（`2/2 = 100%`，含普通自然语言条件 `SRC-02`），落盘 `run.json` `471,639 B`（较基线 -69.4%），compact API `199 KB` vs 全量 `668 KB`（-70.2%），SQLite `project_facts` 写入 `55` 条；在 `coding` 第 53 轮遇 OpenAI `HTTP 429` 中断（暴露 `llm.mjs` 未对瞬时 429 退避重试，已在后续提交补齐 `Retry-After` 退避且对 `insufficient_quota` 快速失败）。
+- **诚实待决项**：本分支已完成真实模型成本与缓存命中实测，但受上述 `HTTP 429` 中断影响，**尚未在当前分支补跑并登记一次 `status=completed` 的完整真实模型交付 ZIP SHA-256**，需在确认 OpenAI 速率/额度后补跑一次端到端完成验证。
+
 | 当前入口 | 实现位置 |
 | --- | --- |
 | 本机服务和路由装配 | [服务入口](../server.mjs)、[交付路由](../lib/server/routes-agentic.mjs) |
