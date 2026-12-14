@@ -393,3 +393,22 @@ test('P2 resilience: llm.mjs retries transient HTTP 429 rate-limit using Retry-A
   await assert.rejects(() => quotaLlm.chat({ messages: [{ role: 'user', content: 'hi' }], role: 'coding', purpose: 'quota_429' }), err => err?.httpStatus === 429);
   assert.equal(quotaCalls, 1, 'Quota exhaustion 429 must fail fast without retrying');
 });
+
+test('Matrix ID extraction recognizes structured leading prefixes without matching prose mentions or substrings', async () => {
+  const { extractCaseIds } = await import('../lib/agentic/reports/matrix-verification.mjs');
+  const leading = extractCaseIds({ name: 'TM-010 [REQ-004] [REQ-006] 正选取消报名，候补第1位自动转正' });
+  assert.deepEqual(leading.matrixIds, ['TM-010']);
+  assert.deepEqual(leading.reqIds, ['REQ-004', 'REQ-006']);
+
+  const colonPrefix = extractCaseIds({ name: 'TM-011: [REQ-004] 无候补用户时名额释放' });
+  assert.deepEqual(colonPrefix.matrixIds, ['TM-011']);
+  assert.deepEqual(colonPrefix.reqIds, ['REQ-004']);
+
+  const proseOnly = extractCaseIds({ name: '[REQ-001][TM-0020] mentions TM-002 and REQ-002 in prose' });
+  assert.deepEqual(proseOnly.matrixIds, ['TM-0020']);
+  assert.deepEqual(proseOnly.reqIds, ['REQ-001']);
+
+  const bareProse = extractCaseIds({ name: 'Notes index mentions REQ-002 and TM-010' });
+  assert.deepEqual(bareProse.matrixIds, []);
+  assert.deepEqual(bareProse.reqIds, []);
+});
