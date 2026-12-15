@@ -1,0 +1,72 @@
+name: Taskflow Benchmark & Quality Patrol Bot
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: 'Benchmark suite (projecteval / builtin / all)'
+        required: false
+        default: 'projecteval'
+      cases:
+        description: 'Optional comma-separated case IDs'
+        required: false
+        default: ''
+      dry_run:
+        description: 'Run deterministic dry-run without LLM API calls'
+        required: false
+        default: 'true'
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: benchmark-patrol-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  patrol:
+    name: Benchmark Patrol & Degradation Detection
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Run Benchmark Patrol Bot
+        env:
+          SUITE: ${{ inputs.suite || 'projecteval' }}
+          CASES: ${{ inputs.cases }}
+          LIVE: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == 'false' }}
+          GITHUB_TOKEN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == 'false' && secrets.GITHUB_TOKEN || '' }}
+          LLM_API_KEY: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == 'false' && secrets.BENCHMARK_LLM_API_KEY || '' }}
+          LLM_BASE_URL: ${{ vars.BENCHMARK_LLM_BASE_URL || 'https://api.deepseek.com/v1' }}
+          LLM_MODEL: ${{ vars.BENCHMARK_LLM_MODEL || 'deepseek-chat' }}
+          BENCHMARK_WEBHOOK_URL: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == 'false' && secrets.BENCHMARK_WEBHOOK_URL || '' }}
+        run: |
+          args=(--suite "$SUITE")
+          if [[ -n "$CASES" ]]; then args+=(--cases "$CASES"); fi
+          if [[ "$LIVE" != true ]]; then args+=(--dry-run --output-dir patrol-preview); fi
+          node scripts/benchmark-patrol-bot.mjs "${args[@]}"
+
+      - name: Upload Benchmark Report & Trend Chart
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-patrol-report-${{ github.sha }}
+          path: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == 'false' && 'docs/team/benchmark/' || 'patrol-preview/' }}

@@ -33,7 +33,9 @@
     "predev": "npm run ui:build",
     "lint": "node scripts/lint.mjs",
     "format": "prettier --write",
-    "server:typecheck": "tsc --project tsconfig.server.json"
+    "server:typecheck": "tsc --project tsconfig.server.json",
+    "benchmark:patrol": "node scripts/benchmark-patrol-bot.mjs",
+    "benchmark:dry-run": "node scripts/benchmark-patrol-bot.mjs --dry-run"
   },
   "dependencies": {
     "@playwright/test": "1.65.0",

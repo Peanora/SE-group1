@@ -1,0 +1,55 @@
+{
+  "case": {
+    "id": "projecteval-07-budget",
+    "source": "RyanLoil/ProjectEval#7",
+    "name": "ProjectEval #7 · Budget Control",
+    "complexity": "medium",
+    "requirement": "Create a website for a budget control application with a chart for tracing the changing of the balance."
+  },
+  "ok": false,
+  "status": "failed",
+  "durationMs": 159925,
+  "usage": {
+    "calls": 40,
+    "inputTokens": 416387,
+    "outputTokens": 39174,
+    "cachedInputTokens": 287616,
+    "unknownUsageCalls": 0,
+    "totalDurationMs": 171285,
+    "byRole": {
+      "spec": {
+        "calls": 11,
+        "inputTokens": 31034,
+        "outputTokens": 13747,
+        "cachedInputTokens": 5632,
+        "unknownUsageCalls": 0,
+        "durationMs": 84858
+      },
+      "engineering": {
+        "calls": 1,
+        "inputTokens": 2646,
+        "outputTokens": 2028,
+        "cachedInputTokens": 1408,
+        "unknownUsageCalls": 0,
+        "durationMs": 7307
+      },
+      "review": {
+        "calls": 2,
+        "inputTokens": 7980,
+        "outputTokens": 3441,
+        "cachedInputTokens": 1536,
+        "unknownUsageCalls": 0,
+        "durationMs": 23104
+      },
+      "coding": {
+        "calls": 26,
+        "inputTokens": 374727,
+        "outputTokens": 19958,
+        "cachedInputTokens": 279040,
+        "unknownUsageCalls": 0,
+        "durationMs": 56016
+      }
+    }
+  },
+  "error": "probe_browser: Step #2 (assertText) failed: locator.waitFor: Timeout 5000ms exceeded. | Recent responses: GET /api/entries 200, GET /api/balance-series 200"
+}

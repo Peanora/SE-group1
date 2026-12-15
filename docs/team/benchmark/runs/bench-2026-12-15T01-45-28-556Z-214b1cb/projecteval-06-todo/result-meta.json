@@ -1,0 +1,63 @@
+{
+  "case": {
+    "id": "projecteval-06-todo",
+    "source": "RyanLoil/ProjectEval#6",
+    "name": "ProjectEval #6 · Todo Application",
+    "complexity": "medium",
+    "requirement": "Create a website for a Todo application, additional chart for analysis will be better."
+  },
+  "ok": false,
+  "status": "failed",
+  "durationMs": 198722,
+  "usage": {
+    "calls": 44,
+    "inputTokens": 418048,
+    "outputTokens": 47803,
+    "cachedInputTokens": 305792,
+    "unknownUsageCalls": 0,
+    "totalDurationMs": 196783,
+    "byRole": {
+      "spec": {
+        "calls": 11,
+        "inputTokens": 27348,
+        "outputTokens": 12831,
+        "cachedInputTokens": 5632,
+        "unknownUsageCalls": 0,
+        "durationMs": 70264
+      },
+      "engineering": {
+        "calls": 1,
+        "inputTokens": 2623,
+        "outputTokens": 1744,
+        "cachedInputTokens": 1408,
+        "unknownUsageCalls": 0,
+        "durationMs": 5671
+      },
+      "review": {
+        "calls": 2,
+        "inputTokens": 7828,
+        "outputTokens": 3868,
+        "cachedInputTokens": 1536,
+        "unknownUsageCalls": 0,
+        "durationMs": 24068
+      },
+      "coding": {
+        "calls": 26,
+        "inputTokens": 357609,
+        "outputTokens": 21353,
+        "cachedInputTokens": 291584,
+        "unknownUsageCalls": 0,
+        "durationMs": 76488
+      },
+      "verification": {
+        "calls": 4,
+        "inputTokens": 22640,
+        "outputTokens": 8007,
+        "cachedInputTokens": 5632,
+        "unknownUsageCalls": 0,
+        "durationMs": 20292
+      }
+    }
+  },
+  "error": "Missing assigned UI case IDs: TM-009, TM-010, TM-011, TM-012, TM-013, TM-014, TM-016"
+}

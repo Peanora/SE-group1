@@ -1,0 +1,55 @@
+{
+  "case": {
+    "id": "projecteval-07-budget",
+    "source": "RyanLoil/ProjectEval#7",
+    "name": "ProjectEval #7 · Budget Control",
+    "complexity": "medium",
+    "requirement": "Create a website for a budget control application with a chart for tracing the changing of the balance."
+  },
+  "ok": false,
+  "status": "failed",
+  "durationMs": 143807,
+  "usage": {
+    "calls": 40,
+    "inputTokens": 402827,
+    "outputTokens": 39928,
+    "cachedInputTokens": 299136,
+    "unknownUsageCalls": 0,
+    "totalDurationMs": 160002,
+    "byRole": {
+      "spec": {
+        "calls": 11,
+        "inputTokens": 29758,
+        "outputTokens": 14206,
+        "cachedInputTokens": 5632,
+        "unknownUsageCalls": 0,
+        "durationMs": 68446
+      },
+      "engineering": {
+        "calls": 1,
+        "inputTokens": 2638,
+        "outputTokens": 1975,
+        "cachedInputTokens": 1408,
+        "unknownUsageCalls": 0,
+        "durationMs": 12540
+      },
+      "review": {
+        "calls": 2,
+        "inputTokens": 8207,
+        "outputTokens": 3300,
+        "cachedInputTokens": 1536,
+        "unknownUsageCalls": 0,
+        "durationMs": 20471
+      },
+      "coding": {
+        "calls": 26,
+        "inputTokens": 362224,
+        "outputTokens": 20447,
+        "cachedInputTokens": 290560,
+        "unknownUsageCalls": 0,
+        "durationMs": 58545
+      }
+    }
+  },
+  "error": "Coding agent reached turn budget (26) without a passing self-check."
+}

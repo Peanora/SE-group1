@@ -1,0 +1,55 @@
+{
+  "case": {
+    "id": "projecteval-01-bmi",
+    "source": "RyanLoil/ProjectEval#1",
+    "name": "ProjectEval #1 · BMI Calculator",
+    "complexity": "light",
+    "requirement": "Create a web page for a BMI calculator."
+  },
+  "ok": false,
+  "status": "failed",
+  "durationMs": 112621,
+  "usage": {
+    "calls": 40,
+    "inputTokens": 385646,
+    "outputTokens": 31021,
+    "cachedInputTokens": 290176,
+    "unknownUsageCalls": 0,
+    "totalDurationMs": 115594,
+    "byRole": {
+      "spec": {
+        "calls": 11,
+        "inputTokens": 22866,
+        "outputTokens": 10233,
+        "cachedInputTokens": 5632,
+        "unknownUsageCalls": 0,
+        "durationMs": 46756
+      },
+      "engineering": {
+        "calls": 1,
+        "inputTokens": 2534,
+        "outputTokens": 2091,
+        "cachedInputTokens": 0,
+        "unknownUsageCalls": 0,
+        "durationMs": 7339
+      },
+      "review": {
+        "calls": 2,
+        "inputTokens": 7607,
+        "outputTokens": 3299,
+        "cachedInputTokens": 0,
+        "unknownUsageCalls": 0,
+        "durationMs": 11062
+      },
+      "coding": {
+        "calls": 26,
+        "inputTokens": 352639,
+        "outputTokens": 15398,
+        "cachedInputTokens": 284544,
+        "unknownUsageCalls": 0,
+        "durationMs": 50437
+      }
+    }
+  },
+  "error": "probe_browser: Step #1 (assertText) failed: locator.waitFor: Timeout 5000ms exceeded. | No fetch/XHR response observed."
+}

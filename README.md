@@ -176,13 +176,7 @@ node scripts/derive-design.mjs examples/periodical.srs.json --markdown
 
 点击名称可查看官方说明。安装并登录所需工具后，到「本机 CLI」点「重新检测」。找不到入口时可[手动指定程序路径](docs/DESKTOP.md#本机-cli)。
 
-## WebTestBench 独立评测
-
-在已安装依赖的检出目录运行 `npm run benchmark:webtest -- --case 0049`。默认用固定脚本检查预约冲突及两项正常操作，不调用模型。命令使用独立的临时目录和本机随机端口，可与工作台并行运行。首次运行会下载公开样本和构建依赖。
-
-参见 [WebTestBench 接入与评分](docs/WEBTESTBENCH.md)，了解如何运行另外两题、显式启用模型、导出官方评分输入和核对未执行项。
-
-Taskflow 会检查 Codex 和 Claude Code 的登录状态。给角色分配 Codex 需要原生程序和 ChatGPT 登录。Pi、OpenCode 和 Gemini CLI 的登录状态请在工具内确认。
+Taskflow 会检查 Codex 和 Claude Code 的登录状态。给角色分配 Codex 需要原生程序和 ChatGPT 登录。Pi、OpenCode、Antigravity 和 Gemini CLI 的登录状态请在工具内确认。
 
 ### 使用 API
 
@@ -206,6 +200,12 @@ Taskflow 会检查 Codex 和 Claude Code 的登录状态。给角色分配 Codex
 工作台使用本地文件保存项目与运行记录，SQLite 维护索引和台账。界面配置的 API 密钥加密保存在本机，有权同时读取密文和密钥文件的人仍能解密。请勿提交个人配置、运行数据或凭据。
 
 </details>
+
+## WebTestBench 独立评测
+
+在已安装依赖的检出目录运行 `npm run benchmark:webtest -- --case 0049`。默认用固定脚本检查预约冲突及两项正常操作，不调用模型。命令使用独立的临时目录和本机随机端口，可与工作台并行运行。首次运行会下载公开样本和构建依赖。
+
+参见 [WebTestBench 接入与评分](docs/WEBTESTBENCH.md)，了解如何运行另外两题、显式启用模型、导出官方评分输入和核对未执行项。
 
 ## 项目类型
 

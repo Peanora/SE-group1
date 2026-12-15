@@ -1,0 +1,63 @@
+{
+  "case": {
+    "id": "projecteval-01-bmi",
+    "source": "RyanLoil/ProjectEval#1",
+    "name": "ProjectEval #1 · BMI Calculator",
+    "complexity": "light",
+    "requirement": "Create a web page for a BMI calculator."
+  },
+  "ok": false,
+  "status": "failed",
+  "durationMs": 150343,
+  "usage": {
+    "calls": 28,
+    "inputTokens": 292571,
+    "outputTokens": 47209,
+    "cachedInputTokens": 214528,
+    "unknownUsageCalls": 0,
+    "totalDurationMs": 164087,
+    "byRole": {
+      "spec": {
+        "calls": 11,
+        "inputTokens": 25462,
+        "outputTokens": 11275,
+        "cachedInputTokens": 5632,
+        "unknownUsageCalls": 0,
+        "durationMs": 75841
+      },
+      "engineering": {
+        "calls": 1,
+        "inputTokens": 2442,
+        "outputTokens": 1859,
+        "cachedInputTokens": 1408,
+        "unknownUsageCalls": 0,
+        "durationMs": 6201
+      },
+      "review": {
+        "calls": 2,
+        "inputTokens": 7079,
+        "outputTokens": 2916,
+        "cachedInputTokens": 1536,
+        "unknownUsageCalls": 0,
+        "durationMs": 9674
+      },
+      "coding": {
+        "calls": 13,
+        "inputTokens": 252949,
+        "outputTokens": 29215,
+        "cachedInputTokens": 205440,
+        "unknownUsageCalls": 0,
+        "durationMs": 67949
+      },
+      "verification": {
+        "calls": 1,
+        "inputTokens": 4639,
+        "outputTokens": 1944,
+        "cachedInputTokens": 512,
+        "unknownUsageCalls": 0,
+        "durationMs": 4422
+      }
+    }
+  },
+  "error": "保护路径包含链接、硬链接或非普通文件，已拒绝访问。"
+}

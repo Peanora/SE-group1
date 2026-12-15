@@ -1,0 +1,63 @@
+{
+  "case": {
+    "id": "projecteval-06-todo",
+    "source": "RyanLoil/ProjectEval#6",
+    "name": "ProjectEval #6 · Todo Application",
+    "complexity": "medium",
+    "requirement": "Create a website for a Todo application, additional chart for analysis will be better."
+  },
+  "ok": false,
+  "status": "failed",
+  "durationMs": 146834,
+  "usage": {
+    "calls": 42,
+    "inputTokens": 402269,
+    "outputTokens": 41785,
+    "cachedInputTokens": 291328,
+    "unknownUsageCalls": 0,
+    "totalDurationMs": 146545,
+    "byRole": {
+      "spec": {
+        "calls": 11,
+        "inputTokens": 23452,
+        "outputTokens": 11777,
+        "cachedInputTokens": 5632,
+        "unknownUsageCalls": 0,
+        "durationMs": 51194
+      },
+      "engineering": {
+        "calls": 1,
+        "inputTokens": 2465,
+        "outputTokens": 2146,
+        "cachedInputTokens": 1408,
+        "unknownUsageCalls": 0,
+        "durationMs": 7067
+      },
+      "review": {
+        "calls": 2,
+        "inputTokens": 7733,
+        "outputTokens": 3690,
+        "cachedInputTokens": 1536,
+        "unknownUsageCalls": 0,
+        "durationMs": 22308
+      },
+      "coding": {
+        "calls": 26,
+        "inputTokens": 355843,
+        "outputTokens": 18449,
+        "cachedInputTokens": 282240,
+        "unknownUsageCalls": 0,
+        "durationMs": 52208
+      },
+      "verification": {
+        "calls": 2,
+        "inputTokens": 12776,
+        "outputTokens": 5723,
+        "cachedInputTokens": 512,
+        "unknownUsageCalls": 0,
+        "durationMs": 13768
+      }
+    }
+  },
+  "error": "保护路径包含链接、硬链接或非普通文件，已拒绝访问。"
+}

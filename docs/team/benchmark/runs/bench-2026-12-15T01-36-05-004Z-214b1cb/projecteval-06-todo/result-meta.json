@@ -1,0 +1,55 @@
+{
+  "case": {
+    "id": "projecteval-06-todo",
+    "source": "RyanLoil/ProjectEval#6",
+    "name": "ProjectEval #6 · Todo Application",
+    "complexity": "medium",
+    "requirement": "Create a website for a Todo application, additional chart for analysis will be better."
+  },
+  "ok": false,
+  "status": "failed",
+  "durationMs": 117730,
+  "usage": {
+    "calls": 40,
+    "inputTokens": 402162,
+    "outputTokens": 38325,
+    "cachedInputTokens": 291968,
+    "unknownUsageCalls": 0,
+    "totalDurationMs": 123433,
+    "byRole": {
+      "spec": {
+        "calls": 11,
+        "inputTokens": 25930,
+        "outputTokens": 12304,
+        "cachedInputTokens": 5632,
+        "unknownUsageCalls": 0,
+        "durationMs": 48326
+      },
+      "engineering": {
+        "calls": 1,
+        "inputTokens": 2669,
+        "outputTokens": 1744,
+        "cachedInputTokens": 1408,
+        "unknownUsageCalls": 0,
+        "durationMs": 5799
+      },
+      "review": {
+        "calls": 2,
+        "inputTokens": 7715,
+        "outputTokens": 3678,
+        "cachedInputTokens": 1536,
+        "unknownUsageCalls": 0,
+        "durationMs": 11776
+      },
+      "coding": {
+        "calls": 26,
+        "inputTokens": 365848,
+        "outputTokens": 20599,
+        "cachedInputTokens": 283392,
+        "unknownUsageCalls": 0,
+        "durationMs": 57532
+      }
+    }
+  },
+  "error": "probe_browser: Step #11 (assertText) failed: Matched 1 target(s) but none contained \"3\"; actual texts: [\"2\"]. locator.waitFor: Timeout 5000ms exceeded. | 请求失败（400） | 未完成 | Recent responses: GET /api/todos 200, GET /api/todos/stats 200, POST /api/todos 201, GET /api/todos 200, GET /api/todos/stats 200, POST /api/todos 201, GET /api/todos 200, GET /api/todos/stats 200, POST /api/todos 400"
+}

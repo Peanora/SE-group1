@@ -1,0 +1,63 @@
+{
+  "case": {
+    "id": "projecteval-01-bmi",
+    "source": "RyanLoil/ProjectEval#1",
+    "name": "ProjectEval #1 · BMI Calculator",
+    "complexity": "light",
+    "requirement": "Create a web page for a BMI calculator."
+  },
+  "ok": false,
+  "status": "failed",
+  "durationMs": 118960,
+  "usage": {
+    "calls": 33,
+    "inputTokens": 257207,
+    "outputTokens": 28942,
+    "cachedInputTokens": 164480,
+    "unknownUsageCalls": 0,
+    "totalDurationMs": 120201,
+    "byRole": {
+      "spec": {
+        "calls": 11,
+        "inputTokens": 23125,
+        "outputTokens": 9950,
+        "cachedInputTokens": 5632,
+        "unknownUsageCalls": 0,
+        "durationMs": 54316
+      },
+      "engineering": {
+        "calls": 1,
+        "inputTokens": 2314,
+        "outputTokens": 1838,
+        "cachedInputTokens": 1408,
+        "unknownUsageCalls": 0,
+        "durationMs": 6912
+      },
+      "review": {
+        "calls": 2,
+        "inputTokens": 6994,
+        "outputTokens": 3122,
+        "cachedInputTokens": 1536,
+        "unknownUsageCalls": 0,
+        "durationMs": 11886
+      },
+      "coding": {
+        "calls": 16,
+        "inputTokens": 212027,
+        "outputTokens": 12252,
+        "cachedInputTokens": 150912,
+        "unknownUsageCalls": 0,
+        "durationMs": 40912
+      },
+      "verification": {
+        "calls": 3,
+        "inputTokens": 12747,
+        "outputTokens": 1780,
+        "cachedInputTokens": 4992,
+        "unknownUsageCalls": 0,
+        "durationMs": 6175
+      }
+    }
+  },
+  "error": "Missing assigned UI case IDs: TM-002, TM-004, TM-013, TM-014"
+}
