@@ -15,6 +15,7 @@
     "dev": "node --watch server.mjs",
     "check": "npm run ui:typecheck && npm run server:typecheck && node scripts/check-syntax.mjs",
     "test": "node scripts/run-tests.mjs --layer all",
+    "benchmark:webtest": "node scripts/benchmark-webtest.mjs",
     "test:unit": "node scripts/run-tests.mjs --layer unit",
     "test:integration": "node scripts/run-tests.mjs --layer integration",
     "test:e2e": "node scripts/run-tests.mjs --layer e2e",
@@ -54,6 +55,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "electron": "45.7.0",
+    "fflate": "0.8.4",
     "prettier": "^3.10.1",
     "typescript": "7.0.2",
     "vite": "8.3.8"
