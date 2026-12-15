@@ -49,6 +49,94 @@ function mock(reply) {
 }
 const ok = ({ input }) => ({ content: http(tags(input)) });
 
+test('untagged endpoints and nonfunctional checks follow relevant features, each obligation has one owner', () => {
+  const plan = {
+    requirements: ['登录账号', '查看活动', '发布活动', '正式报名', '名册导出', '取消参与'].map((title, i) => ({ id: ids[i], title })),
+    apiRoutes: ['POST /login：登录账号', 'GET /csv：名册导出', 'GET /csv：名册导出', 'DELETE /join：取消参与'],
+    nonFunctionalRequirements: [{ id: 'NFR-001' }, { id: 'NFR-002', owner: ids[0] }],
+  };
+  const rows = [
+    { id: 'TM-X', reqId: 'NFR-001', dimension: '名册导出一致性', scenario: '并发名册导出' },
+    { id: 'TM-Y', reqId: 'NFR-002', dimension: '名册导出身份验证' },
+    { id: 'TM-Z', reqId: ids[5], dimension: '取消参与' },
+  ];
+  const batches = planScriptBatches({ spec: plan, testPlan: { testMatrix: rows } }).filter(b => b.kind === 'http');
+  const exports = batches.find(b => b.ids.includes(ids[4]));
+  assert.deepEqual(exports.routes, plan.apiRoutes.slice(2));
+  assert.deepEqual(exports.rows, [rows[0], rows[2]]);
+  assert.deepEqual(batches[0].rows, [rows[1]]);
+  assert.deepEqual(batches.flatMap(b => b.routes), [...new Set(plan.apiRoutes)]);
+  assert.equal(plan.apiRoutes.length, 4);
+  const children = splitScriptBatch(exports, plan);
+  assert.deepEqual(children.map(child => child.routes), [[plan.apiRoutes[1]], [plan.apiRoutes[3]]]);
+  assert.deepEqual(children.flatMap(child => child.rows), exports.rows);
+});
+
+test('single-requirement splits never assign a whole endpoint suite or restart check twice', () => {
+  const parent = { kind: 'http', ids: [ids[0]], routes: ['/a', '/b'], rows: [{ id: 'A' }, { id: 'B' }],
+    clauses: [{ text: 'first' }, { text: 'second' }], persistence: true };
+  const children = splitScriptBatch(parent, spec);
+  assert.deepEqual(children.flatMap(b => b.routes), parent.routes);
+  assert.deepEqual(children.flatMap(b => b.rows), parent.rows);
+  assert.deepEqual(children.flatMap(b => b.clauses), parent.clauses);
+  assert.equal(children.filter(b => b.persistence).length, 1);
+});
+
+test('a missing matrix row after splitting reopens only the child responsible for that row', async () => {
+  const testMatrix = ['TM-A', 'TM-B'].map(id => ({ id, reqId: ids[0], scenario: 'case ' + id }));
+  const data = { ...options, spec: { requirements: spec.requirements.slice(0, 1) }, testPlan: { testMatrix } };
+  const llm = mock((entry, i) => i === 1 ? { finishReason: 'length', content: '' } : ok(entry));
+  const previousScripts = await generateAcceptanceScripts({ ...data, llm });
+  assert.equal(previousScripts.parts.length, 2);
+  const retry = mock(ok);
+  const feedback = { issues: [{ target: 'http.test.mjs', matrixGap: testMatrix[1] }] };
+  const repaired = await generateAcceptanceScripts({ ...data, llm: retry, previousScripts, feedback });
+  assert.equal(retry.calls.length, 1);
+  assert.equal(repaired.parts[0], previousScripts.parts[0]);
+  assert.match(retry.calls[0].input, /Assigned test matrix\s+\[\{"id":"TM-B"/u);
+  const legacy = mock(ok);
+  await generateAcceptanceScripts({ ...data, llm: legacy, previousScripts,
+    feedback: { issues: [{ target: 'http.test.mjs', matrixGap: { reqId: ids[0] } }] } });
+  assert.equal(legacy.calls.length, 2);
+});
+
+test('HTTP authoring shares earlier case titles after splitting and resuming, without copying test source', async () => {
+  const snapshots = [];
+  const llm = mock((entry, index) => {
+    if (index === 2) return { finishReason: 'length', content: '' };
+    if (index === 5) throw Error('interrupted');
+    return { content: http(tags(entry.input) + ' scope-' + index).replace('const login', '// PRIVATE_HELPER\nconst login') };
+  });
+  await assert.rejects(generateAcceptanceScripts({ ...options, llm, onHttpDraft: d => snapshots.push(d) }), /interrupted/u);
+  assert.match(llm.calls[2].input, /scope-1 home/u);
+  assert.match(llm.calls[3].input, /scope-3 home/u);
+  const retry = mock(ok);
+  await generateAcceptanceScripts({ ...options, llm: retry, httpDraft: snapshots.at(-1) });
+  assert.equal(retry.calls.length, 1);
+  for (const n of [1, 3, 4]) assert.ok(retry.calls[0].input.includes('scope-' + n + ' home'));
+  assert.doesNotMatch(retry.calls[0].input, /PRIVATE_HELPER/u);
+});
+
+test('fresh HTTP scripts include an identical isolated case once and retain distinct assertions and frozen revisions', async () => {
+  const header = [
+    'import test from "node:test"; import assert from "node:assert/strict";',
+    'import { requestJson, resetApp } from "./harness.mjs";',
+  ].join('\n');
+  const example = (title, path) => `test("${title}", async () => { await resetApp(); assert.equal((await requestJson("${path}")).status, 200); });`;
+  const repeated = example('[REQ-001] check login', '/login');
+  const author = ({ input }, i) => ({
+    content: [header, repeated, repeated, example(tags(input) + ' own task', '/task-' + i),
+      example('[REQ-001] check login', '/session-' + i)].join('\n'),
+  });
+  const llm = mock(author);
+  const result = await generateAcceptanceScripts({ ...options, llm });
+  assert.equal(llm.calls.length, 3);
+  assert.equal(result.httpTestCode.split(repeated).length - 1, 1);
+  assert.equal(validateAcceptanceScript(result.httpTestCode).testCount, 7);
+  const revised = await generateAcceptanceScripts({ ...options, llm: mock(author), previousScripts: result });
+  assert.equal(validateAcceptanceScript(revised.httpTestCode).testCount, 12);
+});
+
 test('acceptance batches select relevant inputs and merge independent modules without duplicate bindings', async () => {
   const llm = mock(ok);
   const result = await generateAcceptanceScripts({ ...options, llm });
