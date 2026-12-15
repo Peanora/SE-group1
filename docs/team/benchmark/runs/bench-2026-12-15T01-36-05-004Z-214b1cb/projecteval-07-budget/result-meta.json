@@ -1,0 +1,63 @@
+{
+  "case": {
+    "id": "projecteval-07-budget",
+    "source": "RyanLoil/ProjectEval#7",
+    "name": "ProjectEval #7 · Budget Control",
+    "complexity": "medium",
+    "requirement": "Create a website for a budget control application with a chart for tracing the changing of the balance."
+  },
+  "ok": false,
+  "status": "failed",
+  "durationMs": 147391,
+  "usage": {
+    "calls": 42,
+    "inputTokens": 396190,
+    "outputTokens": 44808,
+    "cachedInputTokens": 282240,
+    "unknownUsageCalls": 0,
+    "totalDurationMs": 151667,
+    "byRole": {
+      "spec": {
+        "calls": 11,
+        "inputTokens": 28264,
+        "outputTokens": 12735,
+        "cachedInputTokens": 5632,
+        "unknownUsageCalls": 0,
+        "durationMs": 56866
+      },
+      "engineering": {
+        "calls": 1,
+        "inputTokens": 2474,
+        "outputTokens": 2096,
+        "cachedInputTokens": 1408,
+        "unknownUsageCalls": 0,
+        "durationMs": 7128
+      },
+      "review": {
+        "calls": 2,
+        "inputTokens": 7768,
+        "outputTokens": 3792,
+        "cachedInputTokens": 1536,
+        "unknownUsageCalls": 0,
+        "durationMs": 13421
+      },
+      "coding": {
+        "calls": 26,
+        "inputTokens": 342057,
+        "outputTokens": 20937,
+        "cachedInputTokens": 272640,
+        "unknownUsageCalls": 0,
+        "durationMs": 62163
+      },
+      "verification": {
+        "calls": 2,
+        "inputTokens": 15627,
+        "outputTokens": 5248,
+        "cachedInputTokens": 1024,
+        "unknownUsageCalls": 0,
+        "durationMs": 12089
+      }
+    }
+  },
+  "error": "保护路径包含链接、硬链接或非普通文件，已拒绝访问。"
+}

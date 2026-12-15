@@ -1,0 +1,76 @@
+name: Taskflow Benchmark & Quality Patrol Bot
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: 'Benchmark suite (projecteval / builtin / all)'
+        required: false
+        default: 'projecteval'
+      cases:
+        description: 'Optional comma-separated case IDs'
+        required: false
+        default: ''
+      dry_run:
+        description: 'Run deterministic dry-run without LLM API calls'
+        required: false
+        default: 'false'
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: benchmark-patrol-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  patrol:
+    name: Benchmark Patrol & Degradation Detection
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Run Benchmark Patrol Bot
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          LLM_API_KEY: ${{ secrets.BENCHMARK_LLM_API_KEY || secrets.PR_BOT_API_KEY }}
+          LLM_BASE_URL: ${{ vars.BENCHMARK_LLM_BASE_URL || vars.PR_BOT_BASE_URL || 'https://api.deepseek.com/v1' }}
+          LLM_MODEL: ${{ vars.BENCHMARK_LLM_MODEL || vars.PR_BOT_MODEL || 'deepseek-chat' }}
+          BENCHMARK_WEBHOOK_URL: ${{ secrets.BENCHMARK_WEBHOOK_URL }}
+        run: |
+          SUITE="${{ github.event.inputs.suite || 'projecteval' }}"
+          CASES="${{ github.event.inputs.cases || '' }}"
+          DRY_RUN="${{ github.event.inputs.dry_run || 'false' }}"
+          ARGS="--suite ${SUITE}"
+          if [ -n "$CASES" ]; then ARGS="$ARGS --cases $CASES"; fi
+          if [ "$DRY_RUN" = "true" ] || [ -z "$LLM_API_KEY" ]; then
+            echo "未检测到 LLM_API_KEY 或指定了 dry_run，自动切换 --dry-run 演练模式。"
+            ARGS="$ARGS --dry-run"
+          fi
+          node scripts/benchmark-patrol-bot.mjs $ARGS
+
+      - name: Upload Benchmark Report & Trend Chart
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-patrol-report-${{ github.sha }}
+          path: docs/team/benchmark/
