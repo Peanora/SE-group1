@@ -32,7 +32,21 @@ npm run benchmark:webtest -- --case 0029 --dist D:\Bench\WebTestBench_0029\dist
 
 ## 评测模型
 
-需要用量授权。`--live` 会将题目原文和页面快照发送给配置的模型。命令只使用启动进程的环境变量 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY` 等，不读取工作台的项目设置，不会自动载入工作区的 `.env`。需要时使用 Node 的 `--env-file` 指定自己的配置文件，文件应放在 Git 之外。选择以下一条命令即可，每次运行都会重新生成用例。
+需要用量授权。`--live` 会将题目原文和页面快照发送给配置的模型。每次运行都会重新生成用例，勾选评分会产生额外请求。命令不读取工作台项目设置，也不会自动载入工作区的 `.env`。
+
+### 通过本机 Codex 并行运行三题
+
+```powershell
+npm run benchmark:webtest -- --case 0049,0040,0042 --parallel 3 --live --codex --model gpt-6.3-astra --judge
+```
+
+`--codex` 使用本机 Codex CLI 已登录的 ChatGPT 账户，联网消耗该账户的额度。默认模型为 `gpt-6.3-astra`。程序优先使用桌面应用提供的 `CODEX_APP_RUNTIME_CLI_PATH`。独立终端可把 `TASKFLOW_CODEX_EXE` 设为支持该入口的 Codex 可执行文件绝对路径。登录或调用失败时不会切换到工作台模型。测试生成与评分分别发起纯文本请求，均使用指定模型。
+
+`--case` 接受英文逗号分隔的不重复题号。`--parallel` 控制同时运行的题数，默认 1，最多 4。同一题内部按顺序规划、分批生成、执行和匹配。每题独立构建并启动浏览器，报告归入同一运行目录。单题失败不影响其他题，已完成的结果会保留。`report.json` 中的 `requests` 按阶段记录模型、耗时及令牌数，`usage` 汇总请求和未知用量。`--dist` 仅支持单题。
+
+### 通过 API 环境变量运行
+
+未指定 `--codex` 时使用启动进程的 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY` 等。需要时使用 Node 的 `--env-file` 指定自己的配置文件，文件应放在 Git 之外。选择以下一条命令即可。
 
 ```powershell
 # 仅运行测试模型，导出结果
@@ -41,6 +55,8 @@ npm run benchmark:webtest -- --case 0049 --live
 # 运行测试模型，另调用同一配置的模型匹配测试项
 npm run benchmark:webtest -- --case 0049 --live --judge
 ```
+
+### 运行与判分
 
 1. 对首页进行 DOM 探测。复用 Taskflow 的 Playwright 规划器与生成器，黑盒模式仅传需求与当次页面内容，候选源码、固定脚本和标准答案不进入测试提示词。为保留首次结果，关闭白盒修复。
 2. 使用受控夹具在 Edge 桌面 1280×800 串行执行所有生成场景，不在首个业务失败处中断。每项使用全新浏览器上下文。查看 `plan.json`、`tests.mjs`、`initial-page.txt` 和 `evidence.json` 核验预期、脚本、错误及快照。生成脚本依赖运行器夹具，应通过平台执行。

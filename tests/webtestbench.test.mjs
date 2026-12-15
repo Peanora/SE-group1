@@ -127,3 +127,39 @@ test('WebTestBench rejects untrusted generated JS and does not award mismatched 
   assert.equal(rows[0].status, 'unknown');
   assert.equal(renderResults(rows), '');
 });
+
+test('WebTestBench supports explicitly selected parallel Astra cases with isolated account routing', async () => {
+  const { codexConfig } = await import('../scripts/benchmark-webtest.mjs');
+  const opts = parseOptions(['--case', '0049,0040,0042', '--parallel', '3', '--live', '--codex', '--judge']);
+  assert.deepEqual(opts.ids, ['0049', '0040', '0042']);
+  assert.equal(opts.parallel, 3);
+  const config = await codexConfig(opts, { CODEX_APP_RUNTIME_CLI_PATH: process.execPath, LLM_API_KEY: 'ignored' },
+    async exe => exe === process.execPath);
+  assert.equal(config.model, 'gpt-6.3-astra');
+  assert.equal(config.apiKey, '');
+  assert.equal(config.baseUrl, 'https://codex.taskflow.invalid');
+  await assert.rejects(codexConfig(opts, {}, async () => false), /Codex/);
+  for (const args of [['--codex'], ['--case', '0049,0049'], ['--case', '0040,0049', '--dist', '.'],
+    ['--case', '0040,0000'], ['--parallel', '0'], ['--parallel', '2.5'], ['--live', '--model', 'ignored']]) {
+    assert.throws(() => parseOptions(args));
+  }
+});
+
+test('WebTestBench keeps sibling runs and respects parallelism when one fails', async () => {
+  const { runBatch } = await import('../scripts/benchmark-webtest.mjs');
+  const opts = parseOptions(['--case', '0049,0040,0042', '--parallel', '2']);
+  let active = 0, peak = 0;
+  const ids = [];
+  const results = await runBatch(opts, new AbortController().signal, async ({ id }) => {
+    ids.push(id);
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setImmediate(resolve));
+    active--;
+    if (id === '0040') throw new Error('fixture');
+    return { status: 'completed' };
+  });
+  assert.equal(peak, 2);
+  assert.deepEqual(ids, opts.ids);
+  assert.deepEqual(results.map(r => r.status), ['completed', 'error', 'completed']);
+  assert.equal(results[1].error, 'fixture');
+});
