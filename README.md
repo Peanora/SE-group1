@@ -1,51 +1,100 @@
-<h1 align="center">
-  <img src="docs/readme/taskflow.svg" width="50" height="50" alt=""><br>
-  Taskflow
-</h1>
+<h1 align="center">Taskflow</h1>
+
+<p align="center">
+  <kbd>Windows x64</kbd> <kbd>Node.js ≥ 22.21</kbd> <kbd>17 款 CLI</kbd> <kbd>5 个研发角色</kbd>
+</p>
 
 <p align="center"><strong>从需求评审到交付复验，让不同的编程 Agent 在同一个项目里协作。</strong></p>
 
 <p align="center">
-  <kbd>Windows x64</kbd> <kbd>Node.js ≥ 22.21</kbd> <kbd>17 款 CLI</kbd> <kbd>5 个角色</kbd>
-</p>
-
-<p align="center">
-  <a href="#快速开始">快速开始</a> ·
-  <a href="#接入模型">接入模型</a> ·
+  <a href="#支持的-cli">CLI</a> ·
+  <a href="#快速开始">启动</a> ·
+  <a href="#接入模型">模型</a> ·
   <a href="#从需求到交付">示例</a> ·
   <a href="#应用与技术栈">技术栈</a> ·
   <a href="#排障与恢复">排障</a> ·
   <a href="#开发与文档">文档</a>
 </p>
 
-[![Taskflow 桌面端。左侧切换项目，中间补充校园活动报名规则，右侧预览十步标准流程。](docs/readme/desktop.png)](docs/readme/desktop.png)
+---
 
-Taskflow 是一款运行在本机的多 Agent 研发工作台。你可以在桌面端直接使用熟悉的 CLI，也可以把需求、设计、测试、编码和审查分别交给不同模型，自己决定什么时候批准、退回或继续。
-
-做报名系统时，**有人取消报名，空出来的名额给谁？** 你可以在需求会议里定下递补规则，沿着任务图找到实现这条规则的提交，再对照测试记录和交付包，核实候补顺序。
+## 核心功能
 
 <table>
 <tr>
 <td width="50%" valign="top">
-<strong>在项目里切换 CLI</strong><br>
-同一目录下可以打开多个交互会话。返回列表后进程继续运行，切回来还能看到刚才的输出。文件、Git 差异和流程进度就在旁边。
+
+### 原生 CLI 会话
+
+在同一项目里打开多个终端，随时切换 Codex、Claude Code 等工具。返回列表时会话继续运行，切回来可以回看输出、查文件和比较 Git 差异。
+
+[桌面端指南 →](docs/DESKTOP.md)
+
 </td>
 <td width="50%" valign="top">
-<strong>给每个角色选模型</strong><br>
-让 Claude Code 梳理需求，Codex 编码，再由另一个模型审查。也可以把同一服务套用到全部角色，沿用已有的兼容 API。
+
+### 多模型分工
+
+为需求、设计、测试、编码和审查分别选择 CLI 或 API。可以让 Claude Code 梳理需求，交给 Codex 编码，再由另一个模型审查。
+
+[配置研发角色 →](#接入模型)
+
 </td>
 </tr>
 <tr>
-<td valign="top">
-<strong>先看计划，再放行</strong><br>
-产品、架构、测试三方讨论需求。确认后查看任务依赖、甘特图和关键路径，也可以调整审批点，锁定工作流版本。
+<td width="50%" valign="top">
+
+### 需求评审与任务编排
+
+产品、架构、测试三方讨论需求。你可以批准或退回修订，查看任务依赖、甘特图与关键路径，按项目调整审批点并锁定工作流版本。
+
+[跟着示例走一遍 →](#从需求到交付)
+
 </td>
-<td valign="top">
-<strong>沿着失败记录返工</strong><br>
-从失败用例查看脚本、执行日志和候选提交。修订后重跑受影响的步骤，封包后再到干净目录验证，保留每次运行的记录。
+<td width="50%" valign="top">
+
+### 独立验收与返工
+
+从失败用例追到脚本、日志和候选提交。修订后重跑受影响的步骤。交付前，在干净目录解压 ZIP，重新启动应用并复验。
+
+[恢复中断的任务 →](#排障与恢复)
+
 </td>
 </tr>
 </table>
+
+## 支持的 CLI
+
+**交互终端与角色分配** · 这 5 款 CLI 既可以独立运行，也可以在自动流程中承担研发角色。
+
+<p>
+  <a href="https://github.com/openai/codex"><kbd>Codex</kbd></a> &nbsp;
+  <a href="https://code.claude.com/docs/en/overview"><kbd>Claude Code</kbd></a> &nbsp;
+  <a href="https://pi.dev/"><kbd>Pi</kbd></a> &nbsp;
+  <a href="https://opencode.ai/docs/cli/"><kbd>OpenCode</kbd></a> &nbsp;
+  <a href="https://github.com/google-gemini/gemini-cli"><kbd>Gemini CLI</kbd></a>
+</p>
+
+**交互终端** · 以下 12 款工具可在项目目录中启动，使用各自的账户和权限。
+
+<p>
+  <a href="https://cursor.com/cli"><kbd>Cursor Agent</kbd></a> &nbsp;
+  <a href="https://antigravity.google/docs/getting-started/?tab=cli"><kbd>Antigravity</kbd></a> &nbsp;
+  <a href="https://github.com/MoonshotAI/kimi-code"><kbd>Kimi Code CLI</kbd></a> &nbsp;
+  <a href="https://hermesagent.com/docs"><kbd>Hermes Agent</kbd></a> &nbsp;
+  <a href="https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli"><kbd>GitHub Copilot</kbd></a><br>
+  <a href="https://github.com/QwenLM/qwen-code"><kbd>Qwen Code</kbd></a> &nbsp;
+  <a href="https://docs.factory.com/droid-cli/quickstart"><kbd>Factory Droid</kbd></a> &nbsp;
+  <a href="https://aider.chat/"><kbd>Aider</kbd></a> &nbsp;
+  <a href="https://ampcode.com/docs"><kbd>Amp</kbd></a> &nbsp;
+  <a href="https://docs.cline.bot/usage/cli-overview"><kbd>Cline</kbd></a> &nbsp;
+  <a href="https://goose-docs.ai/docs/quickstart/"><kbd>Goose</kbd></a> &nbsp;
+  <a href="https://kiro.dev/docs/cli/"><kbd>Kiro CLI</kbd></a>
+</p>
+
+点击工具名称查看官方说明。安装并登录后，打开「本机 CLI」点「重新检测」。找不到工具时可[手动指定程序路径](docs/DESKTOP.md#本机-cli)。
+
+---
 
 ## 快速开始
 
@@ -89,29 +138,7 @@ node scripts/derive-design.mjs examples/periodical.srs.json --markdown
 - **角色分工**　点「本机 CLI → 分配角色」，按行选择或「套用到全部」，再点「保存并应用」。Taskflow 校验本轮允许的工具请求，再交给工作流执行。
 - **兼容 API**　在「模型设置 → API 服务」填写基础地址、模型名和所需密钥，再到「Agent 角色」绑定。选择兼容 Chat Completions 且支持所需工具调用的服务。
 
-<table>
-<tr>
-<td width="50%" valign="top">
-<a href="docs/readme/cli.png"><img src="docs/readme/cli.png" alt="本机 CLI 列表，显示安装、登录和角色分配状态"></a>
-<strong>本机检测</strong> · 示例机器发现了三个入口，其中两个已登录。Copilot 启动器可能仍需安装工具。
-</td>
-<td width="50%" valign="top">
-<a href="docs/readme/roles.png"><img src="docs/readme/roles.png" alt="五个角色分别绑定 Claude Code 与 Codex 的配置示例"></a>
-<strong>混合分工</strong> · 需求、测试和审查使用 Claude Code，设计和编码使用 Codex。主管与需求分析共用一个配置。
-</td>
-</tr>
-</table>
-
-### 支持的 CLI
-
-点击工具名称查看官方说明。安装后在「本机 CLI」点「重新检测」。
-
-| 接入方式 | 工具 |
-| --- | --- |
-| 交互终端及角色分配 · 5 款 | [Codex](https://github.com/openai/codex) · [Claude Code](https://code.claude.com/docs/en/overview) · [Pi](https://pi.dev/) · [OpenCode](https://opencode.ai/docs/cli/) · [Gemini CLI](https://github.com/google-gemini/gemini-cli) |
-| 交互终端 · 12 款 | [Cursor Agent](https://cursor.com/cli) · [Antigravity](https://antigravity.google/docs/getting-started/?tab=cli) · [Kimi Code CLI](https://github.com/MoonshotAI/kimi-code) · [Hermes Agent](https://hermesagent.com/docs) · [GitHub Copilot](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli) · [Qwen Code](https://github.com/QwenLM/qwen-code) · [Factory Droid](https://docs.factory.com/droid-cli/quickstart) · [Aider](https://aider.chat/) · [Amp](https://ampcode.com/docs) · [Cline](https://docs.cline.bot/usage/cli-overview) · [Goose](https://goose-docs.ai/docs/quickstart/) · [Kiro CLI](https://kiro.dev/docs/cli/) |
-
-Codex 的角色适配需要原生程序和 ChatGPT 登录。Taskflow 会检查 Codex 与 Claude Code 的登录状态。Pi、OpenCode 和 Gemini CLI 检测到程序后显示「登录待核实」。具体入口与环境变量见[本机 CLI 对照表](docs/DESKTOP.md#本机-cli)，接入范围以[程序目录](desktop/cli/catalog.mjs)和[角色适配器](desktop/cli/model.mjs)为准。
+Codex 的角色适配需要原生程序和 ChatGPT 登录。Taskflow 会检查 Codex 与 Claude Code 的登录状态。Pi、OpenCode 和 Gemini CLI 检测到程序后显示「登录待核实」。接入范围以[程序目录](desktop/cli/catalog.mjs)和[角色适配器](desktop/cli/model.mjs)为准。
 
 > **用量与权限**　咨询主管、启动工作流、部分重试和直接操作 CLI 都可能消耗模型额度。直接启动 CLI 不会自动发送项目需求。自动流程会把完成该步所需的上下文交给选中的服务。绑定的 CLI 不可用时，Taskflow 会提示检查配置，不会自动改用其他 API。
 
@@ -142,7 +169,7 @@ Codex 的角色适配需要原生程序和 ChatGPT 登录。Taskflow 会检查 C
 >
 > 管理员发布活动并设置名额。学生可以报名、取消报名，查看自己的报名状态。名额已满时，按申请顺序进入候补队列。
 
-接着补充「有人取消报名时，按顺序递补第一位候补学生。重复提交不能多占名额，服务重启后仍要保留候补顺序。」并发送。点「流程预览」即可看到首页截图中的状态。这时只是保存了需求，尚未开发。
+接着补充「有人取消报名时，按顺序递补第一位候补学生。重复提交不能多占名额，服务重启后仍要保留候补顺序。」并发送。点「流程预览」可以查看待执行的十个步骤。此时项目只保存了需求，开发尚未开始。
 
 想换个项目，可以导入[工单协作系统](examples/issue-tracker.md)或[校园图书借阅系统](examples/library-system.md)。
 
@@ -170,8 +197,6 @@ Codex 的角色适配需要原生程序和 ChatGPT 登录。Taskflow 会检查 C
 | **执行与编排** | 报名和取消接口依赖哪些任务？打开任务编排图、甘特图或增量提交查看。 |
 | **测试与审查** | HTTP 用例是否覆盖重复报名和服务重启？浏览器里小陈的状态是否更新？失败时能否找到对应日志？ |
 | **交付与复盘** | 独立审查是否仍有阻塞项？解压后的同一份 ZIP 是否通过复验？按本轮记录预览成品、浏览源码或下载。 |
-
-[![工作流配置中的标准十步流程。可查看节点依赖、审批选项、校验结果和版本锁定。](docs/readme/workflow.png)](docs/readme/workflow.png)
 
 <details>
 <summary><strong>标准 Web 流程的 10 个执行节点与产物</strong></summary>
