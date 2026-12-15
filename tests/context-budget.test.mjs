@@ -222,3 +222,30 @@ test('delivery context enforces maxTotalInputTokens budget and skips double retr
   assert.equal(snap.compactedCount, 1);
   assert.equal(snap.shardedCalls, 1);
 });
+
+test('compactCoderMessages preserves immutable prefix and injects semantic turn memory without splitting tool pairs', () => {
+  assert.equal(CONTEXT_BUDGETS.coder_turn, 48_000);
+  const sys = { role: 'system', content: 'immutable system prompt' };
+  const init = { role: 'user', content: 'immutable task brief' };
+  const bigBody = 'x'.repeat(18_000);
+  const messages = [
+    sys,
+    init,
+    { role: 'assistant', content: 'step 1', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: 'src/db.mjs', content: bigBody }) } }] },
+    { role: 'tool', tool_call_id: 'c1', content: JSON.stringify({ ok: true, path: 'src/db.mjs', content: bigBody }) },
+    { role: 'assistant', content: 'step 2', tool_calls: [{ id: 'c2', type: 'function', function: { name: 'run_self_check', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'c2', content: JSON.stringify({ ok: true, passed: 12, summary: 'all green', log: bigBody }) },
+    { role: 'assistant', content: 'step 3', tool_calls: [{ id: 'c3', type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ path: 'src/app.mjs' }) } }] },
+    { role: 'tool', tool_call_id: 'c3', content: JSON.stringify({ ok: true, path: 'src/app.mjs', startLine: 1, endLine: 20, content: bigBody }) },
+    { role: 'assistant', content: 'step 4', tool_calls: [{ id: 'c4', type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: 'public/app.js', content: 'ok' }) } }] },
+    { role: 'tool', tool_call_id: 'c4', content: JSON.stringify({ ok: true, path: 'public/app.js' }) },
+  ];
+  const compacted = compactCoderMessages(messages, 4, 20_000, 12_000);
+  assert.equal(compacted[0].content, sys.content);
+  assert.equal(compacted[1].content, init.content);
+  const summaryIdx = compacted.findIndex(m => m.role === 'user' && String(m.content).startsWith('[Compacted Turn Memory]'));
+  assert.ok(summaryIdx >= 2, 'Expected semantic memory digest to be injected');
+  assert.match(compacted[summaryIdx].content, /src\/db\.mjs/u);
+  assert.match(compacted[summaryIdx].content, /Latest check before window: PASS/u);
+  assert.equal(compacted[summaryIdx + 1]?.role, 'assistant', 'Summary must never split an assistant tool_calls from its tool reply');
+});
