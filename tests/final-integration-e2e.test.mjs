@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { expect } from '@playwright/test';
 import { chromium } from 'playwright-core';
 import { startServer } from '../server.mjs';
 
@@ -140,18 +141,18 @@ test('Final Integration E2E (Real Microsoft Edge Desktop + 390px Mobile): Workfl
   assert.match(repoMetaText, /node/u);
 
   await page.getByTestId('wf-validate-btn').click();
-  await page.getByTestId('wf-validation-box').waitFor({ state: 'visible' });
-  const valClass = await page.getByTestId('wf-validation-box').getAttribute('class');
-  assert.match(valClass || '', /is-valid/u);
+  const validationBox = page.getByTestId('wf-validation-box');
+  await expect(validationBox).toBeVisible();
+  await expect(validationBox).toHaveClass(/\bis-valid\b/u);
 
   await page.getByTestId('wf-lock-btn').click();
   await page.getByTestId('wf-launch-v1.0').waitFor({ state: 'visible' });
 
   // Verify StartDeliveryModal loads locked version v1.0 in dropdown
   await page.locator('#start-automatic').click();
-  await page.getByTestId('start-modal-workflow-version').waitFor({ state: 'visible' });
-  const versionOptionsText = await page.getByTestId('start-modal-workflow-version').innerText();
-  assert.match(versionOptionsText, /v1\.0/u);
+  const versionSelect = page.getByTestId('start-modal-workflow-version');
+  await expect(versionSelect).toBeVisible();
+  await expect(versionSelect).toContainText(/v1\.0/u, { useInnerText: true });
   await page.getByRole('button', { name: '取消' }).click();
 
   // Both entry points must request consent before the first model call.
@@ -164,7 +165,7 @@ test('Final Integration E2E (Real Microsoft Edge Desktop + 390px Mobile): Workfl
   assert.equal(starts.length, 0);
   assert.equal(await page.locator('#confirm-automatic').isDisabled(), true);
   assert.equal(await page.locator('#automatic-consent').isChecked(), false);
-  assert.match(await page.getByTestId('start-modal-workflow-version').locator('option:checked').innerText(), /v1\.0/u);
+  await expect(versionSelect.locator('option:checked')).toHaveText(/v1\.0/u, { useInnerText: true });
   assert.equal(await page.locator('#automatic-execution-mode').inputValue(), 'brownfield');
   assert.equal(await page.locator('#automatic-execution-mode').isDisabled(), true);
   assert.equal(await page.locator('#automatic-workflow-template').isDisabled(), true);
