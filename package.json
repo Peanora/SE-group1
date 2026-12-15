@@ -8,6 +8,9 @@
     "node": ">=22.21.0"
   },
   "scripts": {
+    "desktop": "npm run ui:build && electron desktop/main.mjs",
+    "desktop:test": "npm run ui:build && node desktop/smoke.mjs",
+    "desktop:pack": "npm run ui:build && node desktop/pack.mjs",
     "start": "node scripts/start-local.mjs",
     "dev": "node --watch server.mjs",
     "check": "npm run ui:typecheck && npm run server:typecheck && node scripts/check-syntax.mjs",
@@ -35,6 +38,7 @@
     "@playwright/test": "1.65.0",
     "@xyflow/react": "13.0.3",
     "acorn": "8.19.0",
+    "diff": "9.0.0",
     "lucide-react": "1.80.0",
     "playwright-core": "1.65.0",
     "react": "19.3.1",
@@ -45,6 +49,7 @@
     "@types/node": "^22.20.7",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "electron": "45.7.0",
     "eslint": "^9.39.5",
     "prettier": "^3.10.1",
     "typescript": "7.0.2",

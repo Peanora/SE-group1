@@ -1,0 +1,301 @@
+import { app, BrowserWindow, dialog, ipcMain, Notification, session } from 'electron';
+import { fork, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { existsSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
+import { inspectFolder, readText, runConsole } from './files.mjs';
+import { controllerRuntime } from './runtime.mjs';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const home = process.env.TASKFLOW_DESKTOP_HOME || path.join(app.getPath('appData'), 'Taskflow Desktop');
+app.setPath('userData', home);
+app.setName('Taskflow Desktop');
+app.setAppUserModelId('Taskflow.Desktop');
+const token = randomBytes(32).toString('hex');
+const pending = new Map(),
+  permitted = new Set();
+let main,
+  host,
+  origin,
+  preferences = { folders: {} },
+  quitting = false,
+  seq = 0;
+const prefFile = path.join(home, 'desktop.json');
+let saving = Promise.resolve();
+function savePrefs() {
+  const task = async () => {
+    await writeFile(prefFile + '.new', JSON.stringify(preferences), { mode: 0o600 });
+    await rename(prefFile + '.new', prefFile);
+  };
+  saving = saving.then(task, task);
+  return saving;
+}
+function callHost(data, progress) {
+  return new Promise((resolve, reject) => {
+    if (!host.connected) return reject(Error('本机控制器已关闭'));
+    const id = ++seq;
+    pending.set(id, { resolve, reject, progress });
+    host.send({ seq: id, ...data });
+  });
+}
+async function installedCodex() {
+  if (process.platform !== 'win32' || process.env.EXECUTION_SANDBOX_EXE !== undefined) return;
+  const base = path.join(process.env.ProgramFiles, 'WindowsApps');
+  let locations = (process.env.PATH ?? '').split(';').filter(Boolean);
+  if (process.env.CODEX_APP_RUNTIME_CLI_PATH)
+    locations.unshift(path.dirname(process.env.CODEX_APP_RUNTIME_CLI_PATH));
+  const getExe = () =>
+    locations
+      .filter((p) =>
+        /^OpenAI\.Codex_\d+\.\d+\.\d+\.\d+_(x64|arm64)__2p2nqsd0c76g0\\app\\resources$/i.test(
+          path.relative(base, p),
+        ),
+      )
+      .map((p) => path.join(p, 'codex.exe'))
+      .find((p) => existsSync(p));
+  const found = getExe();
+  if (found) return found;
+  try {
+    const shell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const { stdout } = await promisify(execFile)(
+      shell,
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        '(Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1).InstallLocation',
+      ],
+      { windowsHide: true, timeout: 5000 },
+    );
+    locations = [path.join(stdout.trim(), 'app', 'resources')];
+    return getExe();
+  } catch {
+    return undefined;
+  }
+}
+async function startController() {
+  const execPath = app.isPackaged
+    ? await controllerRuntime(process.resourcesPath)
+    : process.env.TASKFLOW_NODE || process.env.npm_node_execpath || 'node';
+  const codex = await installedCodex();
+  const env = { ...process.env };
+  if (codex) {
+    env.EXECUTION_SANDBOX_EXE = codex;
+    env.TASKFLOW_CODEX_EXE ??= codex;
+  }
+  host = fork(path.join(root, 'desktop', 'host.mjs'), [], { cwd: root, execPath, windowsHide: true, env });
+  host.on('message', ({ seq, result, error, delta }) => {
+    const waiter = pending.get(seq);
+    if (!waiter) return;
+    if (delta !== undefined) return waiter.progress?.(delta);
+    pending.delete(seq);
+    if (error) waiter.reject(Error(error));
+    else waiter.resolve(result);
+  });
+  host.on('error', (error) => {
+    for (const waiter of pending.values()) waiter.reject(error);
+    pending.clear();
+  });
+  host.on('exit', () => {
+    for (const waiter of pending.values()) waiter.reject(Error('本机控制器已停止'));
+    pending.clear();
+    if (!quitting) dialog.showErrorBox('Taskflow', '本机控制器意外退出，请重新启动。');
+    app.exit(quitting ? 0 : 1);
+  });
+  return callHost({ start: { token, dataDir: path.join(home, 'projects') } });
+}
+
+const safePage = (url) => {
+  try {
+    return new URL(url).origin === origin;
+  } catch {
+    return false;
+  }
+};
+const studioPaths = new Set([
+  '/',
+  '/index.html',
+  '/api-settings.html',
+  '/agent-settings.html',
+  '/factory.html',
+  '/team.html',
+]);
+const studioPage = (url) => safePage(url) && studioPaths.has(new URL(url).pathname);
+function openWindow(relative, primary = false) {
+  const win = new BrowserWindow({
+    width: primary ? 1440 : 1240,
+    height: 910,
+    minWidth: primary ? 880 : 760,
+    minHeight: 610,
+    autoHideMenuBar: true,
+    show: false,
+    title: 'Taskflow Desktop',
+    backgroundColor: '#ffffff',
+    ...(primary
+      ? { titleBarStyle: 'hidden', titleBarOverlay: { color: '#ffffff', symbolColor: '#303742', height: 44 } }
+      : {}),
+    webPreferences: {
+      sandbox: true,
+      nodeIntegration: false,
+      contextIsolation: true,
+      webSecurity: true,
+      ...(primary ? { preload: path.join(root, 'desktop', 'preload.cjs') } : {}),
+    },
+  });
+  const id = win.webContents.id;
+  permitted.add(id);
+  win.on('closed', () => permitted.delete(id));
+  win.webContents.on('will-navigate', (event, url) => {
+    if (primary ? !safePage(url) || new URL(url).pathname !== '/desktop.html' : !studioPage(url))
+      event.preventDefault();
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (studioPage(url)) openWindow(new URL(url).pathname + new URL(url).search);
+    return { action: 'deny' };
+  });
+  win.once('ready-to-show', () => win.show());
+  win.loadURL(origin + relative).catch((e) => {
+    if (!quitting) dialog.showErrorBox('无法打开工作台', e.message);
+  });
+  return win;
+}
+
+async function action(event, op, p) {
+  if (
+    event.sender !== main.webContents ||
+    event.senderFrame !== main.webContents.mainFrame ||
+    !safePage(event.senderFrame.url) ||
+    new URL(event.senderFrame.url).pathname !== '/desktop.html'
+  )
+    throw Error('非法窗口');
+  const id = p.projectId || '_new';
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id) || Object.hasOwn(Object.prototype, id)) throw Error('项目标识无效');
+  return dispatch(id, op, p);
+}
+async function dispatch(id, op, p) {
+  const dir = preferences.folders[id];
+  if (op === 'prefs') return preferences;
+  if (op === 'select') {
+    preferences.selected = p.projectId;
+    if (p.inherit && preferences.folders._new) {
+      preferences.folders[id] = preferences.folders._new;
+      delete preferences.folders._new;
+    }
+    await savePrefs();
+    return preferences;
+  }
+  if (op === 'pick') {
+    const result = await dialog.showOpenDialog(main, { title: '选择项目目录', properties: ['openDirectory'] });
+    if (!result.canceled) {
+      preferences.folders[id] = result.filePaths[0];
+      await savePrefs();
+    }
+    return preferences;
+  }
+  if (op === 'detach') {
+    delete preferences.folders[id];
+    await savePrefs();
+    return preferences;
+  }
+  if (op === 'ls') return inspectFolder(dir, p.path);
+  if (op === 'read') return readText(dir, p.path);
+  if (op === 'console') return runConsole(dir, p.text);
+  return windowAction(op, p);
+}
+function windowAction(op, p) {
+  if (op === 'notify') {
+    if (!main.isFocused() && Notification.isSupported()) {
+      const note = new Notification({ title: 'Taskflow', body: String(p.text).slice(0, 140) });
+      note.on('click', () => {
+        main.show();
+        main.focus();
+      });
+      note.show();
+    }
+    return;
+  }
+  if (op === 'studio' || op === 'settings') {
+    const sub = openWindow(
+      op === 'settings' ? '/api-settings.html' : '/?project=' + encodeURIComponent(p.projectId || ''),
+    );
+    sub.on('closed', () => {
+      if (!main.isDestroyed()) main.webContents.send('desktop-event', { refresh: true });
+    });
+    return;
+  }
+  if (['note', 'history', 'ask', 'cancel', 'route', 'impact'].includes(op)) {
+    return callHost({ input: { ...p, op } }, (delta) => {
+      if (!main.isDestroyed()) main.webContents.send('desktop-event', { delta, projectId: p.projectId });
+    });
+  }
+  throw Error('不支持的操作');
+}
+async function boot() {
+  await mkdir(home, { recursive: true });
+  try {
+    preferences = JSON.parse(await readFile(prefFile, 'utf8'));
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  origin = await startController();
+  const ses = session.defaultSession;
+  ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+  ses.on('will-download', (_e, item) => item.setSaveDialogOptions({ title: '保存 Taskflow 交付文件' }));
+  ses.webRequest.onBeforeSendHeaders({ urls: [origin + '/*'] }, (details, cb) => {
+    if (
+      !permitted.has(details.webContentsId) ||
+      details.frame?.parent ||
+      (details.referrer && !safePage(details.referrer))
+    )
+      return cb({ cancel: true });
+    cb({ requestHeaders: { ...details.requestHeaders, 'X-Taskflow-Desktop': token } });
+  });
+  ipcMain.handle('desktop', async (event, op, p) => {
+    try {
+      return { value: await action(event, op, p) };
+    } catch (err) {
+      return { error: err.message };
+    }
+  });
+  main = openWindow('/desktop.html', true);
+  main.on('close', (e) => {
+    if (quitting) return;
+    e.preventDefault();
+    if (main.webContents.isLoading() || main.webContents.isCrashed()) return app.quit();
+    main.webContents.send('desktop-event', { closing: true });
+  });
+
+  ipcMain.handle('desktop-close', (event) => {
+    if (event.sender === main.webContents && event.senderFrame === main.webContents.mainFrame) app.quit();
+  });
+}
+if (!app.requestSingleInstanceLock()) app.exit(0);
+else {
+  app.on('second-instance', () => {
+    main?.restore();
+    main?.show();
+    main?.focus();
+  });
+  app.on('before-quit', (e) => {
+    if (!host?.connected || quitting) return;
+    e.preventDefault();
+    quitting = true;
+    for (const w of BrowserWindow.getAllWindows()) w.destroy();
+    void saving.finally(() => {
+      if (host.connected) host.send({ stop: true });
+    });
+    setTimeout(() => {
+      if (host.connected) host.kill();
+    }, 15000).unref();
+  });
+  app
+    .whenReady()
+    .then(boot)
+    .catch((e) => {
+      dialog.showErrorBox('Taskflow 启动失败', e.message);
+      app.quit();
+    });
+}

@@ -21,6 +21,7 @@ const INTEGRATION_TESTS = new Set([
   'agentic-risk-integration.test.mjs',
   'browser-handoff.test.mjs',
   'coder-self-check.test.mjs',
+  'desktop-changes.test.mjs',
   'git-worktree-brownfield.test.mjs',
   'http-authoring.test.mjs',
   'macos-sandbox.test.mjs',

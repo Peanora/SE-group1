@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const files = ['server.mjs', 'vite.config.mjs'];
 
-for (const base of ['lib', 'scripts', 'tests']) {
+for (const base of ['lib', 'scripts', 'tests', 'desktop']) {
   const dir = path.join(root, base);
   for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile() || !/\.(?:mjs|cjs|js)$/u.test(entry.name)) continue;

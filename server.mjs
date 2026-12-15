@@ -82,8 +82,12 @@ function writeErrorResponse(response, error) {
   respond(response, status, body);
 }
 
-function createRequestHandler({ publicDir, mcpStore, agentSettings, getRouters }) {
+function createRequestHandler({ publicDir, mcpStore, agentSettings, getRouters, desktopToken }) {
   return async (request, response) => {
+    if (desktopToken && request.headers['x-taskflow-desktop'] !== desktopToken) {
+      response.writeHead(403);
+      return response.end();
+    }
     const method = request.method ?? 'GET';
     const url = new URL(request.url ?? '/', 'http://127.0.0.1');
     responseRedactors.set(response, body => mcpStore.redact(agentSettings.redact(body)));
@@ -153,7 +157,7 @@ export async function createApp(options = {}) {
   };
 
   let routers = null;
-  const server = http.createServer(createRequestHandler({ publicDir, mcpStore, agentSettings, getRouters: () => routers }));
+  const server = http.createServer(createRequestHandler({ publicDir, mcpStore, agentSettings, desktopToken: options.desktopToken, getRouters: () => routers }));
   routers = {
     settingsTools: createSettingsAndToolsRouter({
       server, store, teamAccess, agentSettings, mcpStore, factoryWorkbench, agenticDelivery,

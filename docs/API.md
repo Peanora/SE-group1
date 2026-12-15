@@ -1,5 +1,13 @@
 # 本地原型接口约定
 
+## 桌面端和需求变更
+
+通过 [Taskflow Desktop](DESKTOP.md) 启动的控制器要求主进程附加本次会话生成的请求令牌，令牌缺失或不匹配返回 `403`。常规 `npm start` 的访问方式保持不变。
+
+- `GET /api/projects/:projectId/changes` 返回该项目的变更记录数组。
+- `POST /api/projects/:projectId/changes` 接收 `baseRevision`、`source`（含 `filename` 和完整 `content`）、`kind`、`reason` 和 `requestKey`。成功后返回 `201` 和 `{change}`。
+- `POST /api/projects/:projectId/changes/:changeId/apply` 接收 `baseRevision` 和 `generation`，重复应用同一笔已生效变更不会重复增加版本号。提交过期基线的新变更返回 `409`。
+
 ## Agentic SE 10 节点白盒工作流交付引擎（默认引擎）
 
 路由定义位于 `lib/server/routes-agentic.mjs`，核心服务与编排位于 `lib/agentic/delivery/service.mjs` 与 `lib/agentic/delivery.mjs`。`GET /api/health` 返回 `agenticDelivery:{engine:"agentic",ready,default:true,modelConfigured,sandboxConfigured,budget,workflowTemplates}`。通过 `npm start`、`npm run dev` 或 `node server.mjs` 启动时默认使用 10 节点 Agentic SE 白盒引擎。

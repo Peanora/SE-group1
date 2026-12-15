@@ -67,7 +67,7 @@ export const studioApi = {
   updateSource: async (projectId: string, baseRevision: string, generation: number, filename: string, content: string) => {
     const { change } = await requestJson<{ change: { id: string } }>(`/api/projects/${encodeURIComponent(projectId)}/changes`, {
       method: 'POST',
-      body: JSON.stringify({ baseRevision, source: { filename, content }, reason: '在工作台更新需求正文', kind: 'revise' }),
+      body: JSON.stringify({ baseRevision, source: { filename, content }, reason: '在工作台更新需求正文', kind: 'other', requestKey: crypto.randomUUID() }),
     });
     await requestJson(`/api/projects/${encodeURIComponent(projectId)}/changes/${encodeURIComponent(change.id)}/apply`, {
       method: 'POST',

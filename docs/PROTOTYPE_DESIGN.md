@@ -1,6 +1,8 @@
 # 当前实现结构
 
-本机服务由 [server.mjs](../server.mjs) 装配。项目的 HTTP 入口分别连接[项目路由](../lib/server/routes-projects.mjs)和[交付路由](../lib/server/routes-agentic.mjs)。前端由 [vite.config.mjs](../vite.config.mjs) 构建三组实际入口：主工作台 [studio/index.tsx](../frontend/studio/index.tsx)（挂载于 [index.html](../public/index.html) 并渲染 [App.tsx](../frontend/studio/App.tsx) 的四工作区与侧栏「工作流配置」）、设置页 [settings/index.tsx](../frontend/settings/index.tsx)（`/api-settings.html`、`/agent-settings.html`）以及工具页 [tools/index.tsx](../frontend/tools/index.tsx)（`/factory.html`、`/team.html`）。
+本机服务由 [server.mjs](../server.mjs) 装配。项目的 HTTP 入口分别连接[项目路由](../lib/server/routes-projects.mjs)和[交付路由](../lib/server/routes-agentic.mjs)。前端由 [vite.config.mjs](../vite.config.mjs) 构建四组入口，包括[桌面会话](../frontend/desktop/index.tsx)、主工作台 [studio/index.tsx](../frontend/studio/index.tsx)（挂载于 [index.html](../public/index.html) 并渲染 [App.tsx](../frontend/studio/App.tsx) 的四工作区与侧栏「工作流配置」）、设置页 [settings/index.tsx](../frontend/settings/index.tsx)（`/api-settings.html`、`/agent-settings.html`）以及工具页 [tools/index.tsx](../frontend/tools/index.tsx)（`/factory.html`、`/team.html`）。
+
+[桌面主进程](../desktop/main.mjs)通过[预加载桥接](../desktop/preload.cjs)提供窗口、通知与目录操作。[子进程](../desktop/host.mjs)在随机回环端口启动独立控制器，复用项目存储和工作流。主管咨询与命令入口分离，详见[桌面端说明](DESKTOP.md)。
 
 [交付编排](../lib/agentic/delivery.mjs) 调用[模型适配](../lib/agentic/llm.mjs)、[编码](../lib/agentic/coder.mjs)和[验收](../lib/agentic/acceptance.mjs)。项目记录的存储和索引分别位于 [store.mjs](../lib/core/store.mjs) 与 [sqlite-store.mjs](../lib/core/sqlite-store.mjs)。
 

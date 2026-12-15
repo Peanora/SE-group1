@@ -12,6 +12,7 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       input: {
+        desktop: fromRoot('./frontend/desktop/index.tsx'),
         studio: fromRoot('./frontend/studio/index.tsx'),
         settings: fromRoot('./frontend/settings/index.tsx'),
         tools: fromRoot('./frontend/tools/index.tsx'),

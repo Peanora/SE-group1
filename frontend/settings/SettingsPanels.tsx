@@ -121,6 +121,13 @@ export function SettingsOverview({ snapshot, view }: { snapshot: Snapshot; view:
             <strong id="environment-status">{snapshot.environment.configured ? snapshot.environment.model : '尚未配置'}</strong>
           </dd>
         </div>
+        {snapshot.codex && <div className="settings-environment">
+          <dt>本机 Codex</dt>
+          <dd>
+            <span className="settings-status-dot" data-configured={snapshot.codex.configured} aria-hidden="true" />
+            <strong>{snapshot.codex.configured ? '可用于需求分析' : '请核对登录和版本'}</strong>
+          </dd>
+        </div>}
         <div className="settings-stat-grid">
           <div className="settings-overview-stat">
             <dt>{view === 'api' ? '已填密钥服务' : '可用模型服务'}</dt>
@@ -156,6 +163,12 @@ function savedRoleBinding(snapshot: Snapshot, roleId: string) {
       : { name: '环境默认', model: '尚未配置环境模型', status: 'blocked' };
   }
 
+  if (providerId === 'codex-local') {
+    const local = snapshot.codex;
+    return local?.configured
+      ? { name: local.name, model: local.model, status: 'configured' }
+      : { name: '本机 Codex 不可用', model: '请检查登录或改用 API 服务', status: 'blocked' };
+  }
   const provider = snapshot.providers.find(item => item.id === providerId);
   if (provider) return { name: provider.name, model: provider.model, status: 'configured' };
   return providerId
@@ -210,6 +223,9 @@ export function RolesPanel({ snapshot, roles, dirty, busy, saving, onChange, onA
       </div>
       <fieldset id="agent-settings-fields" className="settings-fields" disabled={busy}>
         <legend className="settings-visually-hidden">选择各 Agent 调用的 API 服务</legend>
+        {snapshot.codex && <p className="settings-paper-sub">
+          本机 Codex 可用于需求分析和项目主管的纯文本咨询。编码等需要工具调用的步骤请配置兼容的 API 服务。
+        </p>}
         <div className="settings-role-columns settings-table-head" aria-hidden="true">
           <span>Agent 角色</span><span>核心职责</span><span>当前已生效</span><span>切换模型服务</span>
         </div>
@@ -241,6 +257,11 @@ export function RolesPanel({ snapshot, roles, dirty, busy, saving, onChange, onA
                   onChange={event => onChange(role.id, event.currentTarget.value)}
                 >
                   <option value="env">{snapshot.environment.configured ? `环境默认 / ${snapshot.environment.model}` : '环境默认（尚未配置）'}</option>
+                  {(snapshot.codex && role.id === 'spec' || snapshot.roles[role.id] === 'codex-local') && (
+                    <option value="codex-local" disabled={!snapshot.codex?.configured}>
+                      {snapshot.codex?.name ?? '本机 Codex'} / {snapshot.codex?.configured ? snapshot.codex.model : '不可用'}
+                    </option>
+                  )}
                   {snapshot.providers.map(provider => <option key={provider.id} value={provider.id}>{provider.name} / {provider.model}</option>)}
                 </select>
               </div>
