@@ -103,6 +103,20 @@
 | `POST /api/projects/:projectId/runs/:runId/control/rollback` | 调用 Git Worktree 非破坏性回滚至指定检查点（`{checkpointId}`），自动把失败现场存至 `refs/taskflow-rescue/...`，并将已完成状态降级为 `paused`、清空旧 `testResult`/`review`/`releaseVerification`/`mergedBranchInfo`、重置 `api_test`/`e2e_test`/`review`/`release` 轨迹为 `pending`，返回 `{run,rescueRef,restoredCommitSha}`。 |
 | `POST /api/projects/:projectId/runs/:runId/control/merge-branch` | 实时复检隔离工作区并校验前置发布条件（含已通过 `release` 及与当前提交/代码树/干净工作区/白名单命令/运行环境/回滚后 `rollbackId` 绑定的仓库测试证据，缺失或漂移返回 `409`）后，将存量仓库候选分支以 `--no-ff` 安全合并回本地宿主仓库；宿主工作区脏或存在冲突时自动 `git merge --abort` 并返回 `409`，成功返回 `{run,merge:{merged,mergeCommitSha,targetBranch,branchName,mergedAt}}`。 |
 
+### 节点验收依据
+
+新建的 Agentic 运行记录 `nodeEvidenceVersion: 1`。在运行详情或完整的 `GET /api/projects/:projectId/runs/:runId/automatic-delivery` 中读取 `nodeTraces[节点 ID].evidence`。执行中或刚重试的节点可暂时没有记录。旧记录沿用原有校验，不能把缺失的记录解释为验收通过。
+
+| 字段 | 含义 |
+| --- | --- |
+| `nodeId`、`kind`、`attempt`、`verifier` | 节点、检查类型、本轮尝试和核验方。入口的 `expectedNodes` 保存本次应验节点。 |
+| `status`、`reason`、`checks[]` | 总结论、原因与逐项的 `id / label / status / detail`。状态为通过 `passed`、失败 `failed`、证据不足 `missing`、待裁决 `awaiting_human` 或不适用 `not_applicable`。 |
+| `requirementsHash`、`workflowHash`、`clauseIds`、`inputs`、`references` | 原始需求、流程版本、可追踪的条款编号、上游依据及本轮产物。文件通过 `name` 和 `sha256` 引用。 |
+| `candidateCommit`、`sourceHash`、`archiveHash`、`approvalHash`、`attemptHash` | 按节点和项目类型绑定候选版本、源码、交付包、审批和本轮验收结果。 |
+| `digest` | 执行记录与验收依据的一致性摘要，用于检查记录变化，不提供数字签名认证。 |
+
+重试从新一轮收集证据。可选节点被关闭时记录未覆盖原因，必验项缺失、过期或未经确认会阻止放行。关闭浏览器的诊断运行可以生成报告，不能作为 Web 交付通过的依据。已完成的运行仍应读取 `downloadReady` 或 `downloadAvailable` 判断当前能否交付。下载、预览、清单和存量项目合并会复核所引用的文件，验收文件缺失或摘要不符时拒绝请求并返回 `409`。
+
 ### 从测试报告提交返工
 
 在 `control/retry-node` 的原请求上可选传入 `reportSelection: { revision: string, keys: string[] }`。工作台从完整节点结果经 [currentTests](../lib/agentic/reports/test-results.mjs) 取得版本和失败行标识。提交时需提供非空 `feedback` 及 `modelUsageConfirmed: true`。服务端根据本次运行重新提取选中的失败项，校验版本、节点与影响范围。意见和自动附加的失败摘要合计不得超过 4000 字符。无效输入返回 `400`，结果变化、非失败项或回退范围不足返回 `409`。

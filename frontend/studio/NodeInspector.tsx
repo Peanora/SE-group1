@@ -8,6 +8,7 @@ import { RequirementsBaseline } from './RequirementsBaseline';
 import { baselineState } from './dag/flow-model';
 import { MeetingRoom } from './MeetingRoom';
 import { ReleaseEvidence, ReviewEvidence, TestEvidence } from './NodeEvidence';
+import { NodeReceiptDetails } from './NodeReceiptDetails';
 import { ContextPane, Documents, NodeLogs } from './NodeRecords';
 import { isRetryableNodeForRun, isStaleTestSuite } from './failure-diagnosis';
 import { useArtifactContent } from './useArtifactContent';
@@ -208,6 +209,7 @@ export function NodeInspector({
         node.summary && !(active === 'evidence' && (node.testSuite || node.reviewSeats) && node.status === 'passed') && (selected !== 'meeting' || !node.meetingAudit) && node.status !== 'pending' &&
           <p className="tf-node-summary">{safeTrace(node.summary)}</p>
       )}
+      {node.evidence && !['pending', 'running'].includes(node.status) && <NodeReceiptDetails receipt={node.evidence} />}
       {allowRetry && <Retry key={run.id + selected} run={run} node={node} busy={busy} onRetryNode={onRetryNode} />}
       <div className="tf-tabs" aria-label="节点资料">
         {tabs.map(({ id, label, icon: Icon }) => <button type="button" key={id}

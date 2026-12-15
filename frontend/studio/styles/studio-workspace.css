@@ -265,6 +265,23 @@
 .tf-state:is(.is-awaiting_human,.is-awaiting_approval,.is-waiting), .tf-vote.is-reserve { color: var(--tf-warn); background: var(--tf-warn-soft); }
 .tf-state.is-running, .tf-priority { color: var(--tf-accent); background: var(--tf-accent-soft); }
 .tf-node-summary { color: var(--tf-ink-secondary); margin: 6px 0 2px; font-size: 13.5px; line-height: 1.65; }
+.tf-node-receipt { margin: 9px 0 0; font-size: 13px; color: var(--tf-ink-secondary); overflow-wrap: anywhere; }
+.tf-node-receipt summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; cursor: pointer; list-style: none; padding: 8px 0; }
+.tf-node-receipt summary::-webkit-details-marker { display: none; }
+.tf-node-receipt summary:hover strong { color: var(--tf-accent); }
+.tf-node-receipt summary:focus-visible { outline: 2px solid var(--tf-accent); outline-offset: 2px; }
+.tf-node-receipt[open] .tf-receipt-arrow { transform: rotate(90deg); }
+.tf-receipt-result { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; font-weight: 550; color: var(--tf-ink-muted); }
+.tf-receipt-result.is-passed { color: var(--tf-pass); }
+.tf-receipt-result.is-failed { color: var(--tf-fail); }
+.tf-receipt-result:is(.is-missing,.is-awaiting_human) { color: var(--tf-warn); }
+.tf-receipt-note, .tf-receipt-detail, .tf-receipt-by, .tf-receipt-versions { font-size: 12.5px; line-height: 1.6; color: var(--tf-ink-muted); }
+.tf-node-receipt ul { margin: 0 0 8px; padding: 0; list-style: none; border-block: 1px solid var(--tf-border); }
+.tf-node-receipt li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 14px; padding: 8px 0; }
+.tf-node-receipt li + li { border-top: 1px solid var(--tf-border-subtle); }
+.tf-receipt-detail { margin-inline-start: auto; }
+.tf-receipt-versions { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 4px; }
+.tf-receipt-versions code { font-size: 12px; color: var(--tf-ink-secondary); }
 
 .tf-tabs { display: flex; gap: 18px; border-bottom: 1px solid var(--tf-border); margin-top: 12px; overflow-x: auto; scrollbar-width: thin; }
 .tf-tabs button { display: inline-flex; gap: 6px; align-items: center; flex: none; background: transparent; color: var(--tf-ink-muted); border: 0; border-bottom: 2px solid transparent; padding: 10px 2px; font-size: 13.5px; font-weight: 540; }

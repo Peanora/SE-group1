@@ -534,7 +534,26 @@ export interface MeetingAuditInfo {
   } | null;
 }
 
+export type NodeEvidenceStatus = 'passed' | 'failed' | 'missing' | 'awaiting_human' | 'not_applicable';
+export interface NodeReceipt {
+  version: number;
+  status: NodeEvidenceStatus;
+  reason: string;
+  attempt: number;
+  requirementsHash: string;
+  workflowHash: string;
+  candidateCommit?: string | null;
+  sourceHash?: string | null;
+  archiveHash?: string;
+  approvalHash?: string | null;
+  verifier?: string;
+  clauseIds?: string[];
+  inputs?: { name: string; sha256: string }[];
+  checks: { id: string; label: string; detail: string; status: NodeEvidenceStatus }[];
+}
+
 export interface NodeTrace {
+  evidence?: NodeReceipt;
   nodeId: string;
   title: string;
   agentRole: string;
@@ -972,6 +991,7 @@ export interface AutomaticDeliveryStatus {
   taskCount?: number;
   specRevision?: string | null;
   planRevision?: string | null;
+  nodeEvidenceVersion?: number | null;
   nodeTraces?: Record<string, NodeTrace> | null;
   attempts?: DeliveryAttempt[];
   usage?: UsageSummary | null;
@@ -1065,6 +1085,7 @@ export interface RunRecord {
   summaryOnly?: boolean;
   releaseReceipt?: Record<string, unknown> | null;
   stages?: RunStage[];
+  nodeEvidenceVersion?: number | null;
   nodeTraces?: Record<string, NodeTrace> | null;
   spec?: RunSpec | null;
   tasks?: PlanTask[];

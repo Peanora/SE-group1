@@ -138,6 +138,9 @@
 }
 
 .st-stack-tag {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
@@ -148,6 +151,10 @@
   color: #1d4ed8;
   border: 1px solid rgba(37, 99, 235, 0.18);
   white-space: nowrap;
+}
+
+@media (max-width: 520px) {
+  .st-topbar-left .st-stack-tag { display: none; }
 }
 
 .st-foot-btn {
