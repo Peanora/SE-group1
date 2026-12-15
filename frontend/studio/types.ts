@@ -639,7 +639,6 @@ export interface UsageSummary {
   inputTokens?: number | null;
   outputTokens?: number | null;
   unknownUsageCalls?: number;
-  cachedInputTokens?: number | null;
   totalDurationMs?: number;
   byRole?: Record<string, { calls: number; cachedInputTokens?: number | null; inputTokens?: number | null; outputTokens?: number | null; durationMs?: number }>;
 }
