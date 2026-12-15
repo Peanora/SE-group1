@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Check, CircleAlert, Download, Eye, History, PenLine, ShieldCheck, X } from 'lucide-react';
 import { reason } from '../bridge';
+import { MaterialDialog } from './MaterialDialog';
 import {
   dateOf,
   humanSize,
@@ -227,89 +228,87 @@ export function Revision({ ctx, ticket, close }: { ctx: Context; ticket?: Ticket
   };
   const extra = local ? 0 : impact?.grant;
   return (
-    <div className="mf-overlay">
-      <div className="mf-modal" role="dialog" aria-modal="true" aria-label="确认调整">
-        <div className="mf-row">
-          <h2>{ticket ? '调整 · ' + ticket.title : '从上次进度继续'}</h2>
-          <button aria-label="关闭" onClick={close}>
-            <X />
-          </button>
-        </div>
-        {error && <p role="alert">{error}</p>}
-        {ticket?.id === 'editor' && (
-          <>
-            <label>
-              作品标题
-              <input
-                placeholder="沿用编辑结果"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                maxLength={48}
-              />
-            </label>
-            <label>
-              配色
-              <select value={theme} onChange={(e) => setTheme(e.target.value)}>
-                <option value="">沿用设计</option>
-                <option value="jade">青绿水墨</option>
-                <option value="cobalt">简洁蓝白</option>
-                <option value="plum">绛紫暖纸</option>
-              </select>
-            </label>
-            {data?.records?.some((r) => r.image) && (
-              <label>
-                开篇配图
-                <select value={cover} onChange={(e) => setCover(e.target.value)}>
-                  <option value="">由编辑选择</option>
-                  {data.records
-                    .filter((r) => r.image)
-                    .map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.year} {r.title}
-                      </option>
-                    ))}
-                </select>
-              </label>
-            )}
-          </>
-        )}
-        {ticket && (
+    <MaterialDialog label="确认调整" dismiss={close}>
+      <div className="mf-row">
+        <h2>{ticket ? '调整 · ' + ticket.title : '从上次进度继续'}</h2>
+        <button aria-label="关闭" onClick={close}>
+          <X />
+        </button>
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {ticket?.id === 'editor' && (
+        <>
           <label>
-            补充意见
-            <textarea
-              rows={3}
-              placeholder="模型可根据意见修改。本地步骤保留意见并按规则重做。"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              maxLength={1000}
+            作品标题
+            <input
+              placeholder="沿用编辑结果"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              maxLength={48}
             />
           </label>
-        )}
-        {impact && (
-          <>
-            <p>
-              将{ticket ? '重做' : '继续'} {impact.names.length} 项，已交付的版本保留。
-            </p>
-            <small>{impact.names.join('、')}</small>
-            {impact.remaining.length > 0 && (
-              <div className="mf-note">
-                <p>涉及模型角色 · {impact.remaining.map(roleName).join('、')}</p>
-                <label>
-                  <input type="checkbox" checked={local} onChange={(e) => localOnly(e.target.checked)} />
-                  后续步骤只用本地处理
-                </label>
-              </div>
-            )}
-          </>
-        )}
-        <div className="mf-actions">
-          <button onClick={close}>取消</button>
-          <button className="mf-primary" disabled={busy || !impact} onClick={submit}>
-            <History />
-            {extra ? '确认追加 ' + extra + ' 次角色请求' : ticket ? '确认返工' : '继续执行'}
-          </button>
-        </div>
+          <label>
+            配色
+            <select value={theme} onChange={(e) => setTheme(e.target.value)}>
+              <option value="">沿用设计</option>
+              <option value="jade">青绿水墨</option>
+              <option value="cobalt">简洁蓝白</option>
+              <option value="plum">绛紫暖纸</option>
+            </select>
+          </label>
+          {data?.records?.some((r) => r.image) && (
+            <label>
+              开篇配图
+              <select value={cover} onChange={(e) => setCover(e.target.value)}>
+                <option value="">由编辑选择</option>
+                {data.records
+                  .filter((r) => r.image)
+                  .map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.year} {r.title}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          )}
+        </>
+      )}
+      {ticket && (
+        <label>
+          补充意见
+          <textarea
+            rows={3}
+            placeholder="模型可根据意见修改。本地步骤保留意见并按规则重做。"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            maxLength={1000}
+          />
+        </label>
+      )}
+      {impact && (
+        <>
+          <p>
+            将{ticket ? '重做' : '继续'} {impact.names.length} 项，已交付的版本保留。
+          </p>
+          <small>{impact.names.join('、')}</small>
+          {impact.remaining.length > 0 && (
+            <div className="mf-note">
+              <p>涉及模型角色 · {impact.remaining.map(roleName).join('、')}</p>
+              <label>
+                <input type="checkbox" checked={local} onChange={(e) => localOnly(e.target.checked)} />
+                后续步骤只用本地处理
+              </label>
+            </div>
+          )}
+        </>
+      )}
+      <div className="mf-actions">
+        <button onClick={close}>取消</button>
+        <button className="mf-primary" disabled={busy || !impact} onClick={submit}>
+          <History />
+          {extra ? '确认追加 ' + extra + ' 次角色请求' : ticket ? '确认返工' : '继续执行'}
+        </button>
       </div>
-    </div>
+    </MaterialDialog>
   );
 }

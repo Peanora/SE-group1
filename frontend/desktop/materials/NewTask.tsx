@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { ModelPicker } from '../ModelPicker';
+import { MaterialDialog } from './MaterialDialog';
 import { acceptance, Criteria, fromJob, type Draft } from './Criteria';
 import type { ModelSelection } from '../bridge';
 import {
@@ -199,33 +200,31 @@ function Confirm({
 }) {
   const entries = Object.entries(plan.bindings);
   return (
-    <div className="mf-overlay">
-      <div className="mf-modal" role="dialog" aria-modal="true" aria-label="核对模型用量">
-        <div className="mf-row">
-          <h2>核对模型用量</h2>
-          <button aria-label="关闭" onClick={back}>
-            <X />
-          </button>
-        </div>
-        <p>本轮最多发起 {entries.length} 次角色请求。失败后会停下，追加请求需要重新确认。</p>
-        {entries.map(([id, binding]) => (
-          <div className="mf-confirm-row" key={id}>
-            <b>{roleName(id)}</b>
-            <span>{bindingText(binding)}</span>
-          </div>
-        ))}
-        <div className="mf-note">
-          所选服务将收到任务说明、部分资料摘录、列名、统计和阶段成果。请确认资料可以发送，服务商可能计费。原生
-          Agent 一次任务内可能有多轮模型推理。
-        </div>
-        <div className="mf-actions">
-          <button onClick={back}>返回调整</button>
-          <button disabled={busy} className="mf-primary" onClick={start}>
-            确认并启动 {entries.length} 个角色
-          </button>
-        </div>
+    <MaterialDialog label="核对模型用量" dismiss={back}>
+      <div className="mf-row">
+        <h2>核对模型用量</h2>
+        <button aria-label="关闭" onClick={back}>
+          <X />
+        </button>
       </div>
-    </div>
+      <p>本轮最多发起 {entries.length} 次角色请求。失败后会停下，追加请求需要重新确认。</p>
+      {entries.map(([id, binding]) => (
+        <div className="mf-confirm-row" key={id}>
+          <b>{roleName(id)}</b>
+          <span>{bindingText(binding)}</span>
+        </div>
+      ))}
+      <div className="mf-note">
+        所选服务将收到任务说明、部分资料摘录、列名、统计和阶段成果。请确认资料可以发送，服务商可能计费。原生 Agent
+        一次任务内可能有多轮模型推理。
+      </div>
+      <div className="mf-actions">
+        <button onClick={back}>返回调整</button>
+        <button disabled={busy} className="mf-primary" onClick={start}>
+          确认并启动 {entries.length} 个角色
+        </button>
+      </div>
+    </MaterialDialog>
   );
 }
 

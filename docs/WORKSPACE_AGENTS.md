@@ -92,10 +92,13 @@
 ```powershell
 node --test tests/workspace*.test.mjs
 npm run desktop:test:materials
+node desktop/materials-api-smoke.mjs
 npm run benchmark:materials
 npm run benchmark:materials -- --holdout
 npm run benchmark:materials -- --case "D:\samples\评测说明.json"
 ```
+
+运行[五角色接口测试](../desktop/materials-api-smoke.mjs)前先构建界面，或在命令末尾传入打包后的可执行文件路径。它在临时目录生成四行模拟活动记录，启动仅本机可访问的测试接口。启动确认框必须显示本次随机生成的模拟服务标识。测试覆盖滚动后打开确认框、切换窗口大小、Esc 取消、重新确认、研究与设计结果传给编辑、用户选定版本后评阅、导出核对。预期 5 次本机测试请求，0 次真实模型请求。
 
 开发集包括表格、顺序与并行对照、混合文本、缺件与归档、单图、矛盾年份及格式错误。格式错误必须被阻断才算通过。留出集单独运行，用本机 Playwright 设备库、Git 统计、运行时的时区名称生成独立预期。可用环境变量 `TF_MATERIALS_BENCH_REF` 固定 Git 基线。两套结果分别保留，串并行比较的是结构化数据摘要，不比较包含时间和运行编号的 ZIP。
 

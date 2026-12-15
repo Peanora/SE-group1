@@ -185,6 +185,12 @@ async function resumed(session) {
   await shot(page, '11-records');
   await click(page, '切换主题');
   await click(page, '调整作品');
+  const revision = page.getByRole('dialog', { name: '确认调整' });
+  await revision.waitFor();
+  assert.ok(await revision.evaluate((el) => el.contains(document.activeElement)));
+  await page.keyboard.press('Escape');
+  await revision.waitFor({ state: 'hidden' });
+  await click(page, '调整作品');
   await page.getByLabel('作品标题').fill('再次翻阅');
   await page.getByLabel('配色').selectOption('plum');
   await shot(page, '12-revision');
