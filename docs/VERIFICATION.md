@@ -1,5 +1,20 @@
 # 首版验证记录
 
+## 2026-12-16 Windows 资料任务、桌面交付与软件流程回归
+
+基线 `c30656d`，完整运行编号和 SHA-256 见[状态与交接](STATUS.md)。复测指令、受支持的输入与结果边界见[资料创作指南](WORKSPACE_AGENTS.md)。
+
+| 复测内容 | 观察结果 |
+| --- | --- |
+| 基线反例 | 将三份新测试放入基线归档，三份均因缺少新增入口而无法加载。另在实现中复现了两条真实失败断言，分别涉及归属异议和跨目录同名图片，修正后均通过 |
+| `npm run ui:typecheck`、`npm run lint` | 类型检查通过。检查 419 个脚本，保留 37 个未改文件中的既有告警，改动文件零告警 |
+| `npm test` | 854 项中 839 通过、15 跳过、0 失败。含[路由](../tests/workspace-router.test.mjs)、[来源与配图](../tests/workspace-library.test.mjs)、[交付及返工](../tests/workspace-delivery.test.mjs)共 30 项新增测试 |
+| Windows 单独实测 | 设置 `TASKFLOW_TEST_REAL_SANDBOX=1`，以并发 1 复测 independent-behavior、playwright-native、web-runtime 和 windows-sandbox 四个文件。61 项通过，覆盖默认跳过的 14 项。与上行有重叠，不能相加。未在 macOS 运行 Seatbelt |
+| 便携客户端 | [常规桌面测试](../desktop/smoke.mjs)覆盖重启、终端、模拟需求会、失败反馈及 CLI 配置。[资料测试](../desktop/materials-smoke.mjs)覆盖模拟表格和原始资料两次运行。均使用真实可执行程序，系统选择框、用户操作和决策由脚本模拟 |
+| 作品复验 | 五个 ZIP 解包后各自核对文件摘要、证据、出处、筛选与可用交互，在 Edge 1440 和 390 像素宽度复验。图像作品分别解码 332 张及 6 张。没有对实物手机或人工内容鉴定作结论 |
+
+真实模型只在一个临时模拟台账上试用，规划使用本机原生 Codex，编辑和评阅用托管 CLI，总共三次。最终版本采用记录回放。全程没有把原始展览资料提交给模型。跨项目实测的开发集、留出集、两类换题和反例统计各自独立，不据此推算任意新项目成功率。
+
 ## 2026-12-08 常规 Windows 桌面实机 MXC 验收与全量回归核查
 
 - **实机环境**：用户本机常规 Windows 桌面会话（`WinSta0\Default`）启动 `npm start` 监听 `http://127.0.0.1:4317`，默认启用完整 Windows MXC 沙盒、受保护启动器与冷启动复验，实际模型 `.env` `deepseek-flash`，经真实浏览器操作 Studio 工作台。

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import { inspectFolder, readText, runConsole } from './files.mjs';
 import { controllerRuntime } from './runtime.mjs';
+import { handleMaterials } from './materials.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const home = process.env.TASKFLOW_DESKTOP_HOME || path.join(app.getPath('appData'), 'Taskflow Desktop');
@@ -229,9 +230,28 @@ async function updateDesktopPrefs(p) {
   return preferences;
 }
 
+async function workspaceAction(op, p) {
+  if (op === 'pickMaterials') {
+    const result = await dialog.showOpenDialog(main, {
+      title: '选择原始资料文件夹',
+      properties: ['openDirectory'],
+      defaultPath: preferences.materialsDir,
+    });
+    if (!result.canceled) {
+      preferences.materialsDir = result.filePaths[0];
+      await savePrefs();
+    }
+    return preferences;
+  }
+  const root = preferences.materialsDir;
+  if (!root || p.folder !== root) throw Error('资料位置已改变，请重新选择文件夹。');
+  const action = { ...p, selection: sanitizeModelSelection(p.selection || {}) };
+  return handleMaterials({ main, root, home, callHost, action });
+}
 async function dispatch(id, op, p) {
   const dir = preferences.folders[id];
   if (op === 'prefs') return preferences;
+  if (['pickMaterials', 'workspace'].includes(op)) return workspaceAction(op, p);
   if (op === 'setPrefs') return updateDesktopPrefs(p);
   if (op === 'select') {
     preferences.selected = p.projectId;

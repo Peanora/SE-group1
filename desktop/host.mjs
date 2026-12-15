@@ -1,4 +1,5 @@
 import { startServer } from '../server.mjs';
+import { createWorkspaceHub } from '../lib/agentic/workspace/hub.mjs';
 import { modelTimeoutMs } from '../lib/agentic/llm.mjs';
 import { repositoryDefaultsForRetry } from '../lib/agentic/workflow/repository-defaults.mjs';
 import { buildContextSnapshot, consult, contextFor, nextAction, retryImpact } from './supervisor.mjs';
@@ -13,6 +14,7 @@ import { knownContextWindowForModel, normalizeEffort } from './cli/discovery-met
 
 let app;
 let workflows;
+let workroom;
 const active = new Map();
 const send = (data) => {
   if (process.connected) process.send(data);
@@ -208,6 +210,7 @@ async function stop() {
   sessions.shutdown();
   nativeSessions.shutdown();
   for (const abort of active.values()) abort.abort();
+  await workroom?.close();
   if (app) {
     app.server.closeAllConnections();
     await app.close();
@@ -231,7 +234,16 @@ process.on('message', async (message) => {
         dataDir: message.start.dataDir,
         desktopToken: message.start.token,
       });
+      workroom = createWorkspaceHub({
+        base: path.join(path.dirname(message.start.dataDir), 'materials'),
+        workflows,
+        redact: value => app.mcpStore.redact(app.agentSettings.redact(value)),
+      });
       return send({ seq, result: app.url });
+    }
+    if (message.workspace) {
+      const { root, action } = message.workspace;
+      return send({ seq, result: await workroom.dispatch(root, action) });
     }
     if (message.cli) return send({ seq, result: await terminalRequest(message.cli) });
     send({ seq, result: await handle(input, seq) });

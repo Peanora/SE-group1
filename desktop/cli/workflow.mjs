@@ -167,5 +167,18 @@ export function createDesktopWorkflows(registry, settings, nativeSessions) {
     const { nodeId, executor, targetId, model } = calls[0];
     return { startedAt, phase, count: calls.length, nodeId, executor, targetId, model };
   }
-  return { select, resolve, activity };
+  // Resolve only the roles actually requested by a file-based project. No
+  // other provider is a fallback, and no provider secrets enter its ledger.
+  function selectSteps(raw, ids) {
+    const { overrides = {}, ...defaults } = raw || {};
+    const nodes = {};
+    for (const id of ids) {
+      if (!Object.hasOwn(workflowRoles,id)) throw Error('任务角色不可用。');
+      const custom = Object.hasOwn(overrides,id);
+      const source = custom ? selectOverride(overrides[id]) : selectDefault(defaults,[workflowRoles[id]]);
+      nodes[id] = bindStep(id,source,custom);
+    }
+    return nodes;
+  }
+  return { select, selectSteps, resolve, activity };
 }

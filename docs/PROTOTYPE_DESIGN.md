@@ -1,5 +1,11 @@
 # 当前实现结构
 
+## 调度和资料作品
+
+[Router](../lib/agentic/workflow/router.mjs) 给已有[软件工作流](../lib/agentic/workflow/scheduler.mjs)记录逐步路由，保持拓扑顺序和原审批。对于桌面端的[资料创作](WORKSPACE_AGENTS.md)，[任务定义](../lib/agentic/workspace/tickets.mjs)规定依赖和可写范围，[引擎](../lib/agentic/workspace/engine.mjs)根据已验收的结果分批扩展子任务。[工作区](../lib/agentic/workspace/hub.mjs)与[证据存储](../lib/agentic/workspace/store.mjs)按目录隔离历史。两条路径复用桌面角色解析，资料作品另有固定渲染器与离线包验收。
+
+## 运行入口
+
 本机服务由 [server.mjs](../server.mjs) 装配。项目的 HTTP 入口分别连接[项目路由](../lib/server/routes-projects.mjs)和[交付路由](../lib/server/routes-agentic.mjs)。前端由 [vite.config.mjs](../vite.config.mjs) 构建四组入口，包括[桌面会话](../frontend/desktop/index.tsx)、主工作台 [studio/index.tsx](../frontend/studio/index.tsx)（挂载于 [index.html](../public/index.html) 并渲染 [App.tsx](../frontend/studio/App.tsx) 的四工作区与侧栏「工作流配置」）、设置页 [settings/index.tsx](../frontend/settings/index.tsx)（`/api-settings.html`、`/agent-settings.html`）以及工具页 [tools/index.tsx](../frontend/tools/index.tsx)（`/factory.html`、`/team.html`）。
 
 [桌面主进程](../desktop/main.mjs)通过[预加载桥接](../desktop/preload.cjs)提供窗口、通知与目录操作。[子进程](../desktop/host.mjs)在随机回环端口启动独立控制器，复用项目存储和工作流。主管咨询与命令入口分离，详见[桌面端说明](DESKTOP.md)。

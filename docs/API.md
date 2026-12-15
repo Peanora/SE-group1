@@ -2,6 +2,8 @@
 
 ## 桌面端和需求变更
 
+「资料创作」使用桌面主窗口的 `pickMaterials` 和 `workspace` 进程间调用。前者打开系统选取框，后者要求 `folder` 等于该窗口已选目录。主进程处理导出与预览，子进程只接受[指定操作](../desktop/materials.mjs)。可查阅[任务协议与状态](WORKSPACE_AGENTS.md)。没有新增可从 HTTP 传入本机文件路径的接口。
+
 通过 [Taskflow Desktop](DESKTOP.md) 启动的控制器要求主进程附加本次会话生成的请求令牌，令牌缺失或不匹配返回 `403`。常规 `npm start` 的访问方式保持不变。
 
 桌面单机模式的 `/api/agent-settings` 响应增加 `localClis`，提供可绑定 CLI 的标识、显示名称、模型和可用状态。角色只保存提供方 ID，包括 `codex-local`、`cli-claude`、`cli-pi`、`cli-opencode`、`cli-gemini` 和 `cli-agy`。安装路径、命令参数和账户凭据不通过该接口收发。交互终端仅由桌面主窗口的 IPC 访问，每次启动须在本机确认。

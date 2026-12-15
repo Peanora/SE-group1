@@ -17,6 +17,8 @@ npm run desktop
 
 点击「新建会话」，发送一段需求或导入 `.md`、`.txt`、`.docx` 文档，再点「流程预览」。这几步不需要模型账户。如果只想看一条需求怎样影响设计，装好 Node.js 就能跑[离线示例](#离线示例)。
 
+要把一整个资料目录做成作品，请在桌面端点[资料创作](docs/WORKSPACE_AGENTS.md)。选择文件夹，写下读者应该能做什么，必要时填入必须收录的文件、记录下限或对账合计。可以全程本地制作交互展览、数据报告和文献阅读页，也可以把规划、研究、设计、编排、评阅分别交给模型。作品用本机 Edge 验收，解压 ZIP 后打开 `index.html` 即可浏览。
+
 - **Windows x64 便携包**　完整解压后双击 `Taskflow.exe`，保留同目录的 `resources` 和其他文件。当前构建未签名。详见[桌面端指南](docs/DESKTOP.md)。
 - **浏览器版**　装好依赖后运行 `npm start`，打开 [127.0.0.1:4317](http://127.0.0.1:4317)。它有独立的数据目录。要查看桌面端当前项目的详情，请在客户端点「完整工作台」。
 
@@ -263,6 +265,8 @@ npm run check
 npm run lint
 npm test
 npm run desktop:test
+npm run desktop:test:materials
+npm run benchmark:materials
 ```
 
 常规测试使用本地数据和模拟模型。若要检查真实模型连接，可单独运行 `npm run model:check`，该命令会发送真实请求并产生用量。

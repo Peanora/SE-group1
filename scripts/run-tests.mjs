@@ -53,6 +53,7 @@ const INTEGRATION_TESTS = new Set([
   'workflow-driven-delivery.test.mjs',
   'workflow-engine.test.mjs',
   'workflow-resume.test.mjs',
+  'workspace-delivery.test.mjs',
 ]);
 
 function selectLayer(layer, allFiles) {

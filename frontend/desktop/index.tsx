@@ -35,6 +35,7 @@ import {
   CircleAlert,
   RefreshCw,
   Zap,
+  LibraryBig,
 } from 'lucide-react';
 import { RunProvider, useRunContext } from '../studio/RunContext';
 import { studioApi, formatTime } from '../studio/api';
@@ -60,6 +61,7 @@ import { MarkdownBody } from './MarkdownBody';
 import { resolveSelectionInfo } from './ModelPicker';
 import { planTitle, WorkflowControls } from './WorkflowControls';
 import { ContextMeter } from './ContextMeter';
+import { Materials } from './materials/Materials';
 import { Welcome, Ideas } from './Welcome';
 import { CommandPalette, type CommandItem } from './CommandPalette';
 import { Elapsed, ModelActivity, StageStrip, RunStats } from './RunActivity';
@@ -119,6 +121,7 @@ function App({
   const [pane, setPane] = useState<Pane>('flow');
   const [focus, setFocus] = useState('');
   const [palette, setPalette] = useState(false);
+  const [materials, setMaterials] = useState(false);
   const [scrolledUp, setScrolledUp] = useState(false);
   const [copied, setCopied] = useState('');
   const [dragging, setDragging] = useState(false);
@@ -332,7 +335,7 @@ function App({
   }, [pid, run?.id]);
   useEffect(() => {
     const keys = (e: KeyboardEvent) => {
-      if (e.isComposing || request || exit || busy || palette || (e.target instanceof Element && e.target.closest('.xterm'))) return;
+      if (materials || e.isComposing || request || exit || busy || palette || (e.target instanceof Element && e.target.closest('.xterm'))) return;
       if (e.ctrlKey && e.key === 'b') {
         e.preventDefault();
         sidebar();
@@ -549,6 +552,7 @@ function App({
   const commands: CommandItem[] = [
     { label: '新建会话', icon: SquarePen, keys: 'Ctrl N', run: newSession },
     { label: '打开目录', icon: FolderOpen, run: pick },
+    { label: '资料创作', icon: LibraryBig, run: () => setMaterials(true) },
     { label: '聚焦输入框', icon: MessageSquare, keys: 'Ctrl L', run: () => input.current?.focus() },
     ...tabs.map(([id, label, icon]) => ({ label: '打开' + label, icon, run: () => showPane(id) })),
     { label: '模型设置', icon: Settings2, run: controls.onOpenSettings },
@@ -565,7 +569,7 @@ function App({
   return (
     <div className={'desk' + (wide && right ? ' expanded' : '')}>
       {left && (
-        <aside>
+        <aside inert={materials}>
           <div className="brand drag">
             <BrandMark />
             <span>Taskflow</span>
@@ -573,6 +577,10 @@ function App({
           <button className="new" onClick={newSession} disabled={busy}>
             <SquarePen />
             新建会话<kbd>Ctrl N</kbd>
+          </button>
+          <button className="sideAction" onClick={() => setMaterials(true)}>
+            <LibraryBig />
+            资料创作
           </button>
           <button className="sideAction" onClick={() => setPalette(true)} disabled={busy}>
             <Search />
@@ -664,7 +672,7 @@ function App({
           </div>
         </aside>
       )}
-      <div className="main">
+      <div className="main" inert={materials}>
         <header className="bar drag">
           <button title="切换侧栏 (Ctrl+B)" onClick={() => sidebar()}>
             <PanelLeft />
@@ -1134,6 +1142,11 @@ function App({
           )}
         </div>
       </div>
+      {materials && (
+        <Materials key={prefs.materialsDir} folder={prefs.materialsDir}
+          pick={async () => save(await desktop<Preferences>('pickMaterials'))} controls={controls}
+          close={() => setMaterials(false)} toggleTheme={toggleTheme} dark={theme === 'dark'} />
+      )}
       {palette && (
         <CommandPalette commands={commands} projects={historyItems}
           onProject={id => void perform(() => switchProject(id))} dismiss={() => setPalette(false)} />
