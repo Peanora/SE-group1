@@ -7,6 +7,7 @@ import { browserModule } from '../../lib/agentic/acceptance/playwright-source.mj
 import { launchEdgeBrowser, withBrowserProject } from '../../lib/agentic/acceptance/runner.mjs';
 import { startBenchmarkSite } from '../../lib/runtime/static-web-runtime.mjs';
 import { predictions } from './report.mjs';
+import { observeInteractions } from './observe.mjs';
 
 // These fixed checks exercise wiring only. Never send them to the live planner.
 function smokePlan(sampleId) {
@@ -64,10 +65,11 @@ async function executePlan(project, plan, output, signal) {
   await writeFile(path.join(output, 'plan.json'), JSON.stringify(plan.scenarios, null, 2));
   const result = await runNativePlaywright(project, plan.code, signal, Math.max(180000, titles.length * 65000), titles);
   if (!result.terminationConfirmed) throw new Error('Playwright 进程未确认停止。');
-  const rows = predictions(plan.scenarios, result);
+  const rows = predictions(plan.scenarios, result, plan.code);
   const diagnostics = [...result.diagnostics, ...result.failures].map(({ name, message }) => ({ name, message }));
   const snapshots = Object.fromEntries(result.failureSnapshots || []);
-  await writeFile(path.join(output, 'evidence.json'), JSON.stringify({ cases: result.cases, diagnostics, snapshots }, null, 2));
+  const outcomes = rows.map(({ id, name, status, outcome }) => ({ id, name, status, outcome }));
+  await writeFile(path.join(output, 'evidence.json'), JSON.stringify({ cases: result.cases, outcomes, diagnostics, snapshots }, null, 2));
   if (!result.cases.length || result.diagnostics.length || result.failures.some(f => f.name === 'playwright')) {
     throw new Error('浏览器测试未能完成，请检查 evidence.json。');
   }
@@ -87,15 +89,18 @@ export async function runBrowser({ scratch, output, site, instruction, sampleId,
     const dom = formatDomSnapshot(snapshot);
     await writeFile(path.join(output, 'initial-page.txt'), dom);
     if (!snapshot.visibleText && !snapshot.controls.length) throw new Error('应用首页空白，请检查 initial-page.txt。');
+    const observation = await observeInteractions({ wsEndpoint, baseUrl: await resetApp(), signal });
+    await writeFile(path.join(output, 'interaction-pages.txt'), observation.text);
     const plan = chat
-      ? await planBlackBox({ requirements: instruction, dom, chat, signal })
+      ? await planBlackBox({ requirements: instruction, dom: dom + '\n\n## Interaction observations\n' + observation.text, chat, signal })
       : smokePlan(sampleId);
     const assetLog = path.join(output, 'blocked-assets.jsonl');
+    project.env.TASKFLOW_WTB_OUTCOMES = '1';
     await writeFile(assetLog, '');
     if (sampleId === '0040' || sampleId === '0042') project.env.TASKFLOW_WTB_ASSET_LOG = assetLog;
     const rows = await executePlan(project, plan, output, signal);
     const blockedAssets = (await readFile(assetLog, 'utf8')).split('\n').filter(Boolean).length;
-    return { browserVersion, rows, blockedAssets };
+    return { browserVersion, rows, blockedAssets, missedProbes: observation.missed };
   });
   if (processes.some(p => !p.terminationConfirmed || p.sourceUnchanged === false)) {
     throw new Error('未确认评测进程终止或样本完整性。');

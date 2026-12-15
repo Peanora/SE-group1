@@ -1,4 +1,21 @@
 import { extractJsonObject } from '../../lib/agentic/llm.mjs';
+import { browserModule, terminalExpectation } from '../../lib/agentic/acceptance/playwright-source.mjs';
+
+function outcomeEvidence(item, block) {
+  const span = block?.type === 'BlockStatement' && terminalExpectation(block.body);
+  if (!span) return { reached: false, reason: '未找到场景末尾独立的业务断言' };
+  const { start, end } = span;
+  const steps = item?.assertionSteps ?? [];
+  const matches = steps.filter(({ line, column }) =>
+    (line > start.line || (line === start.line && column > start.column))
+    && (line < end.line || (line === end.line && column <= end.column)));
+  const observed = matches.length === 1 && matches[0];
+  const info = { line: start.line, reached: Boolean(observed), failed: observed ? observed.failed : null };
+  if (!observed) return { ...info, reason: '未确认执行到业务断言，请检查定位和准备步骤' };
+  if (steps.some(step => step !== observed && step.failed)) return { ...info, reason: '存在失败的前置断言' };
+  if (item.passed === observed.failed) return { ...info, reason: '业务断言和场景结果不一致，请检查运行环境' };
+  return info;
+}
 
 function classify(item, message) {
   if (!item || item.skipped || !item.assertions || !item.pageChecked) return 'unknown';
@@ -10,16 +27,19 @@ function classify(item, message) {
   return /expect\(|Expected:|Expected string:/iu.test(message) ? 'fail' : 'unknown';
 }
 
-export function predictions(scenarios, run) {
+export function predictions(scenarios, run, code) {
+  const blocks = code === undefined ? null : browserModule(code).statements;
   return scenarios.map(({ name }, index) => {
     const id = 'case-' + (index + 1);
     const matches = run.cases.filter(item => item.caseId === id);
     const item = matches.length === 1 ? matches[0] : null;
     const message = run.failures.find(f => f.name === item?.name)?.message || '';
-    const status = classify(item, message);
+    const outcome = blocks && outcomeEvidence(item, blocks[index]);
+    const status = outcome?.reason ? 'unknown' : classify(item, message);
     return { id, name: name.replace(/\s+/gu, ' ').trim(), status,
+      ...(outcome && { outcome }),
       assertions: item?.assertions ?? 0, durationMs: item?.durationMs ?? 0,
-      detail: message || (status === 'unknown' ? '场景名称不符或缺少可用的浏览器断言证据' : '') };
+      detail: [outcome?.reason, message].filter(Boolean).join('\n') || (status === 'unknown' ? '场景名称不符或缺少可用的浏览器断言证据' : '') };
   });
 }
 
@@ -74,6 +94,17 @@ export async function matchIntents(chat, rows, gold) {
 }
 
 const percent = value => (value * 100).toFixed(1) + '%';
+function executionLines(rows) {
+  const lines = ['## 执行记录', ''];
+  for (const row of rows) {
+    const mark = row.outcome?.reached ? '已执行' : '未确认执行';
+    const location = row.outcome?.line ? '第 ' + row.outcome.line + ' 行' : '';
+    lines.push(`- ${row.id} · ${row.status} · ${row.name}（${row.assertions} 次断言，${location}业务断言${mark}）`);
+    if (row.outcome?.reason) lines.push('  - ' + row.outcome.reason);
+  }
+  return lines;
+}
+
 export function summary(report) {
   const { index, mode, rows = [], score, usage } = report;
   const lines = [
@@ -88,6 +119,9 @@ export function summary(report) {
     '',
   ];
   if (report.error) lines.push('运行异常 ' + report.error, '');
+  if (report.model) lines.push('模型 ' + report.model + '，推理强度 ' + (report.reasoningEffort || '默认') + '。', '');
+  if (rows.length) lines.push('执行到最终业务断言 ' + rows.filter(r => r.outcome?.reached).length + '/' + rows.length
+    + '。前置失败和无法确认执行的场景计入未判定。', '');
   if (rows.some(row => row.status === 'unknown')) lines.push('有未完成或不能判定的检查项。请查看 evidence.json，不能按完整评测报告使用。', '');
   if (report.blockedAssets) lines.push('隔离环境拦截外部头像或字体 ' + report.blockedAssets + ' 次，详见 blocked-assets.jsonl。相关视觉效果未验证。', '');
   if (mode === 'smoke' && report.archiveHash && index === 'WebTestBench_0049' && report.status === 'completed') {
@@ -97,7 +131,6 @@ export function summary(report) {
     '覆盖 ' + score.covered + '/' + score.total + '，命中 ' + score.tp + '，漏报 ' + score.fn + '，误报 ' + score.fp + '，未匹配告警 ' + score.unmatchedAlerts.length + '。',
     `覆盖率 ${percent(score.coverage)}，精确率 ${percent(score.precision)}，召回率 ${percent(score.recall)}，F1 ${percent(score.f1)}。`,
     '按已执行的检查项计算。请复核 report.json 中的映射与未匹配项。该结果独立于官方评分。', '');
-  lines.push('## 执行记录', '');
-  for (const row of rows) lines.push(`- ${row.id} · ${row.status} · ${row.name}（${row.assertions} 次断言）`);
+  lines.push(...executionLines(rows));
   return lines.join('\n') + '\n';
 }

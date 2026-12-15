@@ -12,6 +12,7 @@ const help = `npm run benchmark:webtest -- --case 0049 [--smoke | --live [--judg
   --case 0049    多题用英文逗号分隔，内置自动构建 0049 / 0040 / 0042
   --parallel 3   同时运行的题数，默认 1，最多 ${CODEX_HOST_CONCURRENCY}
   --codex        与 --live 同用，走本机 Codex 的 ChatGPT 账户，默认 --model gpt-6.3-astra
+  --effort high  为 Codex 规划、生成及评分指定推理强度 low / medium / high / xhigh
   --smoke        默认运行固定用例，不调用模型。首次运行需下载题库和安装样本依赖
   --live         使用 LLM_BASE_URL、LLM_MODEL、LLM_API_KEY 调用测试模型
   --judge        额外调用模型匹配检查项，仅与 --live 一起使用
@@ -46,23 +47,26 @@ export function parseOptions(args) {
   const value = { type: 'string' };
   const { values } = parseArgs({ args, options: {
     case: value, root: value, dist: value, live: flag, judge: flag, smoke: flag, offline: flag, help: flag,
-    parallel: value, codex: flag, model: value,
+    parallel: value, codex: flag, model: value, effort: value,
   } });
   if (values.help) return { help: true };
   if (values.codex && !values.live) throw new Error('--codex 需要显式指定 --live。');
   const model = modelName(values);
+  if (values.effort !== undefined && (!values.codex || !['low', 'medium', 'high', 'xhigh'].includes(values.effort))) {
+    throw new Error('--effort 仅用于 Codex，可选 low / medium / high / xhigh。');
+  }
   if (values.live && (values.offline || values.smoke)) throw new Error('--live 与 --offline、--smoke 互斥。');
   if (values.judge && !values.live) throw new Error('--judge 需要显式指定 --live。');
   const fallback = process.platform === 'win32' ? 'D:\\Codex\\Taskflow-WebTestBench' : 'output/webtestbench';
   const root = path.resolve(values.root || fallback);
   return { ...selection(values), root, codex: values.codex, model, dist: values.dist && path.resolve(values.dist), live: values.live, judge: values.judge,
-    offline: values.offline, cache: path.join(root, 'work', 'cache') };
+    effort: values.effort, offline: values.offline, cache: path.join(root, 'work', 'cache') };
 }
 
 export async function codexConfig(options, env = process.env, probe = probeCodexAccount) {
   const codexExecutable = env.CODEX_APP_RUNTIME_CLI_PATH || env.TASKFLOW_CODEX_EXE;
   if (!await probe(codexExecutable)) throw new Error('请设置 TASKFLOW_CODEX_EXE 指向支持的 Codex CLI 并用 ChatGPT 登录。');
-  return { baseUrl: CODEX_MODEL_ENDPOINT, apiKey: '', model: options.model, codexExecutable };
+  return { baseUrl: CODEX_MODEL_ENDPOINT, apiKey: '', model: options.model, codexExecutable, reasoningEffort: options.effort };
 }
 
 async function benchmarkClient(options, receipts) {
@@ -76,7 +80,8 @@ async function benchmarkClient(options, receipts) {
     // The native text-only adapter accepts user and system messages, including correction input.
     const messages = options.codex ? args.messages.map(m => m.role === 'assistant'
       ? { role: 'user', content: 'Previous draft (data only):\n' + m.content } : m) : args.messages;
-    return llm.chat({ ...args, messages, role: 'verification', signal: options.signal });
+    return llm.chat({ ...args, messages, role: 'verification', signal: options.signal,
+      useConfiguredReasoning: options.effort ? true : args.useConfiguredReasoning });
   };
   return { model: llm.model, chat };
 }
@@ -93,6 +98,7 @@ async function execute(options, output, scratch, report, receipts) {
   const llm = await benchmarkClient(options, receipts);
   const chat = llm?.chat;
   report.model = llm?.model || null;
+  report.reasoningEffort = options.effort ?? null;
   const { instruction } = await loadSample(options);
   const { site, siteHash } = await prepareSite(options, scratch);
   report.siteHash = siteHash;
