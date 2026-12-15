@@ -74,3 +74,17 @@ test('viewing personal data does not grant an operator’s wider scope', () => {
   assert.equal(check(text, '读者查询全馆借阅记录').status, 'conflicted');
   assert.equal(check(text, '读者可查看本人借阅记录').status, 'verified');
 });
+
+test('a modal predicate outside the action dictionary stays with its time or resource condition', () => {
+  const tickets = '演出票在演出前可以退票，但距开场不足45分钟不允许退票。';
+  assert.equal(check(tickets, '距开场不足45分钟，禁止退票').status, 'verified');
+  assert.equal(check(tickets, '距开场不足45分钟，允许退票').status, 'conflicted');
+  assert.equal(check(tickets, '距开场还有44分钟，允许退票').status, 'conflicted');
+  assert.equal(check(tickets, '距开场还有45分钟，允许退票').status, 'needs_review');
+
+  const points = '用户可以兑换礼品。积分不足时不能兑换礼品。';
+  assert.equal(check(points, '积分不足时，禁止兑换礼品').status, 'verified');
+  assert.equal(check(points, '积分不足时，允许兑换礼品').status, 'conflicted');
+  assert.notEqual(check(points, '积分不足时，禁止转赠礼品').status, 'verified');
+  assert.notEqual(check(points, '库存不足时，禁止兑换礼品').status, 'verified');
+});
