@@ -121,6 +121,12 @@ npm start
 | `npm run model:check` | 使用本地 `.env` 发送一条简短真实模型连通性与结构检查（会产生正常 API 用量） |
 | `npm run factory:install` | 安装可选的本机 Factory 运行环境（详见 [FACTORY_WORKBENCH.md](docs/FACTORY_WORKBENCH.md)） |
 
+## WebTestBench 独立评测
+
+在已安装依赖的检出目录运行 `npm run benchmark:webtest -- --case 0049`。默认用固定脚本检查预约冲突及两项正常操作，不调用模型。命令使用独立的临时目录和本机随机端口，可与工作台并行运行。首次运行会下载公开样本和构建依赖。
+
+参见 [WebTestBench 接入与评分](docs/WEBTESTBENCH.md)，了解如何运行另外两题、显式启用模型、导出官方评分输入和核对未执行项。
+
 ## 项目结构导航
 
 ```text
