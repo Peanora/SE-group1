@@ -437,8 +437,14 @@ function RunCommandHeader({
       </div>
       <div className="st-hero-actions">
         {meta.isRunning && onPauseRun && (
-          <button type="button" className="st-btn st-btn-ghost" data-testid="run-pause-btn" onClick={onPauseRun} disabled={busy}>
-            <Pause size={13} /> 暂停
+          <button
+            type="button"
+            className="st-btn st-btn-ghost"
+            data-testid="run-pause-btn"
+            onClick={onPauseRun}
+            disabled={busy || Boolean(run.pauseRequested)}
+          >
+            <Pause size={13} /> {run.pauseRequested ? '暂停中…' : '暂停'}
           </button>
         )}
         {meta.isPaused && onResumeRun && (

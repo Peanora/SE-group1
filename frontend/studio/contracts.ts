@@ -60,6 +60,7 @@ export interface SseEventFrame {
   eventType: SseEventType;
   timestamp: string;
   status?: RunStatus | NodeStatus;
+  pauseRequested?: boolean;
   level?: LogLevel;
   kind?: string;
   message?: string;

@@ -63,9 +63,21 @@ export function applySseFrameToRun(run: RunRecord, frame: SseEventFrame): RunRec
   if (frame.eventType === 'run.status') {
     const nextStatus = typeof frame.status === 'string' ? frame.status : run.status;
     const nextMsg = typeof frame.message === 'string' ? frame.message : run.automaticDelivery?.message;
+    const nextPauseRequested = typeof frame.pauseRequested === 'boolean'
+      ? frame.pauseRequested
+      : nextStatus === 'paused' || nextStatus === 'completed' || nextStatus === 'failed' || nextStatus === 'stopped'
+        ? false
+        : run.pauseRequested;
     return {
       ...run,
-      status: nextStatus === 'completed' ? 'completed' : nextStatus === 'failed' || nextStatus === 'stopped' ? 'failed' : run.status,
+      status: nextStatus === 'completed'
+        ? 'completed'
+        : nextStatus === 'failed' || nextStatus === 'stopped'
+          ? 'failed'
+          : nextStatus === 'running' || nextStatus === 'paused' || nextStatus === 'awaiting_human' || nextStatus === 'awaiting_prd_approval'
+            ? nextStatus
+            : run.status,
+      pauseRequested: nextPauseRequested,
       currentNodeId: frame.nodeId || run.currentNodeId,
       nodeTraces: nextTraces,
       automaticDelivery: run.automaticDelivery
@@ -200,6 +212,7 @@ function useRunLiveStream(params: {
   const [sseEvents, setSseEvents] = useState<SseEventFrame[]>([]);
   const sseConnectedRef = useRef(false);
   const lastFrameAtRef = useRef(0);
+  const lastSeqRef = useRef(0);
   const prevActiveKeyRef = useRef('');
 
   const projectId = project?.id ?? '';
@@ -241,7 +254,8 @@ function useRunLiveStream(params: {
 
     let es: EventSource | null = null;
     if (isRunActive && typeof window !== 'undefined' && typeof window.EventSource === 'function') {
-      es = new EventSource(`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/events`);
+      const sinceParam = lastSeqRef.current > 0 ? String(lastSeqRef.current) : 'latest';
+      es = new EventSource(`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/events?sinceSeq=${encodeURIComponent(sinceParam)}`);
       lastFrameAtRef.current = Date.now();
       const onFrame = (ev: MessageEvent) => {
         if (cancelled) return;
@@ -249,6 +263,20 @@ function useRunLiveStream(params: {
         try {
           const frame = JSON.parse(ev.data) as SseEventFrame;
           if (frame.eventType === 'heartbeat') return;
+          if (typeof frame.seq === 'number' && frame.seq > 0) {
+            if (frame.seq <= lastSeqRef.current) return;
+            lastSeqRef.current = frame.seq;
+          }
+          const frameMs = frame.timestamp ? Date.parse(frame.timestamp) : NaN;
+          const latestSnapshotMs = lastUpdateRef.current ? Date.parse(lastUpdateRef.current) : NaN;
+          if (
+            (frame.eventType === 'run.status' || frame.eventType === 'node.status')
+            && Number.isFinite(frameMs)
+            && Number.isFinite(latestSnapshotMs)
+            && frameMs < latestSnapshotMs - 2000
+          ) {
+            return;
+          }
           setSseEvents(prev => [...prev.slice(-39), frame]);
           setProject(prev => prev?.id === projectId
             ? { ...prev, runs: prev.runs.map(r => (r.id === runId ? applySseFrameToRun(r, frame) : r)) }
@@ -299,7 +327,10 @@ function useRunLiveStream(params: {
     };
   }, [isRunActive, awaiting, projectId, runId, selectedRunId, loadedSelection, approvalRound, syncRun, lastUpdateRef, setProject, setAutomatic]);
 
-  useEffect(() => setSseEvents([]), [projectId, runId]);
+  useEffect(() => {
+    lastSeqRef.current = 0;
+    setSseEvents([]);
+  }, [projectId, runId]);
   const clearSseEvents = useCallback(() => setSseEvents([]), []);
   return { sseConnected, sseEvents, clearSseEvents };
 }

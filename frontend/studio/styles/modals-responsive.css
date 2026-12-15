@@ -135,7 +135,16 @@
   color: var(--ink-muted);
 }
 
+.st-modal > form {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
 .st-modal-head {
+  flex: none;
   padding: 14px 18px;
   border-bottom: 1px solid var(--border);
   display: flex;
@@ -146,14 +155,34 @@
 .st-modal-title h2 { margin: 0; font-size: 15px; font-weight: 660; }
 
 .st-modal-body {
+  flex: 1;
+  min-height: 0;
   padding: 18px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.45) transparent;
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
+.st-modal-body::-webkit-scrollbar {
+  width: 7px;
+}
+.st-modal-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+.st-modal-body::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.38);
+  border-radius: 999px;
+}
+.st-modal-body::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.6);
+}
 
 .st-modal-foot {
+  flex: none;
   padding: 12px 18px;
   border-top: 1px solid var(--border);
   background: var(--bg-app);
@@ -182,7 +211,13 @@
 .st-field input[type="text"]:focus,
 .st-field select:focus,
 .st-field textarea:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); }
-.st-field textarea { resize: vertical; line-height: 1.65; }
+.st-field textarea {
+  resize: vertical;
+  line-height: 1.65;
+  min-height: 112px;
+  max-height: 320px;
+  overflow-y: auto;
+}
 
 .st-file-chip {
   padding: 12px 14px;
