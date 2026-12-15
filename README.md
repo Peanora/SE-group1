@@ -1,205 +1,101 @@
-<h1 align="center">Taskflow</h1>
+# Taskflow
 
-<p align="center">
-  <kbd>Windows x64</kbd> <kbd>Node.js ≥ 22.21</kbd> <kbd>17 款 CLI</kbd> <kbd>5 个研发角色</kbd>
-</p>
+Taskflow 是一款在本机运行的多 Agent 研发工作台。你可以让 Claude Code 梳理需求、Codex 写代码，再把测试设计和代码审查分别交给其他模型。每次运行都会保留当轮需求和执行记录。
 
-<p align="center"><strong>从需求评审到交付复验，让不同的编程 Agent 在同一个项目里协作。</strong></p>
+**交付包里的代码和通过测试的代码是同一版吗？** 在默认 Web 流程中，Taskflow 记录候选提交、源码和测试脚本的指纹。打包后，它会把 ZIP 解压到干净目录，重新启动应用，再跑一遍原来的验收用例。
 
-<p align="center">
-  <a href="#支持的-cli">CLI</a> ·
-  <a href="#快速开始">启动</a> ·
-  <a href="#接入模型">模型</a> ·
-  <a href="#从需求到交付">示例</a> ·
-  <a href="#应用与技术栈">技术栈</a> ·
-  <a href="#排障与恢复">排障</a> ·
-  <a href="#开发与文档">文档</a>
-</p>
-
----
-
-## 核心功能
-
-<table>
-<tr>
-<td width="50%" valign="top">
-
-### 原生 CLI 会话
-
-在同一项目里打开多个终端，随时切换 Codex、Claude Code 等工具。返回列表时会话继续运行，切回来可以回看输出、查文件和比较 Git 差异。
-
-[桌面端指南 →](docs/DESKTOP.md)
-
-</td>
-<td width="50%" valign="top">
-
-### 多模型分工
-
-为需求、设计、测试、编码和审查分别选择 CLI 或 API。可以让 Claude Code 梳理需求，交给 Codex 编码，再由另一个模型审查。
-
-[配置研发角色 →](#接入模型)
-
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-
-### 需求评审与任务编排
-
-产品、架构、测试三方讨论需求。你可以批准或退回修订，查看任务依赖、甘特图与关键路径，按项目调整审批点并锁定工作流版本。
-
-[跟着示例走一遍 →](#从需求到交付)
-
-</td>
-<td width="50%" valign="top">
-
-### 独立验收与返工
-
-从失败用例追到脚本、日志和候选提交。修订后重跑受影响的步骤。交付前，在干净目录解压 ZIP，重新启动应用并复验。
-
-[恢复中断的任务 →](#排障与恢复)
-
-</td>
-</tr>
-</table>
-
-## 支持的 CLI
-
-**交互终端与角色分配** · 这 5 款 CLI 既可以独立运行，也可以在自动流程中承担研发角色。
-
-<p>
-  <a href="https://github.com/openai/codex"><kbd>Codex</kbd></a> &nbsp;
-  <a href="https://code.claude.com/docs/en/overview"><kbd>Claude Code</kbd></a> &nbsp;
-  <a href="https://pi.dev/"><kbd>Pi</kbd></a> &nbsp;
-  <a href="https://opencode.ai/docs/cli/"><kbd>OpenCode</kbd></a> &nbsp;
-  <a href="https://github.com/google-gemini/gemini-cli"><kbd>Gemini CLI</kbd></a>
-</p>
-
-**交互终端** · 以下 12 款工具可在项目目录中启动，使用各自的账户和权限。
-
-<p>
-  <a href="https://cursor.com/cli"><kbd>Cursor Agent</kbd></a> &nbsp;
-  <a href="https://antigravity.google/docs/getting-started/?tab=cli"><kbd>Antigravity</kbd></a> &nbsp;
-  <a href="https://github.com/MoonshotAI/kimi-code"><kbd>Kimi Code CLI</kbd></a> &nbsp;
-  <a href="https://hermesagent.com/docs"><kbd>Hermes Agent</kbd></a> &nbsp;
-  <a href="https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli"><kbd>GitHub Copilot</kbd></a><br>
-  <a href="https://github.com/QwenLM/qwen-code"><kbd>Qwen Code</kbd></a> &nbsp;
-  <a href="https://docs.factory.com/droid-cli/quickstart"><kbd>Factory Droid</kbd></a> &nbsp;
-  <a href="https://aider.chat/"><kbd>Aider</kbd></a> &nbsp;
-  <a href="https://ampcode.com/docs"><kbd>Amp</kbd></a> &nbsp;
-  <a href="https://docs.cline.bot/usage/cli-overview"><kbd>Cline</kbd></a> &nbsp;
-  <a href="https://goose-docs.ai/docs/quickstart/"><kbd>Goose</kbd></a> &nbsp;
-  <a href="https://kiro.dev/docs/cli/"><kbd>Kiro CLI</kbd></a>
-</p>
-
-点击工具名称查看官方说明。安装并登录后，打开「本机 CLI」点「重新检测」。找不到工具时可[手动指定程序路径](docs/DESKTOP.md#本机-cli)。
-
----
+[快速开始](#快速开始) · [示例](#一次需求变更) · [模型与 CLI](#模型与-cli) · [项目类型](#项目类型) · [排障](#排查问题) · [开发](#开发文档)
 
 ## 快速开始
 
-**使用 Windows x64 便携包**　完整解压后双击 `Taskflow.exe`，保留同目录的 `resources` 和其他文件。当前便携版未签名。第一次体验可直接跳到[校园报名示例](#从需求到交付)。
-
-**从源码启动**　准备 Git、Node.js **22.21.0 或更高版本**和 npm，在仓库根目录打开 PowerShell。首次安装会下载 Electron。
+在 Windows 上准备 Git、Node.js 22.21.0 或更高版本和 npm。在仓库根目录运行以下命令，首次安装会下载 Electron。
 
 ```powershell
 npm ci
 npm run desktop
 ```
 
-看到「新建会话」后就能输入需求。创建项目、补充需求和预览流程都不会调用模型。完整跑通默认 Web 流程还需要 Microsoft Edge、可用的执行沙箱和已配置的模型。详见[桌面端使用与打包](docs/DESKTOP.md)。
+点击「新建会话」，发送一段需求或导入 `.md`、`.txt`、`.docx` 文档，再点「流程预览」。这几步不需要模型账户。如果只想看一条需求怎样影响设计，装好 Node.js 就能跑[离线示例](#离线示例)。
 
-| 使用入口 | 如何打开 | 项目和设置 |
-| --- | --- | --- |
-| 桌面客户端 | `npm run desktop` 或 `Taskflow.exe` | 默认保存在 `%APPDATA%\Taskflow Desktop` |
-| 桌面端内的完整工作台 | 点击左下角「完整工作台」 | 与当前桌面会话共用项目，能查看编排、测试与交付详情 |
-| 单独启动的浏览器版 | 安装依赖后运行 `npm start`，访问 [127.0.0.1:4317](http://127.0.0.1:4317) | 默认使用仓库下的 `data/`，与桌面端分开保存 |
+- **Windows x64 便携包**　完整解压后双击 `Taskflow.exe`，保留同目录的 `resources` 和其他文件。当前构建未签名。详见[桌面端指南](docs/DESKTOP.md)。
+- **浏览器版**　装好依赖后运行 `npm start`，打开 [127.0.0.1:4317](http://127.0.0.1:4317)。它有独立的数据目录。要查看桌面端当前项目的详情，请在客户端点「完整工作台」。
+
+## 一次需求变更
+
+校园期刊的投稿系统已经能给初稿发回执。编辑想把这条规则延伸到退修后的稿件。
+
+> 作者按编辑意见重新提交稿件后，也要拿到一张新回执。旧回执还能查到原稿。
+
+### 离线示例
+
+在仓库的[示例规格](examples/periodical.srs.json)里，只有「提交初稿」关联了「生成回执」（`PRD-012`）。给「提交修改稿」（`SCN-002`）加上这条引用，再运行[设计生成器](lib/agentic/spec/requirements.mjs)。对比两次结果，可以看到哪些流程用到了回执模块。
+
+```diff
+- 生成回执  提交初稿
++ 生成回执  提交初稿 / 提交修改稿
+```
 
 <details>
-<summary><strong>暂时没有模型账户？先用内置样例从需求生成逻辑设计</strong></summary>
+<summary><strong>在 PowerShell 里复现这个差异</strong>　只在内存中修改示例</summary>
 
-在仓库根目录运行下面的命令。只需要 Node.js，无需启动服务、配置密钥或安装 CLI。
+在仓库根目录粘贴运行。脚本从同一份规格生成两次逻辑设计，取出使用回执模块的场景名称。
+
+```powershell
+@"
+import spec from './examples/periodical.srs.json' with { type: 'json' }
+import { deriveDesign } from './lib/agentic/spec/requirements.mjs'
+
+function receipts() {
+  const { modules, interactions } = deriveDesign(spec)
+  const receipt = modules.find(m => m.prdId === 'PRD-012')
+  const uses = interactions.filter(s => s.moduleIds.includes(receipt.id))
+  return receipt.title + '  ' + uses.map(s => s.title).join(' / ')
+}
+
+console.log('-', receipts())
+spec.scenarios.find(s => s.id === 'SCN-002').relatedPrdIds.push('PRD-012')
+console.log('+', receipts())
+"@ | node --input-type=module
+```
+
+要查看全部服务依赖、交互流程和验收条件，运行下面的命令。也可以换成工作台导出的 `srs.json`，或用 `--json` 输出结构化设计。
 
 ```powershell
 node scripts/derive-design.mjs examples/periodical.srs.json --markdown
 ```
 
-终端会输出「设计规格（逻辑设计） · 校园期刊投稿」。找到 `SVC-SCN-002`，可以看到修改稿服务依赖的模块。复制[示例规格](examples/periodical.srs.json)，把 `PRD-012` 加到副本中 `SCN-002` 的 `relatedPrdIds`，再对副本执行同一命令。该服务的依赖里会多出回执模块 `MOD-PRD-012`。
-
-也可以将工作台导出的 `srs.json` 交给[转换程序](lib/agentic/spec/requirements.mjs)。用 `--json` 输出机器可读的设计。程序根据显式引用推导依赖，具体路由、数据表和页面留给详细设计阶段。
-
 </details>
 
-## 接入模型
+### 在工作台里验收
 
-桌面端可以直接打开已安装的 CLI，也可以给研发角色分配 CLI 或兼容 API。便携包不包含第三方 CLI，需要先安装并登录要使用的工具。
+上面的差异只能说明设计中建立了关联。要验证作者确实能拿到正确的回执，可以把下面这段需求粘贴到新会话里。
 
-- **直接对话**　在「本机 CLI」选择可信目录，点「启动」。CLI 使用自己的权限，可直接读写文件、运行命令。手动会话不经过工作流审批和验收。
-- **角色分工**　点「本机 CLI → 分配角色」，按行选择或「套用到全部」，再点「保存并应用」。Taskflow 校验本轮允许的工具请求，再交给工作流执行。
-- **兼容 API**　在「模型设置 → API 服务」填写基础地址、模型名和所需密钥，再到「Agent 角色」绑定。选择兼容 Chat Completions 且支持所需工具调用的服务。
-
-Codex 的角色适配需要原生程序和 ChatGPT 登录。Taskflow 会检查 Codex 与 Claude Code 的登录状态。Pi、OpenCode 和 Gemini CLI 检测到程序后显示「登录待核实」。接入范围以[程序目录](desktop/cli/catalog.mjs)和[角色适配器](desktop/cli/model.mjs)为准。
-
-> **用量与权限**　咨询主管、启动工作流、部分重试和直接操作 CLI 都可能消耗模型额度。直接启动 CLI 不会自动发送项目需求。自动流程会把完成该步所需的上下文交给选中的服务。绑定的 CLI 不可用时，Taskflow 会提示检查配置，不会自动改用其他 API。
-
-<details>
-<summary><strong>配置路径、API 和数据目录</strong></summary>
-
-浏览器版可以从 [.env.example](.env.example) 创建本地 `.env`。桌面客户端不读取源码目录的 `.env`，优先在界面配置，也可在启动前设置进程环境变量。
-
-- `HOST`、`PORT`　浏览器版默认监听 `127.0.0.1:4317`。桌面控制器使用独立的本机随机端口。
-- `DATA_DIR`、`TASKFLOW_DESKTOP_HOME`　分别指定浏览器版数据目录和桌面端数据根目录。桌面端请填写绝对路径。
-- `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`　默认 API 地址、模型名和凭据。基础地址不含 `/chat/completions`。
-- `LLM_JSON_MODE`、`LLM_THINKING`　可选。前者使用 `1` 或 `0`，后者在服务支持时设为 `enabled` 或 `disabled`。
-- `LLM_MAX_TOKENS`　完整设计规格的输出上限，默认 16384。首次至多请求 8192，因长度截断时可能再次请求并产生用量。
-- `TASKFLOW_<代号>_EXE`、`TASKFLOW_<代号>_MODEL`　覆盖本机 CLI 入口和角色使用的模型，例如 `TASKFLOW_CLAUDE_EXE`、`TASKFLOW_CODEX_MODEL`。
-- `EXECUTION_SANDBOX_EXE`　指定支持 Windows MXC 的原生执行器绝对路径。安装 CLI 与沙箱预检通过是两项独立检查。
-
-项目和运行记录保存在本机，SQLite 维护索引与台账。界面保存的 API 密钥在本地加密，能同时读取密文和密钥文件的人仍能解密。请保护整个数据目录，不要提交 `.env`、账户凭据、项目数据或用户输出。
-
-</details>
-
-## 从需求到交付
-
-### 1. 建一个校园报名系统
-
-在桌面端「新建会话」粘贴这段需求，按 Enter 保存。也可以导入 UTF-8 的 `.md`、`.txt` 或标准 `.docx` 正文。单份文档提取后最多 100,000 个字符，DOCX 最大 3 MiB，JSON 请求最大 6 MiB。
-
-> 校园活动报名系统
+> 做一个校园期刊投稿系统。作者填写标题和正文提交初稿。编辑可以退回稿件，退回时必须填写意见。作者查看意见后可以提交修改稿。
 >
-> 管理员发布活动并设置名额。学生可以报名、取消报名，查看自己的报名状态。名额已满时，按申请顺序进入候补队列。
+> 每次成功提交都生成一个新回执。旧回执仍能查到旧稿，新回执能查到修改稿。重启服务后，两张回执都应有效。
 
-接着补充「有人取消报名时，按顺序递补第一位候补学生。重复提交不能多占名额，服务重启后仍要保留候补顺序。」并发送。点「流程预览」可以查看待执行的十个步骤。此时项目只保存了需求，开发尚未开始。
+[配置模型](#模型与-cli)后选择「标准流程」，点「开始开发」，保留「需求会议结束后等我确认」。授权后工作流会调用模型，可能产生费用。跑完默认 Web 流程还需要 Microsoft Edge 和可用的执行沙箱。
 
-想换个项目，可以导入[工单协作系统](examples/issue-tracker.md)或[校园图书借阅系统](examples/library-system.md)。
+1. **确认需求。** 产品、架构和测试三方讨论后，在「需求与设计」核对会议结论。如果只写了“支持查询回执”，可以退回并要求补充“旧回执不能指向最新稿件”。
+2. **检查实现。** 在「执行与编排」打开任务编排图，找到保存稿件版本和按回执查询的任务。点开增量提交，核对哪些文件发生了变化。
+3. **检查证据。** 在「测试与审查」查看 HTTP 用例和浏览器步骤。用两段不同的正文投稿，分别查询两个回执。只检查“查询成功”会漏掉两次都返回新稿的错误。
+4. **核对交付。** 在「交付与复盘」查看独立审查结论和 ZIP 解压复验结果。要确认重启后仍可查询，还应核对测试是否真的重启服务并比较了两份正文。
 
-### 2. 确认规则，再开始开发
-
-先在「本机 CLI → 分配角色」或「模型设置」配置服务。选择「标准流程」，点「开始开发」，核对工作目录和模型授权。默认会在需求会议结束后等待你确认。
-
-可以把下面这条意见发回会议，请各角色写出可执行的验收条件。
-
-> 活动只有一个名额。小林报名成功，小陈和小周依次候补。小林取消后，小陈转为已报名，小周仍排第一。重启服务后再查一次，结果应保持不变。
-
-| 流程 | 适用场景 | 会发生什么 |
-| --- | --- | --- |
-| 标准流程 | 规则有歧义，需要先评审 | 产品、架构和测试三方提案、质疑与表决，主持人汇总需求，后续生成设计和任务计划 |
-| 快速流程 | 范围清楚的小型原型 | 直接登记需求，省去多角色会议、模型拆解任务和前置设计评审，保留开发、验收、审查和封包复验 |
-| 自定义流程 | 需要调整审批时机 | 在完整工作台打开「工作流配置」，修改允许调整的节点和依赖，保存校验后锁定版本。新运行使用选定版本，历史记录保持原样 |
-
-**已有 Git 仓库**可先「打开目录」，再在启动时勾选「基于这个 Git 仓库的提交开发」。Taskflow 从已提交的基线建立独立工作树。未提交改动不会自动带入。仓库测试、回滚和合并按该仓库的运行记录单独处理。
-
-### 3. 在完整工作台核对结果
-
-| 工作区 | 围绕候补规则，可以检查什么 |
-| --- | --- |
-| **需求与设计** | 会议是否约定了递补顺序？需求条款能否追到对应的设计与原文？ |
-| **执行与编排** | 报名和取消接口依赖哪些任务？打开任务编排图、甘特图或增量提交查看。 |
-| **测试与审查** | HTTP 用例是否覆盖重复报名和服务重启？浏览器里小陈的状态是否更新？失败时能否找到对应日志？ |
-| **交付与复盘** | 独立审查是否仍有阻塞项？解压后的同一份 ZIP 是否通过复验？按本轮记录预览成品、浏览源码或下载。 |
+也可以导入[工单协作系统](examples/issue-tracker.md)或[校园图书借阅系统](examples/library-system.md)的需求。支持 UTF-8 文本和标准 DOCX 正文，提取后最多 100,000 个字符，DOCX 文件最大 3 MiB。
 
 <details>
-<summary><strong>标准 Web 流程的 10 个执行节点与产物</strong></summary>
+<summary><strong>标准流程、快速流程和已有 Git 仓库怎么选？</strong></summary>
+
+- **标准流程**适合需要先讨论业务规则的项目。需求会议后默认等你批准，随后生成设计、拆解任务并评审。
+- **快速流程**适合范围清楚的小型原型。直接登记输入条款，省去多角色会议、模型拆解任务和前置设计评审，保留开发、独立验收、审查和封包复验。
+- **已有 Git 仓库**先点「打开目录」，在启动时勾选「基于这个 Git 仓库的提交开发」。系统从已提交的基线建立独立工作树，未提交的修改不会自动带入。仓库测试、回滚和合并按该仓库的记录处理。
+
+若团队需要额外的人工审批，在完整工作台的「工作流配置」调整允许修改的节点和依赖。保存校验后锁定版本，下一次运行再选择使用。
+
+</details>
+
+<details>
+<summary><strong>标准 Web 项目每一步会留下什么？</strong></summary>
 
 | 步骤 | 节点 | 主要产物或检查 |
 | --- | --- | --- |
@@ -214,25 +110,85 @@ Codex 的角色适配需要原生程序和 ChatGPT 登录。Taskflow 会检查 C
 | 09 独立审查 | `review` | 对照需求、候选源码、脚本和结果，区分实现缺陷、测试缺口与文档建议 |
 | 10 封包复验 | `release` | `DELIVERY-SUMMARY.md`、专题附录、需求追踪矩阵、ZIP 的 SHA-256 和干净目录复验结果 |
 
-任务图中单列的「需求规格」是带轮次的文档，与 PRD 共用确认记录，因此画布上的卡片数可能多于执行步骤。计划允许并行，也要看实际写入范围和开发配置。默认轻中型任务由一名开发 Agent 执行，符合条件的独立任务才可并行。详见[节点定义](lib/agentic/workflow/node-registry.mjs)和[并行计划](lib/agentic/coder/parallel-plan.mjs)。
+「需求规格」与 PRD 共用审批记录，任务图会把这份文档单独画出来。任务之间没有依赖，也要检查写入范围。轻中型项目默认由一名开发 Agent 执行，满足[并行条件](lib/agentic/coder/parallel-plan.mjs)的任务可分开处理。
+
+浏览器验收由 Planner 规划场景，Generator 生成 Playwright 用例，Healer 调试失败项。正式验收在真实 Edge 桌面视口（1280 × 800）串行运行，关闭自动重试，首错停止。跳过、漏跑和空用例不能算通过。
+
+交付时，工作台将已封存的 ZIP 解压到干净目录，重新启动应用并运行冻结的脚本。复验能确认交付包通过了这些检查。没有纳入场景的业务规则、压力和负载仍需单独验证。
 
 </details>
+
+## 模型与 CLI
+
+桌面端支持 [17 款本机 CLI](#支持的-cli)，其中 5 款可以参与自动研发。只想直接使用工具时，点「本机 CLI」，选择可信目录后点「启动」。可以同时打开多个会话，切回列表时进程继续运行。
+
+### 分配角色
+
+在「本机 CLI → 分配角色」里逐行选择模型，或选中一个服务后点「套用到全部」。点「保存并应用」后生效。主管咨询使用需求分析角色的配置。
+
+| 角色 | 在投稿系统里负责什么 |
+| --- | --- |
+| 需求分析 | 追问退修后是否要发新回执，整理作者和编辑的业务规则 |
+| 工程设计 | 设计稿件、版本和回执之间的关系，拆分实现任务 |
+| 测试设计 | 设计两次查询，分别检查新旧回执返回的正文和版本 |
+| 编码 | 在工作区实现提交、退回、重投和查询，运行自测 |
+| 代码审查 | 对照需求、改动与测试证据，检查是否会覆盖旧稿或错误复用回执 |
+
+### 支持的 CLI
+
+**可分配角色，也能在终端中直接使用**
+
+<a href="https://github.com/openai/codex"><kbd>Codex</kbd></a>
+<a href="https://code.claude.com/docs/en/overview"><kbd>Claude Code</kbd></a>
+<a href="https://pi.dev/"><kbd>Pi</kbd></a>
+<a href="https://opencode.ai/docs/cli/"><kbd>OpenCode</kbd></a>
+<a href="https://github.com/google-gemini/gemini-cli"><kbd>Gemini CLI</kbd></a>
+
+**仅支持交互终端**
+
+<a href="https://cursor.com/cli"><kbd>Cursor Agent</kbd></a>
+<a href="https://antigravity.google/docs/getting-started/?tab=cli"><kbd>Antigravity</kbd></a>
+<a href="https://github.com/MoonshotAI/kimi-code"><kbd>Kimi Code CLI</kbd></a>
+<a href="https://hermesagent.com/docs"><kbd>Hermes Agent</kbd></a>
+<a href="https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli"><kbd>GitHub Copilot</kbd></a>
+<a href="https://github.com/QwenLM/qwen-code"><kbd>Qwen Code</kbd></a>
+<a href="https://docs.factory.com/droid-cli/quickstart"><kbd>Factory Droid</kbd></a>
+<a href="https://aider.chat/"><kbd>Aider</kbd></a>
+<a href="https://ampcode.com/docs"><kbd>Amp</kbd></a>
+<a href="https://docs.cline.bot/usage/cli-overview"><kbd>Cline</kbd></a>
+<a href="https://goose-docs.ai/docs/quickstart/"><kbd>Goose</kbd></a>
+<a href="https://kiro.dev/docs/cli/"><kbd>Kiro CLI</kbd></a>
+
+点击名称可查看官方说明。安装并登录所需工具后，到「本机 CLI」点「重新检测」。找不到入口时可[手动指定程序路径](docs/DESKTOP.md#本机-cli)。
+
+Taskflow 会检查 Codex 和 Claude Code 的登录状态。给角色分配 Codex 需要原生程序和 ChatGPT 登录。Pi、OpenCode 和 Gemini CLI 的登录状态请在工具内确认。
+
+### 使用 API
+
+打开「模型设置 → API 服务」，填写兼容 Chat Completions 的基础地址、模型名和所需密钥，再到「Agent 角色」绑定。需要工具调用的角色应选择支持相应能力的服务。不同角色可以混用 API 和 CLI。
+
+> **权限与费用**　直接打开的 CLI 可以修改所选目录的文件、运行命令，不经过 Taskflow 的审批或沙箱。自动流程中的 CLI 通过独立进程回复，工具请求由 Taskflow 按当前步骤校验。咨询、开发、部分重试和直接使用 CLI 都可能消耗账户额度。绑定失败时不会自动换用其他服务。
 
 <details>
-<summary><strong>浏览器场景怎样生成、修复和复验？</strong></summary>
+<summary><strong>本地配置、数据目录和环境变量</strong></summary>
 
-1. Planner 通过本机 Playwright 工具查看实际页面，对照分给界面的需求和测试矩阵，保存场景计划。
-2. Generator 在干净页面上逐个操作，读取操作日志并生成原生 Playwright 用例。工作台给场景分配编号，记录脚本指纹。
-3. Healer 调试未通过的场景。修订记录保留原始错误，应用异常仍需核查。正式 Web 验收在 Edge 的 1280 × 800 桌面视口串行执行，关闭自动重试，首错停止。漏跑、跳过和空用例不能算通过。
-4. 工作台按计划、用例 ID 和执行步骤核对结果。解压后用受信任的夹具重跑已冻结的 HTTP 与浏览器脚本，不重新调用模型生成测试。
+桌面端默认把数据保存在 `%APPDATA%\Taskflow Desktop`，不加载源码目录的 `.env`。单独启动的浏览器版默认使用仓库下的 `data/`，可参照 [.env.example](.env.example) 创建本地 `.env`。
 
-[验收实现](lib/agentic/acceptance.mjs)会检查候选提交、源码和脚本指纹。旧版 `node:test` 浏览器脚本需要迁移，缺少 Playwright 夹具的旧包不能直接按新流程复验。功能用例只说明已执行场景的结果，不能代替负载测试或完整业务验收。
+- `HOST`、`PORT`　浏览器版默认监听 `127.0.0.1:4317`。桌面控制器使用独立的本机随机端口。
+- `DATA_DIR`、`TASKFLOW_DESKTOP_HOME`　分别指定浏览器版数据目录和桌面端数据根目录。桌面端请填写绝对路径。
+- `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`　默认 API 地址、模型名和凭据。基础地址不含 `/chat/completions`。
+- `LLM_JSON_MODE`、`LLM_THINKING`　可选。前者使用 `1` 或 `0`，后者在服务支持时设为 `enabled` 或 `disabled`。
+- `LLM_MAX_TOKENS`　完整设计规格的输出上限，默认 16384。首次至多请求 8192，因长度截断时可能再次请求并产生用量。
+- `TASKFLOW_<代号>_EXE`、`TASKFLOW_<代号>_MODEL`　覆盖本机 CLI 入口和角色使用的模型，例如 `TASKFLOW_CLAUDE_EXE`、`TASKFLOW_CODEX_MODEL`。
+- `EXECUTION_SANDBOX_EXE`　指定支持 Windows MXC 的原生执行器绝对路径。安装 CLI 与沙箱预检通过是两项独立检查。
+
+工作台使用本地文件保存项目与运行记录，SQLite 维护索引和台账。界面配置的 API 密钥加密保存在本机，有权同时读取密文和密钥文件的人仍能解密。请勿提交个人配置、运行数据或凭据。
 
 </details>
 
-## 应用与技术栈
+## 项目类型
 
-桌面会话默认从零依赖 Node.js + SQLite Web 应用开始。需要其他类型时，从完整工作台的「新建项目」选择应用类型和技术栈。当前[应用目录](lib/stacks/archetypes.mjs)登记 **9 类应用**，[技术栈目录](lib/stacks/catalog.mjs)提供 **19 套配置**。部分配置可跨类型复用。
+桌面端新会话默认创建零依赖 Node.js + SQLite Web 应用。在「完整工作台 → 新建项目」还可以按成品类型选择技术栈。下表列出[应用目录](lib/stacks/archetypes.mjs)中的 9 类项目和[技术栈目录](lib/stacks/catalog.mjs)里的 19 套配置，部分技术栈可以复用。
 
 | 应用类型 | 可原生运行 | 需要 Docker 的选项 | 验收入口 |
 | --- | --- | --- | --- |
@@ -246,23 +202,37 @@ Codex 的角色适配需要原生程序和 ChatGPT 登录。Taskflow 会检查 C
 | Bot / MCP | Node MCP/Bot | Python Bot、FastAPI、Node TS | HTTP |
 | 网页小游戏 | Canvas | React SPA | 浏览器 |
 
-表里的「命令行 CLI」指要开发的应用，开发助手见[支持的 CLI](#支持的-cli)。运行前先在「运行环境」检查本机执行器或 Docker 服务。表中列出注册的配置和验收入口，逐项运行情况见各次报告。
+这里的「命令行 CLI」是要开发的程序。要用来写代码的 CLI 见[模型与 CLI](#模型与-cli)。运行前，在「运行环境」检查所选技术栈需要的执行器或 Docker 服务。实际通过了哪些检查，请以该版本的运行记录为准。
 
-## 排障与恢复
+## 排查问题
 
-| 遇到的情况 | 下一步 |
-| --- | --- |
-| 装好 CLI 却没有显示 | 点「重新检测」。更改 PATH 后重启桌面端。Windows 支持原生程序和已知 npm 包的 JS 入口，忽略 `.cmd`、`.bat`、`.ps1` 包装脚本。 |
-| 已登录却不能开始开发 | 核对五个角色是否「保存并应用」，再查看「运行环境」。Windows 完整交付建议安装系统版 Node.js 和 npm，便携包内 Node 在沙箱中派生子进程可能失败。 |
-| 需求会议等待确认 | 核对当前轮次、原文和未解决的分歧。批准当前版本，或填写可操作的意见退回修订。 |
-| 开发中途改需求 | 请求暂停，等到检查点后点「返工」，核对起始节点及影响范围。受影响的下游结果和审批将失效。 |
-| 接口或浏览器测试中断 | 从对应节点重试。源码和脚本指纹匹配时可复用已有证据，重做接口测试会重新执行下游验收。 |
-| 审查中断或 ZIP 冷启动失败 | 审查中断可从审查节点继续。若仅封包复验失败，可在交付节点对已封存的 ZIP 重新复验，无需模型。 |
-| 已交付后还要改 | 从交付版本发起迭代，新运行记录父版本，保留原版交付物。 |
+**本机已经装了工具，为什么找不到？**
 
-## 开发与文档
+改过 PATH 后请重启应用。Windows 识别原生可执行文件和已知 npm 包的 JS 入口，会跳过 `.cmd`、`.bat` 和 `.ps1` 包装脚本。也可以在「未检测到的工具」里查对应的路径变量名。
 
-在仓库根目录运行以下命令。常规测试使用本地测试数据和模拟模型。真实模型连通性检查 `npm run model:check` 会发送请求并产生正常用量，按需单独执行。
+**CLI 能打开，为什么还不能开始开发？**
+
+检查五个角色是否已保存配置，再检查「运行环境」。Windows 完整交付建议使用系统安装的 Node.js 和 npm。便携包内的 Node 在沙箱中派生子进程可能失败。
+
+**开发中途改了需求，之前的工作还能保留吗？**
+
+运行中先请求暂停。到达检查点后，点「返工」，核对起始步骤和影响范围。受影响的后续结论与审批将失效。已经交付的项目可以从该版本发起迭代，新运行会记录父版本。
+
+**测试中断，需要从头开始吗？**
+
+从失败节点重试。源码与脚本指纹匹配时，工作台可以复用已有证据。重做接口测试会重新执行下游验收。审查中断可以单独重试审查。若只有交付包复验失败，可以直接复验已封存的 ZIP，无需模型。
+
+## 开发文档
+
+从[服务入口](server.mjs)可以找到控制器装配和路由。两个客户端共用[交付编排](lib/agentic/delivery.mjs)，桌面端另有[本机 CLI 目录](desktop/cli/catalog.mjs)和[角色适配器](desktop/cli/model.mjs)。
+
+- **客户端**　[桌面端](frontend/desktop/index.tsx) · [完整工作台](frontend/studio/App.tsx) · [角色设置](lib/core/agent-settings.mjs)
+- **架构**　[实现与数据流](docs/PROTOTYPE_DESIGN.md) · [HTTP API](docs/API.md) · [Factory 与 MCP](docs/FACTORY_WORKBENCH.md)
+- **研发流程**　[需求会议](docs/SPECIFICATION_MEETING.md) · [节点定义](lib/agentic/workflow/node-registry.mjs) · [独立验收](lib/agentic/acceptance.mjs) · [验收引擎](lib/agentic/acceptance/engines/index.mjs) · [封包复验](lib/agentic/delivery/archive.mjs)
+- **项目记录**　[当前状态](docs/STATUS.md) · [历史验证](docs/VERIFICATION.md) · [更新日志](CHANGELOG.md)
+- **参与开发**　[开发约定](AGENTS.md) · [分工与验收](docs/team/team_division_plan.md) · [设计说明](docs/DESIGN.md) · [课程实践清单](docs/SE_UPGRADE_TODO.md)
+
+### 本地验证
 
 ```powershell
 npm run check
@@ -270,6 +240,8 @@ npm run lint
 npm test
 npm run desktop:test
 ```
+
+常规测试使用本地数据和模拟模型。若要检查真实模型连接，可单独运行 `npm run model:check`，该命令会发送真实请求并产生用量。
 
 <details>
 <summary><strong>开发、分层测试、沙箱与打包命令</strong></summary>
@@ -295,13 +267,3 @@ npm test
 ```
 
 </details>
-
-| 想了解什么 | 从这里开始 |
-| --- | --- |
-| 安装、快捷键和数据位置 | [桌面端指南](docs/DESKTOP.md) · [配置示例](.env.example) |
-| 实现和接口 | [架构与数据流](docs/PROTOTYPE_DESIGN.md) · [HTTP API](docs/API.md) · [服务入口](server.mjs) |
-| 客户端与模型 | [桌面界面](frontend/desktop/index.tsx) · [完整工作台](frontend/studio/App.tsx) · [CLI 适配](desktop/cli/model.mjs) · [角色设置](lib/core/agent-settings.mjs) |
-| 可选集成 | [Factory 与 MCP 指南](docs/FACTORY_WORKBENCH.md) · [集成模块](lib/integrations/) |
-| 工作流与验收 | [需求会议](docs/SPECIFICATION_MEETING.md) · [交付编排](lib/agentic/delivery.mjs) · [独立验收](lib/agentic/acceptance.mjs) · [四类验收引擎](lib/agentic/acceptance/engines/index.mjs) · [封包复验](lib/agentic/delivery/archive.mjs) |
-| 进展与证据 | [项目状态](docs/STATUS.md) · [历史验证记录](docs/VERIFICATION.md) · [更新日志](CHANGELOG.md) |
-| 协作与课程材料 | [开发约定](AGENTS.md) · [分工与验收](docs/team/team_division_plan.md) · [设计说明](docs/DESIGN.md) · [软件工程实践清单](docs/SE_UPGRADE_TODO.md) |
