@@ -75,10 +75,20 @@ test('report in Edge selects two failures, cancels, retries from coding and comp
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1440, height: 940 } });
   const report = page.getByTestId('test-report');
+  const progress = page.getByRole('navigation', { name: '交付进度' });
+  const checkProgress = async () => {
+    assert.equal(await progress.count(), 1);
+    const rail = await progress.boundingBox();
+    const panel = await report.boundingBox();
+    assert.ok(rail && panel && rail.y + rail.height <= panel.y, 'the workflow navigation must precede the test report');
+    assert.ok(await progress.evaluate(nav => nav.closest('.tf-execution')?.firstElementChild?.contains(nav)),
+      'the navigation should be the first block even when a run fails');
+  };
   const open = async () => {
     await page.goto(url);
     await page.locator('[data-workspace="verification"]:visible').first().click();
     await report.waitFor({ timeout: 10000 });
+    await checkProgress();
   };
   await open();
   const checks = report.getByRole('checkbox');
@@ -97,6 +107,10 @@ test('report in Edge selects two failures, cancels, retries from coding and comp
   await page.getByRole('alertdialog').getByText('取消', { exact: true }).click();
   assert.equal(read().testReworks, undefined);
   await page.setViewportSize({ width: 390, height: 844 });
+  await checkProgress();
+  await page.getByTestId('pipeline-node-e2e_test').click();
+  assert.equal(await page.getByTestId('pipeline-node-e2e_test').getAttribute('aria-current'), 'step');
+  await checkProgress();
   assert.equal(await report.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
   assert.equal(await report.getByLabel('修改意见').inputValue(), '修复状态接口，保留原有断言');
   await submit.click();

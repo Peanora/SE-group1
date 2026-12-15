@@ -552,8 +552,8 @@ export function ExecutionView({
     ? diagnosis.primaryAction.nodeId
     : null;
 
-  return (
-    <div className="st-scroll-pane tf-execution">
+  const runPanels = (
+    <>
       {view === 'testing' && (
         <TestReportPanel run={run} automatic={ad} busy={busy} onConfirm={onConfirm} onRetryNode={onRetryNode} />
       )}
@@ -600,8 +600,14 @@ export function ExecutionView({
       )}
 
       {view === 'delivery' && <DeliverySummaryPanel run={run} automatic={ad} />}
+    </>
+  );
 
+  return (
+    <div className="st-scroll-pane tf-execution">
+      {view !== 'testing' && runPanels}
       <NodeInspector
+        afterProgress={view === 'testing' ? runPanels : null}
         run={run}
         automatic={ad}
         view={view}
