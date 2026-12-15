@@ -164,6 +164,8 @@
   box-shadow: var(--tf-shadow-xs);
   min-width: 0;
 }
+.tf-progress-panel { overflow: hidden; }
+.tf-progress-panel .tf-path-wrap > :last-child { border-bottom: 0; }
 .tf-path {
   position: relative;
   display: grid;

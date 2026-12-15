@@ -21,6 +21,7 @@ import { currentStage, stageName } from './ExecutionFlowChart';
 import { NodeInspector } from './NodeInspector';
 import { deriveDiagnostics, DiagnosticActionCard } from './DiagnosticActionCard';
 import { DeliverySummaryPanel } from './DeliverySummaryPanel';
+import { TestReportPanel, type ReportRetry } from './panels/TestReportPanel';
 import { ArchiveManifestCard, BrownfieldDiffCard, IterateCard, PreviewBanner, RunUsageArchive } from './DeliveryArtifactsCard';
 import { analyzeRunDiagnosis, stagePhrase, type RunDiagnosisModel } from './failure-diagnosis';
 import { resolveActiveGateChallengeId } from './useStudioActions';
@@ -436,8 +437,14 @@ function RunCommandHeader({
       </div>
       <div className="st-hero-actions">
         {meta.isRunning && onPauseRun && (
-          <button type="button" className="st-btn st-btn-ghost" data-testid="run-pause-btn" onClick={onPauseRun} disabled={busy}>
-            <Pause size={13} /> 暂停
+          <button
+            type="button"
+            className="st-btn st-btn-ghost"
+            data-testid="run-pause-btn"
+            onClick={onPauseRun}
+            disabled={busy || Boolean(run.pauseRequested)}
+          >
+            <Pause size={13} /> {run.pauseRequested ? '暂停中…' : '暂停'}
           </button>
         )}
         {meta.isPaused && onResumeRun && (
@@ -501,7 +508,7 @@ export function ExecutionView({
   pinnedStage: string;
   preferredInspectorTab?: 'logs' | 'artifacts' | 'context' | 'evidence' | 'discussion' | null;
   onStageSelect: (id: string) => void;
-  onRetryNode: (nodeId: string, feedback: string) => Promise<void>;
+  onRetryNode: ReportRetry;
   onPauseRun?: () => void;
   onResumeRun?: () => void;
   onHumanDecision?: (nodeId: string, action: HumanDecisionAction, feedback?: string, challengeId?: string | null) => Promise<void>;
@@ -551,8 +558,11 @@ export function ExecutionView({
     ? diagnosis.primaryAction.nodeId
     : null;
 
-  return (
-    <div className="st-scroll-pane tf-execution">
+  const runPanels = (
+    <>
+      {view === 'testing' && (
+        <TestReportPanel run={run} automatic={ad} busy={busy} onConfirm={onConfirm} onRetryNode={onRetryNode} />
+      )}
       {(!detailOnly || previewActive) && (
         <RunCommandHeader
           run={run}
@@ -596,8 +606,14 @@ export function ExecutionView({
       )}
 
       {view === 'delivery' && <DeliverySummaryPanel run={run} automatic={ad} />}
+    </>
+  );
 
+  return (
+    <div className="st-scroll-pane tf-execution">
+      {view !== 'testing' && runPanels}
       <NodeInspector
+        afterProgress={view === 'testing' ? runPanels : null}
         run={run}
         automatic={ad}
         view={view}

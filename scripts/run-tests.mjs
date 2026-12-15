@@ -10,6 +10,7 @@ const E2E_TESTS = new Set([
   'agentic-workbench-browser.test.mjs',
   'final-integration-e2e.test.mjs',
   'se-l-defect-replay.test.mjs',
+  'test-report-browser.test.mjs',
 ]);
 
 const INTEGRATION_TESTS = new Set([

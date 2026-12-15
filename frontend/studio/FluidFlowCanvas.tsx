@@ -548,8 +548,10 @@ export function FluidFlowCanvas({
     });
   }, []);
 
+  const projectId = project?.id ?? '';
+  const runId = run?.id ?? '';
   useEffect(() => {
-    if (!project || !run) return;
+    if (!projectId || !runId) return;
     const raf = window.requestAnimationFrame(() => fitCanvas(false));
     const onResize = () => fitCanvas(false);
     window.addEventListener('resize', onResize);
@@ -557,7 +559,7 @@ export function FluidFlowCanvas({
       window.cancelAnimationFrame(raf);
       window.removeEventListener('resize', onResize);
     };
-  }, [project, run, fitCanvas]);
+  }, [projectId, runId, fitCanvas]);
 
   const ad = automatic ?? run?.automaticDelivery ?? null;
   const traces = useMemo(() => (ad?.nodeTraces ?? run?.nodeTraces ?? {}), [ad?.nodeTraces, run?.nodeTraces]);

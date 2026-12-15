@@ -1,5 +1,5 @@
 import { safeTrace } from '../../lib/agentic/diagnostics.mjs';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { ArrowRight, ChevronRight, FileText, History, MessagesSquare, Network, NotebookTabs, RefreshCw, TestTube2 } from 'lucide-react';
 import { formatDuration } from './api';
 import { currentStage, ExecutionFlowChart, stepsForRun, preferredStage, stageNameForRun, stateName } from './ExecutionFlowChart';
@@ -16,6 +16,7 @@ import type { AutomaticDeliveryStatus, NodeTrace, RunArtifact, RunRecord, Studio
 
 type Tab = 'logs' | 'artifacts' | 'context' | 'evidence' | 'discussion';
 type Props = {
+  afterProgress?: ReactNode;
   run: RunRecord;
   automatic: AutomaticDeliveryStatus | null;
   view: StudioViewId;
@@ -89,7 +90,7 @@ function filesForNode(node: NodeTrace, run: RunRecord) {
 
 export function NodeInspector({
   run, automatic, busy, prdDraft, onPrdDraftChange, onPrdDecision, view, pinnedStage, preferredInspectorTab = null, onStageSelect, onRetryNode,
-  suppressPrimaryRetryNodeId = null, suppressDuplicateErrorSummary = false,
+  suppressPrimaryRetryNodeId = null, suppressDuplicateErrorSummary = false, afterProgress,
 }: Props) {
   const ad = automatic ?? run.automaticDelivery ?? null;
   const traces = ad?.nodeTraces ?? run.nodeTraces ?? {};
@@ -182,8 +183,9 @@ export function NodeInspector({
   const hydratedSuite = node.testSuite && !node.testSuite.rawLog && logBody.content
     ? { ...node.testSuite, rawLog: logBody.content }
     : node.testSuite;
-  return <section className="tf-inspector" data-testid="whitebox-node-inspector">
-    <ExecutionFlowChart steps={steps} selected={selected} onSelect={select} baseline={baseline} />
+  const progress = <ExecutionFlowChart steps={steps} selected={selected} onSelect={select} baseline={baseline} />;
+  const inspector = <section className="tf-inspector" data-testid="whitebox-node-inspector">
+    {!afterProgress && progress}
     {selected === 'prd' ? <RequirementsBaseline key={baseline.hash || baseline.round} run={run} ad={ad} baseline={baseline} select={select} /> :
     <div className="tf-inspector-body" key={selected}>
       <div className="tf-heading-line tf-node-title">
@@ -237,4 +239,10 @@ export function NodeInspector({
       </div>
     </div>}
   </section>;
+  if (!afterProgress) return inspector;
+  return <>
+    <div className="tf-inspector tf-progress-panel">{progress}</div>
+    {afterProgress}
+    {inspector}
+  </>;
 }

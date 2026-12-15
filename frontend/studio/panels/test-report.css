@@ -1,0 +1,94 @@
+.tr-report, .tr-loading {
+  container-type: inline-size;
+  color: var(--tf-ink-secondary);
+  font-size: 14px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+.tr-report.st-card { gap: 0; }
+.tr-report h3, .tr-loading h3 { margin: 0; color: var(--tf-ink); }
+.tr-report button { font: inherit; color: inherit; cursor: pointer; }
+.tr-report button:disabled { opacity: .55; cursor: not-allowed; }
+.tr-report small { font-size: 12px; color: var(--tf-ink-muted); }
+.tr-head, .tr-totals, .tr-tools, .tr-results, .tr-mark, .tr-link {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.tr-report > header h3 { font-size: 19px; }
+.tr-report > header small, .tr-tools label, .tr-form .tr-link { margin-left: auto; }
+.tr-totals { gap: 12px; color: var(--tf-ink-muted); font-weight: 600; }
+.tr-totals :first-child, .tr-mark.is-passed, .tr-comparison strong, .tr-results b[data-change="fixed"] { color: var(--tf-pass); }
+.tr-totals :nth-child(2), .tr-mark.is-failed, .tr-error, .tr-layer b,
+.tr-results b:is([data-change="stillFailing"], [data-change="newFailure"], [data-change="regression"]) { color: var(--tf-fail); }
+.tr-layers { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 4px 10px; margin: 16px -8px 10px; }
+.tr-layer { border-radius: 7px; padding: 9px; text-align: left; border: 1px solid transparent; background: transparent; }
+.tr-layer:hover, .tr-case:hover { background: var(--tf-rail); }
+.tr-layer[aria-pressed=true] { background: var(--tf-accent-soft); border-color: var(--tf-accent-line); }
+.tr-layer > span:first-child { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; }
+.tr-layer > span:first-child span { font-size: 12px; color: var(--tf-ink-muted); }
+.tr-bar { margin: 7px 0 4px; display: flex; overflow: hidden; border-radius: 4px; height: 7px; background: var(--tf-subtle); }
+.tr-bar i { background: var(--tf-pass); }
+.tr-bar i:nth-child(2) { background: var(--tf-fail); }
+.tr-bar i:last-child { background: var(--tf-border-strong); }
+.tr-comparison { background: var(--tf-rail); padding: 12px 14px; border-left: 3px solid var(--tf-accent); font-size: 13px; }
+.tr-comparison p { margin: 7px 0 0; color: var(--tf-ink-muted); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 120px; overflow-y: auto; }
+.tr-report :is(select, textarea), .tr-tools label {
+  background: var(--tf-surface);
+  font: inherit;
+  color: var(--tf-ink);
+  border: 1px solid var(--tf-border-strong);
+  padding: 6px 9px;
+  border-radius: 6px;
+  max-width: 100%;
+}
+.tr-tools { padding: 14px 0 10px; gap: 5px; }
+.tr-tools label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--tf-ink-muted); }
+.tr-tools input { font: inherit; border: none; background: transparent; width: 158px; color: var(--tf-ink); }
+.tr-tools button, .tr-report .tr-link { border: 0; font-size: 13px; background: transparent; padding: 6px 10px; border-radius: 6px; }
+.tr-tools button:hover, .tr-tools button[aria-pressed=true] { background: var(--tf-accent-soft); color: var(--tf-accent); font-weight: 600; }
+.tr-report .tr-link { display: inline-flex; color: var(--tf-accent); gap: 4px; }
+.tr-guide, .tr-empty { margin: 0 0 10px; color: var(--tf-ink-muted); font-size: 13px; }
+.tr-empty { text-align: center; padding: 18px 0; }
+.tr-content.with-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 32%); align-items: start; gap: 16px; }
+.tr-cases { min-width: 0; container-type: inline-size; }
+.tr-case { border-top: 1px solid var(--tf-border); }
+.tr-case.is-selected { background: var(--tf-accent-soft); }
+.tr-line { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 10px; align-items: center; padding: 0 8px; }
+.tr-line input { cursor: pointer; margin: 0; width: 17px; height: 17px; accent-color: var(--tf-accent); }
+.tr-details { display: grid; grid-template-columns: minmax(0, 1fr) auto 16px; border: 0; text-align: left; align-items: center; gap: 14px; background: transparent; padding: 11px 0; }
+.tr-title { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.tr-title strong { font-weight: 600; color: var(--tf-ink); }
+.tr-title .tr-error { font-size: 12.5px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.tr-mark, .tr-results { gap: 6px; font-size: 13px; color: var(--tf-ink-muted); }
+.tr-mark { display: inline-flex; gap: 4px; flex-wrap: nowrap; white-space: nowrap; }
+.tr-results b { min-width: 52px; font-size: 12px; }
+.tr-details[aria-expanded=true] > svg { transform: rotate(180deg); }
+.tr-evidence { padding: 4px 18px 14px 36px; font-size: 13px; overflow-wrap: anywhere; }
+.tr-evidence small { display: block; margin: 4px 0; }
+.tr-evidence pre { background: var(--tf-surface); border-left: 2px solid var(--tf-border-strong); padding: 8px 12px; font-size: 12px; white-space: pre-wrap; max-height: 185px; overflow: auto; }
+.tr-form { position: sticky; top: 0; background: var(--tf-rail); border: 1px solid var(--tf-border); border-radius: 9px; padding: 14px; }
+.tr-form ul { margin: 6px 0; padding: 0 0 0 20px; max-height: 100px; overflow: auto; font-size: 13px; overflow-wrap: anywhere; }
+.tr-form label { display: grid; gap: 5px; margin-top: 12px; font-weight: 600; }
+.tr-form :is(select, textarea) { width: 100%; font-size: 13px; font-weight: 400; resize: vertical; }
+.tr-form p { margin: 6px 0; font-size: 12px; overflow-wrap: anywhere; }
+.tr-form p:not(.tr-error) { color: var(--tf-ink-muted); }
+.tr-form .st-btn-primary { width: 100%; margin-top: 12px; color: #fff; font-weight: 600; }
+@container (max-width: 550px) {
+  .tr-details { grid-template-columns: minmax(0, 1fr) 16px; gap: 6px; }
+  .tr-details > svg { grid-area: 1 / 2; }
+  .tr-results { grid-area: 2 / 1 / 3 / -1; }
+  .tr-line { padding: 0 3px; gap: 6px; }
+}
+@container (max-width: 760px) {
+  .tr-content.with-form { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
+  .tr-form { position: static; order: -1; }
+  .tr-layers { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; }
+  .tr-layer > span:first-child { flex-wrap: wrap; }
+  .tr-tools label { width: 100%; margin: 6px 0 0; }
+  .tr-tools input { width: 100%; }
+  .tr-report > header small { margin-left: 0; }
+  .tr-head { gap: 6px 11px; }
+  .tr-tools button { padding: 6px; }
+}

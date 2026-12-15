@@ -60,6 +60,7 @@ export interface SseEventFrame {
   eventType: SseEventType;
   timestamp: string;
   status?: RunStatus | NodeStatus;
+  pauseRequested?: boolean;
   level?: LogLevel;
   kind?: string;
   message?: string;
@@ -228,6 +229,7 @@ export interface RetryNodeRequest {
   nodeId: string;
   modelUsageConfirmed: boolean;
   feedback?: string;
+  reportSelection?: { revision: string; keys: string[] };
 }
 
 export interface RollbackCheckpointRequest {

@@ -1041,6 +1041,7 @@ export interface RunRecord {
   controlMetrics?: { humanGates: number; pauses: number; retries: number; rollbacks: number } | null;
   lastRollback?: { checkpointId: string; rescueRef: string; restoredCommitSha: string; at: string } | null;
   status: string;
+  pauseRequested?: boolean;
   sourceRevision?: string;
   sourceGeneration?: number;
   specRevision?: string;
