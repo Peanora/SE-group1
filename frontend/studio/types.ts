@@ -630,13 +630,18 @@ export interface DeliveryAttempt {
 }
 
 export interface UsageSummary {
+  byStage?: Array<{
+    stage: string; label: string; calls: number; inputTokens: number | null; outputTokens: number | null;
+    cachedInputTokens?: number | null; durationMs?: number; sharePct: number | null; unknownUsageCalls: number;
+  }>;
   calls: number;
   cachedInputTokens?: number | null;
   inputTokens?: number | null;
   outputTokens?: number | null;
   unknownUsageCalls?: number;
+  cachedInputTokens?: number | null;
   totalDurationMs?: number;
-  byRole?: Record<string, { calls: number; inputTokens?: number | null; outputTokens?: number | null; durationMs?: number }>;
+  byRole?: Record<string, { calls: number; cachedInputTokens?: number | null; inputTokens?: number | null; outputTokens?: number | null; durationMs?: number }>;
 }
 
 export interface ReleaseVerification {

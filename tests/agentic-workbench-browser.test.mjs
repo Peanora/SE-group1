@@ -17,6 +17,7 @@ async function verifyDesktopWorkbenchFlow(page, startBtn) {
   // Default mode pre-checks Agentic engine and selects full SE workflow template automatically
   assert.equal(await page.locator('#automatic-agentic-engine').isChecked(), true);
   await page.locator('#automatic-workflow-template-field').waitFor({ state: 'visible' });
+  assert.match(await page.getByTestId('workflow-suggestion').textContent(), /建议使用(标准|快速)流程/u);
   assert.equal(await page.locator('#automatic-workflow-template').inputValue(), 'standard');
   assert.equal(await page.locator('#automatic-require-prd-approval').isChecked(), true, 'C6: PRD approval must be enabled by default under standard template');
   await page.locator('#automatic-require-prd-approval').uncheck();
@@ -105,6 +106,7 @@ async function verifyCoverageFilters(page) {
   await page.locator('#studio-trace-host').waitFor({ state: 'visible' });
   assert.match(await page.locator('#studio-trace-host').textContent(), /PM 任务拆解与编排完成|交付完成/u);
   await page.getByTestId('psp-metrics-card').waitFor({ state: 'visible' });
+  assert.match(await page.getByTestId('stage-usage').innerText(), /开发自测/u);
   await page.getByTestId('rtm-matrix-table').waitFor({ state: 'visible' });
   await page.getByTestId('se-formal-reports-card').waitFor({ state: 'visible' });
 

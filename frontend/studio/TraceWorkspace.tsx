@@ -314,6 +314,19 @@ export function TraceView({
         outputTokens={ad?.usage?.outputTokens}
       />
 
+      {!!ad?.usage?.byStage?.length && (
+        <section className="st-card" aria-label="各阶段模型用量" data-testid="stage-usage">
+          <h3>各阶段模型用量</h3>
+          <p>占比只计算输入和输出均已知的 Token。另有 {ad.usage.unknownUsageCalls ?? 0} 次调用用量不完整。</p>
+          {ad.usage.byStage.map(row => (
+            <div className="st-kv-row" key={row.stage}>
+              <span>{row.label} · {row.calls} 次{row.unknownUsageCalls ? '（未知 ' + row.unknownUsageCalls + ' 次）' : ''}</span>
+              <span>输入 {row.inputTokens?.toLocaleString() ?? '—'}　输出 {row.outputTokens?.toLocaleString() ?? '—'}　<strong>{row.sharePct == null ? '—' : row.sharePct + '%'}</strong></span>
+            </div>
+          ))}
+        </section>
+      )}
+
       {psp && <PspMetricsCard psp={psp} />}
       {rtm && rtm.rows.length > 0 && <RtmMatrixCard rtm={rtm} />}
       <DeliverySummaryPanel run={run} automatic={ad} showSummary={false} showGovernance={false} />
