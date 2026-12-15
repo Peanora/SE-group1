@@ -11,6 +11,9 @@ export type NativeSession = {
   model: string;
   startedAt: number;
   commands: number;
+  failedCommands?: number;
+  readOnly?: boolean;
+  nodeId?: string;
   files: string[];
   canSteer: boolean;
   provider?: string;

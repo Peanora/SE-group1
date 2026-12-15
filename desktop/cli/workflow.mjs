@@ -2,10 +2,17 @@ import { createHash } from 'node:crypto';
 import { createAgenticLlm } from '../../lib/agentic/llm.mjs';
 import { HttpError } from '../../lib/core/documents.mjs';
 import { isValidModelId, normalizeEffort } from './discovery-meta.mjs';
-import { createNativeCoder } from './native-coder.mjs';
+import { createNativeCoder, createNativeReader } from './native-coder.mjs';
 
 const fields = new Set(['targetId', 'model', 'reasoningEffort', 'executor']);
 const roles = ['spec', 'engineering', 'coding', 'verification', 'review'];
+export const workflowRoles = Object.freeze({
+  meeting: 'spec', spec: 'spec', planning: 'engineering', design_review: 'review',
+  coding: 'coding', api_test: 'verification', e2e_test: 'verification', review: 'review',
+});
+const defaultNodes = { spec: 'spec', engineering: 'planning', coding: 'coding', verification: 'api_test', review: 'review' };
+const titles = { meeting: '需求会议', spec: '设计规格', planning: '任务规划', design_review: '设计评审',
+  coding: '编码', api_test: '接口或仓库测试', e2e_test: '浏览器验收', review: '独立审查' };
 const nativeKeys = new Map([['codex-local', 'codex'], ['cli-agy', 'agy']]);
 const fingerprint = config => createHash('sha256').update(JSON.stringify([config.baseUrl, config.model])).digest('hex');
 
@@ -26,6 +33,19 @@ function request(raw) {
   return { targetId, executor, ...(reasoningEffort ? { reasoningEffort } : {}) };
 }
 
+function bindStep(id, source, custom) {
+  const binding = source.bindings?.[workflowRoles[id]] ?? source;
+  const native = source.executor === 'native' && (custom || id === 'coding');
+  if (native && id !== 'coding' && binding.targetId !== 'codex-local') {
+    throw new HttpError(400, '只有 Codex 支持原生只读步骤，Antigravity 仅支持原生编码。');
+  }
+  return {
+    targetId: binding.targetId, model: binding.model, executor: native ? 'native' : 'managed',
+    ...(binding.fingerprint ? { fingerprint: binding.fingerprint } : {}),
+    ...(source.reasoningEffort ? { reasoningEffort: source.reasoningEffort } : {}),
+  };
+}
+
 // Bind only non-secret identities. Re-resolve credentials on use and reject drift
 // instead of silently falling through to a different model or account endpoint.
 export function createDesktopWorkflows(registry, settings, nativeSessions) {
@@ -35,7 +55,8 @@ export function createDesktopWorkflows(registry, settings, nativeSessions) {
       if (!cli.configured || !cli.role) throw new HttpError(409, '请在本机 CLI 检查工具安装和登录后重新选择。');
       const model = requested || cli.defaultModel || cli.model;
       if (!isValidModelId(model)) throw new HttpError(400, '请选择有效的 CLI 模型。');
-      if (effort && !cli.supportedEfforts?.includes(effort)) throw new HttpError(400, '该 CLI 不支持所选推理强度。');
+      const efforts = cli.models?.find(entry => entry.id === model)?.supportedEfforts ?? cli.supportedEfforts;
+      if (effort && !efforts?.includes(effort)) throw new HttpError(400, '该 CLI 不支持所选推理强度。');
       return { targetId, model };
     }
     if (requested) throw new HttpError(400, '请在 API 服务中设置对应模型。');
@@ -45,13 +66,13 @@ export function createDesktopWorkflows(registry, settings, nativeSessions) {
     return { targetId, model: config.model, fingerprint: fingerprint(config) };
   }
 
-  function select(raw) {
+  function selectDefault(raw, required = roles) {
     const selected = request(raw);
     if (selected.targetId === 'spec') {
       if (raw.model) throw new HttpError(400, '使用角色配置时请勿覆盖模型名称。');
       const assigned = settings.view().roles;
       const bindings = {};
-      for (const role of roles) {
+      for (const role of required) {
         try { bindings[role] = bind(assigned[role], undefined); }
         catch { throw new HttpError(409, '有研发角色未配置可用模型。请在输入框直接选一个模型，或打开「分配角色」。'); }
       }
@@ -60,33 +81,77 @@ export function createDesktopWorkflows(registry, settings, nativeSessions) {
     return { ...selected, ...bind(selected.targetId, raw.model, selected.reasoningEffort) };
   }
 
-  function resolveProvider(role, selection, run) {
-    const binding = selection.bindings?.[role] ?? selection;
+  function select(raw) {
+    if (raw?.overrides === undefined) return selectDefault(raw);
+    const { overrides, ...defaults } = raw;
+    if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)
+      || Object.keys(overrides).some(id => !Object.hasOwn(workflowRoles, id))) {
+      throw new HttpError(400, '工作流步骤无效。');
+    }
+    const inherited = Object.entries(workflowRoles).filter(([id]) => !Object.hasOwn(overrides, id));
+    const plan = selectDefault(defaults, [...new Set(inherited.map(([, role]) => role))]);
+    if (inherited.length === Object.keys(workflowRoles).length) return plan;
+    const nodes = {};
+    for (const id of Object.keys(workflowRoles)) {
+      try {
+        const custom = Object.hasOwn(overrides, id);
+        nodes[id] = bindStep(id, custom ? selectOverride(overrides[id]) : plan, custom);
+      } catch (err) {
+        throw new HttpError(err.status || 400, titles[id] + ' · ' + err.message);
+      }
+    }
+    return { ...plan, nodes, independentTest: Object.hasOwn(overrides, 'api_test') };
+  }
+
+  function selectOverride(raw) {
+    if (!raw?.targetId || raw.targetId === 'spec') throw new HttpError(400, '步骤需要指定具体服务，跟随默认请移除该项。');
+    return selectDefault(raw);
+  }
+
+  function resolveProvider(role, binding, run, scope) {
     const { targetId, model } = binding;
-    const reasoningEffort = selection.reasoningEffort;
+    const { reasoningEffort } = binding;
     if (binding.fingerprint) {
       const config = settings.resolveProvider(targetId);
       if (fingerprint(config) !== binding.fingerprint) throw new HttpError(409, 'API 地址或模型已变更。请重新选择模型后从此节点返工。');
       return createAgenticLlm({ config: reasoningEffort ? { ...config, reasoningEffort } : config });
     }
     const config = registry.resolve(targetId, { model, reasoningEffort });
-    if (selection.executor === 'native' && role === 'coding') {
+    if (config.model !== model) throw new HttpError(409, '本机 CLI 返回的模型与步骤配置不一致。');
+    if (binding.executor === 'native') {
       const key = nativeKeys.get(targetId);
       if (!key) throw new HttpError(409, '需要本机 Codex 或 Antigravity。');
-      return createNativeCoder({ launch: registry.requireLaunch(key), model, reasoningEffort, run, nativeSessions });
+      const options = { launch: registry.requireLaunch(key), model, reasoningEffort, run, nativeSessions };
+      if (role === 'coding') return createNativeCoder(options);
+      if (key !== 'codex') throw new HttpError(409, '该步骤需要原生 Codex。');
+      return createNativeReader({ ...options, role, scope });
     }
     return createAgenticLlm({ config });
   }
   const pending = new Set();
-  function resolve(role, selection, run) {
-    const provider = resolveProvider(role, selection, run);
+  function resolve(role, selection, run, scope = {}) {
+    const nodeId = scope.nodeId ?? defaultNodes[role];
+    const binding = selection.nodes ? selection.nodes[nodeId] : {
+      ...selection, ...selection.bindings?.[role], executor: role === 'coding' ? selection.executor : 'managed',
+    };
+    if (!binding || workflowRoles[nodeId] !== role) throw new HttpError(409, '缺少匹配的步骤模型，请重新选择。');
+    const provider = resolveProvider(role, binding, run, { ...scope, nodeId });
     if (!run?.id) return provider;
     return {
       ...provider,
       async chat(opts) {
-        const call = { projectId: run.projectId, runId: run.id, startedAt: new Date().toISOString(), purpose: opts.purpose };
+        const route = { nodeId, executor: binding.executor, targetId: binding.targetId };
+        const call = { ...route, model: binding.model, projectId: run.projectId, runId: run.id,
+          startedAt: new Date().toISOString(), purpose: opts.purpose };
         pending.add(call);
-        try { return await provider.chat(opts); }
+        try {
+          const result = await provider.chat(opts);
+          if (result.receipt) Object.assign(result.receipt, route);
+          return result;
+        } catch (error) {
+          if (error.receipt) Object.assign(error.receipt, route);
+          throw error;
+        }
         finally { pending.delete(call); }
       },
     };
@@ -99,7 +164,8 @@ export function createDesktopWorkflows(registry, settings, nativeSessions) {
       : purpose.startsWith('meeting_critique_') ? '交叉评审'
       : purpose === 'meeting_moderator_converge' ? '主持人汇总需求'
       : purpose.startsWith('meeting_vote_') ? '需求表决' : '模型调用';
-    return { startedAt, phase, count: calls.length };
+    const { nodeId, executor, targetId, model } = calls[0];
+    return { startedAt, phase, count: calls.length, nodeId, executor, targetId, model };
   }
   return { select, resolve, activity };
 }

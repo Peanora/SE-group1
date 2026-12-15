@@ -132,6 +132,7 @@ node scripts/derive-design.mjs examples/periodical.srs.json --markdown
 | Taskflow 托管 + 本机 CLI | CLI 提供模型响应 | Taskflow 执行工具并验证结果 |
 | Antigravity 原生 Agent | 用已登录的本机 `agy`，可选模型和推理强度 | 在独立副本中修改代码，请求沙箱执行命令，再由 Taskflow 检查和验收 |
 | Codex 原生 Agent | 本机 Codex 提供模型响应，不用填写 API 地址 | Codex 在临时副本中使用原生工具。Taskflow 核对改动并独立测试、审查和交付 |
+| 按步骤配置 | 输入框的执行模式菜单可选全程托管、混合开发或全流程 Codex | 可分别指定需求、设计、规划、编码、测试及审查的模型。原生分析只读，编码仅可写副本 |
 
 使用反重力时，先在「本机 CLI」启动 `agy` 并登录，再点「重新检测」。在输入框点「Taskflow → Antigravity 原生 Agent」，或把 Antigravity 分配给指定角色使用托管模式。
 

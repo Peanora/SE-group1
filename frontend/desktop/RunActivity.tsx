@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowUp, Bot, Check, ChevronRight, FileCode2, Terminal, X } from 'lucide-react';
 import type { AutomaticDeliveryStatus, NodeTrace, RunRecord } from '../studio/types';
-import { desktop, formatTokens, labels, reason, stages, stageState, type NativeSession } from './bridge';
+import { desktop, formatTokens, labels, reason, stages, stageLabel, stageState, type NativeSession } from './bridge';
 
 export function StageStrip({ run, active, runStatus, traces, onOpen }: {
   run: RunRecord;
@@ -73,7 +73,11 @@ export function RunStats({ run, automatic }: { run: RunRecord; automatic?: Autom
         {usage.cachedInputTokens != null && <small>输入中含 {quantity(usage.cachedInputTokens)} 个缓存 token。</small>}
         {Boolean(usage.unknownUsageCalls) && <small>有 {usage.unknownUsageCalls} 次调用缺少用量，合计仅统计已知部分。</small>}
         {running && <small>当前步骤结束后会更新用量。</small>}
-        {run.modelSelection?.executor === 'native' && <small>原生编码按回合计数，内部请求数不可见。</small>}
+        {usage.byRoute?.map((route, i) => <small key={i} className="routeUsage">
+          {route.label} · {route.executor === 'native' ? '原生' : '托管'} · {route.model} × {route.calls}
+          {route.commands != null && ' · 命令 ' + route.commands + ' 条，失败 ' + route.failedCommands + ' 条'}
+        </small>)}
+        {!!usage.nativeTurns && <small>含 {usage.nativeTurns} 个原生回合，内部请求数不可见。</small>}
       </div>
     </details>
   );
@@ -100,15 +104,16 @@ function NativeTask({ session, onSteer }: { session: NativeSession; onSteer: Ste
   return (
     <div className="nativeTask">
       <div className="taskHeader">
-        <Bot /><b>{session.taskId === 'coding' ? session.provider || 'Codex' : session.taskId}</b>
-        <span>工作区副本</span>
+        <Bot /><b title={session.taskId}>{session.readOnly ? stageLabel(session.nodeId ?? '') : session.provider || 'Codex'}</b>
+        <span>{session.readOnly ? '只读快照' : '工作区副本'}</span>
         {session.provider !== 'Antigravity' && <button disabled={!session.canSteer || busy} onClick={() => setExpanded(!expanded)}>
           {expanded ? <X /> : <ChevronRight />}{expanded ? '收起' : session.canSteer ? '追加指令' : '正在连接'}
         </button>}
       </div>
       <div className="taskEvents">
         <span><Terminal />执行了 {session.commands} 条命令</span>
-        <span><FileCode2 />编辑了 {session.files.length} 个文件</span>
+        {session.readOnly ? <span>{session.model}</span> : <span><FileCode2 />编辑了 {session.files.length} 个文件</span>}
+        {!!session.failedCommands && <span>{session.failedCommands} 条命令失败</span>}
       </div>
       {session.files.length > 0 && <details>
         <summary>查看变更路径</summary>
@@ -117,7 +122,7 @@ function NativeTask({ session, onSteer }: { session: NativeSession; onSteer: Ste
       {expanded && (
         <div className="steer">
           <textarea rows={2} maxLength={4000} disabled={busy} autoFocus value={text} onChange={e => setText(e.target.value)}
-            aria-label="给当前任务追加指令" placeholder="直接补充给当前编码任务，不改变文件范围…"
+            aria-label="给当前任务追加指令" placeholder="只补充给当前任务，不改变权限范围…"
             onKeyDown={e => {
               if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.shiftKey) { e.preventDefault(); void send(); }
             }} />
@@ -129,7 +134,7 @@ function NativeTask({ session, onSteer }: { session: NativeSession; onSteer: Ste
   );
 }
 
-type Activity = { current: { phase: string; startedAt: string; count: number } | null; sessions: NativeSession[] };
+type Activity = { current: { phase: string; startedAt: string; count: number; model?: string; executor?: string } | null; sessions: NativeSession[] };
 
 export function ModelActivity({ projectId, runId, onSteer }: { projectId: string; runId: string; onSteer: Steer }) {
   const [{ current, sessions }, setActivity] = useState<Activity>({ current: null, sessions: [] });
@@ -152,6 +157,7 @@ export function ModelActivity({ projectId, runId, onSteer }: { projectId: string
   return (
     <>
       {current && <div className="runMeta modelActivity">
+        {current.model && <span>{current.executor === 'native' ? '原生' : '托管'} · {current.model}</span>}
         <span>{current.phase}{current.count > 1 && ' · ' + current.count + ' 个请求并行'}</span>
         <span>{current.count > 1 ? '最长已等待 ' : '已运行 '}
           <Elapsed since={current.startedAt} title="当前模型请求用时" />

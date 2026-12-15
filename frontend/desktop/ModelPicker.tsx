@@ -249,8 +249,9 @@ export function ModelPicker({
   const choose = (next: ModelSelection | null) => {
     const native = (next?.targetId === 'codex-local' || next?.targetId === 'cli-agy') && selection?.executor === 'native';
     const keepEffort = next && resolveSelectionInfo(catalog, next).supportedEfforts.includes(activeEffort);
-    onSelect(next ? {
-      ...next,
+    onSelect(next || selection?.overrides ? {
+      ...(next ?? { targetId: 'spec' }),
+      ...(selection?.overrides ? { overrides: selection.overrides } : {}),
       ...(keepEffort ? { reasoningEffort: activeEffort } : {}),
       ...(native ? { executor: 'native' } : {}),
     } : null);
@@ -292,14 +293,14 @@ export function ModelPicker({
         aria-label="选择模型"
         aria-haspopup="listbox"
         aria-expanded={open}
-        title={triggerTitle}
+        title={(selection?.overrides ? '主管与未单独指定的步骤使用此默认模型 · ' : '') + triggerTitle}
         onClick={() => {
           setQuery('');
           setOpen((v) => !v);
         }}
       >
         <span className={'modelDot kind-' + (resolved.cliKey || resolved.kind)} aria-hidden="true" />
-        <span className="modelPillLabel">{resolved.isRoleDefault && resolved.kind !== 'unset' ? '按角色分配' : resolved.shortLabel}</span>
+        <span className="modelPillLabel">{selection?.overrides && '默认 · '}{resolved.isRoleDefault && resolved.kind !== 'unset' ? '按角色分配' : resolved.shortLabel}</span>
         {activeEffort && EFFORT_META[activeEffort] && (
           <span className="modelEffortBadge">{EFFORT_META[activeEffort].label}</span>
         )}

@@ -195,12 +195,19 @@ function applyWindowThemeOverlay(theme) {
   }
 }
 
-function sanitizeModelSelection(raw) {
+function sanitizeModelSelection(raw, nested = false) {
   const pick = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
   const targetId = pick(raw.targetId, 120);
   const model = pick(raw.model, 200);
   const reasoningEffort = pick(raw.reasoningEffort, 20);
+  const overrides = !nested && raw.overrides && typeof raw.overrides === 'object'
+    ? Object.fromEntries(Object.entries(raw.overrides)
+      .filter(([id, value]) => /^(meeting|spec|planning|design_review|coding|api_test|e2e_test|review)$/u.test(id)
+        && value && typeof value === 'object')
+      .map(([id, value]) => [id, sanitizeModelSelection(value, true)]))
+    : {};
   return {
+    ...(Object.keys(overrides).length ? { overrides } : {}),
     ...(targetId ? { targetId } : {}),
     ...(raw.executor === 'native' && ['codex-local', 'cli-agy'].includes(targetId) ? { executor: 'native' } : {}),
     ...(model ? { model } : {}),

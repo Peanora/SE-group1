@@ -2,12 +2,8 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } fro
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { isUtf8 } from 'node:buffer';
+import { readGitSnapshot, includeSource, privateName, cacheName, unsafeName } from '../../lib/runtime/git-snapshot.mjs';
 
-// Keep host credentials, repository metadata, instructions and build caches out
-// of the agent's copy. The original workspace is never an agent writable root.
-const privateName = /^(?:AGENTS(?:\.override)?\.md|\.mcp\.json|\.git|\.codex|\.gemini|\.antigravity|\.agent|GEMINI\.md|\.agents|\.claude|\.taskflow(?:-.*)?|\.env(?:\..*)?|\.npmrc|\.netrc|\.pypirc|\.ssh|\.aws|\.azure|\.kube|credentials(?:\..*)?|auth\.json|id_(?:rsa|ed25519).*|.*\.(?:pem|pfx|key|p12))$/iu;
-const cacheName = /^(?:node_modules|\.cache|\.venv|__pycache__|coverage|dist|target|\.next|\.turbo|\.gradle)$/iu;
-const unsafeName = /[\\:\u0000-\u001f]|[. ]$|^(?:nul|aux|prn|con|com\d|lpt\d)(?:\.|$)/iu;
 const maxBytes = 64 * 1024 * 1024;
 const maxFiles = 10_000;
 const maxChangeBytes = 2 * 1024 * 1024;
@@ -67,12 +63,35 @@ function collectChanges(before, after, canWrite) {
   return changes;
 }
 
-// The CLI has exited before the second walk. Reject the entire change set
-// on a policy violation or a concurrent edit, before passing data to Taskflow.
-export async function withNativeCopy({ workspace, canWrite }, signal, execute) {
-  if (!workspace || !path.isAbsolute(workspace) || typeof canWrite !== 'function') throw Error('缺少原生编码工作区。');
-  const root = await realpath(workspace);
-  const before = await snapshot(root, { source: true, signal });
+function candidateSnapshot(files = []) {
+  const result = new Map();
+  let bytes = 0;
+  for (const file of files) {
+    if (!includeSource(file.path)) continue;
+    const value = Buffer.from(file.content);
+    bytes += value.length;
+    if (bytes > maxBytes || result.size >= maxFiles || result.has(file.path)) throw Error('候选快照过大或含重复路径。');
+    result.set(file.path, value);
+  }
+  return result;
+}
+
+export async function withReadOnlyCopy(scope, signal, execute) {
+  const before = scope.repoPath
+    ? await readGitSnapshot({ ...scope, include: includeSource, maxFiles, maxBytes, signal })
+    : candidateSnapshot(scope.files);
+  return withSnapshot(before, signal, async cwd => {
+    const response = await execute(cwd);
+    signal?.throwIfAborted();
+    const after = await snapshot(cwd, { signal });
+    if (before.size !== after.size || [...before].some(([key, data]) => !after.get(key)?.equals(data))) {
+      throw Error('只读任务修改了快照，已拒绝该结果。');
+    }
+    return response;
+  });
+}
+
+async function withSnapshot(before, signal, execute) {
   const cwd = await mkdtemp(path.join(tmpdir(), 'tf-native-'));
   try {
     await mkdir(path.join(cwd, '.taskflow-tmp'));
@@ -82,6 +101,19 @@ export async function withNativeCopy({ workspace, canWrite }, signal, execute) {
       await mkdir(path.dirname(target), { recursive: true });
       await writeFile(target, value, { flag: 'wx', signal });
     }
+    return await execute(cwd);
+  } finally {
+    await rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+  }
+}
+
+// The CLI has exited before the second walk. Reject the entire change set
+// on a policy violation or a concurrent edit, before passing data to Taskflow.
+export async function withNativeCopy({ workspace, canWrite }, signal, execute) {
+  if (!workspace || !path.isAbsolute(workspace) || typeof canWrite !== 'function') throw Error('缺少原生编码工作区。');
+  const root = await realpath(workspace);
+  const before = await snapshot(root, { source: true, signal });
+  return withSnapshot(before, signal, async cwd => {
     const result = await execute(cwd);
     signal?.throwIfAborted();
     const after = await snapshot(cwd, { signal });
@@ -91,7 +123,5 @@ export async function withNativeCopy({ workspace, canWrite }, signal, execute) {
       throw Error('执行期间源文件发生变化，未导入原生变更。');
     }
     return { ...result, changes };
-  } finally {
-    await rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
-  }
+  });
 }

@@ -159,6 +159,34 @@ async function checkWorkflowSelector(page) {
   await dialog.locator('.planHint').filter({ hasText: '均使用所选模型' }).waitFor();
   assert.match(await dialog.locator('.modelPill').innerText(), /fixture/);
   assert.equal(await dialog.locator('.executor').innerText(), 'Taskflow');
+  await dialog.getByRole('button', { name: '执行模式' }).click();
+  await page.getByRole('menuitem', { name: /按步骤配置/ }).click();
+  const steps = page.getByRole('dialog', { name: '配置工作流' });
+  await steps.getByRole('button', { name: '全程托管' }).click();
+  if (await steps.getByRole('button', { name: '混合开发' }).isEnabled()) {
+    await steps.getByRole('button', { name: '全流程 Codex' }).click();
+    assert.equal(await steps.getByLabel('需求会议执行方').inputValue(), 'native/codex-local');
+    await steps.getByRole('button', { name: '混合开发' }).click();
+    assert.equal(await steps.getByLabel('增量开发执行方').inputValue(), 'native/codex-local');
+    assert.equal(await steps.getByLabel('需求会议执行方').inputValue(), '');
+  } else {
+    await steps.getByLabel('增量开发执行方').selectOption('native/cli-agy');
+  }
+  await steps.getByLabel('独立审查执行方').selectOption('managed/env');
+  await steps.getByRole('button', { name: '应用配置' }).waitFor();
+  assert.ok(await steps.evaluate(el => el.scrollWidth === el.clientWidth));
+  await png(page, 'workflow-steps');
+  await steps.getByRole('button', { name: '应用配置' }).click();
+  await dialog.locator('.nodeSummary').getByText('原生 · 副本编辑').waitFor();
+  assert.match(await dialog.locator('.nodeSummary').innerText(), /API · 托管/);
+  const savedSteps = await page.evaluate(async () => (await window.taskflow.call('prefs', {})).value.modelSelection);
+  assert.equal(savedSteps.overrides.review.targetId, 'env');
+  assert.equal(savedSteps.overrides.coding.executor, 'native');
+  assert.doesNotMatch(JSON.stringify(savedSteps), /local-fixture-secret|fingerprint|https?:/);
+  await png(page, 'workflow-summary');
+  await dialog.getByRole('button', { name: '执行模式' }).click();
+  await page.getByRole('menuitemradio').filter({ hasText: 'Taskflow 托管' }).click();
+  await dialog.locator('.planHint').filter({ hasText: '均使用所选模型' }).waitFor();
   assert.equal(await dialog.evaluate(el => el.scrollWidth === el.clientWidth), true);
   assert.equal(calls, 0);
 }

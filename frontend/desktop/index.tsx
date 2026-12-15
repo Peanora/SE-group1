@@ -540,7 +540,7 @@ function App({
 
   const installedCliCount = catalog?.localClis.filter((c) => c.installed).length ?? 0;
   const controls = {
-    catalog, selection: modelSelection, busy,
+    catalog, selection: modelSelection, busy, repository: Boolean(dir),
     onSelect: updateModelSelection, onRefresh: refreshModelsAndClis,
     onOpenSettings: () => void desktop('settings').catch((e) => setError(reason(e))),
     onOpenRoles: () => void desktop('roles').catch((e) => setError(reason(e))),

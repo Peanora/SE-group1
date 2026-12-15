@@ -298,12 +298,16 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
         {action === 'iterate' && <p>沿用已验证的交付版本，新建一轮运行，保留历史结果。</p>}
         {editablePlan && (
           <div className="planConfirm">
-            <div className="planChoice"><strong>本轮配置</strong><WorkflowControls {...controls} /></div>
-            <PlanDetail {...selection} />
+            <div className="planChoice"><strong>本轮配置</strong><WorkflowControls {...controls} repository={action === 'start' ? useRepo : repositoryRetry} /></div>
+            <PlanDetail {...selection} catalog={controls.catalog} repository={action === 'start' ? useRepo : repositoryRetry} />
           </div>
         )}
         {!editablePlan && model && action !== 'ask' && (
           <p className="planHint">沿用本轮配置 · {planTitle(run?.modelSelection)}</p>
+        )}
+        {['resume','retry'].includes(action) && (run?.modelSelection?.executor === 'native'
+          || Object.values(run?.modelSelection?.nodes ?? {}).some(n => n.executor === 'native')) && (
+          <p className="planHint">原生会话仅在执行期间保留。继续时会从检查点重建任务，返工会重新调用所选模型。请先核对已保存的变更和用量。</p>
         )}
         {stale ? (
           <p className="alert">项目或审批已变化，请返回重新选择。</p>

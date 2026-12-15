@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { runAppServer } from './app-server.mjs';
-import { withNativeCopy } from './native-workspace.mjs';
+import { withNativeCopy, withReadOnlyCopy } from './native-workspace.mjs';
 import { runAntigravity } from './antigravity.mjs';
-import { cliEnvironment } from './model.mjs';
+import { buildPrompt, cliEnvironment, decodeTools } from './model.mjs';
+import { extractJsonObject } from '../../lib/agentic/llm.mjs';
 
 function fileLabel(cwd, name) {
   if (!name || typeof name !== 'string') return '';
@@ -18,12 +19,17 @@ export function createNativeSessions() {
   function open(run, task, model, cwd, provider) {
     const id = randomUUID();
     const ac = new AbortController();
-    const info = { id, taskId: task.taskId, provider, model, startedAt: Date.now(), commands: 0, files: [], canSteer: false };
+    const info = { id, taskId: task.taskId, provider, model, startedAt: Date.now(), commands: 0, files: [], canSteer: false,
+      readOnly: Boolean(task.readOnly), nodeId: task.nodeId || 'coding', failedCommands: 0 };
     const slot = { info, projectId: run?.projectId, runId: run?.id, ac };
     active.set(id, slot);
     function onEvent(item) {
-      if (item.type === 'commandExecution') info.commands++;
+      if (item.type === 'commandExecution') {
+        info.commands++;
+        if (item.status === 'failed' || item.exitCode > 0) info.failedCommands++;
+      }
       if (item.type === 'fileChange') {
+        if (task.readOnly) info.writeAttempted = true;
         const files = (item.changes ?? []).map(change => fileLabel(cwd, change.path)).filter(Boolean);
         info.files = [...new Set([...info.files, ...files])].slice(-40);
       }
@@ -33,7 +39,7 @@ export function createNativeSessions() {
       slot.steer = steer;
       info.canSteer = true;
     }
-    return { onEvent, onReady, close: () => active.delete(id), signal: ac.signal };
+    return { onEvent, onReady, info, close: () => active.delete(id), signal: ac.signal };
   }
   const matches = (item, projectId, runId) => Boolean(projectId && runId && item?.projectId === projectId && item.runId === runId);
   return {
@@ -64,7 +70,9 @@ function makeReceipt(meta, purpose, error = null) {
   const inputTokens = count(meta.usage?.inputTokens);
   const outputTokens = count(meta.usage?.outputTokens);
   return {
-    role: 'coding', purpose, model: meta.model, transport: meta.transport,
+    role: meta.role || 'coding', purpose, model: meta.model, transport: meta.transport,
+    commands: meta.session?.commands ?? 0, failedCommands: meta.session?.failedCommands ?? 0,
+    ...(meta.commit ? { snapshotCommit: meta.commit } : {}),
     finishReason: error ? 'error' : 'stop', inputTokens, outputTokens,
     cachedInputTokens: count(meta.usage?.cachedInputTokens),
     usageKnown: inputTokens !== null && outputTokens !== null,
@@ -86,6 +94,7 @@ export function createNativeCoder({ launch, model, reasoningEffort, run, nativeS
       try {
         const result = await withNativeCopy(nativeTask, signal, async cwd => {
           const session = nativeSessions.open(run, nativeTask, model, cwd, agy ? 'Antigravity' : 'Codex');
+          meta.session = session.info;
           try {
             const response = await invoke({
               launch, cwd, model, reasoningEffort, prompt: nativePrompt(opts),
@@ -100,6 +109,62 @@ export function createNativeCoder({ launch, model, reasoningEffort, run, nativeS
         return { content: result.text, changes: result.changes, toolCalls: [], receipt: makeReceipt(meta, purpose) };
       } catch (err) {
         const error = err instanceof Error ? err : Error('原生编码未完成。');
+        error.transportRetriesHandled = true;
+        if (meta.sent) error.receipt = makeReceipt(meta, purpose, error.message);
+        throw error;
+      }
+    },
+  };
+}
+
+function readResponse(text, body) {
+  if (!text?.trim()) throw Error('原生只读任务没有返回结果。');
+  if (!body.tools?.length) {
+    if (body.response_format) extractJsonObject(text);
+    return { content: text, toolCalls: [] };
+  }
+  const message = decodeTools(text, body);
+  const toolCalls = (message.tool_calls || []).map(call => ({
+    id: call.id, name: call.function.name, argumentsText: call.function.arguments,
+    arguments: JSON.parse(call.function.arguments), parseError: null,
+  }));
+  return { content: message.content, toolCalls };
+}
+
+// Each seat gets a fresh thread, with only the checkpoint data and the pinned source snapshot.
+export function createNativeReader({ launch, model, reasoningEffort, run, role, scope,
+  nativeSessions = createNativeSessions(), execute = runAppServer }) {
+  return {
+    model, reasoningEffort, nativeAgent: true, readOnly: true,
+    baseUrl: 'codex-app-server://' + scope.nodeId + '/' + (scope.commit || 'new'),
+    async chat(opts) {
+      const { signal, purpose } = opts;
+      const body = { messages: opts.messages, tools: opts.tools, tool_choice: opts.toolChoice,
+        response_format: opts.jsonMode, max_tokens: opts.maxOutputTokens };
+      const meta = { start: Date.now(), role, model, transport: 'codex-app-server', commit: scope.commit };
+      const task = { nodeId: scope.nodeId, taskId: purpose || scope.nodeId, readOnly: true };
+      try {
+        const result = await withReadOnlyCopy(scope, signal, async cwd => {
+          const session = nativeSessions.open(run, task, model, cwd, 'Codex');
+          meta.session = session.info;
+          try {
+            const response = await execute({
+              launch, cwd, model, reasoningEffort, readOnly: true, outputSchema: opts.outputSchema,
+              prompt: [scope.repoPath || scope.files?.length
+                ? 'Inspect the relevant files in this snapshot before deciding. Distinguish existing behavior from requested changes. Cite only evidence permitted by the output contract.'
+                : 'This is a new project with no code yet. Use the supplied requirements.',
+              buildPrompt(body, true)].join('\n'), signal: signal ? AbortSignal.any([signal, session.signal]) : session.signal,
+              onEvent: session.onEvent, onReady: session.onReady, onUsage: update => Object.assign(meta, update),
+            });
+            Object.assign(meta, { model: response.model || model, usage: response.usage ?? meta.usage });
+            session.signal.throwIfAborted();
+            if (session.info.writeAttempted) throw Error('只读任务出现文件变更，已拒绝该结果。');
+            return readResponse(response.text, body);
+          } finally { session.close(); }
+        });
+        return { ...result, receipt: makeReceipt(meta, purpose) };
+      } catch (err) {
+        const error = err instanceof Error ? err : Error('原生只读任务未完成。');
         error.transportRetriesHandled = true;
         if (meta.sent) error.receipt = makeReceipt(meta, purpose, error.message);
         throw error;

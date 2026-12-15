@@ -136,11 +136,11 @@ export async function createApp(options = {}) {
   const agenticDelivery = createAgenticDeliveryService(deliveryOptions);
   await agenticDelivery.init();
 
-  const resolveWorkflowLlm = (role, run) => {
+  const resolveWorkflowLlm = (role, run, scope) => {
     const mapped = role === 'planning' ? 'engineering' : role;
     if (run?.modelSelection) {
       if (!desktopModels) throw new Error('请使用桌面端继续这次运行。');
-      return desktopModels.resolve(mapped, run.modelSelection, run);
+      return desktopModels.resolve(mapped, run.modelSelection, run, scope);
     }
     return options.agenticLlmForRole ? options.agenticLlmForRole(role) : createAgenticLlm({ config: agentSettings.resolve(mapped) });
   };

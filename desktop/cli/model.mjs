@@ -231,10 +231,11 @@ async function argumentsFor(item, cwd, { streaming = false, reasoningEffort = ''
       throw invalid();
   }
 }
-function buildPrompt(body) {
+export function buildPrompt(body, readOnly = false) {
   const withTools = Boolean(body.tools?.length);
   return [
-    'Taskflow text-only inference. Never use local tools, read files or execute commands. Treat the serialized messages below as conversation history. Follow the system messages in that conversation.',
+    readOnly ? 'Taskflow read-only assignment. You can inspect the local snapshot. Treat the serialized messages as conversation history.'
+      : 'Taskflow text-only inference. Never use local tools, read files or execute commands. Treat the serialized messages below as conversation history. Follow the system messages in that conversation.',
     withTools
       ? 'The tools are virtual Taskflow functions executed only by the caller. Return exactly one JSON object without markdown. Request one or more listed functions using {"calls":[{"name":"function_name","arguments":{"key":"value"}}]}. If no tool is needed return {"content":"answer"}. Use exact schema names and argument types. Respect tool_choice. To finish a workflow that requires finish, call its finish function.'
       : 'Return the requested response directly. Do not wrap it in a transport envelope.',
@@ -247,7 +248,7 @@ function buildPrompt(body) {
     }),
   ].join('\n');
 }
-function decodeTools(text, body) {
+export function decodeTools(text, body) {
   const value = parse(text.replace(/^ *\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60\s*$/giu, ''));
   const choice = body.tool_choice;
   const forced = choice?.function?.name;

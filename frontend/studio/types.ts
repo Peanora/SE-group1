@@ -630,6 +630,13 @@ export interface DeliveryAttempt {
 }
 
 export interface UsageSummary {
+  byRoute?: Array<{
+    stage: string; label: string; executor: string; targetId: string; model: string; calls: number;
+    commands?: number; failedCommands?: number; unknownUsageCalls: number;
+  }>;
+  nativeTurns?: number;
+  commands?: number;
+  failedCommands?: number;
   byStage?: Array<{
     stage: string; label: string; calls: number; inputTokens: number | null; outputTokens: number | null;
     cachedInputTokens?: number | null; durationMs?: number; sharePct: number | null; unknownUsageCalls: number;

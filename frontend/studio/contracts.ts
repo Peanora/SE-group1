@@ -225,15 +225,21 @@ export interface HumanDecisionRequest {
   challengeId?: string | null;
 }
 
-export interface WorkflowModelSelection {
+export interface WorkflowNodeModel {
   targetId?: string;
   model?: string;
   reasoningEffort?: string;
   executor?: 'managed' | 'native';
 }
 
+export interface WorkflowModelSelection extends WorkflowNodeModel {
+  overrides?: Record<string, WorkflowNodeModel>;
+}
+
 export interface WorkflowModelPlan extends WorkflowModelSelection {
   bindings?: Record<string, { targetId: string; model: string }>;
+  nodes?: Record<string, WorkflowNodeModel & { model: string; targetId: string; fingerprint?: string }>;
+  independentTest?: boolean;
 }
 
 export interface RetryNodeRequest {

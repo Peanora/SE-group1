@@ -21,9 +21,27 @@
 }
 ```
 
-- `native` 仅允许 `codex-local` 和 `cli-agy`，只在编码节点调用 Codex App Server 或 Antigravity CLI 原生工具。CLI 的 `model`、`reasoningEffort` 可选，以本机可用值为准。其他模型或 API 使用 `managed`。
+- 顶层 `native` 保留原有语义，仅编码启用原生工具，支持 `codex-local` 和 `cli-agy`。CLI 的 `model`、`reasoningEffort` 可选，以本机可用值为准。其他模型或 API 使用 `managed`。
 - API 的 `targetId` 填已配置的服务 ID，不传 `model`。使用 `{"targetId":"spec","executor":"managed"}` 时分别解析五个研发角色。控制器生成不含密钥的绑定快照，网页和团队控制器拒绝指定本轮模型（`403`）。缺少用量确认或参数不合法返回 `400`，模型绑定不可用返回 `409`。未指定该字段时保留原有调用路径。
 - 暂停后恢复、人工审批沿用运行快照。仅在可修复的旧版默认仓库流程中，返工可同时提交 `useRepositoryDefaults: true`，从仓库测试或更早的节点切换流程，原图留在 `repositoryDefaultsRepair.previousGraph`。保存过草稿、绑定版本或自定义的图不参与本次切换。详见[桌面端说明](DESKTOP.md)。
+
+每一步可用 `modelSelection.overrides` 指定具体服务，省略的步骤沿用顶层选择或角色默认值。下面的片段使用已配置的环境 API 完成需求和评审，原生 Codex 负责编码。
+
+```json
+{
+  "modelSelection": {
+    "targetId": "env",
+    "executor": "managed",
+    "overrides": {
+      "coding": { "targetId": "codex-local", "executor": "native" }
+    }
+  }
+}
+```
+
+- 可配置 `meeting`、`spec`、`planning`、`design_review`、`coding`、`api_test`、`e2e_test`、`review`。只读原生步骤仅支持 Codex。覆盖项不改变工作流中启用的节点或审批要求。
+- 请求禁止携带凭据、可执行路径、嵌套覆盖或绑定快照。存在覆盖项时，服务端生成 `modelSelection.nodes` 和 `independentTest`。运行回执聚合在 `usage.byRoute` 中，按实际步骤、执行方式、服务和模型分别计数。
+- 在已有 Git 仓库中，明确指定 `api_test` 会启用 [Node 函数行为对照](../lib/agentic/workflow/independent-test.mjs)。默认只执行仓库自带测试。网页项目沿用独立 HTTP、Playwright 验收。详见[桌面指南](DESKTOP.md#按步骤配置)。
 
 ### 需求变更
 
