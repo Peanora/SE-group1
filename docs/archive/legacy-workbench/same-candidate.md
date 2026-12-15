@@ -38,7 +38,7 @@ POST /api/projects/:projectId/runs/:runId/automatic-delivery/revalidate-developm
 
 ## 验证与范围
 
-免费机制回归见 `tests/planned-candidate-revalidation.test.mjs`，原生用例须显式设置 `TASKFLOW_TEST_REAL_SANDBOX=1` 和可用 `EXECUTION_SANDBOX_EXE`。使用独立临时目录、本机模型 HTTP 夹具、真实 Git、Windows MXC 与 Edge；未设置原生环境时用例会跳过，不能计为已验收。源码 ZIP 冷启动检查另要求测试 Node 同目录有 npm CLI。实际运行数量及证据以 [本轮记录](tasks/same-candidate-revalidation.md) 为准。
+免费机制回归见 `tests/planned-candidate-revalidation.test.mjs`，原生用例须显式设置 `TASKFLOW_TEST_REAL_SANDBOX=1` 和可用 `EXECUTION_SANDBOX_EXE`。使用独立临时目录、本机模型 HTTP 夹具、真实 Git、Windows MXC 与 Edge；未设置原生环境时用例会跳过，不能计为已验收。源码 ZIP 冷启动检查另要求测试 Node 同目录有 npm CLI。实际运行数量及证据以 [本轮记录](https://github.com/Peanora/SE-group1/blob/0808c1c3b656e8152367b7143547ab2da6d8b9ac/docs/tasks/same-candidate-revalidation.md) 为准。
 
 首版仅处理可核对的持久 Worker 串行任务图：一个失败点，前置通过，后继未派发，无跨任务返工/并行合并。其他图保持原恢复入口，不自动拼接不同执行的通过结果。一次原失败与同一验证器对应一次接续执行；复验本身再次失败时，重复点击查看同一记录，不能通过刷新追加预算。需要新的工具版本或新的开发授权时必须另行明确处理。
 
