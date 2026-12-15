@@ -120,11 +120,26 @@ node scripts/derive-design.mjs examples/periodical.srs.json --markdown
 
 ## 模型与 CLI
 
-桌面端支持 [17 款本机 CLI](#支持的-cli)，其中 5 款可以参与自动研发。只想直接使用工具时，点「本机 CLI」，选择可信目录后点「启动」。可以同时打开多个会话，切回列表时进程继续运行。
+桌面端支持 [17 款本机 CLI](#支持的-cli)，其中 6 款可以参与自动研发。只想直接使用工具时，点「本机 CLI」，选择可信目录后点「启动」。可以同时打开多个会话，切回列表时进程继续运行。
+
+### 为本轮开发选模型
+
+桌面输入框左下有两个选项。先选执行方式，再选模型。第一次开发、返工或开始新一轮时，可以在确认框里复核。运行过程中切换输入框模型只影响之后的咨询和新操作，不会改掉正在跑的任务。
+
+| 选择 | 需求、设计、测试与审查 | 谁写代码 |
+| --- | --- | --- |
+| Taskflow 托管 + API | 使用所选服务，或按角色分配 | 模型提出工具调用，Taskflow 检查并执行 |
+| Taskflow 托管 + 本机 CLI | CLI 提供模型响应 | Taskflow 执行工具并验证结果 |
+| Antigravity 原生 Agent | 用已登录的本机 `agy`，可选模型和推理强度 | 在独立副本中修改代码，请求沙箱执行命令，再由 Taskflow 检查和验收 |
+| Codex 原生 Agent | 本机 Codex 提供模型响应，不用填写 API 地址 | Codex 在临时副本中使用原生工具。Taskflow 核对改动并独立测试、审查和交付 |
+
+使用反重力时，先在「本机 CLI」启动 `agy` 并登录，再点「重新检测」。在输入框点「Taskflow → Antigravity 原生 Agent」，或把 Antigravity 分配给指定角色使用托管模式。
+
+想让 Codex 直接读写代码时，在输入框点「Taskflow → Codex 原生 Agent」，选模型与推理深度，再点「开始开发」。需本机原生 Codex 和 ChatGPT 登录。原生模式的文件范围、停止与旧任务恢复见[桌面指南](docs/DESKTOP.md#原生-agent)。
 
 ### 分配角色
 
-在「本机 CLI → 分配角色」里逐行选择模型，或选中一个服务后点「套用到全部」。点「保存并应用」后生效。主管咨询使用需求分析角色的配置。
+在「本机 CLI → 分配角色」里逐行选择模型，或选中一个服务后点「套用到全部」。点「保存并应用」后生效。输入框选「按角色分别使用模型」时，主管使用需求分析角色的配置。直接选择一个模型会将它用于这次咨询或整轮工作流，不会覆盖角色设置。
 
 | 角色 | 在投稿系统里负责什么 |
 | --- | --- |
@@ -143,11 +158,11 @@ node scripts/derive-design.mjs examples/periodical.srs.json --markdown
 <a href="https://pi.dev/"><kbd>Pi</kbd></a>
 <a href="https://opencode.ai/docs/cli/"><kbd>OpenCode</kbd></a>
 <a href="https://github.com/google-gemini/gemini-cli"><kbd>Gemini CLI</kbd></a>
+<a href="https://antigravity.google/docs/getting-started/?tab=cli"><kbd>Antigravity</kbd></a>
 
 **仅支持交互终端**
 
 <a href="https://cursor.com/cli"><kbd>Cursor Agent</kbd></a>
-<a href="https://antigravity.google/docs/getting-started/?tab=cli"><kbd>Antigravity</kbd></a>
 <a href="https://github.com/MoonshotAI/kimi-code"><kbd>Kimi Code CLI</kbd></a>
 <a href="https://hermesagent.com/docs"><kbd>Hermes Agent</kbd></a>
 <a href="https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli"><kbd>GitHub Copilot</kbd></a>

@@ -738,7 +738,41 @@ test('F-7: mixed known and unknown usage never undercounts (both orders) and sur
   await ctxB.guardedLlm('spec').chat({ purpose: 'fit_b', messages: msg200 });
 });
 
-test('F-8: preserves baseline 2M maxTotalInputTokens and dynamic task/E2E expansion up to 6M', async t => {
+function setInputCapForTest(t, value) {
+  const previous = process.env.AGENTIC_MAX_TOTAL_INPUT_TOKENS;
+  const set = cap => {
+    if (cap === undefined) delete process.env.AGENTIC_MAX_TOTAL_INPUT_TOKENS;
+    else process.env.AGENTIC_MAX_TOTAL_INPUT_TOKENS = String(cap);
+  };
+  set(value);
+  t.after(() => set(previous));
+}
+
+test('F-8: default scaling is capped at 12M for both coding and verification', async t => {
+  setInputCapForTest(t, undefined);
+  const rootDir = await makeTempDir(t);
+  const makeContext = async () => {
+    const ctx = await createDeliveryContext({
+      rootDir, requirements: 'Default budget scaling', budget: AGENTIC_BUDGET, runBrowser: true,
+      llmForRole: () => ({ async chat() { throw new Error('No model expected'); } }),
+    });
+    t.after(() => cleanupDeliveryContext(ctx));
+    return ctx;
+  };
+  const coding = await makeContext();
+  assert.equal(coding.limits.maxTotalInputTokens, 2_000_000);
+  allocateCodingBudget(coding, 20);
+  assert.equal(coding.limits.maxTotalInputTokens, 9_600_000);
+  allocateCodingBudget(coding, 40);
+  assert.equal(coding.limits.maxTotalInputTokens, 12_000_000);
+  const verification = await makeContext();
+  verification.specResult = { spec: { sliceOutline: { journeys: Array.from({ length: 40 }, (_, i) => ({ id: 'J-' + i })) } } };
+  allocateVerificationBudget(verification);
+  assert.equal(verification.limits.maxTotalInputTokens, 12_000_000);
+});
+
+test('F-8: preserves baseline 2M maxTotalInputTokens and dynamic task/E2E expansion up to configured 6M', async t => {
+  setInputCapForTest(t, 6_000_000);
   const rootDir = await makeTempDir(t);
   const ctx = await createDeliveryContext({
     rootDir,

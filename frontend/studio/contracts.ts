@@ -225,7 +225,20 @@ export interface HumanDecisionRequest {
   challengeId?: string | null;
 }
 
+export interface WorkflowModelSelection {
+  targetId?: string;
+  model?: string;
+  reasoningEffort?: string;
+  executor?: 'managed' | 'native';
+}
+
+export interface WorkflowModelPlan extends WorkflowModelSelection {
+  bindings?: Record<string, { targetId: string; model: string }>;
+}
+
 export interface RetryNodeRequest {
+  useRepositoryDefaults?: boolean;
+  modelSelection?: WorkflowModelSelection;
   nodeId: string;
   modelUsageConfirmed: boolean;
   feedback?: string;

@@ -100,7 +100,8 @@ test('CLI discovery uses absolute directories and known package entrypoints, nev
     check: async (item) => ({ ...item, status: 'terminal' }),
   });
   const catalog = await registry.refresh();
-  assert.equal(catalog.filter((row) => row.role).length, 5);
+  assert.deepEqual(catalog.filter(row => row.role).map(row => row.key).sort(),
+    ['agy', 'claude', 'codex', 'gemini', 'opencode', 'pi']);
   assert.ok(catalog.every((row) => row.installed));
   assert.equal(JSON.stringify(catalog).includes('node.exe'), false);
 });

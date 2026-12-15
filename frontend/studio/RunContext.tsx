@@ -233,6 +233,10 @@ function useRunLiveStream(params: {
   }, [isRunActive, projectId, runId, syncRun]);
 
   useEffect(() => {
+    lastSeqRef.current = 0;
+  }, [projectId, runId]);
+
+  useEffect(() => {
     if (!projectId || !runId) {
       sseConnectedRef.current = false;
       setSseConnected(false);
@@ -293,7 +297,7 @@ function useRunLiveStream(params: {
         sseConnectedRef.current = true;
         setSseConnected(true);
         lastFrameAtRef.current = Date.now();
-        if (sawError) { sawError = false; void syncRun(true); }
+        if (sawError || sinceParam === 'latest') { sawError = false; void syncRun(true); }
       };
       es.onerror = () => {
         if (cancelled) return;

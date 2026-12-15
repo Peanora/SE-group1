@@ -5,6 +5,7 @@ import type {
   ParallelIntegrationSummary,
   WorkflowGraphDraft,
   WorktreeDiffSummary,
+  WorkflowModelPlan,
 } from './contracts';
 
 export interface WorkflowTemplate {
@@ -630,6 +631,7 @@ export interface DeliveryAttempt {
 
 export interface UsageSummary {
   calls: number;
+  cachedInputTokens?: number | null;
   inputTokens?: number | null;
   outputTokens?: number | null;
   unknownUsageCalls?: number;
@@ -1009,6 +1011,7 @@ export interface ArchiveManifest {
 }
 
 export interface RunRecord {
+  modelSelection?: WorkflowModelPlan;
   id: string;
   projectId: string;
   mode?: string;

@@ -3,6 +3,7 @@ import { Check, CirclePause, Play, RotateCcw, Square, X, ListChecks } from 'luci
 import { useRunContext } from '../studio/RunContext';
 import { studioApi } from '../studio/api';
 import { desktop, reason, stageLabel, stages } from './bridge';
+import { PlanDetail, planTitle, useModelPlan, WorkflowControls, type WorkflowControlsProps } from './WorkflowControls';
 
 export type Intent =
   | 'start'
@@ -42,6 +43,8 @@ type Props = {
   req: Request;
   dir?: string;
   template: 'standard' | 'fast';
+  modelSummary?: string;
+  controls: WorkflowControlsProps;
   busy: boolean;
   dismiss: () => void;
   perform: (fn: () => Promise<void>) => void;
@@ -49,9 +52,12 @@ type Props = {
   done: (text: string, runId?: string) => Promise<void>;
 };
 
-export function Control({ req, dir, template, busy, dismiss, perform, ask, done }: Props) {
+export function Control({ req, dir, template, modelSummary, controls, busy, dismiss, perform, ask, done }: Props) {
   const { project, currentRun: run, automatic: ad, activeRunStatus } = useRunContext();
   const [approval, setApproval] = useState(true);
+  const editablePlan = ['start', 'iterate', 'retry'].includes(req.action);
+  const modelSelection = controls.selection ?? { targetId: 'spec' };
+  const selection = useModelPlan(editablePlan, controls.selection, controls.catalog);
   const [readiness, ready] = useState<string>('');
   useEffect(() => {
     if (req.action !== 'start') return;
@@ -59,7 +65,6 @@ export function Control({ req, dir, template, busy, dismiss, perform, ask, done 
       .health()
       .then(({ agenticDelivery: data }) => {
         const missing = [];
-        if (data?.modelConfigured === false) missing.push('请先在「模型设置」中配置服务并绑定开发角色。');
         if (data?.ready === false && !data.sandboxConfigured)
           missing.push('未检测到执行沙箱，请检查本机 Codex 或 EXECUTION_SANDBOX_EXE。');
         ready(missing.join(' '));
@@ -72,34 +77,48 @@ export function Control({ req, dir, template, busy, dismiss, perform, ask, done 
   const graph = run?.workflowGraph?.nodes;
   const nodes = graph?.length ? graph.filter((n) => n.enabled).map((n) => n.id) : stages.map((s) => s[0]);
   const traces = run?.nodeTraces ?? ad?.nodeTraces;
+  const failed = ['failed', 'stopped', 'interrupted_recoverable'].includes(activeRunStatus || '');
   const enabled = nodes.filter(
-    (id) =>
-      !['pending', 'skipped'].includes(
-        traces?.[id]?.status ?? run?.stages?.find((s) => s.id === id)?.status ?? 'pending',
-      ),
+    (id) => (failed && run?.currentNodeId === id) || !['pending', 'skipped'].includes(
+      traces?.[id]?.status ?? run?.stages?.find((s) => s.id === id)?.status ?? 'pending',
+    ),
   );
-  const [target, setTarget] = useState(() =>
+  const [requested, setTarget] = useState(() =>
     req.text && enabled.includes('meeting')
       ? 'meeting'
-      : (enabled.find((id) => traces?.[id]?.status === 'failed') ?? enabled.at(-1) ?? ''),
+      : (enabled.find((id) => traces?.[id]?.status === 'failed') ??
+        enabled.find((id) => failed && id === run?.currentNodeId) ?? enabled.at(-1) ?? ''),
   );
-  const [scope, setScope] = useState<{ target: string; nodes?: string[]; error?: string }>();
+  const repositoryRetry = action === 'retry' && run?.executionMode === 'brownfield';
+  const [legacy, setLegacy] = useState<boolean | null>(repositoryRetry ? null : false);
+  const [repair, setRepair] = useState(true);
+  const thread = { projectId: req.projectId, runId: req.runId };
   useEffect(() => {
-    if (action !== 'retry' || !target) return;
+    if (!repositoryRetry) return;
     let live = true;
-    desktop<string[]>('impact', { projectId: req.projectId, runId: req.runId, target }).then(
-      (nodes) => {
-        if (live) setScope({ target, nodes });
-      },
-      (e) => {
-        if (live) setScope({ target, error: reason(e) });
-      },
+    desktop<boolean>('impact', { ...thread, checkDefaults: true }).then(
+      (available) => { if (live) setLegacy(available); },
+      () => { if (live) setLegacy(false); },
     );
-    return () => {
-      live = false;
-    };
-  }, [action, target, req.projectId, req.runId]);
-  const impact = scope?.target === target ? scope : undefined;
+    return () => { live = false; };
+  }, [repositoryRetry, req.projectId, req.runId]);
+  const useRepositoryDefaults = Boolean(legacy && repair);
+  const choices = useRepositoryDefaults ? enabled.filter((id) => !['review', 'release', 'e2e_test'].includes(id)) : enabled;
+  const target = choices.includes(requested) ? requested : choices.at(-1) ?? '';
+  const [scope, setScope] = useState<{ target: string; repair: boolean; nodes?: string[]; error?: string }>();
+  useEffect(() => {
+    if (action !== 'retry' || !target || legacy === null) return;
+    let live = true;
+    desktop<string[]>('impact', { ...thread, target, useRepositoryDefaults }).then(
+      (nodes) => { if (live) setScope({ target, repair: useRepositoryDefaults, nodes }); },
+      (e) => { if (live) setScope({ target, repair: useRepositoryDefaults, error: reason(e) }); },
+    );
+    return () => { live = false; };
+  }, [action, target, req.projectId, req.runId, legacy, useRepositoryDefaults]);
+  const impact = scope?.target === target && scope.repair === useRepositoryDefaults ? scope : undefined;
+  const approvingMeeting = activeRunStatus === 'awaiting_prd_approval' ||
+    (activeRunStatus === 'awaiting_human' && (run?.pendingHumanNodeId ?? run?.currentNodeId) === 'meeting');
+  const needsReason = action === 'approve' && approvingMeeting && Boolean(traces?.meeting?.meetingAudit?.blockers?.length);
   const gate = ad?.prdApproval ?? run?.prdApproval;
   const challenge =
     activeRunStatus === 'awaiting_prd_approval' ? gate?.challengeId : run?.pendingGateChallenge?.challengeId;
@@ -128,8 +147,9 @@ export function Control({ req, dir, template, busy, dismiss, perform, ask, done 
         expectedSourceRevision: project.sourceVersion?.revision ?? project.currentSourceRevision,
         expectedSourceGeneration: project.sourceVersion?.generation ?? project.sourceGeneration,
         modelUsageConfirmed: true,
-        workflowTemplate: template,
-        requirePrdApproval: template === 'standard' && approval,
+        modelSelection,
+        workflowTemplate: repo ? 'standard' : template,
+        requirePrdApproval: (Boolean(repo) || template === 'standard') && approval,
         ...(repo
           ? { executionMode: 'brownfield', targetRepoPath: repo.repoPath, sourceCommit: repo.sourceCommit }
           : {}),
@@ -137,12 +157,15 @@ export function Control({ req, dir, template, busy, dismiss, perform, ask, done 
       resultId = created.id;
     } else if (run) {
       const id = run.id;
-      if (action === 'iterate') resultId = (await studioApi.iterateDelivery(pid, id, text, template)).run.id;
+      if (action === 'iterate') resultId = (await studioApi.iterateDelivery(pid, id, text, template, modelSelection)).run.id;
       if (action === 'pause') await studioApi.pauseRun(pid, id);
       if (action === 'resume') await studioApi.resumeRun(pid, id);
       if (action === 'stop') await studioApi.stopAutomatic(pid, id);
       if (action === 'retry')
-        await studioApi.retryNode(pid, id, { nodeId: target, feedback: text, modelUsageConfirmed: true });
+        await studioApi.retryNode(pid, id, {
+          nodeId: target, feedback: text, modelUsageConfirmed: true, modelSelection,
+          ...(useRepositoryDefaults ? { useRepositoryDefaults: true } : {}),
+        });
       if (action === 'revise' || action === 'decision' || action === 'approve') {
         const choice = action === 'approve' ? 'approve' : 'revise';
         if (activeRunStatus === 'awaiting_prd_approval') {
@@ -166,15 +189,18 @@ export function Control({ req, dir, template, busy, dismiss, perform, ask, done 
       }
     }
     dismiss();
-    const suffix =
-      action === 'pause' ? '。等待检查点暂停后可提交返工。' : action === 'retry' ? ' · ' + stageLabel(target) : '';
-    await done(
-      '已提交' +
-        names[action].replace(/^提交/, '') +
-        suffix +
-        (canEdit && text && text !== req.text ? '\n' + text : ''),
-      resultId,
-    );
+    const messages: Partial<Record<Intent, string>> = {
+      start: '已启动开发流程',
+      pause: '已提交暂停并保留意见。等待检查点暂停后可提交返工。',
+      retry: '已从「' + stageLabel(target) + '」开始返工',
+      approve: '已批准当前版本，继续执行',
+      iterate: '已启动新一轮迭代',
+      revise: '已退回修订',
+      decision: '已提交修订意见',
+      resume: '已继续运行',
+      stop: '已请求停止运行',
+    };
+    await done((messages[action] ?? names[action]) + (canEdit && text && text !== req.text ? '\n' + text : ''), resultId);
   };
   return (
     <div
@@ -186,15 +212,15 @@ export function Control({ req, dir, template, busy, dismiss, perform, ask, done 
       <section className="confirm" role="dialog" aria-modal="true" aria-label={names[action]}>
         <div className="subhead">
           <h3>{names[action]}</h3>
-          <button disabled={busy} aria-label="取消" onClick={dismiss}>
+          <button autoFocus disabled={busy} aria-label="取消" onClick={dismiss}>
             <X />
           </button>
         </div>
         {action === 'start' && (
           <>
-            <p>按{template === 'fast' ? '快速' : '标准'}流程执行以下需求。</p>
+            <p>{useRepo ? '已有仓库 · 按工作流执行增量开发' : (template === 'fast' ? '快速流程' : '标准流程') + ' · 新建项目'}</p>
             <pre>{source}</pre>
-            {readiness && <p className="alert">{readiness}</p>}
+            {!useRepo && readiness && <p className="alert">{readiness}</p>}
             {dir && (
               <label>
                 <input type="checkbox" checked={useRepo} onChange={(e) => setUseRepo(e.target.checked)} />
@@ -203,7 +229,7 @@ export function Control({ req, dir, template, busy, dismiss, perform, ask, done 
                 {dir}
               </label>
             )}
-            {template === 'standard' && (
+            {(useRepo || template === 'standard') && (
               <label>
                 <input type="checkbox" checked={approval} onChange={(e) => setApproval(e.target.checked)} />
                 需求会议结束后等我确认
@@ -217,21 +243,32 @@ export function Control({ req, dir, template, busy, dismiss, perform, ask, done 
             。如有待核对的条目，请填写批准理由。
           </p>
         )}
+        {needsReason && <p className="alert">需求有待核对的条目，请说明继续开发的理由，或返回提交修订意见。</p>}
         {action === 'ask' && (
           <p>
-            将当前问题、最近的对话、需求和运行摘要发送给已配置的需求分析模型。主管只给建议，无法在这里执行命令或改变项目。
+            将当前问题、最近的对话、需求和运行摘要发送给{' '}
+            <strong>{modelSummary || '已配置的需求分析模型'}</strong>
+            。主管只给建议，无法在这里执行命令或改变项目。
           </p>
         )}
         {action === 'pause' && <p>在安全检查点暂停。补充要求保留在本次会话里，暂停后可选择返工起点。</p>}
         {action === 'stop' && <p>停止本次运行，保留已有记录。</p>}
         {action === 'retry' && (
           <>
+            {legacy && (
+              <label className="repairFlow">
+                <input type="checkbox" checked={repair} onChange={(e) => setRepair(e.target.checked)} />
+                <span>切换到已有仓库流程
+                  <small>旧版套用了网页项目流程。切换后执行仓库测试和独立审查，交付候选分支，跳过独立网页验收。保留原流程记录。</small>
+                </span>
+              </label>
+            )}
             <label>
               从哪一步重新开始
               <select value={target} onChange={(e) => setTarget(e.target.value)}>
-                {enabled.map((n) => (
+                {choices.map((n) => (
                   <option key={n} value={n}>
-                    {graph?.find((node) => node.id === n)?.title ?? stageLabel(n)}
+                    {useRepositoryDefaults && n === 'api_test' ? '仓库测试' : graph?.find((node) => node.id === n)?.title ?? stageLabel(n)}
                   </option>
                 ))}
               </select>
@@ -244,6 +281,9 @@ export function Control({ req, dir, template, busy, dismiss, perform, ask, done 
             {target && (
               <pre aria-label="影响范围">{impact?.error ?? impact?.nodes?.join(' → ') ?? '正在核对流程…'}</pre>
             )}
+            {target === 'meeting' && (
+              <p>补充意见留空且沿用原模型时，有完整提案和评审记录就从主持人汇总继续。填写新意见会重新召开会议。</p>
+            )}
           </>
         )}
         {canEdit && (
@@ -252,10 +292,19 @@ export function Control({ req, dir, template, busy, dismiss, perform, ask, done 
             value={edited}
             onChange={(e) => setEdited(e.target.value)}
             maxLength={4000}
-            placeholder={action === 'approve' ? '可填写批准理由' : '填写本次修改要求'}
+            placeholder={needsReason ? '填写批准理由' : action === 'approve' ? '可填写批准理由' : '填写本次修改要求'}
           />
         )}
         {action === 'iterate' && <p>沿用已验证的交付版本，新建一轮运行，保留历史结果。</p>}
+        {editablePlan && (
+          <div className="planConfirm">
+            <div className="planChoice"><strong>本轮配置</strong><WorkflowControls {...controls} /></div>
+            <PlanDetail {...selection} />
+          </div>
+        )}
+        {!editablePlan && model && action !== 'ask' && (
+          <p className="planHint">沿用本轮配置 · {planTitle(run?.modelSelection)}</p>
+        )}
         {stale ? (
           <p className="alert">项目或审批已变化，请返回重新选择。</p>
         ) : (
@@ -274,7 +323,9 @@ export function Control({ req, dir, template, busy, dismiss, perform, ask, done 
             disabled={
               busy ||
               stale ||
+              (editablePlan && !selection.plan) ||
               (action === 'retry' && !impact?.nodes?.length) ||
+              (needsReason && !text) ||
               (['decision', 'revise', 'iterate'].includes(action) && !text) ||
               (canEdit && text.length > 4000)
             }
@@ -300,9 +351,9 @@ export function RunTools({ open, studio }: { open: (a: Intent) => void; studio: 
   return (
     <>
       {isRunActive && status === 'running' && (
-        <button onClick={() => open('pause')}>
+        <button disabled={run.pauseRequested} onClick={() => open('pause')}>
           <CirclePause />
-          暂停
+          {run.pauseRequested ? '等待暂停' : '暂停'}
         </button>
       )}
       {isRunActive && automatic?.canRequestStop && (

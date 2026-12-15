@@ -22,12 +22,29 @@ export interface Provider extends Omit<ProviderInput, 'apiKey' | 'clearKey'> {
   hasKey: boolean;
 }
 
+export interface DiscoveredCliModel {
+  id: string;
+  label: string;
+  provider?: string;
+  contextK?: number;
+  maxOutK?: number;
+  reasoning?: boolean;
+  isUserDefault?: boolean;
+  supportedEfforts?: string[];
+}
+
 export interface LocalCli {
   id: string;
   key: string;
   name: string;
   command: string;
   model: string;
+  defaultModel?: string;
+  defaultEffort?: string;
+  models?: DiscoveredCliModel[];
+  supportedEfforts?: string[];
+  version?: string | null;
+  authNote?: string;
   installed: boolean;
   configured: boolean;
   role: boolean;

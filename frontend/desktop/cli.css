@@ -1,67 +1,83 @@
 .cliCatalog {
-  width: min(100%, 820px);
+  width: min(100%, 840px);
   margin: 0 auto;
-  padding: clamp(14px, 4cqw, 38px);
+  padding: clamp(16px, 3.8cqw, 36px);
   font-size: 14px;
 }
+
 .cliHeading,
 .cliLocation,
-.cliAgent,
+.cliAgentTop,
+.cliTitleLine,
+.cliRowActions,
+.cliAgentMeta,
 .cliSession,
 .cliToolbar,
 .cliMissing {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
+
 .cliHeading,
 .cliLocation,
 .cliMissing {
   justify-content: space-between;
 }
+
 .cliCatalog h2 {
-  font-size: 23px;
-  letter-spacing: -0.6px;
+  font-size: 21px;
+  letter-spacing: -0.5px;
   margin: 0;
   font-weight: 650;
+  color: var(--ink);
 }
+
 .cliCatalog h4 {
-  margin: 27px 0 9px;
-  color: #586374;
-  font-size: 13px;
-  font-weight: 550;
+  margin: 22px 0 9px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
 }
+
 .cliCatalog p {
-  margin: 6px 0 0;
+  margin: 5px 0 0;
   color: var(--muted);
   font-size: 13px;
-  line-height: 1.75;
+  line-height: 1.7;
 }
+
 .cliCatalog .minor,
 .cliToolbar .minor {
-  font-size: 13px;
-  padding: 7px 10px;
+  font-size: 12.5px;
+  padding: 6px 10px;
   flex: none;
 }
+
 .cliCatalog .minor svg,
 .cliToolbar .minor svg {
   width: 14px;
   height: 14px;
 }
+
 .cliLocation {
-  margin-top: 23px;
-  border-radius: 11px;
-  padding: 10px;
-  background: #f6f8fb;
+  margin-top: 18px;
+  border-radius: 12px;
+  padding: 9px 10px;
+  background: var(--faint);
+  border: 1px solid var(--line);
 }
+
 .cliLocation button {
   min-width: 0;
 }
+
 .cliLocation button:last-child {
-  background: #fff;
-  color: var(--blue);
-  border: 1px solid #e0e6ef;
+  background: var(--surface);
+  color: var(--blue-ink);
+  border: 1px solid var(--line);
 }
+
 .cliLocation span,
 .cliSession small,
 .cliToolbar small,
@@ -71,97 +87,214 @@
   white-space: nowrap;
   min-width: 0;
 }
-.cliAgent,
-.cliSession {
-  padding: 14px 4px;
-  border-bottom: 1px solid #ebeff5;
+
+.cliList {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
 }
+
+.cliAgentCard {
+  padding: 13px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cliAgentCard:hover {
+  border-color: var(--line-strong);
+}
+
+.cliTitleLine {
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.cliVersionTag {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--elevated);
+  border: 1px solid var(--line-soft);
+}
+
+.cliStatusBadge {
+  font-size: 11px;
+  font-weight: 550;
+  padding: 1px 7px;
+  border-radius: 99px;
+  background: var(--elevated);
+  color: var(--muted);
+}
+
+.cliStatusBadge.st-ready {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.cliStatusBadge.st-login {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.cliRowActions {
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.cliUseBtn {
+  color: var(--blue-ink) !important;
+  background: var(--blue-soft) !important;
+  border-color: transparent !important;
+}
+
+.cliAgentMeta {
+  padding-top: 9px;
+  border-top: 1px solid var(--line-soft);
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.cliModelSelectWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.cliModelSelectWrap select {
+  height: 28px;
+  max-width: 260px;
+  padding: 0 8px;
+  font-size: 12px;
+  background: var(--faint);
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+
+.cliAuthNote {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
 .cliSession {
   width: 100%;
   font-size: 13px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  margin-bottom: 6px;
 }
+
 .cliSession small,
 .cliToolbar small {
   flex: 1;
   text-align: left;
   direction: rtl;
 }
+
 .cliSession span {
   color: var(--muted);
   font-size: 12px;
 }
+
 .cliMark {
   display: grid;
   place-items: center;
-  background: #eef2ff;
-  color: #355cbf;
+  background: var(--blue-soft);
+  color: var(--blue-ink);
   border-radius: 10px;
   width: 36px;
   height: 36px;
+  flex-shrink: 0;
 }
+
 .cliMark svg {
-  width: 19px;
-  height: 19px;
+  width: 18px;
+  height: 18px;
 }
+
+.cli-codex {
+  background: rgba(16, 163, 127, 0.14);
+  color: #0e8a6c;
+}
+
 .cli-claude {
-  background: #fff1e8;
-  color: #b05d30;
+  background: rgba(217, 119, 87, 0.15);
+  color: #c25a38;
 }
+
+.cli-gemini {
+  background: rgba(66, 133, 244, 0.14);
+  color: #2c6be0;
+}
+
+.cli-pi {
+  background: rgba(139, 92, 246, 0.14);
+  color: #7c3aed;
+}
+
 .cli-copilot,
 .cli-opencode {
-  background: #eff0f4;
-  color: #273243;
+  background: var(--elevated);
+  color: var(--ink-soft);
 }
+
 .cliName {
   flex: 1;
   min-width: 0;
 }
+
 .cliName strong {
   font-size: 14px;
   font-weight: 600;
+  color: var(--ink);
 }
+
 .cliName small {
   display: block;
-  margin-top: 5px;
+  margin-top: 3px;
   font-size: 12px;
 }
-.cliStatus {
-  font-size: 12px;
-  color: #687283;
-}
-.cliStatus.ready {
-  color: #147653;
-}
-.cliStatus.login {
-  color: #a5601d;
-}
+
 .cliCatalog .cliHint {
-  margin: 18px 0 27px;
+  margin: 16px 0 22px;
 }
+
 .cliMore {
   border-top: 1px solid var(--line);
   font-size: 13px;
-  padding: 18px 0;
+  padding: 16px 0;
 }
+
 .cliMore summary {
-  color: #555f71;
+  color: var(--ink-soft);
   cursor: pointer;
 }
+
 .cliMore p {
-  margin: 12px 0;
+  margin: 10px 0;
   overflow-wrap: anywhere;
 }
+
 .cliMissing {
-  padding: 8px 0;
-  color: #434d60;
+  padding: 7px 0;
+  color: var(--ink-soft);
   font-size: 13px;
 }
+
 .cliMissing code {
-  font:
-    11px Consolas,
-    monospace;
-  color: #677284;
+  font: 11px var(--mono);
+  color: var(--muted);
 }
+
 .cliConsole {
   flex: 1;
   display: flex;
@@ -169,39 +302,53 @@
   min-height: 0;
   min-width: 0;
 }
+
 .cliToolbar {
   padding: 8px 12px;
   min-width: 0;
+  border-bottom: 1px solid var(--line);
 }
+
+.cliConfirmBar {
+  background: var(--warn-soft);
+  justify-content: flex-end;
+}
+
 .cliScreen {
   min-height: 0;
   flex: 1;
   overflow: hidden;
-  background: #151923;
+  background: #111621;
   padding: 10px 5px 8px 12px;
 }
+
 .cliScreen .xterm {
   height: 100%;
   text-align: left;
   user-select: text;
 }
+
 .cliScreen .xterm textarea {
   font: inherit;
   padding: 0;
   min-height: 0;
 }
+
 .cliFooter {
-  padding: 9px 14px;
+  padding: 8px 14px;
   font-size: 12px;
-  line-height: 1.55;
+  line-height: 1.5;
   color: var(--muted);
+  border-top: 1px solid var(--line);
 }
+
 .cliError,
 .cliCatalog .cliError {
   margin: 10px;
   color: var(--warn);
 }
-@container (max-width:510px) {
+
+@container (max-width: 510px) {
   nav .tab:not(.selected) span {
     display: none;
   }
@@ -209,21 +356,18 @@
     padding: 6px 7px;
   }
   .cliCatalog h2 {
-    font-size: 19px;
+    font-size: 18px;
   }
-  .cliCatalog .cliStatus {
-    font-size: 11px;
-  }
-  .cliAgent,
+  .cliAgentTop,
   .cliSession,
   .cliHeading,
   .cliLocation {
-    gap: 6px;
+    gap: 7px;
   }
   .cliMark {
-    width: 27px;
-    height: 27px;
-    border-radius: 7px;
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
   }
   .cliMark svg {
     width: 15px;
@@ -234,7 +378,7 @@
   }
   .cliCatalog .minor {
     font-size: 12px;
-    padding: 7px;
+    padding: 6px 8px;
   }
   .cliName strong {
     font-size: 13px;

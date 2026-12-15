@@ -6,6 +6,7 @@ import {
   Circle,
   CircleAlert,
   CircleDashed,
+  Clock3,
   FileText,
   Folder,
   FolderOpen,
@@ -21,7 +22,8 @@ import { createTwoFilesPatch } from 'diff';
 import { useRunContext } from '../studio/RunContext';
 import { studioApi, formatDuration } from '../studio/api';
 import type { ArchiveManifest, NodeTrace } from '../studio/types';
-import { desktop, labels, reason, stages, stageLabel } from './bridge';
+import { desktop, labels, reason, stages, stageLabel, stageState, type ModelSelection } from './bridge';
+import { PatchViewer } from './PatchViewer';
 
 export type Pane = 'flow' | 'files' | 'diff' | 'terminal' | 'cli' | 'preview';
 type Tools = {
@@ -32,6 +34,8 @@ type Tools = {
   template: string;
   focus: string;
   setFocus: (id: string) => void;
+  onUseForChat?: (selection: ModelSelection) => void;
+  onCatalogRefresh?: () => void;
 };
 type Entry = { name: string; folder: boolean };
 
@@ -54,22 +58,32 @@ function useRead<T>(key: string, fn: () => Promise<T>) {
   return data?.key === key ? data : { key };
 }
 
-function Flow({ focus, setFocus, template, studio }: Tools) {
-  const { currentRun: run, automatic, project, sseEvents } = useRunContext();
+function Flow({ dir, focus, setFocus, template, studio }: Tools) {
+  const { currentRun: run, automatic, project, sseEvents, activeRunStatus } = useRunContext();
   const graph = run?.workflowGraph?.nodes;
-  const short = (run?.workflowTemplate ?? automatic?.workflowTemplate ?? template) === 'fast';
+  const repository = run ? run.executionMode === 'brownfield' : Boolean(dir);
+  const short = !repository && (run?.workflowTemplate ?? automatic?.workflowTemplate ?? template) === 'fast';
+  const names: Record<string, string> = { coding: '独立工作树开发', api_test: '仓库测试', release: '候选分支与差异' };
   const list = graph?.length
     ? graph.filter((n) => n.enabled).map((n) => [n.id, n.title])
-    : stages.filter(([id]) => !short || !['meeting', 'planning', 'design_review'].includes(id));
+    : repository
+      ? stages.filter(([id]) => id !== 'e2e_test').map(([id, title]) => [id, names[id] ?? title])
+      : stages.filter(([id]) => !short || !['meeting', 'planning', 'design_review'].includes(id));
   const traces = run?.nodeTraces ?? automatic?.nodeTraces;
-  const status = (id: string) =>
-    traces?.[id]?.status ?? run?.stages?.find((s) => s.id === id)?.status ?? 'pending';
+  const active = run?.pendingHumanNodeId ?? automatic?.phase ?? run?.currentNodeId ?? '';
+  const status = (id: string) => stageState(id, active, activeRunStatus,
+    traces?.[id]?.status ?? run?.stages?.find((s) => s.id === id)?.status);
   const detail = useRead<NodeTrace | undefined>([run?.id, focus, run?.updatedAt].join(':'), async () =>
     run && focus && traces?.[focus]
       ? studioApi.getNodeTrace(run.projectId, run.id, focus, run.updatedAt)
       : undefined,
   );
   const node = detail.value ?? traces?.[focus];
+  const taskState = (id: string) => {
+    const state = run?.taskStatuses?.[id]?.status ?? automatic?.taskStatuses?.[id]?.status;
+    if (state) return labels[state] ?? state;
+    return repository && status('coding') === 'passed' ? '编码通过' : '未单列状态';
+  };
   if (focus)
     return (
       <div className="scroll padded">
@@ -77,7 +91,7 @@ function Flow({ focus, setFocus, template, studio }: Tools) {
           <ChevronLeft />
           {stageLabel(focus)} · 返回流程
         </button>
-        <h3>{node?.title || stageLabel(focus)}</h3>
+        <h3>{list.find(([id]) => id === focus)?.[1] || node?.title || stageLabel(focus)}</h3>
         <p>
           {labels[status(focus)] ?? status(focus)} {node?.durationMs ? formatDuration(node.durationMs) : ''}
         </p>
@@ -92,7 +106,7 @@ function Flow({ focus, setFocus, template, studio }: Tools) {
           run?.tasks?.map((task) => (
             <details key={task.id}>
               <summary>
-                {task.title} · {labels[run.taskStatuses?.[task.id]?.status ?? 'pending']}
+                {task.title} · {taskState(task.id)}
               </summary>
               <p>{task.description}</p>
               <pre>{task.writePaths?.join('\n')}</pre>
@@ -125,7 +139,7 @@ function Flow({ focus, setFocus, template, studio }: Tools) {
         <small>
           {run
             ? list.filter(([id]) => status(id) === 'passed').length + ' / ' + list.length
-            : short
+             : repository ? '仓库流程' : short
               ? '快速流程'
               : '标准流程'}
         </small>
@@ -147,6 +161,8 @@ function Flow({ focus, setFocus, template, studio }: Tools) {
                   <CircleAlert />
                 ) : state === 'running' ? (
                   <LoaderCircle className="spin" />
+                ) : state.startsWith('awaiting_') ? (
+                  <Clock3 />
                 ) : state === 'skipped' ? (
                   <CircleDashed />
                 ) : (
@@ -154,7 +170,9 @@ function Flow({ focus, setFocus, template, studio }: Tools) {
                 )}
               </i>
               <span>{title}</span>
-              {run && <small>{labels[state] ?? state}</small>}
+              {run && <small title={labels[state] ?? state}>
+                {state === 'passed' && traces?.[id]?.durationMs ? formatDuration(traces[id].durationMs!) : labels[state] ?? state}
+              </small>}
             </button>
           );
         })}
@@ -165,7 +183,7 @@ function Flow({ focus, setFocus, template, studio }: Tools) {
           {run.tasks.map((t) => (
             <button className="row" key={t.id} onClick={() => setFocus('coding')}>
               <span>{t.title}</span>
-              <small>{labels[run.taskStatuses?.[t.id]?.status ?? 'pending']}</small>
+              <small>{taskState(t.id)}</small>
             </button>
           ))}
         </>
@@ -405,8 +423,7 @@ function Changes({ dir, pick }: Tools) {
       </div>
       {local ? (
         dir ? (
-          <Code
-            patch
+          <PatchViewer
             text={data.error ?? (data.value === undefined ? '正在读取…' : data.value || '已跟踪文件没有改动')}
           />
         ) : (
@@ -416,7 +433,7 @@ function Changes({ dir, pick }: Tools) {
           </button>
         )
       ) : run?.brownfieldDiff ? (
-        <Code patch text={run.brownfieldDiff.patch || '没有记录补丁'} />
+        <PatchViewer key={run.id} text={run.brownfieldDiff.patch || '没有记录补丁'} />
       ) : run && automatic?.parentRunId ? (
         <ArchiveDiff projectId={run.projectId} runId={run.id} base={automatic.parentRunId} />
       ) : null}

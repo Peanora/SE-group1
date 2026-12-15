@@ -1,13 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { cliEnvironment } from './model.mjs';
+import { cliEnvironment, splitProviderAndModel } from './model.mjs';
+import { isValidModelId } from './discovery-meta.mjs';
 
 function size({ cols, rows }) {
   const clamp = (n, lo, hi, def) => (Number.isInteger(n) ? Math.max(lo, Math.min(hi, n)) : def);
   return { cols: clamp(cols, 20, 350, 96), rows: clamp(rows, 5, 150, 32) };
 }
-const summary = ({ id, key, dir, code, owner, seq }) => ({ id, key, dir, code, owner, seq });
+function ptyModelArgs(key, model) {
+  const chosen = typeof model === 'string' ? model.trim() : '';
+  if (!chosen || chosen === key + '-default' || !isValidModelId(chosen)) return [];
+  if (key === 'codex') return ['-m', chosen];
+  if (key === 'pi') {
+    const { provider, modelId } = splitProviderAndModel(chosen);
+    return provider ? ['--provider', provider, '--model', modelId] : ['--model', modelId];
+  }
+  if (['claude', 'gemini', 'opencode', 'agy', 'kimi', 'qwen'].includes(key)) return ['--model', chosen];
+  return [];
+}
+const summary = ({ id, key, dir, code, owner, seq, model }) => ({ id, key, dir, code, owner, seq, ...(model ? { model } : {}) });
 export function createSessions(registry, emit) {
   const sessions = new Map();
   function output(row, chunk) {
@@ -21,7 +33,7 @@ export function createSessions(registry, emit) {
     if (row.code === null) row.pty.kill();
   }
   async function open(spec) {
-    const { owner, dir, key, confirmed } = spec;
+    const { owner, dir, key, confirmed, model } = spec;
     if (confirmed !== true || !owner || !dir || !path.isAbsolute(dir)) throw Error('请确认启动目录和本机 CLI。');
     const item = registry.requireLaunch(key);
     const cwd = await realpath(dir);
@@ -29,14 +41,25 @@ export function createSessions(registry, emit) {
     const { spawn } = await import('node-pty');
     const env = cliEnvironment(key, true);
     const subcommand = { goose: ['session'], kiro: ['chat'] }[key] ?? [];
-    const pty = spawn(item.command, [...item.prefix, ...subcommand], {
+    const modelArgs = ptyModelArgs(key, model);
+    const pty = spawn(item.command, [...item.prefix, ...subcommand, ...modelArgs], {
       cwd,
       env,
       useConptyDll: process.platform === 'win32',
       name: 'xterm-256color',
       ...size(spec),
     });
-    const row = { owner, dir, id: randomUUID(), key, pty, output: '', seq: 0, code: null };
+    const row = {
+      owner,
+      dir,
+      id: randomUUID(),
+      key,
+      model: modelArgs.length ? String(model).trim() : '',
+      pty,
+      output: '',
+      seq: 0,
+      code: null,
+    };
     sessions.set(row.id, row);
     pty.onData((data) => output(row, data));
     pty.onExit(({ exitCode }) => {

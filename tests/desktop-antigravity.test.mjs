@@ -1,0 +1,124 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { agents, createRegistry } from '../desktop/cli/catalog.mjs';
+import { createCliConfig } from '../desktop/cli/model.mjs';
+import { createDesktopWorkflows } from '../desktop/cli/workflow.mjs';
+import { createNativeSessions } from '../desktop/cli/native-coder.mjs';
+
+const item = { ...agents.find(a => a.key === 'agy'), command: process.execPath, prefix: [],
+  model: 'gemini-test', reasoningEffort: 'high' };
+const result = { event: 'result', result: { status: 'SUCCESS', response: '已完成',
+  usage: { input_tokens: 15, output_tokens: 8, cache_read_tokens: 7 } } };
+const mock = async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'tf-agy-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cli = path.join(root, 'agy.cjs');
+  await writeFile(cli, `
+    const fs = require('node:fs');
+    const assert = require('node:assert/strict');
+    const args = process.argv.slice(2);
+    const arg = name => args[args.indexOf(name)+1];
+    assert.equal(arg('--model'), 'gemini-test');
+    assert.equal(arg('--effort'), 'high');
+    assert.equal(arg('--input-format'), 'stream-json');
+    assert.equal(arg('--output-format'), 'stream-json');
+    assert(!args.includes('--dangerously-skip-permissions'));
+    assert(!args.join(' ').includes('用户需求'));
+    const settings = JSON.parse(arg('--settings'));
+    assert(settings.permissions.deny.includes('mcp(*)'));
+    const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+    assert.equal(input.event,'user');
+    assert(input.message.content.includes('用户需求'));
+    const emit = x => console.log(JSON.stringify(x));
+    emit({event:'init', init:{model:arg('--model'),permission_mode:settings.toolPermission}});
+    if(input.message.content.includes('等待取消')) {
+      emit({event:'step_update',step_update:{step_type:'agent_response',text_delta:'开始'}});
+      setTimeout(()=>process.exit(1),10000);
+      return;
+    }
+    if(arg('--mode') === 'accept-edits') {
+      assert(args.includes('--sandbox'));
+      assert.equal(settings.toolPermission,'proceed-in-sandbox');
+      assert(!fs.existsSync('.gemini'));
+      assert(!fs.existsSync('GEMINI.md'));
+      fs.writeFileSync('app.js','updated');
+      for(const state of ['ACTIVE','DONE']) emit({event:'step_update',step_update:{
+        step_type:'tool',state,step_index:1,tool_name:'run_command'}});
+      emit({event:'step_update',step_update:{step_type:'tool',state:'DONE',step_index:2,
+        tool_name:'write_to_file',tool_info:{parameters:{TargetFile:'app.js'}}}});
+    } else {
+      assert.equal(settings.toolPermission,'strict');
+      assert(settings.permissions.deny.includes('command(*)'));
+      assert(settings.permissions.deny.includes('read_file(*)'));
+      for(const text_delta of ['已','完成']) emit({event:'step_update',step_update:{step_type:'agent_response',text_delta}});
+    }
+    emit(${JSON.stringify(result)});
+  `);
+  return { root, launch: { ...item, prefix: [cli] } };
+};
+const messages = [{ role: 'user', content: '用户需求' }];
+test('Antigravity supervisor streams text and reports cached tokens through real pipes', async t => {
+  const { launch } = await mock(t);
+  const chunks = [];
+  const reply = await createCliConfig(launch).cliStream({ messages, onChunk: c => chunks.push(c) });
+  assert.deepEqual(chunks, ['已','完成']);
+  assert.equal(reply.text, '已完成');
+  assert.equal(reply.usage.cacheReadTokens, 7);
+});
+
+test('Antigravity supports managed tools but rejects local actions, failed and missing receipts', async () => {
+  const call = async events => {
+    const config = createCliConfig(item, async () => ({
+      terminationConfirmed: true, exitCode: 0, stdout: events.map(e => JSON.stringify(e)).join('\n'),
+    }));
+    const reply = await config.cliFetch(config.baseUrl + '/chat/completions', { method: 'POST',
+      body: JSON.stringify({ model: item.model, messages, tools: [{function:{name:'finish'}}] }) });
+    return (await reply.json()).choices[0].message;
+  };
+  const ok = { event: 'result', result: { status:'SUCCESS', response: JSON.stringify({calls:[{name:'finish',arguments:{}}]}) } };
+  assert.equal((await call([ok])).tool_calls[0].function.name, 'finish');
+  await assert.rejects(call([{event:'step_update', step_update:{step_type:'tool'}},ok]));
+  await assert.rejects(call([{event:'init',init:{permission_mode:'always-proceed'}},ok]));
+  await assert.rejects(call([{event:'result', result:{...ok.result,status:'ERROR'}}]));
+  await assert.rejects(call([ok,ok]));
+  await assert.rejects(call([]));
+});
+
+test('Antigravity cancellation after the first delta stops the process before a receipt', async t => {
+  const { launch } = await mock(t);
+  const ac = new AbortController();
+  const pending = createCliConfig(launch).cliStream({
+    messages: [{role:'user', content:'用户需求 等待取消'}], signal:ac.signal,
+    onChunk: () => ac.abort(Error('用户已取消')),
+  });
+  await assert.rejects(pending, /用户已取消/);
+});
+
+test('Antigravity runs only coding natively, imports scoped changes and leaves the original untouched', async t => {
+  const { root, launch } = await mock(t);
+  const registry = createRegistry({ scan: async () => [launch] });
+  const row = (await registry.refresh()).find(x => x.key === 'agy');
+  assert.ok(row.role && row.configured);
+  const sessions = createNativeSessions();
+  const routes = createDesktopWorkflows(registry, {}, sessions);
+  const plan = routes.select({targetId:'cli-agy', executor:'native', model:item.model, reasoningEffort:'high'});
+  assert.ok(!routes.resolve('review',plan).nativeAgent);
+  const coder = routes.resolve('coding',plan,{id:'r',projectId:'p'});
+  const workspace = await mkdtemp(path.join(root,'repo-'));
+  for (const file of ['app.js','.gemini','GEMINI.md']) await writeFile(path.join(workspace,file),'original');
+  const activity = [];
+  const opts = {messages, purpose:'test',nativeTask:{taskId:'coding',workspace,canWrite:p => p === 'app.js',
+    onActivity: event => activity.push(event)}};
+  const reply = await coder.chat(opts);
+  assert.deepEqual(reply.changes,[{path:'app.js',content:'updated'}]);
+  assert.equal(reply.receipt.transport, 'antigravity-cli');
+  assert.equal(reply.receipt.inputTokens,15);
+  assert.equal(activity.at(-1).commands,1);
+  assert.deepEqual(activity.at(-1).files,['app.js']);
+  assert.equal(await readFile(path.join(workspace,'app.js'),'utf8'),'original');
+  assert.deepEqual(sessions.list('p','r'),[]);
+  await assert.rejects(coder.chat({...opts,nativeTask:{...opts.nativeTask,canWrite:()=>false}}),/范围/);
+});

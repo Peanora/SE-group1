@@ -20,6 +20,7 @@ import type {
   StackCatalogSnapshot,
   WorkflowDraftResponse,
   WorkflowGraphDraft,
+  WorkflowModelSelection,
   WorkflowVersionRecord,
 } from './types';
 
@@ -80,6 +81,7 @@ export const studioApi = {
       expectedSourceRevision?: string;
       expectedSourceGeneration?: number;
       modelUsageConfirmed: true;
+      modelSelection?: WorkflowModelSelection;
       engine?: 'agentic' | 'legacy';
       workflowTemplate?: 'standard' | 'fast';
       requirePrdApproval?: boolean;
@@ -96,6 +98,7 @@ export const studioApi = {
         expectedSourceRevision: payload.expectedSourceRevision,
         expectedSourceGeneration: payload.expectedSourceGeneration,
         specificationReview: 'required',
+        ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
         ...(payload.workflowVersionId ? { workflowVersionId: payload.workflowVersionId } : {}),
         ...(payload.executionMode ? { executionMode: payload.executionMode } : {}),
         ...(payload.targetRepoPath ? { targetRepoPath: payload.targetRepoPath } : {}),
@@ -254,12 +257,13 @@ export const studioApi = {
       `/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/automatic-delivery/file?path=${encodeURIComponent(filePath)}`,
       { cache: 'no-store' },
     ),
-  iterateDelivery: (projectId: string, runId: string, feedback: string, workflowTemplate?: 'standard' | 'fast') =>
+  iterateDelivery: (projectId: string, runId: string, feedback: string, workflowTemplate?: 'standard' | 'fast', modelSelection?: WorkflowModelSelection) =>
     requestJson<{ run: RunRecord }>(`/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/automatic-delivery/iterate`, {
       method: 'POST',
       body: JSON.stringify({
         feedback,
         modelUsageConfirmed: true,
+        ...(modelSelection ? { modelSelection } : {}),
         ...(workflowTemplate ? { workflowTemplate } : {}),
       }),
     }),

@@ -6,6 +6,8 @@
 
 [CLI 目录](../desktop/cli/catalog.mjs)识别本机程序并提供不含路径的状态。主进程确认目录后，[终端会话](../desktop/cli/sessions.mjs)按项目管理伪终端和短期回看缓存。[角色适配器](../desktop/cli/model.mjs)单独通过标准输入传送请求，解析完整回执并按本轮工具列表校验。原有工作流负责执行工具和验收。
 
+桌面端[执行选择](../frontend/desktop/WorkflowControls.tsx)通过[运行路由](../lib/server/routes-agentic.mjs)绑定到单次运行。[模型解析](../desktop/cli/workflow.mjs)按角色读取快照，既有 API 与托管 CLI 沿用原编排。选中原生 Agent 后，[编码适配器](../desktop/cli/native-coder.mjs)按所选提供方启动 [Codex App Server](../desktop/cli/app-server.mjs) 或 [Antigravity CLI](../desktop/cli/antigravity.mjs)，在[工作区副本](../desktop/cli/native-workspace.mjs)内使用原生工具。只有通过范围、格式和冲突检查的文件变更可进入候选项目。测试、独立评审、人工审批和交付仍由 Taskflow 负责。
+
 [交付编排](../lib/agentic/delivery.mjs) 调用[模型适配](../lib/agentic/llm.mjs)、[编码](../lib/agentic/coder.mjs)和[验收](../lib/agentic/acceptance.mjs)。项目记录的存储和索引分别位于 [store.mjs](../lib/core/store.mjs) 与 [sqlite-store.mjs](../lib/core/sqlite-store.mjs)。
 
 HTTP 与 SQLite 验收使用平台的 Node 测试进程。[浏览器用例编排](../lib/agentic/acceptance/playwright-agents.mjs)通过[官方测试 MCP 服务](../lib/agentic/acceptance/playwright-session.mjs)分别执行计划、生成和失败现场调试。[Playwright Test 运行配置与报告读取](../lib/agentic/acceptance/playwright-native.mjs)供正式验收和[交付包复验](../lib/agentic/delivery/archive.mjs)共用。每条浏览器用例通过原生夹具获得独立数据库和浏览器上下文。

@@ -22,6 +22,7 @@ let calls = 0,
   refused = 0;
 let acceptMeeting = false,
   meetingCalls = 0;
+const moderatorGate = Promise.withResolvers();
 const meetingContent = JSON.stringify(
   Object.assign(
     {},
@@ -43,6 +44,12 @@ const llm = http.createServer(async (req, res) => {
   if (!JSON.parse(body).stream) {
     if (acceptMeeting) {
       meetingCalls++;
+      if (meetingCalls === 7) {
+        await moderatorGate.promise;
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'moderator interrupted' } }));
+        return;
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
@@ -78,8 +85,13 @@ if(process.argv.includes('--mode')){
   process.stdin.on('data',line=>{console.log('Received: '+line.toString().trim());if(line.toString().includes('exit'))process.exit(0)});
 }`,
 );
+const agyFile = path.join(home, 'agy-test.cjs');
+await writeFile(agyFile, `if (process.argv.includes('models')) console.log('gemini-demo\\tGemini Demo');
+else if (process.argv.includes('--version')) console.log('1.5.31');
+else process.exit(1);`);
 const env = {
   ...process.env,
+  TASKFLOW_AGY_EXE: agyFile,
   TASKFLOW_PI_EXE: cliFile,
   TASKFLOW_DESKTOP_HOME: path.join(home, 'profile'),
   TASKFLOW_NODE: process.execPath,
@@ -117,6 +129,40 @@ async function close(app) {
   await app.evaluate(({ app: main }) => main.quit()).catch(() => {});
   await app.close().catch(() => {});
 }
+async function checkWorkflowSelector(page) {
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('.roleBindings').waitFor();
+  assert.equal(await dialog.locator('.roleBindings b').count(), 5);
+  await dialog.getByRole('button', { name: '执行模式' }).click();
+  await page.getByRole('menuitemradio').filter({hasText:'Antigravity 原生 Agent'}).click();
+  await dialog.locator('.planHint').filter({hasText:'Antigravity'}).waitFor();
+  assert.match(await dialog.locator('.executor').innerText(), /原生 Agent/);
+  await dialog.getByRole('button', { name: '执行模式' }).click();
+  await png(page, 'antigravity');
+  const native = page.getByRole('menuitemradio').filter({ hasText: 'Codex 原生 Agent' });
+  if (await native.isEnabled()) {
+    await native.click();
+    await dialog.locator('.planHint').filter({ hasText: 'App Server' }).waitFor();
+    assert.match(await dialog.locator('.executor').innerText(), /原生 Agent/);
+    await png(page, 'native');
+    console.log('Native selection verified without starting a model turn');
+  } else {
+    await page.keyboard.press('Escape');
+    console.log('No logged-in Codex detected, verified disabled native selection');
+  }
+  await dialog.getByRole('button', { name: '选择模型' }).click();
+  const search = page.getByLabel('搜索模型', { exact: true });
+  await search.fill('环境默认');
+  await page.getByText('环境变量默认', { exact: true }).waitFor();
+  await search.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await dialog.locator('.planHint').filter({ hasText: '均使用所选模型' }).waitFor();
+  assert.match(await dialog.locator('.modelPill').innerText(), /fixture/);
+  assert.equal(await dialog.locator('.executor').innerText(), 'Taskflow');
+  assert.equal(await dialog.evaluate(el => el.scrollWidth === el.clientWidth), true);
+  assert.equal(calls, 0);
+}
+
 let app, page;
 try {
   ({ app, page } = await launch());
@@ -134,7 +180,19 @@ try {
   await page.getByText('main.js', { exact: true }).click();
   await page.getByText('// after', { exact: false }).waitFor();
   await btn('差异').click();
-  await page.locator('.source .add').filter({ hasText: 'after' }).waitFor();
+  await page.locator('.patchRow.add').filter({ hasText: 'after' }).waitFor();
+  await page.locator('.patchRow.del').filter({ hasText: 'before' }).waitFor();
+  assert.equal(await page.locator('.patchTools .plusLines').innerText(), '+1');
+  assert.equal(await page.locator('.patchTools .minusLines').innerText(), '−1');
+  await page.locator('.patchTitle').click();
+  assert.equal(await page.locator('.patchRows').count(), 0);
+  await page.locator('.patchTitle').click();
+  const divider = page.getByRole('separator', { name: '调整工程面板宽度' });
+  const before = await page.locator('.inspector').boundingBox();
+  await divider.press('ArrowLeft');
+  await page.waitForFunction(width => document.querySelector('.inspector').getBoundingClientRect().width > width, before.width);
+  await divider.press('Home');
+  await png(page, 'patch');
   await btn('终端').click();
   await page.getByLabel('终端命令').fill('git status');
   await page.getByLabel('终端命令').press('Enter');
@@ -177,6 +235,7 @@ try {
   await btn('发送').click();
   await btn('开始开发').click();
   await page.getByRole('dialog').getByText('基于这个 Git 仓库', { exact: false }).waitFor();
+  await checkWorkflowSelector(page);
   await page.getByRole('dialog').getByRole('button', { name: '取消', exact: true }).last().click();
   assert.equal(calls, 0);
   await draft.fill('名额用完后可以加入候补队列。');
@@ -246,8 +305,14 @@ try {
   );
   await page.getByTitle('解除目录关联').click();
   await btn('打开目录').waitFor();
+  assert.match(await page.locator('.tools .modelPill').innerText(), /fixture/);
   await btn('开始开发').click();
+  const launching = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/runs'));
   await btn('授权并开始开发').click();
+  const payload = (await launching).postDataJSON();
+  assert.deepEqual(payload.modelSelection, { targetId: 'env' });
+  assert.equal(payload.automaticDelivery.modelUsageConfirmed, true);
+  assert.ok(!JSON.stringify(payload).includes('local-fixture-secret'));
   await page.locator('.activity').waitFor({ timeout: 12000 });
   await btn('返工').waitFor({ timeout: 17000 });
   assert.ok(refused > 0);
@@ -257,11 +322,33 @@ try {
   assert.equal(await page.getByLabel('补充意见').inputValue(), '请补充候补满员的边界测试。');
   await page.getByLabel('影响范围').filter({ hasText: '需求会议' }).waitFor();
   assert.match(await page.getByLabel('影响范围').innerText(), /复验/);
+  await page.getByRole('dialog').getByRole('button', { name: '选择模型' }).click();
+  await page.getByRole('option').filter({ hasText: '按角色分别使用模型' }).click();
+  await page.getByRole('dialog').locator('.roleBindings').waitFor();
   await png(page, 'retry');
   acceptMeeting = true;
+  const retrying = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/control/retry-node'));
+  await btn('授权并提交返工').click();
+  assert.deepEqual((await retrying).postDataJSON().modelSelection, { targetId: 'spec' });
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  const timer = page.locator('.modelActivity').filter({ hasText: '主持人汇总需求' }).locator('time');
+  await timer.waitFor({ timeout: 12000 });
+  const initialTime = await timer.innerText();
+  await page.waitForFunction(first => {
+    const time = document.querySelector('.modelActivity time');
+    return time && time.innerText !== first;
+  }, initialTime);
+  await png(page, 'moderator');
+  moderatorGate.resolve();
+  await btn('返工').click();
+  await page.getByLabel('补充意见').fill('');
   await btn('授权并提交返工').click();
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
   await page.getByText('待确认第 1 轮需求').waitFor({ timeout: 14000 });
+  assert.equal(meetingCalls, 11, 'retry must reuse proposals and critiques');
+  assert.equal(await page.locator('.modelActivity').count(), 0);
+  await page.locator('.stageSegment.awaiting_approval').waitFor();
+  assert.match(await page.locator('.stageSegment.awaiting_approval').getAttribute('aria-label'), /待确认/);
   assert.ok(meetingCalls > 0);
   const firstRound = meetingCalls;
   await btn('批准继续').scrollIntoViewIfNeeded();
@@ -313,6 +400,7 @@ try {
   }
   throw error;
 } finally {
+  moderatorGate.resolve();
   if (app) await close(app);
   llm.close();
   if (path.dirname(home) === path.resolve(tmpdir()))

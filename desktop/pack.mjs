@@ -16,6 +16,17 @@ async function nodeLicense() {
   return response.text();
 }
 
+async function verifyReviewRuntime() {
+  const fromPackage = createRequire(path.join(app, 'package.json'));
+  const expected = path.join(app, 'node_modules', 'eslint') + path.sep;
+  if (!fromPackage.resolve('eslint').startsWith(expected)) throw Error('便携包缺少独立审查所需的 ESLint。');
+  const { lintGeneratedCode } = await import(pathToFileURL(path.join(app, 'lib/agentic/review/eslint.mjs')).href);
+  const audit = await lintGeneratedCode([{ path: 'src/fixture.mjs', content: 'const unused = 1;' }]);
+  if (audit.status !== 'completed' || !audit.findings.some(item => item.ruleId === 'no-unused-vars')) {
+    throw Error('便携包内的代码审查自检未通过。');
+  }
+}
+
 async function build() {
   if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('该打包脚本在 Windows x64 下运行');
   const electron = require('electron');
@@ -71,6 +82,7 @@ async function build() {
       },
     });
   }
+  await verifyReviewRuntime();
   console.log(pathToFileURL(path.join(dest, 'Taskflow.exe')).href);
 }
 await build();

@@ -1,8 +1,23 @@
 # Taskflow 状态与交接
 
-## 当前基线
+## 2026-12-15 桌面端开发版
 
-当前分支 `feat/root-context-report-governance` 从 `main` 的 `0fe787b` 开始，围绕上下文治理、语义保真压缩、报告一致性、存储瘦身与事实库统一进行了根因治理：
+`feat/desktop-ui-cli-upgrade` 基于 `6e6f291`，以下记录含未提交的本地改动。新版把[输入框选择](../frontend/desktop/WorkflowControls.tsx)带入启动、返工和迭代。用法及边界见[桌面指南](DESKTOP.md)和[接口约定](API.md)。托管模式继续支持 API 和分角色配置。原生模式在编码阶段通过 Codex App Server 或 Antigravity CLI 使用原生工具。Antigravity 的流式回执、托管工具、原生文件导入及桌面选择已通过离线模拟，真实模型运行未验证。项目、流程、审批、验收和交付由 Taskflow 管理。
+
+在同一个无依赖 Node.js 仓库中，用本机 ChatGPT 登录和所选 Codex 模型验证新增时间格式化函数、保留原有函数及测试的增量任务。两个运行都在候选分支交付，原仓库的 `main` 保持干净。未对个人项目执行模型调用。真实运行覆盖已有 Git 仓库，网页新项目和 API 另用离线测试验证。
+
+| 入口 | 运行编号 | 候选提交 | 调用回执 | 已知输入 / 输出 | 其中缓存输入 | 用量未知 |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 本地控制器 | `44b83da7-0ee9-4b3b-842f-a4d743278a5a` | `3ce1dab` | 25 | 341118 / 29890 | 216773 | 0 |
+| 桌面便携包 | `e1a6f652-f79c-420c-8696-f79a0177c3f0` | `810e336` | 34 | 424365 / 31597 | 263992 | 1 |
+
+两轮均为 9 个启用节点通过，独立网页测试节点不适用于这个工具库。每轮含 1 次原生编码回合，回合内部请求数不可见。桌面运行在开发过程中分次续跑，保留首次审批故障前的 10 次会议调用、1 次规格失败和首次 4 席审查记录。规格失败缺少用量，未按零用量处理。最终便携版补齐 ESLint 运行依赖后在同一个候选提交上重新通过 4 席审查。仓库审查使用差异作为输入，内置网页源码扫描计数不覆盖此仓库根目录的两个文件，已另用包内 ESLint 检查两份实际源码。
+
+Windows x64 便携包 `Taskflow-Windows-x64.zip` 的 SHA-256 为 `e6f637b9fc3a0b55e5c7e0d85b46125291c50cdb279ba817ca0d352c02124ee8`。从桌面候选提交另行导出的 `mini-clock.zip` 的 SHA-256 为 `c222d7697b7029d6915a5af259a5c6fbe7f961c6779ea35074472f0472a622c9`。该示例解压后 `npm test` 通过 3 项，并通过 20002 个整数输入、负零及 18 个非法输入的独立检查。
+
+## 历史基线（feat/root-context-report-governance）
+
+历史分支 `feat/root-context-report-governance` 从 `main` 的 `0fe787b` 开始，围绕上下文治理、语义保真压缩、报告一致性、存储瘦身与事实库统一进行了根因治理：
 - **报告投影与终态一致性**：新增统一投影层 [reports/projector.mjs](../lib/agentic/reports/projector.mjs)，归档复验（[preview-service.mjs](../lib/agentic/delivery/preview-service.mjs)）失败或通过后同步刷新 `DELIVERY-SUMMARY.md`、`integration-test-report.md`、`appendix-verification-rtm.md`、`RELEASE-RECEIPT.json` 及 SQLite 事实台账；存量模式发布（[brownfield-nodes.mjs](../lib/agentic/workflow/brownfield-nodes.mjs)）补齐 1+3 附录与 `RELEASE-RECEIPT.json`。
 - **语义保真需求压缩与原始条款覆盖检查**：新增 [requirement-compaction.mjs](../lib/agentic/requirement-compaction.mjs) 与 [requirement-coverage.mjs](../lib/agentic/requirement-coverage.mjs)，识别强制规则与普通自然语言业务条件（如超时自动关单、默认筛选导出等），压缩时保真保留中部条款，并在规格生成后核对原始条款对 `spec.requirements` / `prd.inScope` 的语义与数值覆盖率，未覆盖条款透出到 `spec.md`、`DELIVERY-SUMMARY.md`、SQLite `project_facts` 及研发/验收提示词；全链路接入全部 9 档 `CONTEXT_BUDGETS` 与存量预算守卫。
 - **Prompt Caching、工具窗控、进展止损与跨进程增量审查**：[llm.mjs](../lib/agentic/llm.mjs) 与 [context-budget.mjs](../lib/agentic/context-budget.mjs) 采集 `cachedInputTokens` / `cacheHitRatio` 并透出到 `DELIVERY-SUMMARY.md` 与工作台；编码循环保持 `[system, initialUser]` 前缀不可变，[tool-handlers.mjs](../lib/agentic/coder/tool-handlers.mjs) 为 `read_file` 施加 240 行 / 14K 字符窗口上限并新增 `grep_search` 与 `query_facts`；编码与 Playwright 自愈循环接入进展感知止损；默认单审查员在较大仓库（≥ 4,000 tokens）的第 2+ 轮自动切换增量审查并附带直接依赖 `relatedContracts`，新增 [snapshot-store.mjs](../lib/agentic/review/snapshot-store.mjs) 持久化内容寻址审查快照以支持跨进程恢复与 `parentRunId` 迭代复用。

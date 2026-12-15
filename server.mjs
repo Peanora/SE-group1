@@ -130,12 +130,20 @@ async function initCoreServices(options) {
 export async function createApp(options = {}) {
   const { store, agentSettings, mcpStore, teamAccess, sourceChangeService } = await initCoreServices(options);
   const sseBroker = createSseBroker({ store });
-  const agenticDelivery = createAgenticDeliveryService(buildAgenticServiceOptions(options, store, agentSettings, sseBroker));
+  const desktopModels = options.desktopToken && !teamAccess ? options.desktopWorkflowModels?.(agentSettings) : null;
+  const deliveryOptions = buildAgenticServiceOptions(options, store, agentSettings, sseBroker);
+  if (desktopModels) deliveryOptions.desktopModels = desktopModels;
+  const agenticDelivery = createAgenticDeliveryService(deliveryOptions);
   await agenticDelivery.init();
 
-  const resolveWorkflowLlm = role => (
-    options.agenticLlmForRole ? options.agenticLlmForRole(role) : createAgenticLlm({ config: agentSettings?.resolve(role === 'planning' ? 'engineering' : role) })
-  );
+  const resolveWorkflowLlm = (role, run) => {
+    const mapped = role === 'planning' ? 'engineering' : role;
+    if (run?.modelSelection) {
+      if (!desktopModels) throw new Error('请使用桌面端继续这次运行。');
+      return desktopModels.resolve(mapped, run.modelSelection, run);
+    }
+    return options.agenticLlmForRole ? options.agenticLlmForRole(role) : createAgenticLlm({ config: agentSettings.resolve(mapped) });
+  };
   const workflowEngine = createWorkflowEngine({
     store,
     sseBroker,
@@ -168,7 +176,7 @@ export async function createApp(options = {}) {
     projects: createProjectsRouter({
       store, sourceChangeService, factoryWorkbench, factoryDeletionLocks, projectSourceVersion,
     }),
-    agentic: createAgenticRouter({ server, store, teamAccess, agenticDelivery, sseBroker, workflowEngine }),
+    agentic: createAgenticRouter({ server, store, teamAccess, agenticDelivery, sseBroker, workflowEngine, desktopModels }),
   };
 
   server.requestTimeout = 60_000;
@@ -178,11 +186,11 @@ export async function createApp(options = {}) {
     if (!closing) {
       closing = (async () => {
         await Promise.allSettled([
+          workflowEngine.shutdown(),
           agenticDelivery.shutdown(),
           sourceChangeService?.shutdown(),
           factoryWorkbench.close(),
         ]);
-        workflowEngine.shutdown();
         sseBroker.close();
         if (server.listening) {
           await new Promise((resolve, reject) => server.close(error => (error ? reject(error) : resolve())));

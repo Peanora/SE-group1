@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
+  ArrowDown,
   ArrowUp,
+  Check,
+  Copy,
   ArrowUpRight,
   ChevronDown,
   FileText,
@@ -10,7 +13,10 @@ import {
   GitCompare,
   GitFork,
   MessageSquare,
+  Pin,
+  PinOff,
   MonitorPlay,
+  Moon,
   PanelLeft,
   PanelRight,
   Paperclip,
@@ -19,6 +25,7 @@ import {
   Settings2,
   Square,
   SquarePen,
+  Sun,
   TerminalSquare,
   SquareDashedBottomCode,
   Workflow,
@@ -27,14 +34,38 @@ import {
   Minimize2,
   CircleAlert,
   RefreshCw,
+  Zap,
 } from 'lucide-react';
 import { RunProvider, useRunContext } from '../studio/RunContext';
 import { studioApi, formatTime } from '../studio/api';
 import { BrandMark, runStatusText } from '../studio/Sidebar';
-import { desktop, reason, labels, stageLabel, type Preferences, type Message } from './bridge';
+import {
+  desktop,
+  formatTokens,
+  reason,
+  labels,
+  stageLabel,
+  stageState,
+  type ContextSnapshot,
+  type ModelCatalog,
+  type ModelSelection,
+  type Preferences,
+  type NativeSession,
+  type Message,
+  type ThemeMode,
+} from './bridge';
 import { Control, RunTools, type Intent, type Request } from './Actions';
 import { Engineer, type Pane } from './Engineer';
+import { MarkdownBody } from './MarkdownBody';
+import { resolveSelectionInfo } from './ModelPicker';
+import { planTitle, WorkflowControls } from './WorkflowControls';
+import { ContextMeter } from './ContextMeter';
+import { Welcome, Ideas } from './Welcome';
+import { CommandPalette, type CommandItem } from './CommandPalette';
+import { Elapsed, ModelActivity, StageStrip, RunStats } from './RunActivity';
 import './styles.css';
+import { PanelDivider } from './PanelDivider';
+import './workspace.css';
 
 const tabs = [
   ['flow', '流程', Workflow],
@@ -44,6 +75,8 @@ const tabs = [
   ['cli', 'CLI', SquareDashedBottomCode],
   ['preview', '预览', MonitorPlay],
 ] as const;
+
+
 const intentText: Record<Intent, string> = {
   start: '需求已记入项目。确认后开始开发。',
   pause: '当前正在执行。可先在检查点暂停，再提交补充要求。',
@@ -57,6 +90,7 @@ const intentText: Record<Intent, string> = {
   stop: '',
   ask: '',
 };
+
 function App({
   prefs: initial,
   error,
@@ -70,20 +104,30 @@ function App({
   const { project, projects, currentRun: run, automatic: ad, activeRunStatus: status } = ctx;
   const pid = project?.id;
   const [prefs, save] = useState(initial);
+  const [theme, setTheme] = useState<ThemeMode>(initial.theme === 'dark' ? 'dark' : 'light');
+  const [modelSelection, setModelSelection] = useState<ModelSelection | undefined>(initial.modelSelection);
+  const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
+  const [contextSnap, setContextSnap] = useState<ContextSnapshot | null>(null);
   const [draft, setDraft] = useState('');
   const [mode, setMode] = useState<'auto' | 'work' | 'ask'>('auto');
   const [template, setTemplate] = useState<'standard' | 'fast'>('standard');
   const [left, setLeft] = useState(true);
   const [right, setRight] = useState(false);
   const [wide, setWide] = useState(false);
+  const [panelWidth, setPanelWidth] = useState<number>();
+  const [showSteps, setShowSteps] = useState(false);
   const [pane, setPane] = useState<Pane>('flow');
   const [focus, setFocus] = useState('');
-  const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState(false);
+  const [palette, setPalette] = useState(false);
+  const [scrolledUp, setScrolledUp] = useState(false);
+  const [copied, setCopied] = useState('');
+  const [dragging, setDragging] = useState(false);
+  const drafts = useRef(new Map<string, { text: string; file: string }>());
   const [busy, setBusy] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const [stream, setStream] = useState('');
   const [asking, setAsking] = useState(false);
+  const [askStartedAt, setAskStartedAt] = useState('');
   const [request, setRequest] = useState<Request>();
   const [exit, setExit] = useState(false);
   const [sourceName, setSourceName] = useState('');
@@ -97,6 +141,64 @@ function App({
   const following = useRef(true);
   const prev = useRef({ id: run?.id, status });
   const thread = { projectId: pid, runId: run?.id };
+
+  const selectedModelInfo = useMemo(
+    () => resolveSelectionInfo(catalog, modelSelection),
+    [catalog, modelSelection],
+  );
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+
+  const loadModels = useCallback(async () => {
+    try {
+      const next = await desktop<ModelCatalog>('models');
+      setCatalog(next);
+    } catch {
+      /* Catalog refreshes silently on boot or settings close. */
+    }
+  }, []);
+
+  const loadContext = useCallback(() => {
+    void desktop<ContextSnapshot>('context', {
+      projectId: pid,
+      runId: run?.id,
+      selection: modelSelection,
+    })
+      .then((snap) => setContextSnap(snap))
+      .catch(() => {});
+  }, [pid, run?.id, modelSelection]);
+
+  useEffect(() => {
+    void loadModels();
+  }, [loadModels]);
+
+  useEffect(() => {
+    loadContext();
+  }, [loadContext, messages.length, run?.updatedAt, project?.currentSourceRevision]);
+
+  const toggleTheme = () => {
+    const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    void desktop<Preferences>('setPrefs', { theme: next })
+      .then((updated) => save(updated))
+      .catch(() => {});
+  };
+
+  const updateModelSelection = (next: ModelSelection | null) => {
+    setModelSelection(next ?? undefined);
+    void desktop<Preferences>('setPrefs', { modelSelection: next })
+      .then((updated) => save(updated))
+      .catch(() => {});
+  };
+
+  const refreshModelsAndClis = async () => {
+    await desktop('cli', { projectId: pid, op: 'refresh' });
+    await loadModels();
+    loadContext();
+  };
+
   const showPane = (p: Pane, stage = '') => {
     setPane(p);
     setRight(true);
@@ -106,11 +208,29 @@ function App({
     setWide(false);
     setRight(false);
   };
-  function sidebar(searchMode = false) {
+  function sidebar() {
     const hiddenByPanel = right && window.matchMedia('(max-width: 980px)').matches;
     if (hiddenByPanel) closePane();
-    setLeft(hiddenByPanel || searchMode || !left);
-    if (searchMode) setFilter(true);
+    setLeft(hiddenByPanel || !left);
+  }
+  function restoreDraft(next?: string, submitted = false) {
+    if (!submitted && draft) drafts.current.set(pid ?? '_new', { text: draft, file: sourceName });
+    else drafts.current.delete(pid ?? '_new');
+    const saved = drafts.current.get(next ?? '_new');
+    setDraft(saved?.text ?? '');
+    setSourceName(saved?.file ?? '');
+    setScrolledUp(false);
+  }
+  const copyText = (id: string, text: string) => {
+    void navigator.clipboard.writeText(text).then(() => {
+      setCopied(id);
+      window.setTimeout(() => setCopied(current => current === id ? '' : current), 1600);
+    }).catch(() => setError('无法写入剪贴板，请手动选择文字复制。'));
+  };
+  function togglePin(id: string) {
+    const pinned = prefs.pinned ?? [];
+    const next = pinned.includes(id) ? pinned.filter(p => p !== id) : [id, ...pinned];
+    void desktop<Preferences>('setPrefs', { pinned: next }).then(save).catch(e => setError(reason(e)));
   }
   async function perform(task: () => Promise<unknown>) {
     if (busy) return;
@@ -138,6 +258,8 @@ function App({
       ctx.setProject(null);
       ctx.setAutomatic(null);
     }
+    await loadModels();
+    loadContext();
   };
   useEffect(() => {
     if (ctx.health || error) setLoading(false);
@@ -175,6 +297,7 @@ function App({
   useEffect(() => {
     let active = true;
     setMessages([]);
+    setShowSteps(false);
     setPending('');
     setStream('');
     setFocus('');
@@ -196,34 +319,46 @@ function App({
     };
   }, [pid]);
   useEffect(() => {
-    if (following.current) bottom.current?.scrollIntoView({ block: 'end' });
-  }, [messages, stream, asking, status, run?.id, ctx.sseEvents, role, ad?.prdApproval?.challengeId]);
+    const transcript = bottom.current?.closest('.transcript');
+    if (!transcript) return;
+    const follow = () => {
+      if (following.current) transcript.scrollTop = transcript.scrollHeight;
+    };
+    follow();
+    const observer = new ResizeObserver(follow);
+    observer.observe(transcript.firstElementChild!);
+    observer.observe(transcript);
+    return () => observer.disconnect();
+  }, [pid, run?.id]);
   useEffect(() => {
     const keys = (e: KeyboardEvent) => {
-      if (request || exit || busy || (e.target instanceof Element && e.target.closest('.xterm'))) return;
+      if (e.isComposing || request || exit || busy || palette || (e.target instanceof Element && e.target.closest('.xterm'))) return;
       if (e.ctrlKey && e.key === 'b') {
         e.preventDefault();
         sidebar();
       }
       if (e.ctrlKey && e.key === 'k') {
         e.preventDefault();
-        sidebar(true);
+        setPalette(true);
       }
       if (e.ctrlKey && e.key === 'n') {
         e.preventDefault();
         newSession();
       }
-      if (e.key === 'Escape') closePane();
+      if (e.ctrlKey && e.key === 'l') {
+        e.preventDefault();
+        input.current?.focus();
+      }
+      if (e.key === 'Escape' && !document.querySelector('.deskPopover')) closePane();
     };
     window.addEventListener('keydown', keys);
     return () => window.removeEventListener('keydown', keys);
   });
   async function switchProject(id: string, inherit = false) {
     const current = await ctx.loadProject(id);
-    setDraft('');
-    setSourceName('');
+    restoreDraft(id, inherit);
     following.current = true;
-    setTemplate(current?.workflowTemplate ?? 'standard');
+    if (!inherit) setTemplate(current?.workflowTemplate ?? 'standard');
     save(await desktop<Preferences>('select', { projectId: id, inherit }));
     showPane('flow');
     setWide(false);
@@ -232,9 +367,8 @@ function App({
     if (busy) return;
     ctx.setProject(null);
     ctx.setAutomatic(null);
-    setDraft('');
+    restoreDraft();
     setMode('auto');
-    setSourceName('');
     setPending('');
     setRequest(undefined);
     setError('');
@@ -267,7 +401,7 @@ function App({
   async function create(text: string, docx?: string, filename?: string) {
     const title =
       (filename ?? sourceName).replace(/\.(md|txt|docx)$/i, '') ||
-      text.split(/[\n。！？]/)[0].slice(0, 32) ||
+      text.split(/[\n。！？]/)[0].replace(/^#{1,6}\s+/u, '').trim().slice(0, 32) ||
       '新项目';
     const { project: p } = await studioApi.createProject({
       filename: filename || sourceName || '需求.md',
@@ -333,6 +467,7 @@ function App({
   }
   async function ask(text: string) {
     setRequest(undefined);
+    setAskStartedAt(new Date().toISOString());
     setAsking(true);
     setStream('');
     setDraft('');
@@ -341,7 +476,12 @@ function App({
       { text, id: 'pending', role: 'user', time: new Date().toISOString(), runId: run?.id },
     ]);
     try {
-      await desktop('ask', { ...thread, text, confirmed: true });
+      await desktop('ask', {
+        ...thread,
+        text,
+        confirmed: true,
+        ...(modelSelection ? { selection: modelSelection } : {}),
+      });
     } catch (e) {
       setDraft(text);
       throw e;
@@ -349,6 +489,7 @@ function App({
       setAsking(false);
       setStream('');
       setMessages(await desktop<Message[]>('history', thread));
+      loadContext();
     }
   }
   async function done(text: string, id?: string) {
@@ -359,10 +500,22 @@ function App({
     ctx.setProjects((await studioApi.listProjects()).projects);
     showPane('flow');
   }
-  const historyItems = projects.filter((p) => p.name.toLowerCase().includes(search.toLowerCase()));
+
+  const pinned = prefs.pinned ?? [];
+  const historyItems = [...projects].sort((a, b) =>
+    Number(pinned.includes(b.id)) - Number(pinned.includes(a.id)) ||
+    (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
+  const projectName = dir?.split(/[\\/]/).at(-1);
   const source = project?.source?.content ?? project?.source?.text ?? '';
-  const active = ad?.phase ?? run?.currentNodeId ?? '';
+  const active = run?.pendingHumanNodeId ?? ad?.phase ?? run?.currentNodeId ?? '';
   const traces = run?.nodeTraces ?? ad?.nodeTraces ?? {};
+  const approval = ad?.prdApproval ?? run?.prdApproval;
+  const isMeetingDecision = status === 'awaiting_prd_approval' ||
+    (status === 'awaiting_human' && (run?.pendingHumanNodeId ?? run?.currentNodeId) === 'meeting');
+  const meeting = traces.meeting?.meetingAudit;
+  const prd = ad?.meeting?.prd ?? meeting?.prd;
+  const blockers = meeting?.blockers ?? [];
+  const issues = prd?.openIssues ?? [];
   const relevant = (message?: string) =>
     !ctx.awaiting &&
     message &&
@@ -373,51 +526,65 @@ function App({
     .filter((e) => e.runId === run?.id && relevant(e.message))
     .filter((e, i, rows) => rows[i - 1]?.message !== e.message)
     .slice(-3);
-  const agents = Object.values(traces).filter((t) => t.status !== 'pending' && t.status !== 'skipped');
+  const nodeName = (id: string, title?: string) =>
+    run?.workflowGraph?.nodes?.find(n => n.id === id)?.title || title || stageLabel(id);
+  const agents = Object.values(traces).filter((t) => t.status !== 'pending' && t.status !== 'skipped')
+    .map(t => ({ ...t, title: nodeName(t.nodeId, t.title),
+      status: stageState(t.nodeId, active, status, t.status) }));
   const currentAgent = agents.find((t) => t.nodeId === role);
   const log =
     run?.events
       ?.filter((e) => relevant(e.message))
       .filter((e, i, rows) => rows[i - 1]?.message !== e.message)
       .slice(-3) ?? [];
+
+  const installedCliCount = catalog?.localClis.filter((c) => c.installed).length ?? 0;
+  const controls = {
+    catalog, selection: modelSelection, busy,
+    onSelect: updateModelSelection, onRefresh: refreshModelsAndClis,
+    onOpenSettings: () => void desktop('settings').catch((e) => setError(reason(e))),
+    onOpenRoles: () => void desktop('roles').catch((e) => setError(reason(e))),
+  };
+
+  const commands: CommandItem[] = [
+    { label: '新建会话', icon: SquarePen, keys: 'Ctrl N', run: newSession },
+    { label: '打开目录', icon: FolderOpen, run: pick },
+    { label: '聚焦输入框', icon: MessageSquare, keys: 'Ctrl L', run: () => input.current?.focus() },
+    ...tabs.map(([id, label, icon]) => ({ label: '打开' + label, icon, run: () => showPane(id) })),
+    { label: '模型设置', icon: Settings2, run: controls.onOpenSettings },
+    { label: '分配角色', icon: GitFork, run: controls.onOpenRoles },
+    { label: '切换主题', icon: theme === 'dark' ? Sun : Moon, run: toggleTheme },
+    { label: '完整工作台', icon: Workflow, run: studio },
+  ];
+  const steer = async (session: NativeSession, text: string) => {
+    const row = await desktop<Message>('nativeSteer', { ...thread, sessionId: session.id, text });
+    setMessages(prev => [...prev, row]);
+    following.current = true;
+  };
+
   return (
     <div className={'desk' + (wide && right ? ' expanded' : '')}>
       {left && (
         <aside>
           <div className="brand drag">
             <BrandMark />
-            Taskflow
+            <span>Taskflow</span>
           </div>
           <button className="new" onClick={newSession} disabled={busy}>
             <SquarePen />
             新建会话<kbd>Ctrl N</kbd>
           </button>
-          <button
-            className="sideAction"
-            onClick={() => {
-              setFilter(!filter);
-              setSearch('');
-            }}
-          >
+          <button className="sideAction" onClick={() => setPalette(true)} disabled={busy}>
             <Search />
             搜索项目<kbd>Ctrl K</kbd>
           </button>
-          {filter && (
-            <input
-              autoFocus
-              className="search"
-              placeholder="项目名称"
-              aria-label="筛选项目"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          )}
           <div className="sideHeading">
-            项目会话 <span>{projects.length}</span>
+            <span>项目会话</span><span>{projects.length || ''}</span>
           </div>
           <div className="scroll sessions">
             {historyItems.map((p) => (
               <div key={p.id}>
+                <div className="sessionRow">
                 <button
                   title={p.name}
                   className={'row session ' + (pid === p.id && !role ? 'chosen' : '')}
@@ -427,11 +594,21 @@ function App({
                     void perform(() => switchProject(p.id));
                   }}
                 >
-                  <MessageSquare />
+                  {pinned.includes(p.id) ? <Pin /> : <MessageSquare />}
                   <span>{p.name}</span>
                   {(pid === p.id ? ctx.isRunActive : p.latestRunStatus === 'running') && <i className="dot" />}
                 </button>
+                <button type="button" className="pinProject" aria-label={(pinned.includes(p.id) ? '取消置顶 ' : '置顶 ') + p.name}
+                  title={pinned.includes(p.id) ? '取消置顶' : '置顶项目'} onClick={() => togglePin(p.id)}>
+                  {pinned.includes(p.id) ? <PinOff /> : <Pin />}
+                </button>
+                </div>
                 {pid === p.id && agents.length > 0 && (
+                  <button className="toggleThreads" aria-expanded={showSteps} onClick={() => setShowSteps(v => !v)}>
+                    <ChevronDown /><span>执行记录</span><small>{agents.length}</small>
+                  </button>
+                )}
+                {pid === p.id && showSteps && agents.length > 0 && (
                   <div className="threads">
                     {agents.map((t) => (
                       <button
@@ -453,7 +630,7 @@ function App({
               </div>
             ))}
             {!historyItems.length && (
-              <p>{projects.length ? '没有匹配的项目' : '发送第一条需求后，会话会保存在这里。'}</p>
+              <p>创建的项目会保存在这里</p>
             )}
           </div>
           <div className="foot">
@@ -466,6 +643,11 @@ function App({
             >
               <TerminalSquare />
               本机 CLI
+              {installedCliCount > 0 && (
+                <span className="sideCountPill" aria-hidden="true">
+                  {installedCliCount}
+                </span>
+              )}
             </button>
             <button className="sideAction" onClick={studio}>
               <Workflow />
@@ -511,6 +693,13 @@ function App({
             </select>
           )}
           <div className="grow" />
+          <button
+            title={theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
+            aria-label={theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
+            onClick={toggleTheme}
+          >
+            {theme === 'dark' ? <Sun /> : <Moon />}
+          </button>
           <button title="刷新项目" onClick={() => void perform(refresh)}>
             <RefreshCw />
           </button>
@@ -526,21 +715,34 @@ function App({
           </button>
         </header>
         <div className="split">
-          <main>
+          <main className={!project ? 'startPage' : 'projectPage'}
+            onDragOver={event => {
+              if (!event.dataTransfer.types.includes('Files')) return;
+              event.preventDefault();
+              if (!pid && !busy) setDragging(true);
+            }}
+            onDragLeave={event => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
+            }}
+            onDrop={event => {
+              event.preventDefault();
+              setDragging(false);
+              if (pid || busy) return;
+              const file = event.dataTransfer.files[0];
+              if (file && /\.(md|txt|docx)$/i.test(file.name)) void perform(() => importFile(file));
+              else setError('请选择 Markdown、TXT 或 DOCX 文档。');
+            }}
+          >
+            {dragging && <div className="dragDocument"><FileText />松开以导入需求文档</div>}
             {!project ? (
-              <div className="welcome">
-                <div className="mark">
-                  <BrandMark />
-                </div>
-                <h1>{loading ? '正在连接本机工作台…' : '想做个什么项目？'}</h1>
-                <p>从一句需求开始，或打开已有的 Git 项目。</p>
-              </div>
+              <Welcome loading={loading} repo={projectName} />
             ) : (
               <div
                 className="scroll transcript"
                 onScroll={(e) => {
                   const el = e.currentTarget;
                   following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+                  setScrolledUp(!following.current);
                 }}
               >
                 <div className="column">
@@ -575,7 +777,7 @@ function App({
                       </div>
                       <div className="speaker">
                         <BrandMark />
-                        Taskflow
+                        <span>Taskflow</span>
                       </div>
                       {!run && (
                         <div className="reply">需求已经保存。你可以继续补充，也可以确认流程后开始开发。</div>
@@ -587,51 +789,122 @@ function App({
                             {m.role === 'assistant' && (
                               <div className="speaker">
                                 <BrandMark />
-                                项目主管 <small>{m.model}</small>
+                                <span>项目主管</span>
+                                {m.providerName && <span className="speakerProv">{m.providerName}</span>}
+                                {m.model && <small className="speakerModel">{m.model}</small>}
+                                {m.reasoningEffort && (
+                                  <span className="speakerEffort">{m.reasoningEffort}</span>
+                                )}
                               </div>
                             )}
-                            {m.text}
-                            {m.role === 'assistant' && (
-                              <button
-                                className="suggest"
-                                disabled={busy}
-                                onClick={() => {
-                                  setMode('work');
-                                  setDraft(m.text);
-                                  input.current?.focus();
-                                }}
-                              >
-                                用作修改草稿 <ArrowUpRight />
-                              </button>
+                            {m.role === 'assistant' ? (
+                              <MarkdownBody text={m.text} />
+                            ) : (
+                              m.text
                             )}
-                            {m.usage && (
-                              <small className="usage">
-                                输入 {m.usage.inputTokens ?? '未知'} · 输出 {m.usage.outputTokens ?? '未知'} tokens
-                              </small>
+                            {m.role === 'assistant' && (
+                              <div className="msgFoot">
+                                <button className="copyReply" title={copied === m.id ? '已复制' : '复制回复'}
+                                  onClick={() => copyText(m.id, m.text)}>{copied === m.id ? <Check /> : <Copy />}</button>
+                                <button
+                                  className="suggest"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setMode('work');
+                                    setDraft(m.text);
+                                    input.current?.focus();
+                                  }}
+                                >
+                                  用作修改草稿 <ArrowUpRight />
+                                </button>
+                                {m.usage && (
+                                  <div className="usageRow">
+                                    <small className="usage">
+                                      输入 {m.usage.inputTokens ?? '未知'} · 输出 {m.usage.outputTokens ?? '未知'} tokens
+                                    </small>
+                                    {m.usage.cacheReadTokens != null && m.usage.cacheReadTokens > 0 && (
+                                      <span className="usageCachePill" title="本次提示词缓存命中">
+                                        <Zap />
+                                        缓存读取 {formatTokens(m.usage.cacheReadTokens)}
+                                      </span>
+                                    )}
+                                    {m.usage.cacheWriteTokens != null && m.usage.cacheWriteTokens > 0 && (
+                                      <span className="usageWritePill" title="本次提示词缓存写入">
+                                        缓存写入 {formatTokens(m.usage.cacheWriteTokens)}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
                             )}
                           </div>
                         ))}
                       {asking && (
-                        <div className="message assistant">
+                        <div className="message assistant isStreaming">
                           <div className="speaker">
                             <BrandMark />
-                            项目主管
+                            <span>项目主管</span>
+                            <span className="speakerProv">{selectedModelInfo.providerLabel}</span>
+                            <small className="speakerModel">{selectedModelInfo.shortLabel}</small>
+                            <small><Elapsed since={askStartedAt} title="主管回复用时" /></small>
                           </div>
-                          {stream || '正在分析项目…'}
+                          {stream ? <MarkdownBody text={stream} /> : <p className="thinkingPulse">正在分析项目上下文…</p>}
                         </div>
                       )}
                     </>
                   )}
                   {run && (
-                    <div className="activity">
-                      <strong>
-                        <i className={'point ' + status} />
-                        {labels[status] ?? runStatusText(run, ad)}
-                        {active && active !== status ? ' · ' + stageLabel(active) : ''}
-                      </strong>
-                      {ctx.isRunActive && <small>{ctx.sseConnected ? '实时同步' : '定期同步'}</small>}
+                    <div className={'activity state-' + status}>
+                      <div className="activityHead">
+                        <strong>
+                          <i className={'point ' + status} />
+                          {labels[status] ?? runStatusText(run, ad)}
+                          {active && active !== status && status !== 'completed'
+                            ? ' · ' + (run.workflowGraph?.nodes?.find(n => n.id === active)?.title ?? stageLabel(active)) : ''}
+                        </strong>
+                        {ctx.isRunActive && (
+                          <small className="syncTag">
+                            <Elapsed since={traces[active]?.startedAt} />
+                            {ctx.sseConnected ? '实时同步' : '定期同步'}
+                          </small>
+                        )}
+                      </div>
+                      <StageStrip run={run} active={active} runStatus={status} traces={traces} onOpen={id => showPane('flow', id)} />
+                      <div className="runMeta">
+                        {run.modelSelection && <span>{planTitle(run.modelSelection)}</span>}
+                        <RunStats key={run.id} run={run} automatic={ad} />
+                      </div>
+                      {ctx.isRunActive && run.modelSelection &&
+                        <ModelActivity key={run.id} projectId={run.projectId} runId={run.id} onSteer={steer} />}
+                      {status === 'completed' && run.executionMode === 'brownfield' && (
+                        <div className="repoResult">
+                          <p>{[traces.api_test?.status === 'passed' && '仓库测试通过',
+                            traces.review?.status === 'passed' && '独立审查通过',
+                            run.gitBranch && '候选分支已就绪'].filter(Boolean).join('，')}。</p>
+                          {run.gitBranch && <button title="复制分支名称" onClick={() => copyText('branch', run.gitBranch!)}>
+                            <GitFork /><code>{run.gitBranch}</code>{copied === 'branch' ? <Check /> : <Copy />}
+                          </button>}
+                        </div>
+                      )}
+                      {Boolean(run.brownfieldDiff?.changedFiles?.length) && (
+                        <button className="runChanges" onClick={() => showPane('diff')}>
+                          <GitCompare />{run.brownfieldDiff?.changedFiles?.length} 个文件有改动
+                          <span>{run.brownfieldDiff?.headCommitSha?.slice(0, 7)}</span>
+                          <span>查看差异</span>
+                        </button>
+                      )}
                       {ad?.progress?.message && <p>{ad.progress.message}</p>}
-                      {ad?.error && <p className="alert">{ad.error}</p>}
+                      {ad?.error && (
+                        <div className="runIssue">
+                          <CircleAlert />
+                          <div><strong>{ad.error}</strong>
+                            {ad.error.includes('API 基础地址') && <p>上次运行缺少可用的 API 配置。选择本机 Codex 或有效的 API，再从出错步骤返工。</p>}
+                          </div>
+                          <button title="复制错误" onClick={() => copyText('issue', ad.error || '')}>
+                            {copied === 'issue' ? <Check /> : <Copy />}
+                          </button>
+                        </div>
+                      )}
                       {latest.length > 0
                         ? latest.map((e) => (
                             <button key={e.seq} onClick={() => showPane('flow', e.nodeId ?? '')}>
@@ -643,23 +916,23 @@ function App({
                               {e.message}
                             </button>
                           ))}
-                      {status === 'awaiting_prd_approval' && (ad?.prdApproval ?? run.prdApproval)?.challengeId && (
+                      {isMeetingDecision && (
                         <div className="decision">
-                          <strong>待确认第 {(ad?.prdApproval ?? run.prdApproval)?.round} 轮需求</strong>
-                          {ad?.meeting?.prd?.executiveSummary && <p>{ad.meeting.prd.executiveSummary}</p>}
-                          {ad?.meeting?.prd?.inScope?.map((item) => (
+                          <strong>待确认{approval?.round ? '第 ' + approval.round + ' 轮' : ''}需求</strong>
+                          {prd?.executiveSummary && <p>{prd.executiveSummary}</p>}
+                          {prd?.inScope?.map((item) => (
                             <details key={item.id}>
-                              <summary>
-                                {item.id} · {item.title}
-                              </summary>
+                              <summary>{item.id} · {item.title}</summary>
                               <p>{item.requirement}</p>
                             </details>
                           ))}
-                          {ad?.meeting?.prd?.openIssues?.map((item) => (
-                            <p className="alert" key={item.id}>
-                              {item.title} · {item.detail}
-                            </p>
-                          ))}
+                          {(blockers.length > 0 || issues.length > 0) && (
+                            <details className="issues" open={blockers.length > 0}>
+                              <summary>待核对 {blockers.length + issues.length} 项</summary>
+                              {blockers.map((item, i) => <p key={i}>{item}</p>)}
+                              {issues.map((item) => <p key={item.id}>{item.title} · {item.detail}</p>)}
+                            </details>
+                          )}
                         </div>
                       )}
                       {ctx.awaiting && <p>点击「查看详情」核对完整内容。可直接输入修订要求，或批准继续。</p>}
@@ -668,12 +941,16 @@ function App({
                   <div className="controls">
                     <RunTools open={(a) => open(a, a === 'retry' ? pending : '')} studio={studio} />
                   </div>
-                  {pending && status === 'paused' && <p>补充要求已保留。选择「返工」可带入本次意见。</p>}
+                  {pending && status === 'paused' && <p className="pendingHint">补充要求已保留。选择「返工」可带入本次意见。</p>}
                   <div ref={bottom} />
                 </div>
               </div>
             )}
             <div className="composerArea">
+              {project && scrolledUp && <button className="jumpLatest" title="滚动到最新消息" onClick={() => {
+                following.current = true;
+                bottom.current?.scrollIntoView({ block: 'end', behavior: 'smooth' });
+              }}><ArrowDown /></button>}
               {error && !request && (
                 <div className="problem">
                   <CircleAlert />
@@ -709,12 +986,12 @@ function App({
                   maxLength={pid ? 16000 : 100000}
                   placeholder={
                     !pid
-                      ? '描述你想开发的软件…'
+                      ? dir ? '描述想为这个仓库做的修改…' : '描述你的需求，或拖入一份需求文档…'
                       : mode === 'ask'
-                        ? '询问项目进度、问题原因或变更影响…'
+                        ? '询问项目进度、架构方案、问题原因或变更影响…'
                         : !run
                           ? '继续补充需求…'
-                          : '提出修改，或向主管提问…'
+                          : '提出修改要求，或向主管提问…'
                   }
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={(e) => {
@@ -738,13 +1015,14 @@ function App({
                           if (file) void perform(() => importFile(file));
                         }}
                       />
-                      <button title="导入需求文档" onClick={() => attached.current?.click()}>
+                      <button className="composerIconBtn" title="导入需求文档" onClick={() => attached.current?.click()}>
                         <Plus />
                       </button>
                     </>
                   )}
                   {pid && (
                     <select
+                      className="composerSelect"
                       aria-label="对话模式"
                       value={mode}
                       onChange={(e) => setMode(e.target.value as 'auto' | 'work' | 'ask')}
@@ -754,19 +1032,11 @@ function App({
                       <option value="ask">咨询主管</option>
                     </select>
                   )}
+                  <WorkflowControls {...controls} />
                   <div className="grow" />
-                  {(!run || ad?.canIterate) && (
-                    <select
-                      aria-label="工作流"
-                      value={template}
-                      onChange={(e) => setTemplate(e.target.value as 'standard' | 'fast')}
-                    >
-                      <option value="standard">标准流程</option>
-                      <option value="fast">快速流程</option>
-                    </select>
-                  )}
+                  <ContextMeter snapshot={contextSnap} onRefresh={loadContext} />
                   {asking ? (
-                    <button className="send" title="停止回复" onClick={() => void desktop('cancel', thread)}>
+                    <button className="send isStop" title="停止回复" onClick={() => void desktop('cancel', thread)}>
                       <Square />
                     </button>
                   ) : (
@@ -796,22 +1066,32 @@ function App({
                     <X />
                   </button>
                 )}
-                {!pid && (
-                  <button onClick={() => attached.current?.click()}>
-                    <Paperclip />
-                    导入需求
-                  </button>
+                {dir && !run && <span className="repoFlow" title="使用独立工作树执行项目测试、审查并交付候选分支">仓库流程</span>}
+                {((!dir && !run) || ad?.canIterate) && (
+                  <select className="composerSelect" aria-label="工作流" value={template}
+                    onChange={e => setTemplate(e.target.value as 'standard' | 'fast')}>
+                    <option value="standard">标准流程</option>
+                    <option value="fast">快速流程</option>
+                  </select>
                 )}
+                {!pid && <button className="attachText" onClick={() => attached.current?.click()}><Paperclip />导入需求</button>}
                 <div className="grow" />
                 <button onClick={() => showPane('flow')}>
                   <GitFork />
                   {run ? '查看进度' : '流程预览'}
                 </button>
               </div>
+              {!project && !dir && !loading && <Ideas onPick={text => {
+                setDraft(text);
+                setSourceName('');
+                input.current?.focus();
+              }} />}
             </div>
           </main>
           {right && (
-            <section className="inspector">
+            <>
+            {!wide && <PanelDivider width={panelWidth} onChange={setPanelWidth} />}
+            <section className="inspector" style={panelWidth && !wide ? {width: 'clamp(320px, ' + panelWidth + 'px, 100% - 412px)'} : undefined}>
               <nav>
                 {tabs.map(([id, label, Icon]) => (
                   <button
@@ -842,16 +1122,33 @@ function App({
                 template={template}
                 focus={focus}
                 setFocus={setFocus}
+                onUseForChat={(sel) => {
+                  updateModelSelection(sel);
+                  closePane();
+                  input.current?.focus();
+                }}
+                onCatalogRefresh={() => void loadModels()}
               />
             </section>
+            </>
           )}
         </div>
       </div>
+      {palette && (
+        <CommandPalette commands={commands} projects={historyItems}
+          onProject={id => void perform(() => switchProject(id))} dismiss={() => setPalette(false)} />
+      )}
       {request && (
         <Control
           req={request}
+          controls={controls}
           dir={dir}
           template={template}
+          modelSummary={
+            selectedModelInfo.kind !== 'unset'
+              ? `${selectedModelInfo.providerLabel} · ${selectedModelInfo.modelLabel}`
+              : undefined
+          }
           busy={busy}
           dismiss={() => setRequest(undefined)}
           perform={perform}
@@ -884,6 +1181,7 @@ function App({
     </div>
   );
 }
+
 function Root({ prefs }: { prefs: Preferences }) {
   const [error, setError] = useState('');
   return (
@@ -892,10 +1190,12 @@ function Root({ prefs }: { prefs: Preferences }) {
     </RunProvider>
   );
 }
+
 const root = createRoot(document.getElementById('root')!);
 if (window.taskflow) {
   desktop<Preferences>('prefs')
     .then((prefs) => {
+      if (prefs.theme === 'dark') document.documentElement.dataset.theme = 'dark';
       if (prefs.selected) history.replaceState(null, '', '?project=' + encodeURIComponent(prefs.selected));
       root.render(<Root prefs={prefs} />);
     })

@@ -167,6 +167,9 @@ function openWindow(relative, primary = false) {
   return win;
 }
 
+function validProjectId(id) {
+  return typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id) && !Object.hasOwn(Object.prototype, id);
+}
 async function action(event, op, p) {
   if (
     event.sender !== main.webContents ||
@@ -176,12 +179,53 @@ async function action(event, op, p) {
   )
     throw Error('非法窗口');
   const id = p.projectId || '_new';
-  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id) || Object.hasOwn(Object.prototype, id)) throw Error('项目标识无效');
+  if (!validProjectId(id)) throw Error('项目标识无效');
   return dispatch(id, op, p);
 }
+function applyWindowThemeOverlay(theme) {
+  if (process.platform !== 'win32' || !main || main.isDestroyed() || typeof main.setTitleBarOverlay !== 'function') return;
+  try {
+    main.setTitleBarOverlay(
+      theme === 'dark'
+        ? { color: '#0e1117', symbolColor: '#c8d2e2' }
+        : { color: '#ffffff', symbolColor: '#1d2735' },
+    );
+  } catch {
+    /* ignore */
+  }
+}
+
+function sanitizeModelSelection(raw) {
+  const pick = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+  const targetId = pick(raw.targetId, 120);
+  const model = pick(raw.model, 200);
+  const reasoningEffort = pick(raw.reasoningEffort, 20);
+  return {
+    ...(targetId ? { targetId } : {}),
+    ...(raw.executor === 'native' && ['codex-local', 'cli-agy'].includes(targetId) ? { executor: 'native' } : {}),
+    ...(model ? { model } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+  };
+}
+
+async function updateDesktopPrefs(p) {
+  if (p.theme === 'light' || p.theme === 'dark') {
+    preferences.theme = p.theme;
+    applyWindowThemeOverlay(p.theme);
+  }
+  if (Array.isArray(p.pinned)) preferences.pinned = [...new Set(p.pinned.filter(validProjectId))];
+  if (p.modelSelection === null) delete preferences.modelSelection;
+  else if (p.modelSelection && typeof p.modelSelection === 'object') {
+    preferences.modelSelection = sanitizeModelSelection(p.modelSelection);
+  }
+  await savePrefs();
+  return preferences;
+}
+
 async function dispatch(id, op, p) {
   const dir = preferences.folders[id];
   if (op === 'prefs') return preferences;
+  if (op === 'setPrefs') return updateDesktopPrefs(p);
   if (op === 'select') {
     preferences.selected = p.projectId;
     if (p.inherit && preferences.folders._new) {
@@ -212,21 +256,23 @@ async function dispatch(id, op, p) {
   return windowAction(op, p);
 }
 async function cliAction(owner, dir, p) {
-  const { op: verb, key, id, text, cols, rows } = p;
+  const { op: verb, key, id, text, cols, rows, model } = p;
   if (!['list', 'refresh', 'open', 'input', 'resize', 'close', 'snapshot'].includes(verb))
     throw Error('未知的 CLI 操作。');
-  const cli = { op: verb, owner, key, id, text, cols, rows };
+  const cli = { op: verb, owner, key, id, text, cols, rows, ...(typeof model === 'string' && model.trim() ? { model: model.trim() } : {}) };
   if (verb !== 'open') return callHost({ cli });
   if (!dir) throw Error('请先选择项目目录。');
   const { agents } = await callHost({ cli: { op: 'list', owner } });
   const agent = agents.find((item) => item.key === key && item.installed);
   if (!agent) throw Error('没有检测到可用的 CLI。');
+  const modelLine = cli.model ? `\n模型：${cli.model}` : '';
   const result = await dialog.showMessageBox(main, {
     type: 'question',
     title: '启动本机 CLI',
     message: '在此目录启动 ' + agent.name + '？',
     detail:
       dir +
+      modelLine +
       '\n\n这是独立的交互会话。CLI 使用自己的登录与权限，可读写目录、运行命令并产生模型费用。Taskflow 不会自动发送需求或批准操作。仅在信任此项目时继续。',
     buttons: ['启动会话', '取消'],
     defaultId: 1,
@@ -262,7 +308,7 @@ function windowAction(op, p) {
     });
     return;
   }
-  if (['note', 'history', 'ask', 'cancel', 'route', 'impact'].includes(op)) {
+  if (['note', 'history', 'ask', 'cancel', 'route', 'impact', 'models', 'modelPlan', 'context', 'nativeState', 'modelActivity', 'nativeSteer'].includes(op)) {
     return callHost({ input: { ...p, op } }, (delta) => {
       if (!main.isDestroyed()) main.webContents.send('desktop-event', { delta, projectId: p.projectId });
     });

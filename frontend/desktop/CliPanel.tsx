@@ -10,10 +10,11 @@ import {
   Play,
   RefreshCw,
   SlidersHorizontal,
+  Sparkles,
   Square,
   TerminalSquare,
 } from 'lucide-react';
-import { desktop, reason, type CliSession } from './bridge';
+import { desktop, formatWindowK, reason, shortModelName, type CliSession, type ModelSelection } from './bridge';
 import { useRunContext } from '../studio/RunContext';
 import type { LocalCli } from '../settings/api';
 import './cli.css';
@@ -21,7 +22,7 @@ import './cli.css';
 type Overview = { agents: LocalCli[]; sessions: CliSession[] };
 type ScreenProps = { projectId?: string; session: CliSession; fail: (text: string) => void };
 const badges: Record<LocalCli['status'], string> = {
-  ready: '已登录',
+  ready: '已就绪',
   login: '请检查登录',
   missing: '未检测到',
   terminal: '交互终端',
@@ -38,11 +39,11 @@ function CliScreen({ projectId, session, fail }: ScreenProps) {
     const term = new Terminal({
       cursorBlink: true,
       scrollback: 5000,
-      fontSize: 14,
-      fontFamily: 'Consolas, "Microsoft YaHei UI", monospace',
-      lineHeight: 1.16,
+      fontSize: 13.5,
+      fontFamily: '"Cascadia Code", Consolas, "Microsoft YaHei UI", monospace',
+      lineHeight: 1.24,
       allowProposedApi: false,
-      theme: { background: '#151923', foreground: '#e3e7ee', cursor: '#acc5ff', selectionBackground: '#465778' },
+      theme: { background: '#111621', foreground: '#e5ebf5', cursor: '#7aa2ff', selectionBackground: '#384b6e' },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -104,33 +105,115 @@ function CliScreen({ projectId, session, fail }: ScreenProps) {
   return <div className="cliScreen" ref={host} aria-label="原生 CLI 终端" />;
 }
 
-function Row({ agent, open, busy }: { agent: LocalCli; open: () => void; busy: boolean }) {
+function Row({
+  agent,
+  chosenModel,
+  onChooseModel,
+  open,
+  onUseForChat,
+  busy,
+}: {
+  agent: LocalCli;
+  chosenModel: string;
+  onChooseModel: (model: string) => void;
+  open: () => void;
+  onUseForChat?: (selection: ModelSelection) => void;
+  busy: boolean;
+}) {
+  const models = agent.models ?? [];
+  const defaultM = agent.defaultModel || agent.model;
+  const effectiveModel = chosenModel || models.find(m => m.id === defaultM)?.id || models[0]?.id || '';
+  const useNative = agent.id === 'codex-local' || agent.id === 'cli-agy';
   return (
-    <div className="cliAgent">
-      <div className={'cliMark cli-' + agent.key}>
-        <TerminalSquare size={18} />
+    <div className="cliAgentCard">
+      <div className="cliAgentTop">
+        <div className={'cliMark cli-' + agent.key}>
+          <TerminalSquare size={17} />
+        </div>
+        <div className="cliName">
+          <div className="cliTitleLine">
+            <strong>{agent.name}</strong>
+            {agent.version && <span className="cliVersionTag">{agent.version}</span>}
+            <span className={'cliStatusBadge st-' + agent.status}>{badges[agent.status]}</span>
+          </div>
+          <small>
+            {agent.command}
+            {agent.configured && agent.role ? ' · 可分配研发角色' : ''}
+            {models.length > 0 ? ` · 已发现 ${models.length} 个模型` : ''}
+          </small>
+        </div>
+        <div className="cliRowActions">
+          {agent.installed && agent.role && agent.configured && onUseForChat && (
+            <button
+              type="button"
+              className="minor cliUseBtn"
+              disabled={busy}
+              title={useNative ? '选用本机 ' + agent.name + ' 进行对话和原生编码' : '在对话与工作流中使用 ' + agent.name}
+              onClick={() =>
+                onUseForChat({
+                  targetId: agent.id,
+                  ...(useNative ? { executor: 'native' as const } : {}),
+                  ...(effectiveModel ? { model: effectiveModel } : {}),
+                })
+              }
+            >
+              <Sparkles />
+              <span>{useNative ? '原生 Agent' : '选用'}</span>
+            </button>
+          )}
+          {agent.installed && (
+            <button className="minor cliLaunchBtn" disabled={busy} aria-label={'启动 ' + agent.name} onClick={open}>
+              <Play />
+              启动
+            </button>
+          )}
+        </div>
       </div>
-      <div className="cliName">
-        <strong>{agent.name}</strong>
-        <small>
-          {agent.command}
-          {agent.configured ? ' · 可分配角色' : ''}
-        </small>
-      </div>
-      <span className={'cliStatus ' + agent.status}>{badges[agent.status]}</span>
-      {agent.installed && (
-        <button className="minor" disabled={busy} aria-label={'启动 ' + agent.name} onClick={open}>
-          <Play />
-          启动
-        </button>
+      {(models.length > 0 || agent.authNote) && (
+        <div className="cliAgentMeta">
+          {models.length > 0 && (
+            <label className="cliModelSelectWrap">
+              <span>模型</span>
+              <select
+                aria-label={agent.name + ' 模型'}
+                value={effectiveModel}
+                onChange={(e) => onChooseModel(e.target.value)}
+              >
+                {models.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {shortModelName(m.label || m.id)}
+                    {m.contextK ? ` · ${formatWindowK(m.contextK * 1000)}` : ''}
+                    {m.isUserDefault ? ' (默认)' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {agent.authNote && <span className="cliAuthNote">{agent.authNote}</span>}
+          {!models.length && defaultM && defaultM !== agent.key + '-default' && (
+            <span className="cliAuthNote">默认模型：{defaultM}</span>
+          )}
+        </div>
       )}
     </div>
   );
 }
-export function CliPanel({ dir, pick }: { dir?: string; pick: () => void }) {
+
+export function CliPanel({
+  dir,
+  pick,
+  onUseForChat,
+  onCatalogRefresh,
+}: {
+  dir?: string;
+  pick: () => void;
+  onUseForChat?: (selection: ModelSelection) => void;
+  onCatalogRefresh?: () => void;
+}) {
   const { project } = useRunContext();
   const projectId = project?.id;
   const [data, setData] = useState<Overview>({ agents: [], sessions: [] });
+  const [pickedModels, setPickedModels] = useState<Record<string, string>>({});
   const [active, setActive] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, fail] = useState('');
@@ -140,6 +223,7 @@ export function CliPanel({ dir, pick }: { dir?: string; pick: () => void }) {
   const selected = data.sessions.find((item) => item.id === active);
   const installed = data.agents.filter((a) => a.installed);
   const missing = data.agents.filter((a) => !a.installed);
+  const discoveredModelTotal = installed.reduce((sum, a) => sum + (a.models?.length ?? 0), 0);
   const label = (key: string) => data.agents.find((a) => a.key === key)?.name ?? key;
   const reload = async () => setData(await call<Overview>('list'));
   async function execute(fn: () => Promise<void>) {
@@ -167,8 +251,12 @@ export function CliPanel({ dir, pick }: { dir?: string; pick: () => void }) {
       pick();
       return;
     }
+    const chosenModel = pickedModels[agent.key] || agent.models?.[0]?.id || '';
     void execute(async () => {
-      const opened = await call<CliSession | null>('open', { key: agent.key });
+      const opened = await call<CliSession | null>('open', {
+        key: agent.key,
+        ...(chosenModel ? { model: chosenModel } : {}),
+      });
       if (opened) setActive(opened.id);
     });
   }
@@ -198,6 +286,7 @@ export function CliPanel({ dir, pick }: { dir?: string; pick: () => void }) {
             <ArrowLeft />
           </button>
           <strong>{label(selected.key)}</strong>
+          {selected.model && <span className="cliVersionTag">{shortModelName(selected.model)}</span>}
           <small title={selected.dir}>{selected.dir}</small>
           <button className="minor" onClick={() => (selected.code === null ? end(true) : stop())}>
             <Square />
@@ -205,7 +294,7 @@ export function CliPanel({ dir, pick }: { dir?: string; pick: () => void }) {
           </button>
         </div>
         {ending && (
-          <div className="cliToolbar">
+          <div className="cliToolbar cliConfirmBar">
             <span>结束这个 CLI 进程？</span>
             <button onClick={() => end(false)}>取消</button>
             <button className="primary" onClick={stop}>
@@ -229,6 +318,7 @@ export function CliPanel({ dir, pick }: { dir?: string; pick: () => void }) {
           <h2>本机 CLI</h2>
           <p>
             {installed.length} 个已发现 · {installed.filter((a) => a.configured).length} 个可分配角色
+            {discoveredModelTotal > 0 ? ` · ${discoveredModelTotal} 个本地模型` : ''}
           </p>
         </div>
         <button
@@ -238,6 +328,7 @@ export function CliPanel({ dir, pick }: { dir?: string; pick: () => void }) {
           onClick={() =>
             void execute(async () => {
               await call('refresh');
+              onCatalogRefresh?.();
             })
           }
         >
@@ -259,7 +350,7 @@ export function CliPanel({ dir, pick }: { dir?: string; pick: () => void }) {
       {errorLine}
       {data.sessions.length > 0 && (
         <>
-          <h4>会话</h4>
+          <h4>活动会话</h4>
           {data.sessions.map((s) => (
             <button
               className="cliSession"
@@ -271,6 +362,7 @@ export function CliPanel({ dir, pick }: { dir?: string; pick: () => void }) {
             >
               <i className={'point ' + (s.code === null ? 'running' : '')} />
               <b>{label(s.key)}</b>
+              {s.model && <span className="cliVersionTag">{shortModelName(s.model)}</span>}
               <small>{s.dir}</small>
               <span>{s.code === null ? '运行中' : '已退出'}</span>
               <ChevronRight />
@@ -278,13 +370,23 @@ export function CliPanel({ dir, pick }: { dir?: string; pick: () => void }) {
           ))}
         </>
       )}
-      <h4>可启动</h4>
-      {installed.map((a) => (
-        <Row key={a.key} agent={a} busy={busy} open={() => open(a)} />
-      ))}
-      {!installed.length && <p>安装 CLI 后点击「重新检测」。也可在启动 Taskflow 前指定工具的绝对路径。</p>}
+      <h4>已安装工具</h4>
+      <div className="cliList">
+        {installed.map((a) => (
+          <Row
+            key={a.key}
+            agent={a}
+            chosenModel={pickedModels[a.key] ?? ''}
+            onChooseModel={(m) => setPickedModels((prev) => ({ ...prev, [a.key]: m }))}
+            busy={busy}
+            open={() => open(a)}
+            onUseForChat={onUseForChat}
+          />
+        ))}
+      </div>
+      {!installed.length && <p className="cliHint">安装 CLI 后点击「重新检测」。也可在启动 Taskflow 前指定工具的绝对路径。</p>}
       <p className="cliHint">
-        启动后直接与 CLI 交互，沿用该工具的账户和权限。只有分配给研发角色的 CLI 才会参与自动流程。
+        选用本机模型后，主管对话和新工作流会使用所选模型。Codex 和 Antigravity 支持原生编码，可在输入框切换到 Taskflow 托管。「启动」会在选定目录打开交互终端。
       </p>
       <details className="cliMore">
         <summary>未检测到的工具 · {missing.length}</summary>

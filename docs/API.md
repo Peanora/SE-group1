@@ -4,7 +4,28 @@
 
 通过 [Taskflow Desktop](DESKTOP.md) 启动的控制器要求主进程附加本次会话生成的请求令牌，令牌缺失或不匹配返回 `403`。常规 `npm start` 的访问方式保持不变。
 
-桌面单机模式的 `/api/agent-settings` 响应增加 `localClis`，提供可绑定 CLI 的标识、显示名称、模型和可用状态。角色只保存提供方 ID，包括 `codex-local`、`cli-claude`、`cli-pi`、`cli-opencode` 和 `cli-gemini`。安装路径、命令参数和账户凭据不通过该接口收发。交互终端仅由桌面主窗口的 IPC 访问，每次启动须在本机确认。
+桌面单机模式的 `/api/agent-settings` 响应增加 `localClis`，提供可绑定 CLI 的标识、显示名称、模型和可用状态。角色只保存提供方 ID，包括 `codex-local`、`cli-claude`、`cli-pi`、`cli-opencode`、`cli-gemini` 和 `cli-agy`。安装路径、命令参数和账户凭据不通过该接口收发。交互终端仅由桌面主窗口的 IPC 访问，每次启动须在本机确认。
+
+### 本轮模型与执行方式
+
+桌面单机控制器接受顶层字段 `modelSelection`。创建运行（`POST /api/projects/:projectId/runs`）时还需传 `automaticDelivery.modelUsageConfirmed: true`。节点返工（`POST /api/projects/:projectId/runs/:runId/control/retry-node`）和下一轮迭代（`POST /api/projects/:projectId/runs/:runId/automatic-delivery/iterate`）使用顶层 `modelUsageConfirmed: true`。请求片段如下。
+
+```json
+{
+  "modelSelection": {
+    "targetId": "codex-local",
+    "executor": "native",
+    "model": "gpt-6.3-astra",
+    "reasoningEffort": "medium"
+  }
+}
+```
+
+- `native` 仅允许 `codex-local` 和 `cli-agy`，只在编码节点调用 Codex App Server 或 Antigravity CLI 原生工具。CLI 的 `model`、`reasoningEffort` 可选，以本机可用值为准。其他模型或 API 使用 `managed`。
+- API 的 `targetId` 填已配置的服务 ID，不传 `model`。使用 `{"targetId":"spec","executor":"managed"}` 时分别解析五个研发角色。控制器生成不含密钥的绑定快照，网页和团队控制器拒绝指定本轮模型（`403`）。缺少用量确认或参数不合法返回 `400`，模型绑定不可用返回 `409`。未指定该字段时保留原有调用路径。
+- 暂停后恢复、人工审批沿用运行快照。仅在可修复的旧版默认仓库流程中，返工可同时提交 `useRepositoryDefaults: true`，从仓库测试或更早的节点切换流程，原图留在 `repositoryDefaultsRepair.previousGraph`。保存过草稿、绑定版本或自定义的图不参与本次切换。详见[桌面端说明](DESKTOP.md)。
+
+### 需求变更
 
 - `GET /api/projects/:projectId/changes` 返回该项目的变更记录数组。
 - `POST /api/projects/:projectId/changes` 接收 `baseRevision`、`source`（含 `filename` 和完整 `content`）、`kind`、`reason` 和 `requestKey`。成功后返回 `201` 和 `{change}`。

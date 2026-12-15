@@ -1,18 +1,25 @@
 import { startServer } from '../server.mjs';
-import { consult, contextFor, nextAction, retryImpact } from './supervisor.mjs';
+import { modelTimeoutMs } from '../lib/agentic/llm.mjs';
+import { repositoryDefaultsForRetry } from '../lib/agentic/workflow/repository-defaults.mjs';
+import { buildContextSnapshot, consult, contextFor, nextAction, retryImpact } from './supervisor.mjs';
 import { createJournal } from './journal.mjs';
 import path from 'node:path';
 
 import { createRegistry } from './cli/catalog.mjs';
 import { createSessions } from './cli/sessions.mjs';
+import { createDesktopWorkflows } from './cli/workflow.mjs';
+import { createNativeSessions } from './cli/native-coder.mjs';
+import { knownContextWindowForModel, normalizeEffort } from './cli/discovery-meta.mjs';
 
 let app;
+let workflows;
 const active = new Map();
 const send = (data) => {
   if (process.connected) process.send(data);
 };
 
 const registry = createRegistry();
+const nativeSessions = createNativeSessions();
 const sessions = createSessions(registry, (terminal) => send({ terminal }));
 function terminalRequest(p) {
   if (p.op === 'running') return sessions.running();
@@ -22,24 +29,126 @@ function terminalRequest(p) {
   if (p.op === 'open') return sessions.open(p);
   return sessions.access(p.owner, p.id, p.op, p);
 }
+
+function modelCatalogView() {
+  const settings = app.agentSettings.view();
+  const localClis = registry.view();
+  const providers = settings.providers.map((p) => ({
+    ...p,
+    contextWindow: knownContextWindowForModel(p.model),
+  }));
+  const env = {
+    ...settings.environment,
+    contextWindow: settings.environment.configured ? knownContextWindowForModel(settings.environment.model) : null,
+  };
+  return {
+    specRoleBinding: settings.roles?.spec ?? 'env',
+    roles: settings.roles ?? {},
+    environment: env,
+    providers,
+    localClis,
+  };
+}
+
+function pickTargetId(selection, fallbackId) {
+  const raw = typeof selection?.targetId === 'string' ? selection.targetId.trim() : '';
+  return raw && raw !== 'spec' ? raw : fallbackId;
+}
+
+function describeCliTarget(cli, requestedModel) {
+  const modelId = requestedModel || cli.defaultModel || cli.model;
+  const matched = cli.models?.find((m) => m.id === modelId);
+  const contextWindow = matched?.contextK ? matched.contextK * 1000 : knownContextWindowForModel(modelId);
+  return { targetId: cli.id, modelId, providerName: cli.name, contextWindow };
+}
+
+function describeTarget(selection) {
+  const catalog = modelCatalogView();
+  const targetId = pickTargetId(selection, catalog.specRoleBinding);
+  const requestedModel = typeof selection?.model === 'string' ? selection.model.trim() : '';
+  const cli = catalog.localClis.find((item) => item.id === targetId);
+  if (cli) return describeCliTarget(cli, requestedModel);
+  if (targetId === 'env') {
+    return { targetId: 'env', modelId: catalog.environment.model || '', providerName: '环境默认', contextWindow: catalog.environment.contextWindow };
+  }
+  const prov = catalog.providers.find((p) => p.id === targetId);
+  if (prov) return { targetId: prov.id, modelId: prov.model, providerName: prov.name, contextWindow: prov.contextWindow };
+  return { targetId, modelId: requestedModel, providerName: '', contextWindow: knownContextWindowForModel(requestedModel) };
+}
+
+function withEffort(base, reasoningEffort) {
+  return reasoningEffort ? Object.freeze({ ...base, reasoningEffort }) : base;
+}
+
+function resolveAskConfig(selection) {
+  const settings = app.agentSettings.view();
+  const rawTarget = typeof selection?.targetId === 'string' ? selection.targetId.trim() : '';
+  const targetId = pickTargetId(selection, settings.roles?.spec ?? 'env');
+  const requestedModel = typeof selection?.model === 'string' ? selection.model.trim() : '';
+  const reasoningEffort = normalizeEffort(selection?.reasoningEffort);
+
+  const cliEntry = registry.view().find((item) => item.id === targetId);
+  if (cliEntry) {
+    return { config: registry.resolve(targetId, { model: requestedModel, reasoningEffort }), providerName: cliEntry.name, reasoningEffort };
+  }
+  if (targetId === 'env') {
+    return { config: withEffort(app.agentSettings.resolveProvider('env'), reasoningEffort), providerName: '环境默认', reasoningEffort };
+  }
+  const prov = settings.providers.find((p) => p.id === targetId);
+  const base = rawTarget && rawTarget !== 'spec' ? app.agentSettings.resolveProvider(targetId) : app.agentSettings.resolve('spec');
+  return { config: withEffort(base, reasoningEffort), providerName: prov?.name ?? '需求分析默认', reasoningEffort };
+}
+
+async function handleContextRequest({ projectId, runId, selection }, journal, redact) {
+  const project = projectId ? app.store.get(projectId) : null;
+  const run = project && runId ? app.store.getRun(projectId, runId).run : null;
+  const history = project ? (await journal.list(projectId)).filter((m) => !m.runId || m.runId === runId) : [];
+  const target = describeTarget(selection);
+  return redact(buildContextSnapshot({ project, run, history, modelId: target.modelId, providerName: target.providerName, contextWindow: target.contextWindow }));
+}
+
 async function handle(input, seq) {
+  const { op } = input;
+  if (op === 'models') return modelCatalogView();
+  if (op === 'modelPlan') return createDesktopWorkflows(registry, app.agentSettings, nativeSessions).select(input.selection);
+  const journal = createHistory();
+  const redact = (value) => app.mcpStore.redact(app.agentSettings.redact(value));
+  if (op === 'context') return handleContextRequest(input, journal, redact);
+  if (op === 'modelActivity') {
+    const { projectId, runId } = input;
+    app.store.getRun(projectId, runId);
+    return {
+      current: workflows.activity(projectId, runId),
+      sessions: redact(nativeSessions.list(projectId, runId)),
+    };
+  }
+  return handleProject(input, seq, journal, redact);
+}
+
+function impact(run, input) {
+  const graph = repositoryDefaultsForRetry(app.store, run);
+  if (input.checkDefaults) return Boolean(graph);
+  return retryImpact(input.useRepositoryDefaults && graph ? { ...run, workflowGraph: graph } : run, input.target);
+}
+
+async function handleProject(input, seq, journal, redact) {
   const { projectId, runId, op } = input;
   const project = app.store.get(projectId);
   const run = runId ? app.store.getRun(projectId, runId).run : null;
-  const journal = createHistory();
-  const redact = (value) => app.mcpStore.redact(app.agentSettings.redact(value));
   if (op === 'history') return journal.list(projectId);
-  if (op === 'cancel') {
-    active.get(projectId)?.abort();
-    return;
+  if (op === 'nativeState') return redact(nativeSessions.list(projectId, runId));
+  if (op === 'nativeSteer' && run) {
+    const extra = redact(messageText(input.text));
+    await nativeSessions.steer(projectId, runId, input.sessionId, extra);
+    return journal.append(projectId, { role: 'user', text: '追加给 Codex · ' + extra, runId });
   }
-  if (op === 'impact' && run) return retryImpact(run, input.target);
+  if (op === 'cancel') return void active.get(projectId)?.abort();
+  if (op === 'impact' && run) return impact(run, input);
   if (op === 'route') return chooseAction(project, run);
   const text = messageText(input.text);
-  if (op === 'note')
-    return journal.append(projectId, { role: input.system ? 'event' : 'user', text: redact(text), runId });
+  if (op === 'note') return journal.append(projectId, { role: input.system ? 'event' : 'user', text: redact(text), runId });
   if (op !== 'ask' || input.confirmed !== true) throw Error('未授权的操作');
-  return ask({ projectId, runId, project, run, text, journal, redact, seq });
+  return ask({ projectId, runId, project, run, text, selection: input.selection, journal, redact, seq });
 }
 async function chooseAction(project, run) {
   if (!run) return nextAction(null);
@@ -51,12 +160,12 @@ function messageText(input) {
   if (!value || value.length > 16000) throw Error('请填写 1 到 16000 字');
   return value;
 }
-async function ask({ projectId, runId, project, run, text, journal, redact, seq }) {
+async function ask({ projectId, runId, project, run, text, selection, journal, redact, seq }) {
   if (active.has(projectId)) throw Error('主管仍在回复');
   const abort = new AbortController();
   active.set(projectId, abort);
   try {
-    const config = app.agentSettings.resolve('spec');
+    const { config, providerName, reasoningEffort } = resolveAskConfig(selection);
     const history = (await journal.list(projectId)).filter((message) => !message.runId || message.runId === runId);
     await journal.append(projectId, { role: 'user', text: redact(text), runId });
     const result = await consult({
@@ -65,7 +174,7 @@ async function ask({ projectId, runId, project, run, text, journal, redact, seq 
       history,
       text: redact(text),
       context: redact(contextFor(project, run)),
-      signal: AbortSignal.any([abort.signal, AbortSignal.timeout(180000)]),
+      signal: AbortSignal.any([abort.signal, AbortSignal.timeout(modelTimeoutMs(config))]),
       onChunk: (delta) => send({ seq, delta: redact(delta) }),
     });
     return await journal.append(projectId, {
@@ -73,6 +182,8 @@ async function ask({ projectId, runId, project, run, text, journal, redact, seq 
       text: redact(result.text),
       usage: result.usage,
       model: config.model,
+      providerName,
+      ...(reasoningEffort ? { reasoningEffort } : {}),
       runId,
     });
   } catch (err) {
@@ -95,6 +206,7 @@ async function stop() {
   if (closing) return;
   closing = true;
   sessions.shutdown();
+  nativeSessions.shutdown();
   for (const abort of active.values()) abort.abort();
   if (app) {
     app.server.closeAllConnections();
@@ -111,6 +223,7 @@ process.on('message', async (message) => {
       await registry.refresh();
       app = await startServer({
         desktopCli: registry,
+        desktopWorkflowModels: settings => (workflows = createDesktopWorkflows(registry, settings, nativeSessions)),
         host: '127.0.0.1',
         port: 0,
         teamEnabled: false,
