@@ -64,8 +64,23 @@ const llm = http.createServer(async (req, res) => {
   setTimeout(() => res.end(part('回复完成') + 'data: [DONE]\n\n'), 160);
 });
 await new Promise((resolve) => llm.listen(0, '127.0.0.1', resolve));
+const cliFile = path.join(home, 'pi-test.cjs');
+await writeFile(
+  cliFile,
+  `
+if(process.argv.includes('--mode')){
+  let input='';process.stdin.on('data',part=>input+=part);process.stdin.on('end',()=>{
+    if(!input.includes('模拟会话如何测试'))process.exit(5);
+    console.log(JSON.stringify({type:'agent_end',messages:[{role:'assistant',stopReason:'stop',content:[{type:'text',text:'CLI 主管已接收模拟请求'}],usage:{input:10,output:5}}]}));
+  });
+}else{
+  console.log('Taskflow terminal test - offline');
+  process.stdin.on('data',line=>{console.log('Received: '+line.toString().trim());if(line.toString().includes('exit'))process.exit(0)});
+}`,
+);
 const env = {
   ...process.env,
+  TASKFLOW_PI_EXE: cliFile,
   TASKFLOW_DESKTOP_HOME: path.join(home, 'profile'),
   TASKFLOW_NODE: process.execPath,
   LLM_API_KEY: 'local-fixture-secret',
@@ -124,6 +139,40 @@ try {
   await page.getByLabel('终端命令').fill('git status');
   await page.getByLabel('终端命令').press('Enter');
   await page.locator('.term pre').filter({ hasText: 'main.js' }).waitFor();
+  await btn('本机 CLI').click();
+  await btn('启动 Pi').waitFor();
+  await png(page, 'cli');
+  await app.evaluate(({ dialog }) => {
+    dialog.showMessageBox = async () => ({ response: 1 });
+  });
+  await btn('启动 Pi').click();
+  await page.waitForFunction(() => !document.querySelector('button[aria-label="启动 Pi"]')?.disabled);
+  assert.equal(await page.locator('.cliScreen').count(), 0);
+  await app.evaluate(({ dialog }) => {
+    dialog.showMessageBox = async () => ({ response: 0 });
+  });
+  await btn('启动 Pi').click();
+  const screen = page.locator('.cliScreen .xterm-rows');
+  await screen.filter({ hasText: 'Taskflow terminal test' }).waitFor();
+  await page.keyboard.type('hello');
+  await page.keyboard.press('Enter');
+  await screen.filter({ hasText: 'Received: hello' }).waitFor();
+  await png(page, 'terminal');
+  await btn('返回 CLI 列表').click();
+  await page.locator('.cliSession').click();
+  await screen.filter({ hasText: 'Received: hello' }).waitFor();
+  await page.keyboard.type('exit');
+  await page.keyboard.press('Enter');
+  await page.getByText('进程已退出 · 退出码 0').waitFor();
+  await btn('移除').click();
+  await btn('启动 Pi').click();
+  await screen.filter({ hasText: 'Taskflow terminal test' }).waitFor();
+  await btn('结束').click();
+  await btn('确认结束').click();
+  await btn('启动 Pi').waitFor();
+  assert.equal(await page.locator('.cliSession').count(), 0);
+  await page.getByTitle('关闭面板').click();
+  console.log('CLI terminal cancellation, PTY input, detach, replay, exit and manual stop OK');
   await draft.fill('校园活动报名系统。允许学生报名和取消，管理员可以设置名额。');
   await btn('发送').click();
   await btn('开始开发').click();
@@ -232,6 +281,29 @@ try {
   console.log('Meeting reopened, revised and approved. Local meeting replies:', meetingCalls);
   assert.ok(refused > firstRun);
   console.log('Offline workflow failure and feedback retry OK. Rejected local requests:', refused);
+  await btn('本机 CLI').click();
+  const rolesWindow = app.waitForEvent('window');
+  await btn('分配角色').click();
+  const roles = await rolesWindow;
+  await roles.getByLabel('批量套用服务').selectOption('cli-pi');
+  await roles.getByRole('button', { name: '套用到全部' }).click();
+  const result = roles.waitForResponse(
+    (r) => r.url().endsWith('/api/agent-settings') && r.request().method() === 'PUT',
+  );
+  await roles.locator('#save-agent-settings').click();
+  const saved = await (await result).json();
+  assert.equal(Object.values(saved.roles).filter((value) => value === 'cli-pi').length, 5);
+  await roles.locator('#agent-settings-save-state[data-dirty="false"]').waitFor();
+  await png(roles, 'batch');
+  await roles.close();
+  await page.getByTitle('关闭面板').click();
+  await page.getByLabel('对话模式').selectOption('ask');
+  await page.getByLabel('输入需求或指令').fill('模拟会话如何测试？');
+  await btn('发送').click();
+  await btn('授权并咨询主管').click();
+  await page.getByText('CLI 主管已接收模拟请求', { exact: false }).waitFor();
+  assert.equal(calls, 1);
+  console.log('Five CLI roles saved, local CLI supervisor replied, no HTTP fallback');
   assert.deepEqual(errors, []);
 } catch (error) {
   console.error(errors);

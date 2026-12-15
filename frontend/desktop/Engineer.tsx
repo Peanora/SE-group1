@@ -16,13 +16,14 @@ import {
   X,
   ArrowUpRight,
 } from 'lucide-react';
+import { CliPanel } from './CliPanel';
 import { createTwoFilesPatch } from 'diff';
 import { useRunContext } from '../studio/RunContext';
 import { studioApi, formatDuration } from '../studio/api';
 import type { ArchiveManifest, NodeTrace } from '../studio/types';
 import { desktop, labels, reason, stages, stageLabel } from './bridge';
 
-export type Pane = 'flow' | 'files' | 'diff' | 'terminal' | 'preview';
+export type Pane = 'flow' | 'files' | 'diff' | 'terminal' | 'cli' | 'preview';
 type Tools = {
   dir?: string;
   pick: () => void;
@@ -540,6 +541,8 @@ function Preview() {
 }
 
 export function Engineer(props: Tools) {
-  const View = { flow: Flow, files: Files, diff: Changes, terminal: Terminal, preview: Preview }[props.pane];
+  const View = { flow: Flow, files: Files, diff: Changes, terminal: Terminal, cli: CliPanel, preview: Preview }[
+    props.pane
+  ];
   return <View {...props} />;
 }

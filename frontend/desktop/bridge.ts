@@ -8,7 +8,15 @@ export type Message = {
   model?: string;
   usage?: { inputTokens: number | null; outputTokens: number | null };
 };
-export type LiveEvent = { projectId?: string; delta?: string; refresh?: boolean; closing?: boolean };
+export type CliSession = { id: string; key: string; owner: string; code: number | null; dir: string; seq: number };
+export type LiveEvent = {
+  terminal?: CliSession & { chunk: string };
+  cliActive?: boolean;
+  projectId?: string;
+  delta?: string;
+  refresh?: boolean;
+  closing?: boolean;
+};
 declare global {
   interface Window {
     taskflow: {

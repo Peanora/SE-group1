@@ -121,7 +121,11 @@ export function SettingsOverview({ snapshot, view }: { snapshot: Snapshot; view:
             <strong id="environment-status">{snapshot.environment.configured ? snapshot.environment.model : '尚未配置'}</strong>
           </dd>
         </div>
-        {snapshot.codex && <div className="settings-environment">
+        {snapshot.localClis && <div className="settings-environment">
+          <dt>可绑定 CLI</dt>
+          <dd><strong>{snapshot.localClis.filter(item => item.configured).map(item => item.name).join('、') || '暂无'}</strong></dd>
+        </div>}
+        {!snapshot.localClis && snapshot.codex && <div className="settings-environment">
           <dt>本机 Codex</dt>
           <dd>
             <span className="settings-status-dot" data-configured={snapshot.codex.configured} aria-hidden="true" />
@@ -131,7 +135,7 @@ export function SettingsOverview({ snapshot, view }: { snapshot: Snapshot; view:
         <div className="settings-stat-grid">
           <div className="settings-overview-stat">
             <dt>{view === 'api' ? '已填密钥服务' : '可用模型服务'}</dt>
-            <dd>{view === 'api' ? <>{servicesWithKey}<span> / {snapshot.providers.length}</span></> : snapshot.providers.length}</dd>
+            <dd>{view === 'api' ? <>{servicesWithKey}<span> / {snapshot.providers.length}</span></> : snapshot.providers.length + (snapshot.localClis?.filter(item => item.configured).length ?? 0)}</dd>
           </div>
           <div className="settings-overview-stat">
             <dt>已绑角色</dt>
@@ -163,6 +167,10 @@ function savedRoleBinding(snapshot: Snapshot, roleId: string) {
       : { name: '环境默认', model: '尚未配置环境模型', status: 'blocked' };
   }
 
+  const cli = snapshot.localClis?.find(item => item.id === providerId);
+  if (cli) return cli.configured
+    ? { name: cli.name, model: cli.model, status: 'configured' }
+    : { name: cli.name, model: cli.installed ? '请检查 CLI 登录状态' : '本机未安装', status: 'blocked' };
   if (providerId === 'codex-local') {
     const local = snapshot.codex;
     return local?.configured
@@ -188,7 +196,9 @@ interface RoleProps {
 }
 
 export function RolesPanel({ snapshot, roles, dirty, busy, saving, onChange, onApplyAll, onSave }: RoleProps) {
-  const [batchTarget, setBatchTarget] = useState<string>(snapshot.providers[0]?.id ?? 'env');
+  const options = snapshot.localClis?.filter(item => item.installed || Object.values(snapshot.roles).includes(item.id));
+  const active = options?.filter(item => item.configured) ?? [];
+  const [batchTarget, setBatchTarget] = useState<string>(snapshot.providers[0]?.id ?? active[0]?.id ?? 'env');
 
   return (
     <form id="agent-settings-form" className="settings-paper" onSubmit={onSave}>
@@ -197,7 +207,7 @@ export function RolesPanel({ snapshot, roles, dirty, busy, saving, onChange, onA
           <h2>角色分工与服务映射</h2>
           <p className="settings-paper-sub">为 5 个核心研发 Agent 分别指定模型服务，也可一键统一套用</p>
         </div>
-        {snapshot.providers.length > 0 && (
+        {(snapshot.providers.length > 0 || active.length > 0) && (
           <div className="settings-batch-bar">
             <select
               aria-label="批量套用服务"
@@ -206,6 +216,7 @@ export function RolesPanel({ snapshot, roles, dirty, busy, saving, onChange, onA
               onChange={e => setBatchTarget(e.currentTarget.value)}
             >
               <option value="env">环境默认</option>
+              {active.map(item => <option key={item.id} value={item.id}>CLI · {item.name}</option>)}
               {snapshot.providers.map(p => (
                 <option key={p.id} value={p.id}>{p.name} / {p.model}</option>
               ))}
@@ -223,7 +234,10 @@ export function RolesPanel({ snapshot, roles, dirty, busy, saving, onChange, onA
       </div>
       <fieldset id="agent-settings-fields" className="settings-fields" disabled={busy}>
         <legend className="settings-visually-hidden">选择各 Agent 调用的 API 服务</legend>
-        {snapshot.codex && <p className="settings-paper-sub">
+        {options && <p className="settings-paper-sub" style={{ padding: '12px 20px' }}>
+          {active.length ? '可将本机 CLI 分配给各角色，项目主管使用需求分析角色。工具请求由 Taskflow 核对后执行。' : '暂无可绑定的本机 CLI，请在桌面端「本机 CLI」面板重新检测。'}
+        </p>}
+        {!options && snapshot.codex && <p className="settings-paper-sub">
           本机 Codex 可用于需求分析和项目主管的纯文本咨询。编码等需要工具调用的步骤请配置兼容的 API 服务。
         </p>}
         <div className="settings-role-columns settings-table-head" aria-hidden="true">
@@ -257,7 +271,12 @@ export function RolesPanel({ snapshot, roles, dirty, busy, saving, onChange, onA
                   onChange={event => onChange(role.id, event.currentTarget.value)}
                 >
                   <option value="env">{snapshot.environment.configured ? `环境默认 / ${snapshot.environment.model}` : '环境默认（尚未配置）'}</option>
-                  {(snapshot.codex && role.id === 'spec' || snapshot.roles[role.id] === 'codex-local') && (
+                  {options?.map(item => (
+                    <option key={item.id} value={item.id} disabled={!item.configured}>
+                      CLI · {item.name}{!item.installed ? '（未安装）' : !item.configured ? '（需登录）' : item.status === 'unknown' ? '（登录待核实）' : ''}
+                    </option>
+                  ))}
+                  {!options && (snapshot.codex && role.id === 'spec' || snapshot.roles[role.id] === 'codex-local') && (
                     <option value="codex-local" disabled={!snapshot.codex?.configured}>
                       {snapshot.codex?.name ?? '本机 Codex'} / {snapshot.codex?.configured ? snapshot.codex.model : '不可用'}
                     </option>

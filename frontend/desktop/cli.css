@@ -1,0 +1,245 @@
+.cliCatalog {
+  width: min(100%, 820px);
+  margin: 0 auto;
+  padding: clamp(14px, 4cqw, 38px);
+  font-size: 14px;
+}
+.cliHeading,
+.cliLocation,
+.cliAgent,
+.cliSession,
+.cliToolbar,
+.cliMissing {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.cliHeading,
+.cliLocation,
+.cliMissing {
+  justify-content: space-between;
+}
+.cliCatalog h2 {
+  font-size: 23px;
+  letter-spacing: -0.6px;
+  margin: 0;
+  font-weight: 650;
+}
+.cliCatalog h4 {
+  margin: 27px 0 9px;
+  color: #586374;
+  font-size: 13px;
+  font-weight: 550;
+}
+.cliCatalog p {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.75;
+}
+.cliCatalog .minor,
+.cliToolbar .minor {
+  font-size: 13px;
+  padding: 7px 10px;
+  flex: none;
+}
+.cliCatalog .minor svg,
+.cliToolbar .minor svg {
+  width: 14px;
+  height: 14px;
+}
+.cliLocation {
+  margin-top: 23px;
+  border-radius: 11px;
+  padding: 10px;
+  background: #f6f8fb;
+}
+.cliLocation button {
+  min-width: 0;
+}
+.cliLocation button:last-child {
+  background: #fff;
+  color: var(--blue);
+  border: 1px solid #e0e6ef;
+}
+.cliLocation span,
+.cliSession small,
+.cliToolbar small,
+.cliName small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.cliAgent,
+.cliSession {
+  padding: 14px 4px;
+  border-bottom: 1px solid #ebeff5;
+}
+.cliSession {
+  width: 100%;
+  font-size: 13px;
+}
+.cliSession small,
+.cliToolbar small {
+  flex: 1;
+  text-align: left;
+  direction: rtl;
+}
+.cliSession span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.cliMark {
+  display: grid;
+  place-items: center;
+  background: #eef2ff;
+  color: #355cbf;
+  border-radius: 10px;
+  width: 36px;
+  height: 36px;
+}
+.cliMark svg {
+  width: 19px;
+  height: 19px;
+}
+.cli-claude {
+  background: #fff1e8;
+  color: #b05d30;
+}
+.cli-copilot,
+.cli-opencode {
+  background: #eff0f4;
+  color: #273243;
+}
+.cliName {
+  flex: 1;
+  min-width: 0;
+}
+.cliName strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.cliName small {
+  display: block;
+  margin-top: 5px;
+  font-size: 12px;
+}
+.cliStatus {
+  font-size: 12px;
+  color: #687283;
+}
+.cliStatus.ready {
+  color: #147653;
+}
+.cliStatus.login {
+  color: #a5601d;
+}
+.cliCatalog .cliHint {
+  margin: 18px 0 27px;
+}
+.cliMore {
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  padding: 18px 0;
+}
+.cliMore summary {
+  color: #555f71;
+  cursor: pointer;
+}
+.cliMore p {
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+.cliMissing {
+  padding: 8px 0;
+  color: #434d60;
+  font-size: 13px;
+}
+.cliMissing code {
+  font:
+    11px Consolas,
+    monospace;
+  color: #677284;
+}
+.cliConsole {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.cliToolbar {
+  padding: 8px 12px;
+  min-width: 0;
+}
+.cliScreen {
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+  background: #151923;
+  padding: 10px 5px 8px 12px;
+}
+.cliScreen .xterm {
+  height: 100%;
+  text-align: left;
+  user-select: text;
+}
+.cliScreen .xterm textarea {
+  font: inherit;
+  padding: 0;
+  min-height: 0;
+}
+.cliFooter {
+  padding: 9px 14px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.cliError,
+.cliCatalog .cliError {
+  margin: 10px;
+  color: var(--warn);
+}
+@container (max-width:510px) {
+  nav .tab:not(.selected) span {
+    display: none;
+  }
+  nav .tab {
+    padding: 6px 7px;
+  }
+  .cliCatalog h2 {
+    font-size: 19px;
+  }
+  .cliCatalog .cliStatus {
+    font-size: 11px;
+  }
+  .cliAgent,
+  .cliSession,
+  .cliHeading,
+  .cliLocation {
+    gap: 6px;
+  }
+  .cliMark {
+    width: 27px;
+    height: 27px;
+    border-radius: 7px;
+  }
+  .cliMark svg {
+    width: 15px;
+    height: 15px;
+  }
+  .cliToolbar {
+    gap: 5px;
+  }
+  .cliCatalog .minor {
+    font-size: 12px;
+    padding: 7px;
+  }
+  .cliName strong {
+    font-size: 13px;
+  }
+  .cliName small {
+    font-size: 11px;
+  }
+}

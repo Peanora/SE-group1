@@ -109,6 +109,7 @@ async function initCoreServices(options) {
   const teamEnabled = options.teamEnabled ?? process.env.TASKFLOW_TEAM_MODE === '1';
   const agentSettings = await createAgentSettings({
     directory: path.join(store.directory, 'agent-settings'),
+    desktopCli: options.desktopToken ? options.desktopCli : null,
     disableCodex: teamEnabled || !['127.0.0.1', 'localhost', '::1'].includes(host),
     ...(options.agentEnvironment === undefined ? {} : { environment: options.agentEnvironment }),
   });
@@ -133,7 +134,7 @@ export async function createApp(options = {}) {
   await agenticDelivery.init();
 
   const resolveWorkflowLlm = role => (
-    options.agenticLlmForRole ? options.agenticLlmForRole(role) : createAgenticLlm({ config: agentSettings?.resolve(role) })
+    options.agenticLlmForRole ? options.agenticLlmForRole(role) : createAgenticLlm({ config: agentSettings?.resolve(role === 'planning' ? 'engineering' : role) })
   );
   const workflowEngine = createWorkflowEngine({
     store,

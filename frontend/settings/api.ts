@@ -22,7 +22,20 @@ export interface Provider extends Omit<ProviderInput, 'apiKey' | 'clearKey'> {
   hasKey: boolean;
 }
 
+export interface LocalCli {
+  id: string;
+  key: string;
+  name: string;
+  command: string;
+  model: string;
+  installed: boolean;
+  configured: boolean;
+  role: boolean;
+  status: 'missing' | 'ready' | 'login' | 'unknown' | 'terminal';
+}
+
 export interface Snapshot {
+  localClis?: LocalCli[];
   revision: number;
   providers: Provider[];
   roles: Record<string, string>;

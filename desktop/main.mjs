@@ -87,7 +87,11 @@ async function startController() {
     env.TASKFLOW_CODEX_EXE ??= codex;
   }
   host = fork(path.join(root, 'desktop', 'host.mjs'), [], { cwd: root, execPath, windowsHide: true, env });
-  host.on('message', ({ seq, result, error, delta }) => {
+  host.on('message', ({ seq, result, error, delta, terminal }) => {
+    if (terminal) {
+      if (!main?.isDestroyed() && main) main.webContents.send('desktop-event', { terminal });
+      return;
+    }
     const waiter = pending.get(seq);
     if (!waiter) return;
     if (delta !== undefined) return waiter.progress?.(delta);
@@ -181,6 +185,7 @@ async function dispatch(id, op, p) {
   if (op === 'select') {
     preferences.selected = p.projectId;
     if (p.inherit && preferences.folders._new) {
+      await callHost({ cli: { op: 'inherit', owner: id } });
       preferences.folders[id] = preferences.folders._new;
       delete preferences.folders._new;
     }
@@ -200,10 +205,37 @@ async function dispatch(id, op, p) {
     await savePrefs();
     return preferences;
   }
+  if (op === 'cli') return cliAction(id, dir, p);
   if (op === 'ls') return inspectFolder(dir, p.path);
   if (op === 'read') return readText(dir, p.path);
   if (op === 'console') return runConsole(dir, p.text);
   return windowAction(op, p);
+}
+async function cliAction(owner, dir, p) {
+  const { op: verb, key, id, text, cols, rows } = p;
+  if (!['list', 'refresh', 'open', 'input', 'resize', 'close', 'snapshot'].includes(verb))
+    throw Error('未知的 CLI 操作。');
+  const cli = { op: verb, owner, key, id, text, cols, rows };
+  if (verb !== 'open') return callHost({ cli });
+  if (!dir) throw Error('请先选择项目目录。');
+  const { agents } = await callHost({ cli: { op: 'list', owner } });
+  const agent = agents.find((item) => item.key === key && item.installed);
+  if (!agent) throw Error('没有检测到可用的 CLI。');
+  const result = await dialog.showMessageBox(main, {
+    type: 'question',
+    title: '启动本机 CLI',
+    message: '在此目录启动 ' + agent.name + '？',
+    detail:
+      dir +
+      '\n\n这是独立的交互会话。CLI 使用自己的登录与权限，可读写目录、运行命令并产生模型费用。Taskflow 不会自动发送需求或批准操作。仅在信任此项目时继续。',
+    buttons: ['启动会话', '取消'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+  });
+  if (result.response !== 0) return null;
+  if (preferences.folders[owner] !== dir) throw Error('项目目录已更改，请重新选择。');
+  return callHost({ cli: { ...cli, dir, confirmed: true } });
 }
 function windowAction(op, p) {
   if (op === 'notify') {
@@ -217,9 +249,13 @@ function windowAction(op, p) {
     }
     return;
   }
-  if (op === 'studio' || op === 'settings') {
+  if (op === 'studio' || op === 'settings' || op === 'roles') {
     const sub = openWindow(
-      op === 'settings' ? '/api-settings.html' : '/?project=' + encodeURIComponent(p.projectId || ''),
+      op === 'roles'
+        ? '/agent-settings.html'
+        : op === 'settings'
+          ? '/api-settings.html'
+          : '/?project=' + encodeURIComponent(p.projectId || ''),
     );
     sub.on('closed', () => {
       if (!main.isDestroyed()) main.webContents.send('desktop-event', { refresh: true });
@@ -265,7 +301,12 @@ async function boot() {
     if (quitting) return;
     e.preventDefault();
     if (main.webContents.isLoading() || main.webContents.isCrashed()) return app.quit();
-    main.webContents.send('desktop-event', { closing: true });
+    void callHost({ cli: { op: 'running' } }).then(
+      (cliActive) => {
+        if (!main.isDestroyed()) main.webContents.send('desktop-event', { closing: true, cliActive });
+      },
+      () => app.quit(),
+    );
   });
 
   ipcMain.handle('desktop-close', (event) => {

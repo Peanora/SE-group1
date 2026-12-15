@@ -3,12 +3,25 @@ import { consult, contextFor, nextAction, retryImpact } from './supervisor.mjs';
 import { createJournal } from './journal.mjs';
 import path from 'node:path';
 
+import { createRegistry } from './cli/catalog.mjs';
+import { createSessions } from './cli/sessions.mjs';
+
 let app;
 const active = new Map();
 const send = (data) => {
   if (process.connected) process.send(data);
 };
 
+const registry = createRegistry();
+const sessions = createSessions(registry, (terminal) => send({ terminal }));
+function terminalRequest(p) {
+  if (p.op === 'running') return sessions.running();
+  if (p.op === 'list') return { agents: registry.view(), sessions: sessions.list(p.owner) };
+  if (p.op === 'refresh') return registry.refresh();
+  if (p.op === 'inherit') return sessions.inherit(p.owner);
+  if (p.op === 'open') return sessions.open(p);
+  return sessions.access(p.owner, p.id, p.op, p);
+}
 async function handle(input, seq) {
   const { projectId, runId, op } = input;
   const project = app.store.get(projectId);
@@ -81,6 +94,7 @@ let closing = false;
 async function stop() {
   if (closing) return;
   closing = true;
+  sessions.shutdown();
   for (const abort of active.values()) abort.abort();
   if (app) {
     app.server.closeAllConnections();
@@ -94,7 +108,9 @@ process.on('message', async (message) => {
   try {
     if (message.stop) return await stop();
     if (message.start && !app) {
+      await registry.refresh();
       app = await startServer({
+        desktopCli: registry,
         host: '127.0.0.1',
         port: 0,
         teamEnabled: false,
@@ -104,6 +120,7 @@ process.on('message', async (message) => {
       });
       return send({ seq, result: app.url });
     }
+    if (message.cli) return send({ seq, result: await terminalRequest(message.cli) });
     send({ seq, result: await handle(input, seq) });
   } catch (error) {
     send({ seq, error: error.message });

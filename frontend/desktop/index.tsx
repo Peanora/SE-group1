@@ -20,6 +20,7 @@ import {
   Square,
   SquarePen,
   TerminalSquare,
+  SquareDashedBottomCode,
   Workflow,
   X,
   Maximize2,
@@ -40,6 +41,7 @@ const tabs = [
   ['files', '文件', Files],
   ['diff', '差异', GitCompare],
   ['terminal', '终端', TerminalSquare],
+  ['cli', 'CLI', SquareDashedBottomCode],
   ['preview', '预览', MonitorPlay],
 ] as const;
 const intentText: Record<Intent, string> = {
@@ -126,7 +128,7 @@ function App({
   const pick = () =>
     void perform(async () => {
       save(await desktop<Preferences>('pick', thread));
-      showPane('files');
+      showPane(pane === 'cli' && right ? 'cli' : 'files');
     });
   const refresh = async () => {
     const { projects: list } = await studioApi.listProjects();
@@ -146,6 +148,7 @@ function App({
       if (ev.refresh) void refresh().catch((e) => setError(reason(e)));
       if (ev.closing) {
         if (
+          ev.cliActive ||
           ctx.isRunActive ||
           asking ||
           busy ||
@@ -197,7 +200,7 @@ function App({
   }, [messages, stream, asking, status, run?.id, ctx.sseEvents, role, ad?.prdApproval?.challengeId]);
   useEffect(() => {
     const keys = (e: KeyboardEvent) => {
-      if (request || exit || busy) return;
+      if (request || exit || busy || (e.target instanceof Element && e.target.closest('.xterm'))) return;
       if (e.ctrlKey && e.key === 'b') {
         e.preventDefault();
         sidebar();
@@ -454,6 +457,16 @@ function App({
             )}
           </div>
           <div className="foot">
+            <button
+              className="sideAction"
+              onClick={() => {
+                showPane('cli');
+                setWide(true);
+              }}
+            >
+              <TerminalSquare />
+              本机 CLI
+            </button>
             <button className="sideAction" onClick={studio}>
               <Workflow />
               完整工作台
@@ -858,7 +871,7 @@ function App({
         <div className="shade">
           <section className="confirm" role="dialog">
             <h3>退出 Taskflow？</h3>
-            <p>退出会关闭本机控制器。未发送的输入会丢失，进行中的工作可能中断。</p>
+            <p>退出会关闭本机控制器和正在运行的 CLI 会话。未发送的输入会丢失，进行中的工作可能中断。</p>
             <div className="end">
               <button onClick={() => setExit(false)}>返回</button>
               <button className="primary" onClick={() => void window.taskflow.close()}>

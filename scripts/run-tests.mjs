@@ -22,6 +22,7 @@ const INTEGRATION_TESTS = new Set([
   'browser-handoff.test.mjs',
   'coder-self-check.test.mjs',
   'desktop-changes.test.mjs',
+  'desktop-cli.test.mjs',
   'git-worktree-brownfield.test.mjs',
   'http-authoring.test.mjs',
   'macos-sandbox.test.mjs',

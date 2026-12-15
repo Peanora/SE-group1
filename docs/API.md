@@ -4,6 +4,8 @@
 
 通过 [Taskflow Desktop](DESKTOP.md) 启动的控制器要求主进程附加本次会话生成的请求令牌，令牌缺失或不匹配返回 `403`。常规 `npm start` 的访问方式保持不变。
 
+桌面单机模式的 `/api/agent-settings` 响应增加 `localClis`，提供可绑定 CLI 的标识、显示名称、模型和可用状态。角色只保存提供方 ID，包括 `codex-local`、`cli-claude`、`cli-pi`、`cli-opencode` 和 `cli-gemini`。安装路径、命令参数和账户凭据不通过该接口收发。交互终端仅由桌面主窗口的 IPC 访问，每次启动须在本机确认。
+
 - `GET /api/projects/:projectId/changes` 返回该项目的变更记录数组。
 - `POST /api/projects/:projectId/changes` 接收 `baseRevision`、`source`（含 `filename` 和完整 `content`）、`kind`、`reason` 和 `requestKey`。成功后返回 `201` 和 `{change}`。
 - `POST /api/projects/:projectId/changes/:changeId/apply` 接收 `baseRevision` 和 `generation`，重复应用同一笔已生效变更不会重复增加版本号。提交过期基线的新变更返回 `409`。

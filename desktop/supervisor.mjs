@@ -135,7 +135,7 @@ export async function consult({ config, confirmed, text, context, history, signa
       .map((m) => ({ role: m.role, content: m.text.slice(0, 4000) })),
     { role: 'user', content: text },
   ];
-  if (config.codexExecutable) return consultNative({ config, messages, signal, onChunk });
+  if (config.codexExecutable || config.cliFetch) return consultNative({ config, messages, signal, onChunk });
   const key = config.apiKey || '';
   const body = JSON.stringify({
     model: config.model,

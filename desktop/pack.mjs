@@ -42,6 +42,7 @@ async function build() {
   await writeFile(path.join(app, 'package.json'), JSON.stringify(meta, null, 2));
   const release = [
     'desktop/main.mjs',
+    'desktop/cli',
     'desktop/host.mjs',
     'desktop/runtime.mjs',
     'desktop/preload.cjs',
@@ -61,7 +62,13 @@ async function build() {
       throw Error('依赖与锁文件不一致 ' + name);
     await cp(source, path.join(app, name), {
       recursive: true,
-      filter: (p) => path.basename(p) !== 'node_modules',
+      filter: (p) => {
+        if (path.basename(p) === 'node_modules') return false;
+        if (name !== 'node_modules/node-pty') return true;
+        const [folder, platform] = path.relative(source, p).split(path.sep);
+        if (folder === 'prebuilds' && platform && platform !== 'win32-x64') return false;
+        return !p.endsWith('.pdb');
+      },
     });
   }
   console.log(pathToFileURL(path.join(dest, 'Taskflow.exe')).href);

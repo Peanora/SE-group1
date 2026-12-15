@@ -36,10 +36,13 @@
   },
   "dependencies": {
     "@playwright/test": "1.65.0",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
     "@xyflow/react": "13.0.3",
     "acorn": "8.19.0",
     "diff": "9.0.0",
     "lucide-react": "1.80.0",
+    "node-pty": "1.1.0",
     "playwright-core": "1.65.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
