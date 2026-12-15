@@ -54,6 +54,12 @@
 | `POST /api/projects/:projectId/runs/:runId/control/rollback` | 调用 Git Worktree 非破坏性回滚至指定检查点（`{checkpointId}`），自动把失败现场存至 `refs/taskflow-rescue/...`，并将已完成状态降级为 `paused`、清空旧 `testResult`/`review`/`releaseVerification`/`mergedBranchInfo`、重置 `api_test`/`e2e_test`/`review`/`release` 轨迹为 `pending`，返回 `{run,rescueRef,restoredCommitSha}`。 |
 | `POST /api/projects/:projectId/runs/:runId/control/merge-branch` | 实时复检隔离工作区并校验前置发布条件（含已通过 `release` 及与当前提交/代码树/干净工作区/白名单命令/运行环境/回滚后 `rollbackId` 绑定的仓库测试证据，缺失或漂移返回 `409`）后，将存量仓库候选分支以 `--no-ff` 安全合并回本地宿主仓库；宿主工作区脏或存在冲突时自动 `git merge --abort` 并返回 `409`，成功返回 `{run,merge:{merged,mergeCommitSha,targetBranch,branchName,mergedAt}}`。 |
 
+### 从测试报告提交返工
+
+在 `control/retry-node` 的原请求上可选传入 `reportSelection: { revision: string, keys: string[] }`。工作台从完整节点结果经 [currentTests](../lib/agentic/reports/test-results.mjs) 取得版本和失败行标识。提交时需提供非空 `feedback` 及 `modelUsageConfirmed: true`。服务端根据本次运行重新提取选中的失败项，校验版本、节点与影响范围。意见和自动附加的失败摘要合计不得超过 4000 字符。无效输入返回 `400`，结果变化、非失败项或回退范围不足返回 `409`。
+
+检查点重试获准后，同一次状态保存会将 `{ target, note, keys, at, sourceUpdatedAt, before }` 追加到运行详情的 `testReworks`。其中 `before` 保存测试层统计、用例结论和错误摘要，供刷新后与新结果比较。普通节点重试无需传此字段。
+
 ## Factory 本机工作流
 
 `GET /api/health` 提供 `factoryWorkbench:{available,version}`，`available` 表示当前单人模式开放入口。项目路由提供可执行文件可用性与运行状态。仅允许回环 Host 和本机请求，团队模式返回 403。

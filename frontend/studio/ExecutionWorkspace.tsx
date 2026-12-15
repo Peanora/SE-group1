@@ -21,6 +21,7 @@ import { currentStage, stageName } from './ExecutionFlowChart';
 import { NodeInspector } from './NodeInspector';
 import { deriveDiagnostics, DiagnosticActionCard } from './DiagnosticActionCard';
 import { DeliverySummaryPanel } from './DeliverySummaryPanel';
+import { TestReportPanel, type ReportRetry } from './panels/TestReportPanel';
 import { ArchiveManifestCard, BrownfieldDiffCard, IterateCard, PreviewBanner, RunUsageArchive } from './DeliveryArtifactsCard';
 import { analyzeRunDiagnosis, stagePhrase, type RunDiagnosisModel } from './failure-diagnosis';
 import { resolveActiveGateChallengeId } from './useStudioActions';
@@ -501,7 +502,7 @@ export function ExecutionView({
   pinnedStage: string;
   preferredInspectorTab?: 'logs' | 'artifacts' | 'context' | 'evidence' | 'discussion' | null;
   onStageSelect: (id: string) => void;
-  onRetryNode: (nodeId: string, feedback: string) => Promise<void>;
+  onRetryNode: ReportRetry;
   onPauseRun?: () => void;
   onResumeRun?: () => void;
   onHumanDecision?: (nodeId: string, action: HumanDecisionAction, feedback?: string, challengeId?: string | null) => Promise<void>;
@@ -553,6 +554,9 @@ export function ExecutionView({
 
   return (
     <div className="st-scroll-pane tf-execution">
+      {view === 'testing' && (
+        <TestReportPanel run={run} automatic={ad} busy={busy} onConfirm={onConfirm} onRetryNode={onRetryNode} />
+      )}
       {(!detailOnly || previewActive) && (
         <RunCommandHeader
           run={run}

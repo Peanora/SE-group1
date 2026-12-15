@@ -228,6 +228,7 @@ export interface RetryNodeRequest {
   nodeId: string;
   modelUsageConfirmed: boolean;
   feedback?: string;
+  reportSelection?: { revision: string; keys: string[] };
 }
 
 export interface RollbackCheckpointRequest {

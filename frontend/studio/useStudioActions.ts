@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import { studioApi } from './api';
+import type { RetryNodeRequest } from './contracts';
 import type { ConfirmOptions } from './ConfirmModal';
 import type { RunContextValue } from './RunContext';
 import type {
@@ -228,17 +229,18 @@ export function useStudioActions({
     });
   }, [ctx, ad, runMutation, setView]);
 
-  const handleRetryNode = useCallback(async (nodeId: string, feedback: string) => {
+  const handleRetryNode = useCallback(async (nodeId: string, feedback: string, reportSelection?: RetryNodeRequest['reportSelection']) => {
     if (!ctx.project || !ctx.currentRun) return;
     await runMutation(async () => {
       await studioApi.retryNode(ctx.project!.id, ctx.currentRun!.id, {
         nodeId,
+        reportSelection,
         ...(feedback ? { feedback } : {}),
         modelUsageConfirmed: true,
       });
       await ctx.refreshCurrentRun();
-      selectStage(nodeId);
-    }, { successToast: `已从节点「${nodeId}」发起重试`, fallbackError: '节点重试失败', rethrow: true });
+      if (!reportSelection) selectStage(nodeId);
+    }, { successToast: reportSelection ? '已开始返工，复测结果会更新到报告中' : `已从节点「${nodeId}」发起重试`, fallbackError: '节点重试失败', rethrow: true });
   }, [ctx, runMutation, selectStage]);
 
   return {
