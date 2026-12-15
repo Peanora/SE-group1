@@ -76,6 +76,21 @@ test('web response filtering pins policy and rejects redirects, cookies and head
   assert.doesNotMatch(WEB_CSP, /unsafe-inline|unsafe-eval|https:/u);
 });
 
+test('CSV attachment headers survive decoding without enabling arbitrary download types', () => {
+  const csv = { 'Content-Type': 'text/csv; charset=utf-8' };
+  const disposition = 'attachment; filename="roster.csv"';
+  const headers = { 'Content-Disposition': disposition, ...csv };
+  const result = decodeWebResponse({ status: 200, headers, bodyBase64: '' });
+  assert.equal(result.headers['content-disposition'], disposition);
+  assert.equal(filterWebResponseHeaders({ ...csv, 'content-disposition': 'attachment' })['content-disposition'], 'attachment');
+  assert.equal(filterWebResponseHeaders(csv)['content-disposition'], undefined);
+  assert.equal(filterWebResponseHeaders({ ...headers, 'Content-Type': 'text/html' })['content-disposition'], undefined);
+  for (const value of ['inline', 'attachment; filename="../roster.csv"', 'attachment; filename="roster.exe"']) {
+    assert.equal(filterWebResponseHeaders({ ...csv, 'Content-Disposition': value })['content-disposition'], undefined);
+  }
+  assert.throws(() => filterWebResponseHeaders({ ...csv, 'Content-Disposition': 'attachment\r\nBad: 1' }), { code: 'invalid_headers' });
+});
+
 test('web protocol decoder handles split UTF-8 frames and rejects malformed or oversized output', () => {
   const messages = [], byteCounts = [];
   const decoder = new WebLineDecoder((message, bytes) => { messages.push(message); byteCounts.push(bytes); });
@@ -130,6 +145,19 @@ export async function createApp({databasePath}) {
   return {status:200,headers:{'content-type':'application/json','content-security-policy':'unsafe','access-control-allow-origin':'*','set-cookie':'app_echo=ok; HttpOnly; Path=/'},body:JSON.stringify({rows:db.prepare('SELECT value FROM messages').all(),headers:req.headers})};
  },close(){db.close()}};
 }`;
+
+test('real web runtime forwards the CSV attachment to HTTP clients', real, async t => {
+  const { workspace } = await fixture(t, `export async function createApp(){return {handle(){
+    return { status:200, headers:{'content-type':'text/csv; charset=utf-8','content-disposition':'attachment; filename=roster.csv'}, body:'id,name' };
+  }}}`);
+  const runtime = await startWebRuntime(options(workspace));
+  try {
+    const response = await call(runtime, 'GET', '/roster.csv');
+    assert.equal(response.status, 200);
+    assert.equal(response.headers['content-disposition'], 'attachment; filename=roster.csv');
+    assert.equal(response.body, 'id,name');
+  } finally { await runtime.stop(); }
+});
 
 test('real web runtime proxies HTTP, preserves stdin and SQLite across restart, filters credentials and stops', real, async t => {
   const { workspace } = await fixture(t, echoSource);
