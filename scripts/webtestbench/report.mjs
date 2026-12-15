@@ -11,7 +11,12 @@ function outcomeEvidence(item, block) {
     && (line < end.line || (line === end.line && column <= end.column)));
   const observed = matches.length === 1 && matches[0];
   const info = { line: start.line, reached: Boolean(observed), failed: observed ? observed.failed : null };
-  if (!observed) return { ...info, reason: '未确认执行到业务断言，请检查定位和准备步骤' };
+  if (!observed) {
+    const step = steps.find(s => s.failed && Number.isInteger(s.line) && Number.isInteger(s.column));
+    if (!matches.length && step) return { ...info, interruptedAt: { line: step.line, column: step.column },
+      reason: '目标断言前有其他断言失败，需核对当时的操作和页面状态' };
+    return { ...info, reason: '未确认执行到业务断言，请检查定位和准备步骤' };
+  }
   if (steps.some(step => step !== observed && step.failed)) return { ...info, reason: '存在失败的前置断言' };
   if (item.passed === observed.failed) return { ...info, reason: '业务断言和场景结果不一致，请检查运行环境' };
   return info;
@@ -101,6 +106,9 @@ function executionLines(rows) {
     const location = row.outcome?.line ? '第 ' + row.outcome.line + ' 行' : '';
     lines.push(`- ${row.id} · ${row.status} · ${row.name}（${row.assertions} 次断言，${location}业务断言${mark}）`);
     if (row.outcome?.reason) lines.push('  - ' + row.outcome.reason);
+    const stop = row.outcome?.interruptedAt;
+    if (stop) lines.push('  - [脚本](tests.mjs)第 ' + stop.line + ' 行第 ' + stop.column
+      + ' 列。若这里已经在检查业务结果，请拆成独立场景单独验证。');
   }
   return lines;
 }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { codexConfig, parseOptions } from '../scripts/benchmark-webtest.mjs';
-import { predictions } from '../scripts/webtestbench/report.mjs';
+import { predictions, summary } from '../scripts/webtestbench/report.mjs';
 import { planBlackBox } from '../lib/agentic/acceptance/playwright-direct.mjs';
 
 test('explicit Codex reasoning level reaches the isolated account configuration', async () => {
@@ -38,6 +38,20 @@ test('a failed setup assertion or a skipped outcome does not count as a detected
   assert.equal(inspect([{ line: 4, column: 42, failed: false }]).status, 'unknown');
 });
 
+test('an earlier failed assertion is traceable even when the target verdict stays unknown', () => {
+  const row = inspect([{ line: 4, column: 42, failed: true }]);
+  const skipped = inspect([{ line: 4, column: 42, failed: false }]);
+  assert.deepEqual(row.outcome.interruptedAt, { line: 4, column: 42 });
+  assert.equal(row.status, 'unknown');
+  assert.equal(skipped.outcome.interruptedAt, undefined);
+  assert.equal(inspect([{ line: 6, column: 41, failed: true }]).outcome.interruptedAt, undefined);
+  const report = summary({ index: 'fixture', mode: 'live', rows: [row, skipped],
+    status: 'incomplete', usage: { calls: 0, unknownUsageCalls: 0 } });
+  assert.match(report, /第 4 行第 42 列/u);
+  assert.match(report, /第 6 行业务断言未确认执行/u);
+  assert.match(report, /单独验证/u);
+});
+
 test('recorded business assertions can fail or pass but ambiguous locators stay inconclusive', () => {
   const hit = [{ line: 6, column: 41, failed: true }];
   const row = inspect(hit);
@@ -58,7 +72,9 @@ test('black-box authoring asks for boundary scenarios, actual controls and a fin
       return { content: prompts.length === 2 ? source.replace('getByText', 'getByDisplayValue') : source };
     } });
   assert.match(prompts[0], /boundary/iu);
+  assert.match(prompts[0], /immediate feedback/iu);
   assert.match(prompts[1], /final statement/iu);
+  assert.match(prompts[1], /force: true/iu);
   assert.equal(prompts.length, 3);
   assert.doesNotMatch(plan.code, /getByDisplayValue/);
 });
