@@ -19,6 +19,36 @@ import { loadReviewSnapshot } from '../lib/agentic/review/snapshot-store.mjs';
 import { createPipelineTracer } from '../lib/agentic/context.mjs';
 import { startServer } from '../server.mjs';
 
+test('coverage reads structured design NFRs and keeps missing constraints visible', () => {
+  const text = '6. 数据可靠性。重启后必须保留全部预约历史。\n必须禁止向外部服务上传个人照片。';
+  const spec = {
+    nonFunctionalRequirements: [
+      {
+        id: 'NFR-003',
+        category: 'reliability',
+        requirement: '重启后必须保留全部预约历史。',
+        metric: '重启前后丢失 0 条。',
+        testableClause: '逐条对比重启前后的数据。',
+      },
+    ],
+  };
+  const result = evaluateRequirementCoverage(text, { spec });
+  assert.equal(result.totalTrackableClauses, 3);
+  assert.deepEqual(result.clauses[0].matchedIds, ['NFR-003']);
+  assert.equal(result.clauses[0].status, 'covered');
+  assert.equal(result.clauses[1].status, 'covered');
+  assert.deepEqual(
+    result.uncoveredClauses.map(c => c.text),
+    ['必须禁止向外部服务上传个人照片。'],
+  );
+  const absent = evaluateRequirementCoverage(text, {
+    spec: { nonFunctionalRequirements: [{ id: 'NFR-003', category: 'reliability' }] },
+  });
+  assert.equal(absent.uncoveredCount, 3);
+  const missing = evaluateRequirementCoverage('6. 重启后必须保留全部预约历史至少 30 天。', { spec });
+  assert.deepEqual(missing.clauses[0].missingNumbers, ['30天']);
+});
+
 test('P1: ordinary natural-language business conditions are extracted, preserved under compaction, and coverage-checked against spec', () => {
   const filler = '背景说明：这是一个常规页面布局与文案展示描述，用于补充产品视觉氛围与示例说明。'.repeat(150);
   const plainCond1 = '超过 7 天未付款的订单自动关闭并退回库存。';

@@ -1,6 +1,7 @@
 import { startServer } from '../server.mjs';
 import { createWorkspaceHub } from '../lib/agentic/workspace/hub.mjs';
 import { createAgentDesk } from '../lib/agentic/assistant/hub.mjs';
+import { createDevelopmentAccess } from './development.mjs';
 import { createLeadModels } from './cli/lead.mjs';
 import { modelTimeoutMs } from '../lib/agentic/llm.mjs';
 import { repositoryDefaultsForRetry } from '../lib/agentic/workflow/repository-defaults.mjs';
@@ -232,7 +233,10 @@ process.on('message', async (message) => {
       await registry.refresh();
       app = await startServer({
         desktopCli: registry,
-        desktopWorkflowModels: settings => (workflows = createDesktopWorkflows(registry, settings, nativeSessions)),
+        desktopWorkflowModels: settings => {
+          workflows = createDesktopWorkflows(registry, settings, nativeSessions);
+          return { ...workflows, claimDevelopment: (...args) => assistant.claimDevelopment(...args) };
+        },
         host: '127.0.0.1',
         port: 0,
         teamEnabled: false,
@@ -250,6 +254,7 @@ process.on('message', async (message) => {
       assistant = createAgentDesk({
         base: path.join(path.dirname(message.start.dataDir), 'assistant'),
         ...leadModels, workroom, mcpStore: app.mcpStore, redact: clean,
+        development: createDevelopmentAccess(app, clean),
         async context(owner,runId) {
           const project=app.store.get(owner);
           const run=runId?app.store.getRun(owner,runId).run:null;

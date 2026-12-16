@@ -13,6 +13,8 @@ const statuses: Record<string, string> = {
   stopped: '已停止',
   approval: '待确认',
   handed: '已转入开发流程',
+  ready: '待继续后续工作',
+  invalidated: '验收已变化',
   question: '待补充',
 };
 

@@ -523,6 +523,20 @@ test('minimal graph intake->coding->release blocks exit=1 and missing results, w
   assert.ok(released.verificationWarnings.some(w => /review.*已关闭/u.test(w)));
   const summaryDoc = released.artifacts.find(a => a.name === 'DELIVERY-SUMMARY.md');
   assert.match(summaryDoc.content, /未验证项提示/u);
+  const { createDevelopmentAccess } = await import('../desktop/development.mjs');
+  const access = createDevelopmentAccess({
+    store: { getPersistedRunSnapshot: (pid, id) => structuredClone(store.getRun(pid, id).run) },
+  });
+  const report = await access.read(project.id, released.id);
+  assert.equal(report.commit, snap.headCommitSha);
+  assert.equal(report.verified, true);
+  assert.ok(report.warnings.some(w => /review.*已关闭/u.test(w)));
+  const original = released.releaseReceipt;
+  released.releaseReceipt = { ...original, candidateCommit: 'a'.repeat(40) };
+  assert.equal((await access.read(project.id, released.id)).verified, false);
+  released.releaseReceipt = original;
+  released.brownfieldState.brownfield.testResult.exitCode = 1;
+  assert.equal((await access.read(project.id, released.id)).verified, false);
 });
 
 test('ENOSPC during pause, resume, retry, rollback, humanDecision, and start rolls back memory state and recovers cleanly', async () => {

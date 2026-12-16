@@ -55,7 +55,9 @@ export type ProgramRun = {
 export type Route = {
   id: string;
   goal: string;
-  kind: 'local' | 'worker';
+  kind: 'local' | 'worker' | 'development';
+  wave?: number;
+  reason?: string;
   started?: string;
   created: string;
   after: string[];
@@ -71,6 +73,20 @@ export type Route = {
   evidence?: string;
   retry?: boolean;
 };
+export type DevelopmentWork = {
+  total: number;
+  passed: number;
+  parallelBatches: number;
+  tasks: {
+    id: string;
+    title: string;
+    after: string[];
+    status?: string;
+    batch?: string;
+    commit?: string;
+  }[];
+};
+
 export type AgentTurn = {
   id: string;
   owner: string;
@@ -171,6 +187,44 @@ export type AgentTurn = {
     proofs: { checks: string[]; path: string; source?: string; runId?: string }[];
   };
   proposal?: { request: string; template: 'standard' | 'fast'; runId?: string };
+  invalidated?: boolean;
+  workflow?: {
+    nodeId: string;
+    sources: { path: string; hash: string }[];
+    previousWork?: DevelopmentWork;
+    recommended?: { id: string; tag: string; label: string; digest: string };
+    ticket?: { id: string };
+    report?: {
+      id: string;
+      mode: 'greenfield' | 'brownfield';
+      version?: string;
+      revision?: string;
+      template: string;
+      graphHash?: string;
+      phase?: string;
+      status: string;
+      verified: boolean;
+      message: string;
+      warnings?: string[];
+      executor?: 'managed' | 'native' | 'mixed';
+      archive?: string;
+      commit?: string;
+      calls?: number;
+      unknownUsageCalls?: number;
+      coldStart?: boolean;
+      work?: DevelopmentWork;
+      attempts?: { number: number; routing: string }[];
+      nodes: { id: string; title: string; status: string; attempt: number }[];
+      checks: {
+        id: string;
+        passed?: number;
+        failed?: number;
+        skipped?: number | boolean;
+        notRun?: number;
+        cases?: string[];
+      }[];
+    };
+  };
   publication?: {
     id: string;
     status: string;
@@ -194,7 +248,15 @@ export type PermissionRequest = {
 export function agentCall<T>(projectId: string, verb: string, extra: Record<string, unknown> = {}) {
   return desktop<T>('assistant', { ...extra, projectId, verb });
 }
-export function useAssistant(pid: string | undefined, setError: (message: string) => void) {
+function watch(t: AgentTurn) {
+  if (t.disconnected || t.invalidated) return false;
+  if (t.status === 'handed' && t.workflow?.report)
+    return ['queued', 'pending', 'running', 'pausing', 'stopping', 'starting', 'resuming'].includes(
+      t.workflow.report.status,
+    );
+  return t.status === 'approval' && ['running', 'pausing', 'stopping'].includes(t.publication?.status ?? '');
+}
+export function useAssistant(pid: string | undefined, setError: (message: string) => void, runKey?: string) {
   const [turns, setTurns] = useState<AgentTurn[]>([]);
   const [loadedOwner, setLoadedOwner] = useState<string>();
   const [grant, setGrant] = useState<PermissionRequest>();
@@ -216,7 +278,13 @@ export function useAssistant(pid: string | undefined, setError: (message: string
     if (!pid) return;
     const rows = await agentCall<AgentTurn[]>(pid, 'history');
     for (const [i, row] of rows.entries())
-      if (row.status === 'approval' && row.publication) {
+      if (
+        (row.status === 'approval' && row.publication) ||
+        (row.status !== 'running' &&
+          !row.invalidated &&
+          !row.workflow?.report?.verified &&
+          (row.workflow?.ticket || row.workflow?.report))
+      ) {
         try {
           rows[i] = await agentCall<AgentTurn>(pid, 'sync', { id: row.id });
         } catch (e) {
@@ -235,22 +303,21 @@ export function useAssistant(pid: string | undefined, setError: (message: string
       setLoadedOwner(pid);
     }
   }, [pid, setError]);
-  const syncId = live.find(
-    (t) =>
-      t.status === 'approval' &&
-      !t.disconnected &&
-      ['running', 'pausing', 'stopping'].includes(t.publication?.status ?? ''),
-  )?.id;
+  const syncIds = live
+    .filter(watch)
+    .map((row) => row.id)
+    .join(',');
   useEffect(() => {
-    if (!pid || !syncId) return;
+    if (!pid || !syncIds) return;
     let disposed = false;
     let timer = 0;
     const tick = async () => {
       try {
-        const row = await agentCall<AgentTurn>(pid, 'sync', { id: syncId });
-        if (disposed) return;
-        merge(row);
-        if (row.status !== 'approval') return;
+        for (const id of syncIds.split(',')) {
+          const row = await agentCall<AgentTurn>(pid, 'sync', { id });
+          if (disposed) return;
+          merge(row);
+        }
       } catch (e) {
         if (!disposed) setError(reason(e));
       }
@@ -261,12 +328,14 @@ export function useAssistant(pid: string | undefined, setError: (message: string
       disposed = true;
       window.clearTimeout(timer);
     };
-  }, [pid, syncId, merge, setError]);
+  }, [pid, syncIds, merge, setError, runKey]);
   useEffect(() => {
     setTurns([]);
     setLoadedOwner(undefined);
+  }, [pid]);
+  useEffect(() => {
     void refresh().catch((e) => setError(reason(e)));
-  }, [refresh, setError]);
+  }, [refresh, setError, runKey]);
   useEffect(() => {
     if (!pid || !running) return;
     let disposed = false;

@@ -21,6 +21,7 @@ const model = 'local-survey-fixture';
 const errors = [];
 const mcpEvents = [];
 const calls = [];
+let developmentRequests;
 const original = '样点,数量,图像\n池塘,17,a.jpg\n河岸,23,b.jpg\n';
 const goal = '分析这个目录，把缺少配图的记录写到 结果.csv，只交付这一个文件。';
 const next = '把刚才结果的地点做成一个离线查询页，点展开能看到数量。';
@@ -134,6 +135,13 @@ const server = createServer(async (req, res) => {
       res.end(JSON.stringify({ jsonrpc: '2.0', id: data.id, result }));
       return;
     }
+    if (developmentRequests !== undefined) {
+      assert.equal(data.model, model);
+      developmentRequests++;
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Simulated development failure' } }));
+      return;
+    }
     calls.push(data.model);
     const value = reply(data);
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -158,7 +166,7 @@ const server = createServer(async (req, res) => {
     res.end();
   }
 });
-const executablePath = process.argv.slice(2).find((arg) => !['--chat','--core'].includes(arg));
+const executablePath = process.argv.slice(2).find((arg) => !['--chat', '--core'].includes(arg));
 let app, page;
 async function shot(name) {
   if (!screen || !page) return;
@@ -350,6 +358,17 @@ async function readSource() {
 async function checkProposal() {
   const before = await readSource();
   assert.ok(before.source && before.version);
+  const locked = await page.evaluate(async () => {
+    const { projects } = await (await fetch('/api/projects')).json();
+    const path = '/api/projects/' + encodeURIComponent(projects[0].id);
+    const result = await fetch(path + '/workflow-versions/lock', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ label: '协作验收' }),
+    });
+    if (!result.ok) throw Error('Workflow version did not lock');
+    return (await result.json()).version;
+  });
   await send('开始一个软件项目，做个多人版本');
   await btn('授权并执行').click();
   await page.locator('.agentTurn').nth(5).waitFor();
@@ -359,11 +378,49 @@ async function checkProposal() {
   await dialog.waitFor();
   const request = dialog.getByLabel('开发方案');
   assert.match(await request.inputValue(), /多人录入/);
+  const workflow = dialog.getByLabel('开发工作流');
+  await workflow.selectOption('fast');
+  assert.equal(await dialog.getByText('需求会议结束后等我确认').count(), 0);
+  await workflow.selectOption('standard');
+  await dialog.getByText('需求会议结束后等我确认').waitFor();
+  await workflow.selectOption(locked.id);
+  await dialog.getByText('已锁定 ' + locked.versionTag, { exact: false }).waitFor();
+  await shot('11-locked-workflow');
+  assert.equal(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), true);
   await request.fill('本次取消，不应该覆盖原始需求');
   await dialog.getByRole('button', { name: '取消', exact: true }).last().click();
   await dialog.waitFor({ state: 'hidden' });
   assert.deepEqual(await readSource(), before);
   assert.equal(calls.length, 14);
+  await checkDevelopmentReturn(locked, before);
+}
+
+async function checkDevelopmentReturn(locked, before) {
+  // A failed formal run must remain linked after relaunch, without charging
+  // for a second development run or unlocking the follow-up work.
+  await btn('核对开发方案').click();
+  const dialog = page.getByRole('dialog', { name: '开始开发' });
+  await dialog.getByLabel('开发工作流').selectOption(locked.id);
+  await dialog.getByLabel('开发方案').fill('新增观测点登记和查询，原始 CSV 不得改写。');
+  developmentRequests = 0;
+  await dialog.getByRole('button', { name: '授权并开始开发', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  const card = () => page.locator('.agentTurn[data-status="handed"] .development');
+  await card().locator('[data-stage="failed"]').first().waitFor({ timeout: 30000 });
+  assert.ok(developmentRequests > 0);
+  assert.match(await card().innerText(), new RegExp(locked.versionTag));
+  const current = await readSource();
+  assert.notEqual(current.version, before.version);
+  assert.match(JSON.stringify(current.source), /新增观测点登记/u);
+  const count = developmentRequests;
+  await close();
+  await launch();
+  await card().getByRole('button', { name: '更新记录' }).click();
+  await card().locator('[data-stage="failed"]').first().waitFor();
+  await card().getByText('节点与验收记录', { exact: true }).click();
+  await shot('12-development-return');
+  assert.equal(await btn('确认用量并继续后续工作').count(), 0);
+  assert.equal(developmentRequests, count);
 }
 async function checkTeamSettings(grant) {
   const prefs = () => page.evaluate(async () => (await window.taskflow.call('prefs', {})).value);
@@ -498,6 +555,7 @@ async function run() {
     JSON.stringify({
       test: 'desktop assistant',
       simulation: calls.length,
+      developmentRequests,
       verifiedExport: digest(await readFile(output)),
       errors,
     }),

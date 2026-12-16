@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { Check, CirclePause, Play, RotateCcw, Square, X, ListChecks } from 'lucide-react';
 import { useRunContext } from '../studio/RunContext';
 import { studioApi } from '../studio/api';
+import type { WorkflowVersionRecord } from '../studio/contracts';
 import { desktop, reason, stageLabel, stages } from './bridge';
 import { PlanDetail, planTitle, useModelPlan, WorkflowControls, type WorkflowControlsProps } from './WorkflowControls';
 
@@ -39,6 +40,8 @@ export type Request = {
   status: string;
   revision?: string;
   proposalId?: string;
+  workflow?: boolean;
+  recommendedVersionId?: string;
   template?: 'standard'|'fast';
 };
 type Props = {
@@ -74,6 +77,25 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
       .catch((e) => ready(reason(e)));
   }, [req.action]);
   const [useRepo, setUseRepo] = useState(Boolean(dir)&&!req.proposalId);
+  const [choice, choose] = useState<string>(template);
+  const [versions, setVersions] = useState<WorkflowVersionRecord[]>([]);
+  const [versionIssue, setVersionIssue] = useState('');
+  const workflowStart = req.workflow && req.action === 'start';
+  useEffect(() => {
+    if (!workflowStart) return;
+    let live = true;
+    studioApi.getWorkflowDraft(req.projectId).then(
+      (result) => {
+        if (live) setVersions(result.versions.filter(v => v.graph.executionMode === 'greenfield' && v.validation.valid));
+      },
+      (e) => { if (live) setVersionIssue(reason(e)); },
+    );
+    return () => { live = false; };
+  }, [workflowStart, req.projectId]);
+  const version = !useRepo && workflowStart ? versions.find(v => v.id === choice) : undefined;
+  const selectedTemplate = useRepo || version ? 'standard' : workflowStart ? (choice === 'fast' ? 'fast' : 'standard') : template;
+  const selectedNodes = version?.graph.nodes.filter(n => n.enabled);
+  const humanNodes = selectedNodes?.filter(n => n.requireHumanApproval).map(n => n.title || stageLabel(n.id));
   const [edited, setEdited] = useState(req.text);
   const action = req.action;
   const graph = run?.workflowGraph?.nodes;
@@ -159,16 +181,28 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
         if(current.trim().replaceAll('\r\n','\n')!==proposed.trim().replaceAll('\r\n','\n'))
           throw Error('需求已变化，未启动开发。请刷新后核对。');
       }
+      const revision = startFrom.sourceVersion?.revision ?? startFrom.currentSourceRevision;
+      const generation = startFrom.sourceVersion?.generation ?? startFrom.sourceGeneration;
+      const requirePrdApproval = version ? undefined : selectedTemplate === 'standard' && approval;
+      const repository = repo ? { targetRepoPath: repo.repoPath, sourceCommit: repo.sourceCommit } : {};
+      const assistantTicket = workflowStart
+        ? await desktop<{ turnId: string; ticket: string }>('assistant', {
+            projectId: pid, id: req.proposalId, verb: 'prepareDevelopment', folder: dir,
+            revision, generation, mode: repo ? 'brownfield' : 'greenfield',
+            template: selectedTemplate, versionId: version?.id,
+            modelSelection, requirePrdApproval, ...repository,
+          })
+        : undefined;
       const { run: created } = await studioApi.startRun(pid, {
-        expectedSourceRevision: startFrom.sourceVersion?.revision ?? startFrom.currentSourceRevision,
-        expectedSourceGeneration: startFrom.sourceVersion?.generation ?? startFrom.sourceGeneration,
+        expectedSourceRevision: revision,
+        expectedSourceGeneration: generation,
+        assistantTicket,
+        workflowVersionId: version?.id,
         modelUsageConfirmed: true,
         modelSelection,
-        workflowTemplate: repo ? 'standard' : template,
-        requirePrdApproval: (Boolean(repo) || template === 'standard') && approval,
-        ...(repo
-          ? { executionMode: 'brownfield', targetRepoPath: repo.repoPath, sourceCommit: repo.sourceCommit }
-          : {}),
+        workflowTemplate: selectedTemplate,
+        requirePrdApproval,
+        ...(repo ? { executionMode: 'brownfield', ...repository } : {}),
       });
       resultId = created.id;
     } else if (run) {
@@ -234,7 +268,28 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
         </div>
         {action === 'start' && (
           <>
-            <p>{useRepo ? '已有仓库 · 按工作流执行增量开发' : (template === 'fast' ? '快速流程' : '标准流程') + ' · 新建项目'}</p>
+            {workflowStart && !useRepo ? (
+              <>
+                <label>开发工作流
+                  <select aria-label="开发工作流" value={choice} onChange={e => choose(e.target.value)}>
+                    <option value="standard">标准流程 · 含需求会议和任务拆解</option>
+                    <option value="fast">快速流程 · 沿用交付验收</option>
+                    {versions.map(v => <option key={v.id} value={v.id}>{v.versionTag} · {v.label || '已锁定流程'}{v.id===req.recommendedVersionId && '（Agent 建议）'}</option>)}
+                  </select>
+                </label>
+                {versionIssue && <p className="alert">无法加载已锁定的版本。{versionIssue}</p>}
+                {version && selectedNodes && <p title={version.graphSha256}>
+                  已锁定 {version.versionTag} · 启用 {selectedNodes.length} 个节点 ·
+                  {' '}{humanNodes?.length ? '需确认 ' + humanNodes.join('、') : '未预设人工确认节点'}
+                </p>}
+                {version && selectedNodes && <details>
+                  <summary>查看已锁定的节点与依赖</summary>
+                  {selectedNodes.map(n => <p key={n.id}>
+                    {n.title || stageLabel(n.id)}{n.dependsOn.length ? ' · 依赖 ' + n.dependsOn.map(stageLabel).join('、') : ''}
+                  </p>)}
+                </details>}
+              </>
+            ) : <p>{useRepo ? '已有仓库 · 按工作流执行增量开发' : (selectedTemplate === 'fast' ? '快速流程' : '标准流程') + ' · 新建项目'}</p>}
             {req.proposalId?<><p>确认后将下方要求保存为新的需求版本并单独授权开发流程。通用会话的剩余次数不会转入开发。</p>
               <textarea value={edited} aria-label="开发方案" rows={5} maxLength={16000} onChange={event=>setEdited(event.target.value)}/>
               {project?.source?.filename!=='会话.md'&&<details><summary>保留并追加到原需求</summary><pre>{source}</pre></details>}</>:<pre>{source}</pre>}
@@ -247,7 +302,7 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
                 {dir}
               </label>
             )}
-            {(useRepo || template === 'standard') && (
+            {!version && selectedTemplate === 'standard' && (
               <label>
                 <input type="checkbox" checked={approval} onChange={(e) => setApproval(e.target.checked)} />
                 需求会议结束后等我确认

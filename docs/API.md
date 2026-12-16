@@ -13,11 +13,16 @@
 | 继续或回答 | 提交旧轮次 `id`。处于 `question` 时以 `text` 作为回答，仅上传新增附件。原模型、权限和验收条件锁定，累计附件仍受原上限约束。已有剩余额度时，实际可用额度取剩余额度和本次上限的较小值 |
 | `status`、`history`、`sync` | 查本轮或会话记录。运行中 `status.partial` 只返回当前主线程尚未完成的可见答复，历史中只保存已完成答复和 `clarifications` 问答记录。离线作品在人工选择后可用 `sync` 将复验状态带回会话 |
 | `steer`、`pause`、`stop` | 向运行中的同一任务追加、暂停或停止。暂停后重新报价才可继续 |
-| `decide`、`link` | 外部工具每次需要对应的 `challenge` 与布尔值 `allow`。软件流程只能关联同一项目实际存在的运行 |
+| `decide` | 外部工具每次需要对应的 `challenge` 与布尔值 `allow` |
+| `prepareDevelopment` | 传待确认轮次 `id`、`revision`、`generation`、`mode`、`template` 和可选 `versionId`。请求同时绑定 `modelSelection`、`requirePrdApproval`，存量仓库另绑定 `targetRepoPath`、`sourceCommit`。核对输入后返回 `{turnId, ticket}`。仅桌面端。正式启动仍须用户确认 |
+| `link`、`sync` | 新项目启动请求携带 `assistantTicket` 和预期来源版本。服务端绑定实际运行，按票据恢复漏收的启动回执。已有运行的返工和迭代只允许所选项目内、提案之后的匹配记录。同步本身不请求模型 |
 | `script`、`artifact`、`shot` | 按脚本摘要或文件 ID 读取已记录的脚本、文本、表格、图像和截图 |
 | `preview`、`export` | 仅开放已完成的交付版本。主进程在独立窗口预览页面，或经另存对话框写入新文件并比对摘要 |
 
 **通用会话的程序和编排能力**
+
+- `route.tasks[].develop` 创建待确认的工作流节点。可指定 `request`、`include`、`template` 及建议的 `versionId`。研发用量与通用任务分开，前后数据流见[控制器说明](AGENT_CORE.md)。
+- `workflow.report` 记录节点、测试摘要、警告和核对结果。等待确认时为 `approval`，交接后为 `handed`。通过后可直接收尾或进入 `ready`，后续按原轮次重新确认用量。`status`、`history` 和 `sync` 会复查已验证版本，失效时对外返回 `invalidated` 并禁止依赖该版本的预览和导出。历史原始记录保留。
 
 - `execute: true` 独立于 `compute`，必须随本轮权限一同确认。缺省为关闭，桌面快捷会话会显式提交打开状态。仅 `brief` 接受 `inspectRuntime: true`，返回 `runtime.commands`、解释器版本、可发现的包名或不可用原因。旧任务续办复用旧权限。
 - `attachments` 的每个描述项包含 `path`、`size`、`hash`。仅用户明确选择时附上 `acceptance: true`，将该 Node 或 Python 测试绑定到最终交付文件。需允许执行且不能只读。预览、授权、启动时的用途必须一致。续办保留原标记，追问时可以补充新测试。模型会看到 `permissions.acceptanceTests`，不能自己添加或撤销。用法与示例见[验收附件](AGENT_CORE.md)。

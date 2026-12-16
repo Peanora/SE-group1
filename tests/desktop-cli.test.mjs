@@ -155,6 +155,34 @@ test('Codex workflow calls use its native text protocol, then decode only offere
   assert.equal(result.usage.outputTokens, 12);
 });
 
+test('Codex reports excess tokens without executing even a syntactically complete tool response', async () => {
+  let requests = 0;
+  const llm = asCli('codex', async (_cmd, args, opt) => {
+    if (args[0] === 'login') return receipt('Logged in using ChatGPT');
+    requests++;
+    assert.match(opt.input, /within 2048 output tokens/u);
+    return receipt(
+      [
+        { type: 'thread.started', thread_id: '1' },
+        { type: 'turn.started' },
+        {
+          type: 'item.completed',
+          item: { type: 'agent_message', text: '{"calls":[{"name":"read_file","arguments":{}}]}' },
+        },
+        { type: 'turn.completed', usage: { input_tokens: 31, output_tokens: 2049 } },
+      ]
+        .map((x) => JSON.stringify(x))
+        .join('\n'),
+    );
+  });
+  const result = await llm.chat({ ...request, maxOutputTokens: 2048 });
+  assert.equal(result.finishReason, 'length');
+  assert.equal(result.receipt.outputTokens, 2049);
+  assert.equal(result.content, '');
+  assert.deepEqual(result.toolCalls, []);
+  assert.equal(requests, 1);
+});
+
 test('a real CLI subprocess can drive the Taskflow coding loop without direct project access', async (t) => {
   const rootDir = await temp(t);
   const fixture = path.join(rootDir, 'fixture.cjs');

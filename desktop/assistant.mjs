@@ -82,7 +82,10 @@ async function exportAsset({ main, root, home }, { name, content, hash }) {
 export async function handleAssistant(ctx) {
   const { action, root, callHost } = ctx;
   if (!action.projectId || (action.projectId === '_new' && action.verb !== 'brief')) throw Error('请先保存会话。');
-  if (['brief', 'estimate', 'start'].includes(action.verb) && (action.folder || '') !== (root || ''))
+  if (
+    ['brief', 'estimate', 'start', 'prepareDevelopment'].includes(action.verb) &&
+    (action.folder || '') !== (root || '')
+  )
     throw Error('关联的工作目录已变化，请重新确认。');
   const result = await callHost({ assistant: { root, action } });
   if (action.verb === 'export') return exportAsset(ctx, result);

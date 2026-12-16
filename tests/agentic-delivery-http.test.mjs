@@ -401,6 +401,137 @@ test('agentic delivery HTTP flow completes rework, seals ZIP, downloads, and re-
   }
 });
 
+test('desktop chat follows the locked workflow through rework and independently rejects a revoked delivery', async t => {
+  const { createAgentDesk } = await import('../lib/agentic/assistant/hub.mjs');
+  const { createDevelopmentAccess } = await import('../desktop/development.mjs');
+  const home = await mkdtemp(path.join(os.tmpdir(), 'agent-verified-workflow-'));
+  const token = 'local-test-only';
+  const goal = 'Build a persistent Notes app with GET/POST /api/notes rejecting empty text.';
+  let desk;
+  const app = await createApp({
+    dataDir: path.join(home, 'projects'),
+    desktopToken: token,
+    teamEnabled: false,
+    agentEnvironment: {},
+    desktopWorkflowModels: () => ({ claimDevelopment: (...args) => desk.claimDevelopment(...args) }),
+    agenticLlmForRole: withBrowserJourney(createReworkFlowLlm()),
+    agenticUseSandbox: false,
+    agenticStartRuntime: createLocalSqliteRuntime(),
+    agenticRunBrowser: true,
+    agenticColdStartCheck: checkLocalColdStart(createLocalSqliteRuntime()),
+    agenticVerifyArchive: true,
+  });
+  t.after(async () => {
+    await desk?.close();
+    await app.close();
+    await removeTempDir(home);
+  });
+  const binding = { targetId: 'local', model: 'fixture', executor: 'managed' };
+  const replies = [];
+  desk = createAgentDesk({
+    base: path.join(home, 'assistant'),
+    development: createDevelopmentAccess(app),
+    bind: () => ({ lead: binding }),
+    async invoke(p) {
+      replies.push(p);
+      const tasks = [
+        { id: 'app', goal, develop: { request: goal, template: 'standard' } },
+        {
+          id: 'note',
+          goal: '交接',
+          after: ['app'],
+          actions: [{ tool: 'write', path: 'notes.md', content: '验收完成' }],
+        },
+      ];
+      const actions = replies.length === 1 ? [{ tool: 'route', tasks }] : [{ tool: 'workflow' }];
+      return {
+        content: JSON.stringify({ actions, answer: '完成' }),
+        receipt: { model: 'fixture', inputTokens: 1, outputTokens: 1 },
+      };
+    },
+  });
+  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  const origin = 'http://127.0.0.1:' + app.server.address().port;
+  const headers = { 'content-type': 'application/json', 'x-taskflow-desktop': token, origin };
+  const post = (route, data) =>
+    fetch(origin + '/api/projects' + route, { method: 'POST', headers, body: JSON.stringify(data) });
+  const { project } = await (await post('', { name: 'Notes', filename: '会话.md', content: goal })).json();
+  const pid = project.id;
+  const send = (verb, data = {}) => desk.dispatch(null, { verb, projectId: pid, ...data });
+  const chat = async id => {
+    const opts = { text: goal, limit: 1, id };
+    const quote = await send('estimate', opts);
+    let row = await send('start', { ...opts, confirmed: true, grant: quote.id });
+    for (let n = 0; n < 300 && row.status === 'running'; n++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      row = await send('status', { id: row.id });
+    }
+    return row;
+  };
+  const first = await chat();
+  assert.equal(first.status, 'approval', first.issue);
+  const { id } = first;
+  const { draft } = app.workflowEngine.getWorkflowDraftState(pid);
+  app.workflowEngine.saveWorkflowDraftState(pid, {
+    draft: { ...draft, nodes: draft.nodes.map(n => ({ ...n, requireHumanApproval: false })) },
+  });
+  const { version } = app.workflowEngine.lockWorkflowVersion(pid, { label: 'test' });
+  const { revision, generation } = app.store.getSourceVersion(pid);
+  const assistantTicket = await send('prepareDevelopment', {
+    id,
+    revision,
+    generation,
+    mode: 'greenfield',
+    template: 'standard',
+    versionId: version.id,
+  });
+  const payload = {
+    mode: 'model',
+    expectedSourceRevision: revision,
+    expectedSourceGeneration: generation,
+    assistantTicket,
+    automaticDelivery: { modelUsageConfirmed: true, engine: 'agentic', workflowTemplate: 'standard' },
+  };
+  const url = '/' + pid + '/runs';
+  assert.equal((await post(url, payload)).status, 409);
+  payload.workflowVersionId = version.id;
+  const response = await post(url, payload);
+  const result = await response.json();
+  assert.equal(response.status, 201, JSON.stringify(result.error));
+  assert.equal((await post(url, payload)).status, 409);
+  const runId = result.run.id;
+  const early = await send('sync', { id });
+  assert.equal(early.proposal.runId, runId);
+  assert.equal(early.status, 'handed');
+  assert.equal(early.files.length, 0);
+  let row = early;
+  for (let n = 0; n < 900 && row.status === 'handed'; n++) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+    row = await send('sync', { id });
+    if (row.routes[0].status === 'failed') break;
+  }
+  const run = app.store.getPersistedRunSnapshot(pid, runId);
+  assert.equal(row.status, 'ready', row.answer + ' ' + run.automaticDelivery.error);
+  const { report } = row.workflow;
+  assert.equal(report.archive, run.automaticDelivery.delivery.sha256);
+  assert.equal(report.versionId, version.id);
+  assert.equal(report.calls, 23);
+  assert.equal(run.automaticDelivery.attempts.length, 2);
+  assert.equal(replies.length, 1);
+  const done = await chat(id);
+  assert.equal(done.status, 'completed', done.issue);
+  assert.ok(done.files.some(f => f.path === 'notes.md'));
+  assert.ok(replies[1].messages[1].content.includes(report.archive));
+  assert.ok((await send('export', { id })).hash);
+  await app.store.updateProject(pid, p => {
+    p.runs.find(r => r.id === runId).automaticDelivery.delivery.sha256 = 'a'.repeat(64);
+  });
+  const stale = await send('sync', { id });
+  assert.equal(stale.invalidated, true);
+  assert.equal(stale.workflow.report.verified, false);
+  await assert.rejects(send('export', { id }), /验收/u);
+});
+
 test('agentic delivery stops after 2 consecutive attempts with identical blocking defects', async () => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'agentic-stall-http-'));
   let stubSource = 'export async function createApp(){ return { async handle(){ return { status: 200, headers: { "content-type": "text/html" }, body: "<main>stub</main>" }; }, close(){} }; }';
@@ -1363,6 +1494,48 @@ test('agenticDelivery.shutdown drains in-flight persist writes before store clos
     releaseSave?.();
     await rm(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
+});
+
+test('static scan returns the frozen source to Dev and only the corrected version reaches acceptance', async t => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'tf-static-rework-'));
+  const factory = withBrowserJourney(createReworkFlowLlm());
+  let edits = 0;
+  const checkpoints = [];
+  const app = await createApp({
+    dataDir, agenticUseSandbox: false, agenticStartRuntime: createLocalSqliteRuntime(),
+    agenticRunBrowser: true, agenticColdStartCheck: checkLocalColdStart(createLocalSqliteRuntime()),
+    agenticVerifyArchive: true, agenticLlmForRole: role => ({ async chat(input) {
+      if (input.purpose === 'generate_http_script_1') checkpoints.push('verification');
+      const result = await factory(role).chat(input);
+      if (role !== 'coding') return result;
+      edits++;
+      if (edits === 2) {
+        const source = NOTES_APP_INITIAL_SOURCE.replace('"SELECT id, text FROM notes"', '\x60SELECT id, text FROM \x24{"notes"}\x60');
+        return writeCodingFile(result.receipt, 'src/app.mjs', source);
+      }
+      if (edits === 4) {
+        const prompt = JSON.stringify(input.messages);
+        checkpoints.push(prompt.includes('SQL_TEMPLATE_CONCAT') && prompt.includes('src/app.mjs') ? 'diagnostic' : 'absent');
+        return writeCodingFile(result.receipt, 'src/app.mjs', NOTES_APP_INITIAL_SOURCE);
+      }
+      return result;
+    } }),
+  });
+  t.after(async () => { await app.close(); await removeTempDir(dataDir); });
+  await new Promise(r => app.server.listen(0, '127.0.0.1', r));
+  const base = 'http://127.0.0.1:' + app.server.address().port;
+  const post = async (route, body) => (await fetch(base + '/api/projects' + route, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  })).json();
+  const { project } = await post('', { name: 'Notes', filename: 'requirements.md',
+    content: 'Build a persistent Notes app with GET/POST /api/notes rejecting empty text.' });
+  const { run } = await post('/' + project.id + '/runs', { mode: 'model',
+    automaticDelivery: { engine: 'agentic', modelUsageConfirmed: true } });
+  const status = await pollUntilDone(base, project.id, run.id);
+  assert.deepEqual(checkpoints, ['diagnostic', 'verification'], status.error);
+  assert.equal(status.attempts[0].status, 'coding_failed');
+  assert.match(status.attempts[0].error, /SQL_TEMPLATE_CONCAT/u);
+  assert.equal(status.status, 'completed', status.error);
 });
 
 test('a code fix with a simultaneous test concern replays sealed cases and carries both findings into Review', async t => {

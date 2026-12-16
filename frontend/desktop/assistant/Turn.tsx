@@ -1,7 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import {
   AlertCircle,
-  ArrowUpRight,
   Check,
   ChevronRight,
   Code2,
@@ -9,7 +8,6 @@ import {
   Download,
   FileText,
   FolderOpen,
-  GitFork,
   Image,
   LoaderCircle,
   MonitorPlay,
@@ -25,6 +23,7 @@ import { Elapsed } from '../RunActivity';
 import { reason } from '../bridge';
 import { agentCall, type AgentTurn, type FileItem } from './session';
 import { Evidence } from './Evidence';
+import { Development } from './Development';
 import { Attachments } from './Attachments';
 
 function decodeLink(path: string) {
@@ -39,6 +38,8 @@ const states: Record<string, string> = {
   running: '正在执行',
   approval: '等待确认',
   handed: '已转入开发流程',
+  ready: '研发验收通过，等待继续',
+  invalidated: '研发验收已变化',
   completed: '已完成',
   question: '需要补充',
   paused: '已暂停',
@@ -60,6 +61,7 @@ const externalState: Record<string, string> = {
 };
 function progress(turn: AgentTurn): { label: string; detail?: string } {
   if (turn.status !== 'completed') return { label: states[turn.status] };
+  if (turn.workflow?.report?.verified) return { label: '已核对研发交付' };
   if (turn.publication) return { label: '已核对作品' };
   if (!turn.files.length) return { label: '已回复' };
   if (!turn.verification) return { label: '已生成文件' };
@@ -84,6 +86,7 @@ type Props = {
   resumeLabel?: string;
   materials: (id: string) => void;
   develop: (turn: AgentTurn) => void;
+  refresh: () => void;
   error: (message: string) => void;
 };
 type Sheet = { name: string; rows: string[][]; count: number };
@@ -313,6 +316,7 @@ export function Turn({
   resumeLabel,
   materials,
   develop,
+  refresh,
   error,
 }: Props) {
   const [detail, display] = useState<View>();
@@ -367,7 +371,12 @@ export function Turn({
         <span>Taskflow</span>
         {firstCall && (
           <small className="speakerModel">
-            {firstCall.model} {firstCall.executor === 'native' ? '原生' : ''}
+            {firstCall.model}{' '}
+            {firstCall.executor === 'native'
+              ? '原生'
+              : firstCall.executor === 'managed'
+                ? 'Taskflow 托管'
+                : ''}
           </small>
         )}
       </div>
@@ -488,20 +497,7 @@ export function Turn({
           <span>{turn.issue}</span>
         </div>
       )}
-      {turn.proposal && (
-        <div className="agentProposal">
-          <p>{turn.proposal.request}</p>
-          {turn.proposal.runId ? (
-            <small>已关联开发记录　{turn.proposal.runId}</small>
-          ) : (
-            <button disabled={disabled} onClick={() => develop(turn)}>
-              <GitFork />
-              核对开发方案
-              <ArrowUpRight />
-            </button>
-          )}
-        </div>
-      )}
+      <Development turn={turn} disabled={disabled || running} open={() => develop(turn)} refresh={refresh} />
       {turn.publication && (
         <div className="agentProposal">
           <p>
@@ -573,6 +569,16 @@ export function Turn({
                   {c.width}px 截图
                 </button>
               ))}
+              {!!page.checks[0]?.checked.length && (
+                <details>
+                  <summary>双宽度操作记录</summary>
+                  {page.checks.map((c) => (
+                    <p key={c.width}>
+                      {c.width}px · {c.checked.join(' → ')}
+                    </p>
+                  ))}
+                </details>
+              )}
             </div>
           ))}
           {turn.files.length > latest.length && (
@@ -608,10 +614,10 @@ export function Turn({
             {copied ? <Check /> : <Copy />}
           </button>
         )}
-        {['failed', 'interrupted', 'paused', 'limited'].includes(turn.status) && !turn.unsafe && (
+        {['failed', 'interrupted', 'paused', 'limited', 'ready'].includes(turn.status) && !turn.unsafe && (
           <button disabled={disabled} onClick={resume}>
             <Play />
-            {resumeLabel || '核对后继续'}
+            {turn.status === 'ready' ? '确认用量并继续后续工作' : resumeLabel || '核对后继续'}
           </button>
         )}
       </div>

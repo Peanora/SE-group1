@@ -491,6 +491,48 @@
   color: var(--blue-ink);
   background: var(--blue-soft);
 }
+.agentProposal.development {
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+.development p { white-space: pre-wrap; }
+.development .developmentWarning {
+  color: var(--warn);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.development details { margin: 8px 0; font-size: 13px; }
+.development summary { cursor: pointer; }
+.developmentTask {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  margin-top: 6px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--line);
+}
+.developmentTask strong { font-weight: 500; }
+.developmentTask small { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
+.developmentLine, .developmentRow {
+  display: flex;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.developmentLine { font-size: 13px; }
+.developmentLine strong { color: var(--ink); }
+.developmentRow {
+  padding: 5px 0;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+}
+.developmentTrack { display: flex; gap: 4px; margin: 9px 0; }
+.developmentTrack span { flex: 1; border-radius: 3px; height: 5px; background: var(--line-strong); }
+.developmentTrack [data-stage=passed] { background: var(--blue-ink); }
+.developmentTrack [data-stage=running] { background: var(--muted); }
+.developmentTrack :is([data-stage=failed], [data-stage=awaiting_approval], [data-stage=awaiting_human]) {
+  background: var(--warn);
+}
 .agentIssue {
   color: var(--warn);
   align-items: flex-start;

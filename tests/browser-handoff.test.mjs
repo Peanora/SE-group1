@@ -5,6 +5,24 @@ import { createHash } from 'node:crypto';
 import { caseEvidence } from '../lib/agentic/acceptance/playwright-evidence.mjs';
 import { computeSourceHash } from '../lib/agentic/coder/workspace.mjs';
 import { rewindCheckpoint } from '../lib/agentic/delivery/checkpoint.mjs';
+import { runStaticAudit } from '../lib/agentic/static-audit.mjs';
+import { ACCEPTANCE_POLICY_HASH } from '../lib/agentic/acceptance/validation.mjs';
+
+test('restarting a frozen candidate carries the static blockers into Dev without approving checks', () => {
+  const files = [{ path: 'src/app.mjs', content: 'export const list = db => db.prepare(\x60SELECT \x24{1}\x60).all();' }];
+  const candidate = { status: 'completed', files, candidateCommit: 'b'.repeat(40), sourceHash: computeSourceHash(files) };
+  const data = { candidate, staticAudit: runStaticAudit(files), policyHash: ACCEPTANCE_POLICY_HASH };
+  const checksum = createHash('sha256').update(JSON.stringify(data)).digest('hex');
+  const cp = { priorNodeTraces: {}, greenfieldSnapshot: { execution: { ...data, checksum } } };
+  const next = rewindCheckpoint(cp, 'coding').greenfieldSnapshot;
+  assert.equal(next.execution, undefined);
+  assert.equal(next.codingDraft.fromFrozenCandidate, true);
+  assert.deepEqual(next.codingDraft.feedback.staticBlockers, data.staticAudit.findings);
+  assert.equal(next.codingDraft.feedback.staticBlockers[0].ruleId, 'SQL_TEMPLATE_CONCAT');
+  assert.equal(next.codingDraft.feedback.staticBlockers[0].line, 1);
+  cp.greenfieldSnapshot.execution.staticAudit.findings.length = 0;
+  assert.throws(() => rewindCheckpoint(cp, 'coding'), /变化/u);
+});
 
 test('healer sees dynamic button names and the furthest step reached before a regression', () => {
   const files = [

@@ -114,7 +114,7 @@ function App({
   const ctx = useRunContext();
   const { project, projects, currentRun: run, automatic: ad, activeRunStatus: status } = ctx;
   const pid = project?.id;
-  const agent = useAssistant(pid,setError);
+  const agent = useAssistant(pid, setError, run ? run.id + '/' + status : undefined);
   const conversation = project?.source?.filename === '会话.md';
   const [prefs, save] = useState(initial);
   const [theme, setTheme] = useState<ThemeMode>(initial.theme === 'dark' ? 'dark' : 'light');
@@ -456,7 +456,10 @@ function App({
       runId: run?.id,
       status,
       text,
-      proposalId:proposal?.id,template:proposal?.proposal?.template,
+      proposalId: proposal?.id,
+      template: proposal?.proposal?.template,
+      workflow: Boolean(proposal?.workflow),
+      recommendedVersionId: proposal?.workflow?.recommended?.id,
       challenge:
         status === 'awaiting_prd_approval'
           ? ((ad?.prdApproval ?? run?.prdApproval)?.challengeId ?? undefined)
@@ -509,6 +512,7 @@ function App({
       readOnly: quick.readOnly, workers: quick.workers, execute: quick.execute });
   }
   function canResumeDirectly(turn: AgentTurn) {
+    if (turn.workflow) return false;
     const info = quick.brief;
     return !!info && !quick.pending && !turn.external && !turn.calls.some(c => c.unknown)
       && info.workers === turn.workers && info.readOnly === turn.readOnly
@@ -581,6 +585,13 @@ function App({
   }
   async function prepareDevelopment(turn:AgentTurn) {
     if(!pid||!project||!turn.proposal)return;
+    if (turn.proposal.runId) {
+      await ctx.loadProject(pid, turn.proposal.runId);
+      await agent.refresh();
+      setFocus(turn.workflow?.report?.phase || '');
+      showPane('flow');
+      return;
+    }
     const text=turn.proposal.request;
     if(run){
       const action=await desktop<Intent>('route',thread);
@@ -622,7 +633,7 @@ function App({
     if (request?.action !== 'pause') setPending('');
     await note(text, true, id);
     await ctx.loadProject(pid, id);
-    if(request?.proposalId&&id){
+    if (request?.proposalId && id && request.action !== 'pause') {
       try{
         agent.merge(await desktop<AgentTurn>('assistant',{verb:'link',projectId:pid,id:request.proposalId,runId:id}));
         setMode('auto');
@@ -933,6 +944,7 @@ function App({
                         .sort((a,b)=>('created' in a?a.created:a.time).localeCompare('created' in b?b.created:b.time))
                         .map(m=>'goal' in m?
                           <Turn key={m.id} turn={m} disabled={busy||!!agent.running&&agent.running.id!==m.id}
+                            refresh={()=>void perform(agent.refresh)}
                             resume={()=>resumeTurn(m)}
                             resumeLabel={canResumeDirectly(m) ? '继续 · 最多 ' + quick.cap + ' 次' : undefined}
                             reply={mode==='auto' && m.id===quick.pending?.id ? text=>{

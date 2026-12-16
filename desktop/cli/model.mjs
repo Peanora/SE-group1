@@ -240,6 +240,12 @@ export function buildPrompt(body, readOnly = false) {
       ? 'The tools are virtual Taskflow functions executed only by the caller. Return exactly one JSON object without markdown. Request one or more listed functions using {"calls":[{"name":"function_name","arguments":{"key":"value"}}]}. If no tool is needed return {"content":"answer"}. Use exact schema names and argument types. Respect tool_choice. To finish a workflow that requires finish, call its finish function.'
       : 'Return the requested response directly. Do not wrap it in a transport envelope.',
     body.response_format ? 'Return valid JSON only.' : '',
+    !readOnly && body.max_tokens
+      ? 'The whole turn, including reasoning, must fit within ' + body.max_tokens +
+        ' output tokens. Aim for under ' + Math.floor(body.max_tokens * 0.55) +
+        ' tokens of visible output. Keep every required field, use concise values, avoid repeating source material.' +
+        (withTools ? ' Split large edits across tool turns, using complete calls.' : '')
+      : '',
     JSON.stringify({
       messages: body.messages,
       tools: body.tools,
@@ -281,7 +287,7 @@ function summarizeCliStderr(stderr) {
     .find((s) => s && !s.startsWith('at ') && !s.startsWith('Debugger'));
   return line ? `（${line.slice(0, 160)}）` : '';
 }
-async function runCodex(item, body, input, signal, run) {
+async function runCodex(item, body, input, signal, run, reportLength) {
   const config = {
     baseUrl: CODEX_MODEL_ENDPOINT,
     apiKey: '',
@@ -302,14 +308,17 @@ async function runCodex(item, body, input, signal, run) {
     }),
   });
   const row = await response.json();
+  // Keep the measured receipt, never parse or execute a truncated action.
+  if (reportLength && row.choices[0].finish_reason === 'length')
+    return { text: '', usage: row.usage, truncated: true };
   if (row.choices[0].finish_reason !== 'stop') throw invalid();
   return textOnly(row.choices[0].message.content, row.usage);
 }
-async function invoke(item, body, signal, run, onChunk) {
+async function invoke(item, body, signal, run, onChunk, reportLength = false) {
   signal?.throwIfAborted();
   const input = buildPrompt(body);
   if (Buffer.byteLength(input) > limit) throw Error('当前请求超过本机 CLI 的输入范围。');
-  if (item.key === 'codex') return runCodex(item, body, input, signal, run);
+  if (item.key === 'codex') return runCodex(item, body, input, signal, run, reportLength);
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'taskflow-cli-'));
   let clear = true;
   try {
@@ -593,7 +602,9 @@ export function createCliConfig(item, run = runProcess) {
       throw invalid();
     const body = parse(init.body);
     if (body.model !== item.model || !Array.isArray(body.messages)) throw invalid();
-    const { text, usage } = await invoke(item, body, init.signal, run);
+    const { text, usage, truncated } = await invoke(item, body, init.signal, run, undefined, true);
+    if (truncated)
+      return Response.json({ choices: [{ message: { content: '' }, finish_reason: 'length' }], usage });
     const message = body.tools?.length ? decodeTools(text, body) : { content: text };
     const finishReason =
       usage?.completion_tokens > body.max_tokens ? 'length' : message.tool_calls ? 'tool_calls' : 'stop';

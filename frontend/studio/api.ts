@@ -86,6 +86,7 @@ export const studioApi = {
       workflowTemplate?: 'standard' | 'fast';
       requirePrdApproval?: boolean;
       workflowVersionId?: string;
+      assistantTicket?: { turnId: string; ticket: string };
       executionMode?: ExecutionMode;
       targetRepoPath?: string;
       sourceCommit?: string | null;
@@ -100,6 +101,7 @@ export const studioApi = {
         specificationReview: 'required',
         ...(payload.modelSelection ? { modelSelection: payload.modelSelection } : {}),
         ...(payload.workflowVersionId ? { workflowVersionId: payload.workflowVersionId } : {}),
+        ...(payload.assistantTicket ? { assistantTicket: payload.assistantTicket } : {}),
         ...(payload.executionMode ? { executionMode: payload.executionMode } : {}),
         ...(payload.targetRepoPath ? { targetRepoPath: payload.targetRepoPath } : {}),
         ...(payload.sourceCommit ? { sourceCommit: payload.sourceCommit } : {}),

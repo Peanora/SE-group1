@@ -1,0 +1,164 @@
+import { ArrowUpRight, GitFork, RefreshCw } from 'lucide-react';
+import { labels, stageLabel, stageState } from '../bridge';
+import type { AgentTurn, DevelopmentWork } from './session';
+
+const checks: Record<string, string> = { http: '接口', browserSuite: '浏览器', contractSuite: '合同' };
+const executors = { managed: 'Taskflow 托管', native: '原生 Agent', mixed: '含原生 Agent' };
+
+type Props = {
+  turn: AgentTurn;
+  disabled: boolean;
+  open: () => void;
+  refresh: () => void;
+};
+
+function WorkList({ work, previous = false }: { work: DevelopmentWork; previous?: boolean }) {
+  return (
+    <details className="developmentWork">
+      <summary>
+        {previous ? '返工前的研发分工' : '研发分工'}　{work.passed}/{work.total} 项通过 · {work.parallelBatches} 个并行批次有记录
+      </summary>
+      {previous && <p>这些提交属于返工前的版本。请在节点与验收记录中核对当前版本。</p>}
+      {work.tasks.map((task) => (
+        <div key={task.id} className="developmentTask">
+          <strong>
+            {task.id}　{task.title}
+          </strong>
+          <span>{task.status ? labels[task.status] || task.status : '待回传'}</span>
+          <small>
+            {task.after.length ? '依赖 ' + task.after.join('、') : '无前置任务'}
+            {task.batch && ' · 并行批次 ' + task.batch}
+            {task.commit && <span title={task.commit}> · 提交 {task.commit.slice(0, 8)}</span>}
+          </small>
+        </div>
+      ))}
+      {work.tasks.length < work.total && <p>其余任务请在开发流程中查看。</p>}
+    </details>
+  );
+}
+
+export function Development({ turn, disabled, open, refresh }: Props) {
+  const { proposal, workflow, invalidated } = turn;
+  if (!proposal) return null;
+  const { runId, request } = proposal;
+  const report = workflow?.report;
+  const work = report?.work;
+  const verified = report?.verified && !invalidated;
+  const state = invalidated
+    ? '验收已变化'
+    : verified
+      ? '已核对交付'
+      : report?.status === 'completed'
+        ? '未通过交付核对'
+        : report && (labels[report.status] || report.status);
+  const version = report?.version || (report?.template === 'fast' ? '快速流程' : '标准流程');
+  const phase = report?.phase;
+  const enabled = report?.nodes ?? [];
+  const passed = enabled.filter((n) => n.status === 'passed').length;
+  const edition = report?.archive || report?.commit;
+  return (
+    <section className="agentProposal development" aria-label="软件工作流">
+      {report && (
+        <>
+          <div className="developmentLine">
+            <GitFork />
+            <strong>{version}</strong>
+            <span>{state}</span>
+            {enabled.length > 0 && (
+              <span>
+                {passed}/{enabled.length} 节点通过
+              </span>
+            )}
+            {phase && !verified && <span>{stageLabel(phase)}</span>}
+          </div>
+          {enabled.length > 0 && (
+            <div className="developmentTrack" aria-label="工作流进度">
+              {enabled.map((n) => {
+                const status = stageState(n.id, phase ?? '', report.status, n.status);
+                return (
+                  <span key={n.id} data-stage={status} title={n.title + ' · ' + (labels[status] || status)} />
+                );
+              })}
+            </div>
+          )}
+          {report.warnings?.map((message, i) => (
+            <p className="developmentWarning" key={i}>
+              {message}
+            </p>
+          ))}
+          {work && (!workflow?.previousWork || work.tasks.some((task) => task.status)) && <WorkList work={work} />}
+          {workflow?.previousWork && <WorkList work={workflow.previousWork} previous />}
+          <details>
+            <summary>节点与验收记录</summary>
+            {report.executor && <p>工作流执行配置　{executors[report.executor]}</p>}
+            {enabled.map((n) => {
+              const status = stageState(n.id, phase ?? '', report.status, n.status);
+              return (
+                <div className="developmentRow" key={n.id}>
+                  <span>{n.title || stageLabel(n.id)}</span>
+                  <span>
+                    {n.attempt > 1 ? '第 ' + n.attempt + ' 次 · ' : ''}
+                    {labels[status] || status}
+                  </span>
+                </div>
+              );
+            })}
+            {report.checks?.map((c) => (
+              <p key={c.id} title={c.cases?.join('\n')}>
+                {checks[c.id] || c.id}　通过 {c.passed ?? '未知'} · 失败 {c.failed ?? '未知'}
+                {c.skipped === true && ' · 整组跳过'}
+                {typeof c.skipped === 'number' && ' · 跳过 ' + c.skipped}
+                {c.notRun != null && ' · 未运行 ' + c.notRun}
+              </p>
+            ))}
+            {report.coldStart != null && <p>冷启动检查　{report.coldStart ? '通过' : '未通过'}</p>}
+            {!!report.attempts?.length && <p>记录了 {report.attempts.length} 轮开发与验收尝试</p>}
+            {report.calls != null && (
+              <p>
+                研发流程记录了 {report.calls} 次调用尝试
+                {!!report.unknownUsageCalls && `，其中 ${report.unknownUsageCalls} 次用量未知`}
+              </p>
+            )}
+            <p>运行　{runId}</p>
+            {report.revision && <p>需求版本　{report.revision}</p>}
+            {report.graphHash && <p>工作流摘要　{report.graphHash}</p>}
+            {verified && edition && (
+              <p>
+                {report.archive ? '交付包 SHA-256' : '候选提交'}　{edition}
+              </p>
+            )}
+          </details>
+        </>
+      )}
+      {runId ? (
+        <details>
+          <summary>原开发提案</summary>
+          <p>{request}</p>
+          {!report && <small>已关联开发记录　{runId}</small>}
+        </details>
+      ) : (
+        <p>{request}</p>
+      )}
+      {!!workflow?.sources.length && <p>引用成果　{workflow.sources.map((f) => f.path).join('、')}</p>}
+      {!runId && workflow?.recommended && (
+        <p>
+          Agent 建议选用 {workflow.recommended.tag} · {workflow.recommended.label}
+          ，请在开发工作流中核对并选择。
+        </p>
+      )}
+      <div className="developmentLine">
+        <button disabled={disabled || (!runId && turn.disconnected)} onClick={open}>
+          {!runId && <GitFork />}
+          {runId ? '打开开发流程' : '核对开发方案'}
+          <ArrowUpRight />
+        </button>
+        {(report || workflow?.ticket) && (
+          <button disabled={disabled} onClick={refresh} title="只读取已保存的记录，不调用模型">
+            <RefreshCw />
+            更新记录
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}

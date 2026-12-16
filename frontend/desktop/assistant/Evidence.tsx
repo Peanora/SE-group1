@@ -20,6 +20,8 @@ const states: Record<string, string> = {
   running: '执行中',
   interrupted: '已中断',
   stale: '需复核',
+  approval: '待确认开发',
+  waiting: '等待研发验收',
 };
 const role: Record<string, string> = { spec: '研究', planning: '分析', review: '复核' };
 const origin: Record<string, string> = {
@@ -27,6 +29,7 @@ const origin: Record<string, string> = {
   original: '原测试',
   agent: '补充检查',
   platform: '自动检查',
+  workflow: '研发验收',
 };
 const label = (state: string) => states[state] || state;
 const displayPath = (path: string) => path.replace(/^@\//u, '').replace(/^attachment:/u, '附件 · ');
@@ -56,9 +59,11 @@ function Node({ item, newer }: { item: Route; newer: boolean }) {
       </summary>
       <div>
         <p>
-          {item.kind === 'local' ? '本地工具' : worker}
+          {item.kind === 'local' ? '本地工具' : item.kind === 'development' ? '软件工作流' : worker}
+          {item.wave !== undefined && ' · 第 ' + (item.wave + 1) + ' 层'}
           {item.needs.length ? '　' + item.needs.join(' / ') : ''}
         </p>
+        {item.reason && <p>{item.reason}</p>}
         {item.after.length > 0 && <p>依赖　{item.after.join('、')}</p>}
         {!!item.files?.length && <p>已纳入　{item.files.join('、')}</p>}
         {item.detail && <pre>{item.detail}</pre>}
