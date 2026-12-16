@@ -102,6 +102,25 @@ test('SSE live patching updates node logs/status in-place and triggers full refr
   assert.equal(afterTerminal.status, 'completed');
 });
 
+test('a status-only event cannot open an approval dialog with the previous round or node', async () => {
+  const { applySseFrameToRun, applySseFrameToAutomatic, needsFullRefreshOnFrame, mergeDelivery } =
+    await loadFrontendModule('frontend/studio/RunContext.tsx');
+  const automaticDelivery = { status: 'running', prdApproval: { status: 'revising', round: 2, prdHash: 'old' } };
+  const run = { id: 'r', projectId: 'p', status: 'running', currentNodeId: 'meeting', automaticDelivery };
+  for (const status of ['awaiting_prd_approval', 'awaiting_human']) {
+    const frame = { runId: 'r', projectId: 'p', eventType: 'run.status', nodeId: 'meeting', status };
+    assert.equal(needsFullRefreshOnFrame(frame), true);
+    assert.equal(applySseFrameToRun(run, frame).automaticDelivery.status, 'running');
+    assert.equal(applySseFrameToRun(run, frame).status, 'running');
+    assert.equal(applySseFrameToAutomatic(automaticDelivery, frame).status, 'running');
+  }
+  const full = { status: 'awaiting_prd_approval', prdApproval: { status: 'pending', round: 2, prdHash: 'new', challengeId: 'current' } };
+  const fresh = mergeDelivery({ ...run, automaticDelivery: full }, automaticDelivery);
+  assert.equal(fresh.status, 'awaiting_prd_approval');
+  assert.equal(fresh.prdApproval.challengeId, 'current');
+  assert.equal(fresh.prdApproval.prdHash, 'new');
+});
+
 test('deriveDiagnostics returns structured diagnostics and synthesizes fallback from failed traces', async () => {
   const { deriveDiagnostics } = await loadFrontendModule('frontend/studio/DiagnosticActionCard.tsx');
   const structured = deriveDiagnostics({

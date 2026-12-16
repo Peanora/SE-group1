@@ -58,7 +58,15 @@ function patchNodeTrace(traces: Record<string, NodeTrace> | null | undefined, fr
   return traces ?? null;
 }
 
+// Gate events omit the new challenge and revision. The forced refresh in
+// useRunLiveStream applies the decision and its approval data together.
+function requiresGateSnapshot(frame: SseEventFrame) {
+  return frame.eventType === 'run.status'
+    && (frame.status === 'awaiting_prd_approval' || frame.status === 'awaiting_human');
+}
+
 export function applySseFrameToRun(run: RunRecord, frame: SseEventFrame): RunRecord {
+  if (requiresGateSnapshot(frame)) return run;
   const nextTraces = patchNodeTrace(run.nodeTraces, frame);
   if (frame.eventType === 'run.status') {
     const nextStatus = typeof frame.status === 'string' ? frame.status : run.status;
@@ -93,6 +101,7 @@ export function applySseFrameToRun(run: RunRecord, frame: SseEventFrame): RunRec
 
 export function applySseFrameToAutomatic(ad: AutomaticDeliveryStatus | null, frame: SseEventFrame): AutomaticDeliveryStatus | null {
   if (!ad) return null;
+  if (requiresGateSnapshot(frame)) return ad;
   const nextTraces = patchNodeTrace(ad.nodeTraces, frame);
   if (frame.eventType === 'run.status') {
     return {
