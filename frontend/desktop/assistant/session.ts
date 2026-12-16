@@ -10,7 +10,13 @@ export type FileItem = {
   origin?: string;
   check: { summary: string };
 };
-export type Upload = { path: string; size: number; hash: string; data: string };
+export type Upload = { path: string; size: number; hash: string; data: string; acceptance?: boolean };
+export const uploadDescriptor = ({ path, size, hash, acceptance }: Upload) => ({
+  path,
+  size,
+  hash,
+  ...(acceptance ? { acceptance: true } : {}),
+});
 export type Step = {
   id: string;
   agent: string;
@@ -19,6 +25,51 @@ export type Step = {
   status: string;
   time: string;
   tool?: string;
+};
+export type ProgramRun = {
+  id: string;
+  agent: string;
+  path: string;
+  command: string;
+  phase: 'tool' | 'gate';
+  temporary?: boolean;
+  codeHash: string;
+  caseId?: string;
+  stdin?: string;
+  expect?: string;
+  args?: string;
+  supersededBy?: string;
+  status: string;
+  started: string;
+  isolation?: string;
+  exitCode?: number | null;
+  durationMs?: number;
+  stdout?: string;
+  stderr?: string;
+  error?: string;
+  inputHash: string;
+  outputHash?: string;
+  inputs: { path: string; hash: string }[];
+  produced?: { path: string; hash: string }[];
+};
+export type Route = {
+  id: string;
+  goal: string;
+  kind: 'local' | 'worker';
+  started?: string;
+  created: string;
+  after: string[];
+  status: string;
+  needs: string[];
+  attempt: number;
+  workerId?: number;
+  role?: string;
+  executor?: string;
+  model?: string;
+  files?: string[];
+  detail?: string;
+  evidence?: string;
+  retry?: boolean;
 };
 export type AgentTurn = {
   id: string;
@@ -37,12 +88,19 @@ export type AgentTurn = {
   readOnly: boolean;
   workers: boolean;
   compute: boolean;
+  execute?: boolean;
+  runs?: ProgramRun[];
+  routes?: Route[];
   contribute: boolean;
   required: {
     path: string;
     rows?: number;
     contains?: string;
     sum?: { column: string; value: number };
+    cases?: { stdin: string; stdout: string; args: string[] }[];
+    test?: string;
+    reconcile?: { source: string; column: string; target: string; groupBy?: string; targetGroup?: string };
+    json?: { keys: string[]; equals: unknown };
     interaction?: { click: string; appears: string };
   }[];
   steering: { time: string; text: string; delivered?: string }[];
@@ -57,6 +115,10 @@ export type AgentTurn = {
     allowance: number;
     used?: number;
     files: FileItem[];
+    runs?: ProgramRun[];
+    routeId?: string;
+    verdict?: { accept: boolean; reason: string };
+    reads?: { path: string; hash: string; step: string; tool: string }[];
     evidence?: string;
   }[];
   calls: {
@@ -77,8 +139,15 @@ export type AgentTurn = {
   calculations: { codeHash: string; inputHash: string; outputHash: string; paths: string[] }[];
   inputs: { path: string; hash: string }[];
   references: { path: string; hash: string; id: string; version: number; kind?: string }[];
-  attachments: { path: string; size: number }[];
-  directories: { key: string; prefix: string; deep: boolean; count: number; truncated: boolean; hash: string }[];
+  attachments: { path: string; size: number; acceptance?: boolean }[];
+  directories: {
+    key: string;
+    prefix: string;
+    deep: boolean;
+    count: number;
+    truncated: boolean;
+    hash: string;
+  }[];
   external: boolean;
   disconnected?: boolean;
   pending?: {
@@ -90,8 +159,17 @@ export type AgentTurn = {
     arguments: Record<string, unknown>;
   };
   extensionsLog: { name: string; server: string; status: string; argumentHash: string; requested: string }[];
-  pages: { path: string; engine: string; checks: { width: number; image: { id: string }; checked: string[] }[] }[];
-  verification?: { key: string; inputs: number; files: number; proofs: { checks: string[]; path: string }[] };
+  pages: {
+    path: string;
+    engine: string;
+    checks: { width: number; image: { id: string }; checked: string[] }[];
+  }[];
+  verification?: {
+    key: string;
+    inputs: number;
+    files: number;
+    proofs: { checks: string[]; path: string; source?: string; runId?: string }[];
+  };
   proposal?: { request: string; template: 'standard' | 'fast'; runId?: string };
   publication?: {
     id: string;
@@ -111,6 +189,7 @@ export type PermissionRequest = {
   cap?: number;
   readOnly?: boolean;
   workers?: boolean;
+  execute?: boolean;
 };
 export function agentCall<T>(projectId: string, verb: string, extra: Record<string, unknown> = {}) {
   return desktop<T>('assistant', { ...extra, projectId, verb });
@@ -214,5 +293,14 @@ export function useAssistant(pid: string | undefined, setError: (message: string
     if (!pid || !running) return;
     merge(await agentCall<AgentTurn>(pid, verb, { id: running.id, text }));
   }
-  return { turns: live, ready: !pid || loadedOwner === pid, running, request, setGrant, merge, refresh, control };
+  return {
+    turns: live,
+    ready: !pid || loadedOwner === pid,
+    running,
+    request,
+    setGrant,
+    merge,
+    refresh,
+    control,
+  };
 }

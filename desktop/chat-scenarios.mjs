@@ -168,6 +168,7 @@ export async function checkChat({ launch, close, btn, shot, calls, resize, waitD
   await input().press('Enter');
   await waitDone('completed');
   await page.getByText(finalText).waitFor();
+  assert.match(await page.locator('.agentTrace > summary').last().innerText(), /已回读文件/u);
   assert.equal(await page.locator('.agentTurn').count(), 2);
   assert.equal(await page.locator('.agentTurn').last().getAttribute('id'), original);
   assert.equal(await page.locator('.chatClarification').count(), 1);

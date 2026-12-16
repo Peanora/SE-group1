@@ -506,13 +506,13 @@ function App({
     if (!inputText || busy || loading) return;
     const projectId = pid ?? await create(inputText, undefined, undefined, true);
     agent.setGrant({ projectId, text: inputText, uploads, cap: quick.cap,
-      readOnly: quick.readOnly, workers: quick.workers });
+      readOnly: quick.readOnly, workers: quick.workers, execute: quick.execute });
   }
   function canResumeDirectly(turn: AgentTurn) {
     const info = quick.brief;
     return !!info && !quick.pending && !turn.external && !turn.calls.some(c => c.unknown)
       && info.workers === turn.workers && info.readOnly === turn.readOnly
-      && info.compute === turn.compute && info.contribute === turn.contribute;
+      && info.compute === turn.compute && info.execute === !!turn.execute && info.contribute === turn.contribute;
   }
   function resumeTurn(turn: AgentTurn) {
     if (!canResumeDirectly(turn)) {
@@ -871,6 +871,16 @@ function App({
             ) : (
               <div
                 className="scroll transcript"
+                onClickCapture={e => {
+                  if (!(e.target instanceof Element) || !e.target.closest('.agentTurn summary, .agentEvidence button')) return;
+                  const el = e.currentTarget;
+                  following.current = false;
+                  requestAnimationFrame(() => {
+                    if (!el.isConnected) return;
+                    following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+                    setScrolledUp(!following.current);
+                  });
+                }}
                 onScroll={(e) => {
                   const el = e.currentTarget;
                   following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
@@ -1124,7 +1134,10 @@ function App({
                     input.current?.focus();
                   }}>{quick.pending?'改为新任务':'回到追问'}</button>
                 </div>}
-                {mode==='auto'&&<Attachments files={uploads} remove={name=>setUploads(old=>old.filter(f=>f.path!==name))}/>}
+                {mode==='auto'&&<Attachments files={uploads}
+                  remove={name=>setUploads(old=>old.filter(f=>f.path!==name))}
+                  toggleTest={name=>setUploads(old=>old.map(f=>f.path===name?{...f,acceptance:!f.acceptance}:f))}
+                />}
                 {sourceName && (
                   <div className="attachment">
                     <FileText />

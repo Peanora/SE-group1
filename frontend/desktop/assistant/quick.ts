@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { desktop, reason, type ModelCatalog, type ModelSelection, type Preferences } from '../bridge';
-import { agentCall, type AgentTurn, type Upload } from './session';
+import { agentCall, uploadDescriptor, type AgentTurn, type Upload } from './session';
 
 type Target = {
   role: string;
@@ -10,7 +10,15 @@ type Target = {
   api: boolean;
   reasoningEffort?: string;
 };
+export type Environment = {
+  node?: string;
+  python?: string;
+  packages?: string[];
+  reason?: string;
+  commands: string[];
+};
 export type Brief = {
+  runtime?: Environment;
   stamp: string;
   targets: Target[];
   allowance: number;
@@ -19,6 +27,7 @@ export type Brief = {
   readOnly: boolean;
   workers: boolean;
   compute: boolean;
+  execute: boolean;
   contribute: boolean;
 };
 type Params = {
@@ -34,8 +43,8 @@ type Params = {
   setError: (s: string) => void;
 };
 export const limits = [1, 3, 6, 10, 20];
-const descriptor = ({ path, size, hash }: Upload) => ({ path, size, hash });
 type Delivery = {
+  inspectRuntime?: boolean;
   id?: string;
   selection?: ModelSelection;
   folder?: string;
@@ -44,8 +53,9 @@ type Delivery = {
   readOnly: boolean;
   workers: boolean;
   compute: boolean;
+  execute: boolean;
   contribute: boolean;
-  attachments: ReturnType<typeof descriptor>[];
+  attachments: ReturnType<typeof uploadDescriptor>[];
 };
 type State = { request: Delivery; pid?: string; catalog: ModelCatalog | null; brief?: Brief; issue?: string };
 async function preview(pid: string, request: Delivery) {
@@ -80,6 +90,7 @@ export function useQuickChat({
 }: Params) {
   const [cap, setCap] = useState(initialLimit && limits.includes(initialLimit) ? initialLimit : 6);
   const [readOnly, toggleReadOnly] = useState(false);
+  const [execute, toggleExecute] = useState(true);
   const [workers, toggleWorkers] = useState(true);
   const [ignored, dismiss] = useState('');
   const [state, save] = useState<State>();
@@ -92,13 +103,14 @@ export function useQuickChat({
       id: pending?.id,
       selection,
       limit: cap,
-      attachments: uploads.map(descriptor),
+      attachments: uploads.map(uploadDescriptor),
       readOnly: pending?.readOnly ?? readOnly,
       workers: pending?.workers ?? workers,
       contribute: pending?.contribute ?? (workers && !readOnly),
       compute: pending?.compute ?? true,
+      execute: pending ? !!pending.execute : execute,
     }),
-    [folder, runId, selection, cap, pending, uploads, readOnly, workers],
+    [folder, runId, selection, cap, pending, uploads, readOnly, workers, execute],
   );
   useEffect(() => {
     if (!active || !catalog) return;
@@ -147,6 +159,7 @@ export function useQuickChat({
         info.readOnly !== brief.readOnly ||
         info.workers !== brief.workers ||
         info.compute !== brief.compute ||
+        info.execute !== brief.execute ||
         info.contribute !== brief.contribute
       )
         throw Error('本次用量或服务与原任务不一致，请先核对本轮设置。');
@@ -165,6 +178,9 @@ export function useQuickChat({
     toggleReadOnly,
     workers,
     toggleWorkers,
+    execute,
+    toggleExecute,
+    inspect: async () => (await preview(pid ?? '_new', { ...request, inspectRuntime: true })).runtime,
     retry,
     submit,
     resume,

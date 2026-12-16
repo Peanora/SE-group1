@@ -95,7 +95,7 @@ function parseBlocks(source: string): Block[] {
 type FileOpener = (path: string, label: string) => (() => void) | undefined;
 function inlineTokens(text: string, fileLink?: FileOpener): ReactNode[] {
   const nodes: ReactNode[] = [];
-  const tokenRe = /(\[[^\]\n]{1,180}\]\(@\/[^)\n]{1,360}\)|`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|(?<!\*)\*[^*\n]+\*(?!\*))/g;
+  const tokenRe = /(\[[^\]\n]{1,180}\]\(@\/(?:[^()\n]|\([^()\n]*\)){1,360}\)|`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|(?<!\*)\*[^*\n]+\*(?!\*))/g;
   let last = 0;
   let match: RegExpExecArray | null;
   let idx = 0;

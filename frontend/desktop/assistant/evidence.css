@@ -1,0 +1,254 @@
+.runEnabled {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+.runtimeProbe {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  padding: 4px 8px 0;
+}
+.chatSwitches .runtimeProbe button {
+  color: var(--blue-ink);
+  min-height: auto;
+  padding: 0;
+  width: auto;
+  flex-shrink: 0;
+  font-size: 12px;
+}
+.grantGrid .wideRule {
+  grid-column: 1/-1;
+}
+.grantGrid textarea {
+  display: block;
+  min-width: 0;
+  resize: vertical;
+  min-height: 46px;
+  color: var(--ink);
+  background: var(--surface);
+  font: 13px/1.5 var(--mono);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+.agentAttachments .attachmentTest {
+  border-radius: 5px;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--blue-ink);
+  padding: 1px 6px;
+}
+.agentAttachments button.attachmentTest:hover,
+.agentAttachments .attachmentTest[aria-pressed='true'],
+.agentAttachments small.attachmentTest {
+  background: color-mix(in srgb, var(--blue) 11%, transparent);
+}
+.agentTrace .agentCoverage {
+  margin: 6px 0 10px 23px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.agentEvidence {
+  margin: -12px 0 14px;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+.agentEvidence summary {
+  display: flex;
+  list-style: none;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+.agentEvidence > summary {
+  flex-wrap: wrap;
+}
+.agentEvidence svg {
+  height: 15px;
+  width: 15px;
+  flex-shrink: 0;
+}
+.agentEvidence small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.agentEvidence[open] > summary > svg:first-child {
+  transform: rotate(90deg);
+}
+.agentEvidence summary:hover,
+.agentEvidence details[open] > summary {
+  color: var(--ink);
+}
+.agentEvidence > section {
+  margin: 6px 0 12px 6px;
+  padding: 0 0 0 16px;
+  border-left: 1px solid var(--line);
+}
+.agentEvidence > section > button {
+  font-size: 12px;
+  color: var(--blue-ink);
+  padding: 4px 0;
+  margin-bottom: 4px;
+}
+.agentEvidence b {
+  font-weight: 550;
+  color: var(--ink);
+}
+.agentEvidence .recordLine > summary {
+  padding: 5px 8px;
+  border-radius: 6px;
+  line-height: 1.6;
+}
+.agentEvidence .recordLine > summary:hover {
+  background: var(--hover);
+}
+.recordLine > summary > span {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.recordLine > summary small {
+  flex-shrink: 0;
+}
+.recordLine > div {
+  padding: 2px 8px 10px 31px;
+}
+.recordLine[data-state='failed'] svg,
+.recordLine .runError,
+.recordLine[data-state='failed'] summary > small {
+  color: var(--warn);
+}
+.recordLine[data-state='passed'] svg,
+.recordProofs svg {
+  color: var(--green);
+}
+.recordLine[data-state='running'] svg {
+  color: var(--blue);
+}
+.agentEvidence p {
+  margin: 4px 0;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.recordLine code,
+.recordLine pre,
+.programLine b {
+  font: 12px/1.65 var(--mono);
+}
+.programLine b {
+  font-weight: 600;
+}
+.recordLine pre {
+  color: var(--ink-soft);
+  border-radius: 7px;
+  background: var(--rail);
+  padding: 9px 12px;
+  white-space: pre-wrap;
+  max-height: 220px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 7px 0;
+  user-select: text;
+}
+.recordProofs {
+  margin: 6px 0 0 8px;
+  padding: 8px 0 2px;
+}
+.recordLine + .recordProofs {
+  border-top: 1px solid var(--line-soft);
+}
+.recordProofs p {
+  display: grid;
+  grid-template-columns: auto minmax(58px, auto) 1fr;
+  gap: 8px;
+  align-items: start;
+}
+.recordProofs svg {
+  margin-top: 2px;
+}
+.recordProofs p span:last-child {
+  color: var(--ink-soft);
+}
+
+.recordLine .viewProgram {
+  color: var(--blue-ink);
+  font-size: 13px;
+  padding: 4px 0;
+}
+.recordLine[data-state='stale'] svg {
+  color: var(--amber);
+}
+
+.agentEvidence .recordType {
+  font-size: 12px;
+  font-weight: 550;
+  margin: 8px 0 3px 7px;
+  color: var(--muted);
+}
+.runComparison {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  border: 1px solid var(--line);
+  background: var(--rail);
+  border-radius: 9px;
+  padding: 10px 12px;
+  margin: 0 0 5px;
+  gap: 10px;
+}
+.runComparison div {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+.runComparison div:first-child svg,
+.runComparison span:last-child code {
+  color: var(--green);
+}
+.runComparison span:first-child code {
+  color: var(--warn);
+}
+.runComparison span,
+.runComparison small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.runComparison code {
+  font: 600 13px/1.5 var(--mono);
+}
+.runComparison b {
+  white-space: nowrap;
+}
+.runComparison div:last-child {
+  max-width: 100%;
+  flex-shrink: 1;
+}
+.programContext {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 18px;
+}
+.programContext code {
+  white-space: pre-wrap;
+  color: var(--ink);
+}
+.agentWorkers .runError {
+  color: var(--warn);
+}
+@media (max-width: 860px) {
+  .programLine summary span small {
+    display: none;
+  }
+}

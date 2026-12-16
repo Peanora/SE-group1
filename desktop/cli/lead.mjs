@@ -13,7 +13,7 @@ export const agentBridge = {
     type: 'function',
     name: 'taskflow',
     description:
-      '唯一工作区工具。传入 actions 数组，按先后顺序执行读写、搜索、脚本计算、浏览器验证或子任务委派，实际结果以工具回传为准。',
+      '唯一工作区工具。传入 actions 数组，按先后顺序执行工具发现、读写、搜索、受限程序与测试、浏览器验证、动态任务编排或子任务委派，实际结果以工具回传为准。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -29,6 +29,15 @@ export const agentBridge = {
               cells: { type: 'array', items: { type: 'array' } },
               to: { type: 'string' },
               script: { type: 'string' },
+              command: { type: 'string' },
+              args: { type: 'array', items: { type: 'string' } },
+              stdin: { type: 'string' },
+              expect: { type: 'string' },
+              accept: { type: 'boolean' },
+              reason: { type: 'string' },
+              outputs: { type: 'array', items: { type: 'string' } },
+              reconcile: { type: 'object' },
+              json: { type: 'object' },
               query: { type: 'string' },
               question: { type: 'string' },
               options: { type: 'array', items: { type: 'string' } },
@@ -102,6 +111,7 @@ export function createLeadModels({ workflows, registry, openThread = openAgentTh
       binding,
       turn.readOnly,
       turn.compute,
+      turn.execute,
       turn.workers,
       turn.contribute,
       turn.external?.revision,

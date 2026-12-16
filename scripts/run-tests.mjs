@@ -50,6 +50,7 @@ const INTEGRATION_TESTS = new Set([
   'session-switch.test.mjs',
   'sqlite-store-and-sse.test.mjs',
   'start-local.test.mjs',
+  'agent-core.test.mjs',
   'unified-agent.test.mjs',
   'web-runtime.test.mjs',
   'windows-sandbox.test.mjs',

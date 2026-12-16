@@ -1,10 +1,47 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronRight, LockKeyhole, SlidersHorizontal, X } from 'lucide-react';
+import { Check, ChevronRight, LockKeyhole, SlidersHorizontal, Terminal, X } from 'lucide-react';
 import type { ModelCatalog } from '../bridge';
-import { limits, type Brief, type QuickChat } from './quick';
+import { limits, type Brief, type Environment, type QuickChat } from './quick';
 
 const roles: Record<string, string> = { lead: '主 Agent', spec: '研究', planning: '分析', review: '复核' };
+function RuntimeProbe({ quick }: { quick: QuickChat }) {
+  const [busy, setBusy] = useState(false);
+  const [result, save] = useState<Environment>();
+  const [error, showError] = useState('');
+  const inspect = async () => {
+    setBusy(true);
+    save(undefined);
+    showError('');
+    try {
+      save(await quick.inspect());
+    } catch {
+      showError('检查未完成，请重试。');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="runtimeProbe">
+      <button type="button" onClick={() => void inspect()} disabled={busy}>
+        {busy ? '正在检查…' : result ? '重新检查' : '检查运行环境'}
+      </button>
+      <small role="status">
+        {error ||
+          result?.reason ||
+          (result
+            ? [
+                'Node ' + result.node,
+                result.python ? 'Python ' + result.python : '未检测到 Python',
+                result.packages?.join('、'),
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            : '只检查本机，不调用模型')}
+      </small>
+    </div>
+  );
+}
 function provider(target: Brief['targets'][number], catalog: ModelCatalog | null) {
   if (target.api) {
     const entry = catalog?.providers.find((p) => p.id === target.targetId);
@@ -116,6 +153,10 @@ export function ChatOptions({ quick, catalog, disabled, custom, canReview }: Pro
                   <SlidersHorizontal />
                   需要时分派子任务 {quick.workers && <Check />}
                 </button>
+                <button aria-pressed={quick.execute} onClick={() => quick.toggleExecute(!quick.execute)}>
+                  <Terminal /> 断网副本中运行程序和测试 {quick.execute && <Check />}
+                </button>
+                {quick.execute && <RuntimeProbe quick={quick} />}
               </div>
             )}
             {info && !info.workers && quick.workers && !quick.pending && (
@@ -183,11 +224,13 @@ export function SendNotice({ quick, catalog }: Pick<Props, 'quick' | 'catalog'>)
         receivers +
         '。' +
         (api ? 'API 可能产生费用。' : '') +
+        (info.execute ? '允许在断网副本运行程序，原目录只读。' : '不运行程序。') +
         '按请求或原生回合计数。'
       }
     >
       <span className="quickProviders">{receivers}</span>
       {api && <b>可能计费</b>}
+      {info.execute && <Terminal className="runEnabled" aria-label="允许在副本中运行程序" />}
       <span>
         {verb} {info.allowance} 次
       </span>

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, Check, FolderOpen, LoaderCircle, X } from 'lucide-react';
 import { WorkflowControls, type WorkflowControlsProps } from '../WorkflowControls';
 import { desktop, reason } from '../bridge';
-import { agentCall, type AgentTurn, type PermissionRequest } from './session';
+import { agentCall, uploadDescriptor, type AgentTurn, type PermissionRequest } from './session';
 import { Criteria, emptyCriterion, requirements } from './Criteria';
 import { Attachments } from './Attachments';
 
@@ -28,6 +28,7 @@ export function Grant({ request, controls, folder, runId, cancel, started, pick 
   const [workers, setWorkers] = useState(existing?.workers ?? request.workers ?? true);
   const [contribute, setContribute] = useState(existing?.contribute ?? true);
   const [compute, setCompute] = useState(existing?.compute ?? true);
+  const [execute, setExecute] = useState(existing ? !!existing.execute : (request.execute ?? true));
   const [external, setExternal] = useState(existing?.external ?? false);
   const [limit, setLimit] = useState(String(request.cap ?? 6));
   const [criteria, setCriteria] = useState([emptyCriterion()]);
@@ -43,11 +44,12 @@ export function Grant({ request, controls, folder, runId, cancel, started, pick 
       runId,
       selection: controls.selection,
       folder,
-      attachments: request.uploads?.map(({ path, size, hash }) => ({ path, size, hash })),
+      attachments: request.uploads?.map(uploadDescriptor),
       readOnly,
       workers,
       contribute: workers && !readOnly && contribute,
       compute,
+      execute,
       external: external && !readOnly,
       limit: Number(limit),
       required: existing?.required ?? (readOnly ? [] : requirements(criteria)),
@@ -63,6 +65,7 @@ export function Grant({ request, controls, folder, runId, cancel, started, pick 
       workers,
       contribute,
       compute,
+      execute,
       external,
       limit,
       criteria,
@@ -152,7 +155,11 @@ export function Grant({ request, controls, folder, runId, cancel, started, pick 
             </label>
             <label>
               <input type="checkbox" checked={compute} onChange={(e) => setCompute(e.target.checked)} />
-              允许在隔离环境计算
+              允许用 JavaScript 计算数据
+            </label>
+            <label>
+              <input type="checkbox" checked={execute} onChange={(e) => setExecute(e.target.checked)} />
+              在断网副本中运行程序和测试，保留原件
             </label>
             <label>
               <input type="checkbox" checked={workers} onChange={(e) => setWorkers(e.target.checked)} />

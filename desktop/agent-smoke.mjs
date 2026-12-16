@@ -8,6 +8,9 @@ import { digest } from '../lib/agentic/workspace/library.mjs';
 import { parseWorkbook } from '../lib/agentic/workspace/tables.mjs';
 import { chatReply, checkChat } from './chat-scenarios.mjs';
 
+import { coreReply, checkCore } from './core-scenarios.mjs';
+
+const coreOnly=process.argv.includes('--core');
 const chatOnly = process.argv.includes('--chat');
 const temp = await mkdtemp(path.join(tmpdir(), 'tf-unified-smoke-'));
 const folder = path.join(temp, 'survey'),
@@ -28,6 +31,7 @@ function reply(body) {
   const text = body.messages.at(-1).content;
   const data = JSON.parse(body.messages[1].content.split('\n').slice(1).join('\n'));
   assert.ok(!JSON.stringify(data).includes('no-secret-data'));
+  if (coreOnly) return coreReply(text, data);
   if (chatOnly) return chatReply(text, data);
   if (text.includes('缺少配图')) {
     if (!data.latest.length) return { plan: '先核对表格与文件名', actions: [{ tool: 'read', path: '记录.csv' }] };
@@ -154,7 +158,7 @@ const server = createServer(async (req, res) => {
     res.end();
   }
 });
-const executablePath = process.argv.slice(2).find((arg) => arg !== '--chat');
+const executablePath = process.argv.slice(2).find((arg) => !['--chat','--core'].includes(arg));
 let app, page;
 async function shot(name) {
   if (!screen || !page) return;
@@ -505,8 +509,10 @@ try {
   await writeFile(path.join(folder, 'a.jpg'), 'fixture picture');
   await writeFile(path.join(folder, '.env'), 'no-secret-data');
   await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
-  if (chatOnly) {
-    await checkChat({
+  if (chatOnly || coreOnly) {
+    const check = coreOnly ? checkCore : checkChat;
+    await check({
+      send,
       launch: async () => {
         await launch();
         return page;
@@ -519,7 +525,7 @@ try {
       waitDone,
     });
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ test: 'desktop quick chat', simulation: calls.length, errors }));
+    console.log(JSON.stringify({ test: coreOnly ? 'desktop agent core' : 'desktop quick chat', simulation: calls.length, errors }));
   } else await run();
 } catch (error) {
   await shot('error').catch(() => {});

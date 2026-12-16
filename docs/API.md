@@ -17,6 +17,14 @@
 | `script`、`artifact`、`shot` | 按脚本摘要或文件 ID 读取已记录的脚本、文本、表格、图像和截图 |
 | `preview`、`export` | 仅开放已完成的交付版本。主进程在独立窗口预览页面，或经另存对话框写入新文件并比对摘要 |
 
+**通用会话的程序和编排能力**
+
+- `execute: true` 独立于 `compute`，必须随本轮权限一同确认。缺省为关闭，桌面快捷会话会显式提交打开状态。仅 `brief` 接受 `inspectRuntime: true`，返回 `runtime.commands`、解释器版本、可发现的包名或不可用原因。旧任务续办复用旧权限。
+- `attachments` 的每个描述项包含 `path`、`size`、`hash`。仅用户明确选择时附上 `acceptance: true`，将该 Node 或 Python 测试绑定到最终交付文件。需允许执行且不能只读。预览、授权、启动时的用途必须一致。续办保留原标记，追问时可以补充新测试。模型会看到 `permissions.acceptanceTests`，不能自己添加或撤销。用法与示例见[验收附件](AGENT_CORE.md)。
+- `required[]` 可带 `test`、`cases: [{stdin, stdout, args}]`、`json: {keys, equals}` 或 `reconcile: {source, column, target, groupBy, targetGroup}`。分组列可省略。外部测试和来源表由报价和启动共同锁定。原始文件使用相对路径，附件用 `attachment:` 前缀。
+- 工具动作由执行循环接收。原生适配器经动态工具回调传入，托管模型经结构化回复传入。两端共享 `discover`、`run`、`route`、`verdict` 等[动作约定](AGENT_CORE.md)。没有新增可远程执行命令的接口。
+- `status` 可返回 `runs`、`routes`、`workersLog[].reads`、`workersLog[].verdict` 与 `verification.proofs`。程序和工具步骤分开记录。临时源代码按本轮 `codeHash` 通过 `script` 单独读取。程序复跑规则与内部任务队列不随状态下发。
+
 「资料创作」使用桌面主窗口的 `pickMaterials` 和 `workspace` 进程间调用。前者打开系统选取框，后者要求 `folder` 等于该窗口已选目录。主进程处理导出与预览，子进程只接受[指定操作](../desktop/materials.mjs)。可查阅[任务协议与状态](WORKSPACE_AGENTS.md)。没有新增可从 HTTP 传入本机文件路径的接口。
 
 通过 [Taskflow Desktop](DESKTOP.md) 启动的控制器要求主进程附加本次会话生成的请求令牌，令牌缺失或不匹配返回 `403`。常规 `npm start` 的访问方式保持不变。

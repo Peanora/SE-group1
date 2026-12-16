@@ -24,7 +24,16 @@ import { MarkdownBody } from '../MarkdownBody';
 import { Elapsed } from '../RunActivity';
 import { reason } from '../bridge';
 import { agentCall, type AgentTurn, type FileItem } from './session';
+import { Evidence } from './Evidence';
 import { Attachments } from './Attachments';
+
+function decodeLink(path: string) {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
 
 const states: Record<string, string> = {
   running: '正在执行',
@@ -49,12 +58,22 @@ const externalState: Record<string, string> = {
   declined: '未批准',
   error: '工具异常',
 };
-const stateSummary = (turn: AgentTurn) =>
-  turn.status === 'completed'
-    ? turn.files.length || turn.publication
-      ? '已核对成果'
-      : '已回复'
-    : states[turn.status];
+function progress(turn: AgentTurn): { label: string; detail?: string } {
+  if (turn.status !== 'completed') return { label: states[turn.status] };
+  if (turn.publication) return { label: '已核对作品' };
+  if (!turn.files.length) return { label: '已回复' };
+  if (!turn.verification) return { label: '已生成文件' };
+  const checks = turn.verification.proofs.filter((p) => p.checks.length);
+  if (checks.some((p) => p.source === 'user'))
+    return { label: '指定检查通过', detail: '具体检查项见「执行与验收」。' };
+  if (checks.some((p) => p.source === 'original'))
+    return { label: '原测试通过', detail: '已在最终代码上复跑原测试，覆盖范围以测试内容为准。' };
+  if (turn.pages.length)
+    return { label: '已实测页面', detail: '已在两种宽度下打开页面。交互验证范围见浏览器操作记录。' };
+  if (checks.length)
+    return { label: '自动检查通过', detail: '已完成列出的自动检查。业务结果还需对照需求确认。' };
+  return { label: '已回读文件', detail: '已核对文件能否读取及版本是否一致，内容还需对照需求确认。' };
+}
 
 type Props = {
   turn: AgentTurn;
@@ -154,14 +173,27 @@ function TextGoal({ text }: { text: string }) {
   );
 }
 
-function Trace({ turn, look }: { turn: AgentTurn; look: (verb: string, title: string, args: object) => void }) {
+function Trace({
+  turn,
+  look,
+}: {
+  turn: AgentTurn;
+  look: (verb: string, title: string, args: object) => void;
+}) {
   const last = turn.steps.at(-1);
   const busy = turn.status === 'running';
+  const scope = progress(turn);
   return (
     <details className="agentTrace">
       <summary>
         <ChevronRight />
-        {busy ? <LoaderCircle className="agentSpin" /> : turn.status === 'completed' ? <Check /> : <AlertCircle />}
+        {busy ? (
+          <LoaderCircle className="agentSpin" />
+        ) : turn.status === 'completed' ? (
+          <Check />
+        ) : (
+          <AlertCircle />
+        )}
         <span>
           {turn.pending
             ? '等你确认操作'
@@ -171,13 +203,14 @@ function Trace({ turn, look }: { turn: AgentTurn; look: (verb: string, title: st
                 : turn.workersLog.some((w) => w.status === 'running')
                   ? '正在协作'
                   : '正在思考'
-              : stateSummary(turn)}
+              : scope.label}
         </span>
         <small>
           {turn.steps.length} 步，{turn.calls.length}/{turn.limit} 次
         </small>
         {busy && <Elapsed since={turn.created} title="本轮用时" />}
       </summary>
+      {scope.detail && <p className="agentCoverage">{scope.detail}</p>}
       {turn.steps.map((s) => (
         <div key={s.id} className={'agentStep ' + s.status}>
           <i />
@@ -189,7 +222,8 @@ function Trace({ turn, look }: { turn: AgentTurn; look: (verb: string, title: st
       {turn.inputs.length + turn.references.length + turn.directories.length > 0 && (
         <details>
           <summary>
-            查看来源（{turn.inputs.length + turn.references.length} 份文件，{turn.directories.length} 份目录清单）
+            查看来源（{turn.inputs.length + turn.references.length} 份文件，{turn.directories.length}{' '}
+            份目录清单）
           </summary>
           {turn.inputs.map((f) => (
             <p key={f.path}>
@@ -198,8 +232,8 @@ function Trace({ turn, look }: { turn: AgentTurn; look: (verb: string, title: st
           ))}
           {turn.references.map((f) => (
             <p key={f.path}>
-              {f.kind === 'attachment' ? '附件' : '历史成果'}　{f.path.replace(/^attachment:/, '')} v{f.version} ·{' '}
-              {f.id.slice(0, 8)}　<code title={f.hash}>{f.hash.slice(0, 16)}</code>
+              {f.kind === 'attachment' ? '附件' : '历史成果'}　{f.path.replace(/^attachment:/, '')} v
+              {f.version} · {f.id.slice(0, 8)}　<code title={f.hash}>{f.hash.slice(0, 16)}</code>
             </p>
           ))}
           {turn.directories.map((f) => (
@@ -220,11 +254,6 @@ function Trace({ turn, look }: { turn: AgentTurn; look: (verb: string, title: st
           <Code2 /> 查看计算脚本 {i + 1}
         </button>
       ))}
-      {turn.verification?.proofs.map((proof, i) => (
-        <p key={i}>
-          {proof.path}　{proof.checks.join('，') || '已回读'}
-        </p>
-      ))}
       {turn.verification && <p className="agentDigest">核对记录　{turn.verification.key}</p>}
       <details>
         <summary>模型与用量（{turn.calls.length}）</summary>
@@ -233,7 +262,9 @@ function Trace({ turn, look }: { turn: AgentTurn; look: (verb: string, title: st
             {item.agent}　{item.actualModel || item.model} {item.effort}　
             {item.executor === 'native' ? '原生' : '托管'}　{states[item.status]}
             <br />
-            {item.unknown ? '用量不明' : '输入 ' + item.inputTokens + '，输出 ' + item.outputTokens + ' tokens'}
+            {item.unknown
+              ? '用量不明'
+              : '输入 ' + item.inputTokens + '，输出 ' + item.outputTokens + ' tokens'}
             {item.thread ? '　会话 ' + item.thread : ''}
           </p>
         ))}
@@ -256,8 +287,8 @@ function ConfirmExternal({
   return (
     <section className="agentDecision" role="group" aria-label="确认外部操作">
       <strong>
-        是否允许{request.describe ? '从' : '连接'} {request.server} {request.describe ? '读取参数说明' : '调用'}{' '}
-        {request.name}？
+        是否允许{request.describe ? '从' : '连接'} {request.server}{' '}
+        {request.describe ? '读取参数说明' : '调用'} {request.name}？
       </strong>
       <p>{request.destination}</p>
       <pre>{JSON.stringify(request.arguments, null, 2)}</pre>
@@ -273,7 +304,17 @@ function ConfirmExternal({
     </section>
   );
 }
-export function Turn({ turn, disabled, control, resume, reply, resumeLabel, materials, develop, error }: Props) {
+export function Turn({
+  turn,
+  disabled,
+  control,
+  resume,
+  reply,
+  resumeLabel,
+  materials,
+  develop,
+  error,
+}: Props) {
   const [detail, display] = useState<View>();
   const [saved, setSaved] = useState('');
   const [copied, copy] = useState(false);
@@ -281,7 +322,8 @@ export function Turn({ turn, disabled, control, resume, reply, resumeLabel, mate
   const finished = turn.status === 'completed';
   const latest = [...new Map(turn.files.map((f) => [f.path, f])).values()];
   const firstCall = turn.calls[0];
-  const call = <T,>(verb: string, extra: object = {}) => agentCall<T>(turn.owner, verb, { id: turn.id, ...extra });
+  const call = <T,>(verb: string, extra: object = {}) =>
+    agentCall<T>(turn.owner, verb, { id: turn.id, ...extra });
   const fail = (err: unknown) => error(reason(err));
   const look = (verb: string, title: string, args: object) =>
     void call<View>(verb, args)
@@ -332,6 +374,7 @@ export function Turn({ turn, disabled, control, resume, reply, resumeLabel, mate
       {(!finished || turn.steps.length > 0 || turn.files.length > 0 || turn.calls.length > 1) && (
         <Trace turn={turn} look={look} />
       )}
+      <Evidence turn={turn} inspect={(codeHash) => look('script', '临时程序', { codeHash })} />
       {turn.pending && running && (
         <ConfirmExternal
           key={turn.pending.id}
@@ -356,8 +399,20 @@ export function Turn({ turn, disabled, control, resume, reply, resumeLabel, mate
                   {states[worker.status]} · {worker.used ?? 0}/{worker.allowance} 次
                 </small>
               </summary>
-              <p>{worker.goal}</p>
-              {worker.answer && <MarkdownBody text={worker.answer} />}
+              <p>{turn.routes?.find((r) => r.workerId === worker.id)?.goal ?? worker.goal}</p>
+              {worker.verdict && (
+                <p className={worker.verdict.accept ? '' : 'runError'}>
+                  <strong>{worker.verdict.accept ? '复核通过' : '退回修改'}</strong>　{worker.verdict.reason}
+                </p>
+              )}
+              {worker.answer &&
+                worker.answer !== worker.verdict?.reason &&
+                worker.verdict?.accept !== false && <MarkdownBody text={worker.answer} />}
+              {worker.reads?.map((f) => (
+                <p key={f.step + f.path} className="agentDigest" title={f.hash}>
+                  已读取　{f.path}　{f.hash.slice(0, 14)}
+                </p>
+              ))}
               {worker.files.map((f) => (
                 <button key={f.id} onClick={() => look('artifact', f.path, { fileId: f.id })}>
                   <FileText />
@@ -403,7 +458,8 @@ export function Turn({ turn, disabled, control, resume, reply, resumeLabel, mate
         <MarkdownBody
           text={turn.answer}
           fileLink={(path, label) => {
-            const file = latest.find((f) => f.path === path || encodeURI(f.path) === path);
+            const file =
+              latest.find((f) => f.path === path) ?? latest.find((f) => f.path === decodeLink(path));
             if (!file || !finished) return undefined;
             if (/下载|导出|download/iu.test(label)) return () => save(file);
             if (turn.pages.some((p) => p.path === file.path))
@@ -415,7 +471,12 @@ export function Turn({ turn, disabled, control, resume, reply, resumeLabel, mate
       {reply && !!turn.choices?.length && (
         <div className="chatChoices" role="group" aria-label="建议回答">
           {turn.choices.map((value) => (
-            <button key={value} disabled={disabled} title="填入回答，按 Enter 发送" onClick={() => reply(value)}>
+            <button
+              key={value}
+              disabled={disabled}
+              title="填入回答，按 Enter 发送"
+              onClick={() => reply(value)}
+            >
               {value}
             </button>
           ))}
@@ -444,7 +505,8 @@ export function Turn({ turn, disabled, control, resume, reply, resumeLabel, mate
       {turn.publication && (
         <div className="agentProposal">
           <p>
-            离线作品　{turn.publication.done}/{turn.publication.total} 步　{turn.publication.active.join('、')}
+            离线作品　{turn.publication.done}/{turn.publication.total} 步　
+            {turn.publication.active.join('、')}
           </p>
           {turn.publication.hash && (
             <p title={turn.publication.hash}>
@@ -485,7 +547,10 @@ export function Turn({ turn, disabled, control, resume, reply, resumeLabel, mate
                 </span>
               </button>
               {finished && turn.pages.some((p) => p.path === f.path) && (
-                <button title="打开交互预览" onClick={() => void call('preview', { path: f.path }).catch(fail)}>
+                <button
+                  title="打开交互预览"
+                  onClick={() => void call('preview', { path: f.path }).catch(fail)}
+                >
                   <MonitorPlay />
                   预览
                 </button>

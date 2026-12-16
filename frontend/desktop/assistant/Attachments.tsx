@@ -1,4 +1,4 @@
-import { FileText, X } from 'lucide-react';
+import { FileText, ListChecks, X } from 'lucide-react';
 import type { Upload } from './session';
 
 async function encode(file: File): Promise<Upload> {
@@ -29,18 +29,34 @@ export async function addUploads(uploads: Upload[], files: File[]) {
 export function Attachments({
   files,
   remove,
+  toggleTest,
 }: {
-  files: { path: string; size: number }[];
+  files: { path: string; size: number; acceptance?: boolean }[];
   remove?: (name: string) => void;
+  toggleTest?: (name: string) => void;
 }) {
   if (!files.length) return null;
   return (
     <div className="agentAttachments">
       {files.map((f) => (
         <span key={f.path} title={f.path}>
-          <FileText />
+          {f.acceptance ? <ListChecks /> : <FileText />}
           <b>{f.path}</b>
           <small>{f.size < 1024 ? f.size + ' B' : (f.size / 1024).toFixed(1) + ' KB'}</small>
+          {toggleTest && /\.(?:[cm]?[jt]s|py)$/iu.test(f.path) ? (
+            <button
+              type="button"
+              className="attachmentTest"
+              aria-pressed={!!f.acceptance}
+              aria-label={'用作验收 ' + f.path}
+              title="使用此文件里的 node:test 或 unittest 测试核对最终交付副本。测试失败会退回修改。"
+              onClick={() => toggleTest(f.path)}
+            >
+              {f.acceptance ? '已选作验收' : '用作验收'}
+            </button>
+          ) : f.acceptance ? (
+            <small className="attachmentTest">验收测试</small>
+          ) : null}
           {remove && (
             <button title={'移除 ' + f.path} onClick={() => remove(f.path)}>
               <X />
