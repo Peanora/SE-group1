@@ -207,14 +207,22 @@ function consumeItem(state, item, onEvent) {
   if (item?.type === 'fileChange' || item?.type === 'commandExecution') onEvent(item);
 }
 
+function streamMessage(state, params) {
+  if (state.turnId && params.turnId === state.turnId &&
+      typeof params.itemId === 'string' && typeof params.delta === 'string')
+    state.onDelta?.(params.itemId, params.delta);
+}
+
 function consume(state, method, params, onEvent) {
   if (!state.threadId || params.threadId !== state.threadId || state.completed) return;
   const turnId = params.turnId ?? params.turn?.id;
   if (!turnId || (state.turnId && turnId !== state.turnId)) return;
   if (method === 'turn/started') state.turnId = turnId;
+  if (method === 'item/agentMessage/delta') streamMessage(state, params);
   if (method === 'thread/tokenUsage/updated') {
-    state.usage = params.tokenUsage?.total;
-    state.lastUsage = params.tokenUsage?.last;
+    const { total, last } = params.tokenUsage ?? {};
+    state.usage = total;
+    state.lastUsage = last;
   }
   if (method === 'item/completed') consumeItem(state, params.item, onEvent);
   if (method === 'turn/completed') {
@@ -324,10 +332,10 @@ export async function openAgentThread({launch,cwd,model,bridge,signal,boot=serve
     closed=true;
     await rpc.close();
   };
-  async function turn({prompt,reasoningEffort,signal,invoke,onReady,onEvent=()=>{},onUsage,timeoutMs=limits.turn}){
+  async function turn({prompt,reasoningEffort,signal,invoke,onReady,onEvent=()=>{},onDelta,onUsage,timeoutMs=limits.turn}){
     if(closed||current)throw failure('原生会话已关闭或正在工作。');
     signal.throwIfAborted();
-    const state={done:Promise.withResolvers(),completed:false};
+    const state={done:Promise.withResolvers(),completed:false,onDelta};
     const deadline=executionDeadline(signal,timeoutMs);
     const wait=promise=>Promise.race([promise,rpc.failed,deadline.promise]);
     current={state,invoke,signal,onEvent};

@@ -2,6 +2,10 @@
 
 ## 通用会话与执行层
 
+[默认聊天入口](../frontend/desktop/assistant/quick.ts)在本机核对实际服务、目录、附件指纹与权限。点击发送时，工作台先建立会话，再核对刚才展示的范围、为本条消息取得一次性执行凭据并启动。用户主动指定条件时才打开详细确认框。执行方变化、目录不一致或附件被替换都会阻止本次发送。
+
+[对话状态](../lib/agentic/assistant/dialog.mjs)把托管模型的结构化问题与原生工具 `ask` 汇合到同一个待答轮次。回答时复核输入版本，沿用草稿和验证条件，追加用户回答与新附件并按剩余授权继续。只有从未绑定目录且没有已有输入、候选或引用的提问允许首次补目录。原生答复预览只在活动回合内可见，工具执行、暂停或结束时清除。
+
 桌面默认从[会话组件](../frontend/desktop/assistant/session.ts)经[主进程](../desktop/assistant.mjs)进入[会话控制器](../lib/agentic/assistant/hub.mjs)。控制器将实际目录、模型、协作权限、附件指纹、请求额度和交付检查绑定到一次确认。[执行循环](../lib/agentic/assistant/loop.mjs)按工具结果选择下一步，也可以委派带文件范围的子任务。各子任务独立保存候选稿，主任务显式纳入后重新验收。完成状态、调用记录和文件内容进入独立的 [SQLite 台账](../lib/agentic/assistant/ledger.mjs)。
 
 原生 Codex 通过[会话适配器](../desktop/cli/lead.mjs)与动态工具执行，托管 API 和 CLI 通过结构化动作调用相同的[工具实现](../lib/agentic/assistant/tools.mjs)。[专业流程](../lib/agentic/assistant/workflows.mjs)可按需调用下方的离线资料引擎，也可提出待批准的软件任务。开发流程的审批、测试与交付继续使用各自的凭据。具体决策和重启边界见[通用会话指南](UNIFIED_AGENT.md)。

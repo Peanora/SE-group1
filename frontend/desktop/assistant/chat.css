@@ -1,0 +1,227 @@
+.chatFirst .under {
+  flex-wrap: wrap;
+}
+.chatFirst .under .quickNotice {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 3px 6px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  margin-left: auto;
+}
+.chatFirst .under .quickNotice span {
+  max-width: none;
+  flex-shrink: 0;
+}
+.chatFirst .under .quickNotice .quickProviders {
+  max-width: min(32cqi, 290px);
+  flex-shrink: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.quickNotice b {
+  color: var(--amber);
+  font-weight: 500;
+}
+.chatOptionsBtn {
+  height: 30px;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 0 7px;
+}
+.chatOptionsBtn[aria-expanded='true'] {
+  color: var(--ink);
+  background: var(--hover);
+}
+.deskPopover.chatOptions {
+  width: min(354px, calc(100vw - 24px));
+  max-height: calc(100vh - 40px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 14px;
+  gap: 10px;
+  font-size: 13px;
+}
+.chatOptions > * {
+  flex-shrink: 0;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.chatOptions small {
+  white-space: normal;
+}
+.chatOptions header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 15px;
+}
+.chatOptions button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  font-size: 13px;
+  padding: 5px 8px;
+  border-radius: 8px;
+}
+.chatOptions button:hover {
+  background: var(--hover);
+}
+.chatOptions svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.chatOptions p {
+  color: var(--ink-soft);
+  margin: 0;
+}
+.chatOptions small {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.chatLimits {
+  display: flex;
+  gap: 3px;
+  background: var(--rail);
+  border-radius: 10px;
+  padding: 3px;
+}
+.chatLimits button {
+  flex: 1;
+  padding-inline: 0;
+  justify-content: center;
+}
+.chatLimits button[aria-pressed='true'] {
+  background: var(--surface);
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 12%);
+}
+.chatSwitches,
+.chatRecipients,
+.chatReview {
+  border-top: 1px solid var(--line);
+  padding-top: 9px;
+}
+.chatSwitches button {
+  width: 100%;
+  justify-content: flex-start;
+}
+.chatSwitches button[aria-pressed='true'] svg:last-child {
+  margin-left: auto;
+  color: var(--blue);
+}
+.chatRecipients > div {
+  display: flex;
+  font-size: 12px;
+  gap: 14px;
+  margin-block: 3px;
+}
+.chatRecipients b {
+  min-width: 56px;
+  font-weight: 500;
+}
+.chatRecipients span {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.chatOptions .chatReview {
+  color: var(--blue-ink);
+  justify-content: space-between;
+  text-align: left;
+  padding: 9px;
+  background: var(--blue-soft);
+}
+.chatOptions .chatReview small {
+  margin-top: 2px;
+  color: var(--ink-soft);
+}
+.quickError,
+.replyContext {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.quickError {
+  margin: 0 0 10px;
+  color: var(--ink-soft);
+}
+.quickError span {
+  flex: 1 1 180px;
+  overflow-wrap: anywhere;
+}
+.quickError button,
+.replyContext button {
+  font-size: 12px;
+  color: var(--blue-ink);
+  padding: 4px 7px;
+}
+.replyContext {
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--muted);
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.chatChoices {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.chatChoices button {
+  color: var(--blue-ink);
+  text-align: left;
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  padding: 5px 13px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  height: auto;
+}
+.chatChoices button:hover {
+  background: var(--blue-soft);
+}
+.chatClarification {
+  margin: 0 0 20px;
+}
+.chatAddition {
+  margin: -10px 0 18px;
+}
+.chatAddition small {
+  display: block;
+  text-align: right;
+  margin-top: 3px;
+  color: var(--muted);
+}
+.chatClarification .user {
+  margin-top: 22px;
+}
+.chatPreview {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 10px 0;
+  color: var(--ink-soft);
+  line-height: 1.75;
+}
+.chatPreview::after {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 1em;
+  background: var(--muted);
+  margin: 0 4px;
+  vertical-align: text-bottom;
+}

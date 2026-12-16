@@ -21,6 +21,7 @@ const INTEGRATION_TESTS = new Set([
   'agentic-delivery-http.test.mjs',
   'agentic-risk-integration.test.mjs',
   'browser-handoff.test.mjs',
+  'chat-first.test.mjs',
   'coder-self-check.test.mjs',
   'desktop-changes.test.mjs',
   'desktop-antigravity.test.mjs',

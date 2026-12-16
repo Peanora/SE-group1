@@ -29,6 +29,9 @@ export type AgentTurn = {
   created: string;
   updated: string;
   answer?: string;
+  partial?: string;
+  choices?: string[];
+  clarifications?: { question: string; reply: string; time: string; files: string[] }[];
   issue?: string;
   unsafe?: boolean;
   readOnly: boolean;
@@ -100,12 +103,21 @@ export type AgentTurn = {
     version?: number;
   };
 };
-export type PermissionRequest = { projectId: string; text: string; existing?: AgentTurn; uploads?: Upload[] };
+export type PermissionRequest = {
+  projectId: string;
+  text: string;
+  existing?: AgentTurn;
+  uploads?: Upload[];
+  cap?: number;
+  readOnly?: boolean;
+  workers?: boolean;
+};
 export function agentCall<T>(projectId: string, verb: string, extra: Record<string, unknown> = {}) {
   return desktop<T>('assistant', { ...extra, projectId, verb });
 }
 export function useAssistant(pid: string | undefined, setError: (message: string) => void) {
   const [turns, setTurns] = useState<AgentTurn[]>([]);
+  const [loadedOwner, setLoadedOwner] = useState<string>();
   const [grant, setGrant] = useState<PermissionRequest>();
   const owner = useRef(pid);
   owner.current = pid;
@@ -132,7 +144,7 @@ export function useAssistant(pid: string | undefined, setError: (message: string
           setError(reason(e));
         }
       }
-    if (owner.current === pid)
+    if (owner.current === pid) {
       setTurns((old) => {
         const newer = old.filter(
           (item) => item.owner === pid && !rows.some((t) => t.id === item.id && t.updated >= item.updated),
@@ -141,6 +153,8 @@ export function useAssistant(pid: string | undefined, setError: (message: string
           a.created.localeCompare(b.created),
         );
       });
+      setLoadedOwner(pid);
+    }
   }, [pid, setError]);
   const syncId = live.find(
     (t) =>
@@ -171,6 +185,7 @@ export function useAssistant(pid: string | undefined, setError: (message: string
   }, [pid, syncId, merge, setError]);
   useEffect(() => {
     setTurns([]);
+    setLoadedOwner(undefined);
     void refresh().catch((e) => setError(reason(e)));
   }, [refresh, setError]);
   useEffect(() => {
@@ -187,7 +202,7 @@ export function useAssistant(pid: string | undefined, setError: (message: string
         if (disposed) return;
         setError(reason(e));
       }
-      timer = window.setTimeout(() => void tick(), 750);
+      timer = window.setTimeout(() => void tick(), running.calls[0]?.executor === 'native' ? 320 : 750);
     };
     timer = window.setTimeout(() => void tick(), 320);
     return () => {
@@ -199,5 +214,5 @@ export function useAssistant(pid: string | undefined, setError: (message: string
     if (!pid || !running) return;
     merge(await agentCall<AgentTurn>(pid, verb, { id: running.id, text }));
   }
-  return { turns: live, running, request, setGrant, merge, refresh, control };
+  return { turns: live, ready: !pid || loadedOwner === pid, running, request, setGrant, merge, refresh, control };
 }

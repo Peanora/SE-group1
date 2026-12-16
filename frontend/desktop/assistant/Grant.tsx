@@ -24,12 +24,12 @@ const roles: Record<string, string> = { lead: '主 Agent', spec: '研究', plann
 
 export function Grant({ request, controls, folder, runId, cancel, started, pick }: Props) {
   const { existing, projectId, text } = request;
-  const [readOnly, setReadOnly] = useState(existing?.readOnly ?? false);
-  const [workers, setWorkers] = useState(existing?.workers ?? true);
+  const [readOnly, setReadOnly] = useState(existing?.readOnly ?? request.readOnly ?? false);
+  const [workers, setWorkers] = useState(existing?.workers ?? request.workers ?? true);
   const [contribute, setContribute] = useState(existing?.contribute ?? true);
   const [compute, setCompute] = useState(existing?.compute ?? true);
   const [external, setExternal] = useState(existing?.external ?? false);
-  const [limit, setLimit] = useState('6');
+  const [limit, setLimit] = useState(String(request.cap ?? 6));
   const [criteria, setCriteria] = useState([emptyCriterion()]);
   const [busy, setBusy] = useState(false);
   const [error, show] = useState('');

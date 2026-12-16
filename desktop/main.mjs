@@ -223,6 +223,7 @@ async function updateDesktopPrefs(p) {
     applyWindowThemeOverlay(p.theme);
   }
   if (Array.isArray(p.pinned)) preferences.pinned = [...new Set(p.pinned.filter(validProjectId))];
+  if ([1, 3, 6, 10, 20].includes(p.chatLimit)) preferences.chatLimit = p.chatLimit;
   if (p.modelSelection === null) delete preferences.modelSelection;
   else if (p.modelSelection && typeof p.modelSelection === 'object') {
     preferences.modelSelection = sanitizeModelSelection(p.modelSelection);

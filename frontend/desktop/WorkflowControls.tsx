@@ -137,7 +137,7 @@ function ExecutorMenu({ catalog, selection, onSelect, onRefresh, busy, repositor
         aria-label="执行模式" aria-haspopup="menu" aria-expanded={Boolean(anchor)} disabled={busy}
         title={custom ? assistant?'已按协作角色选择模型':'已按步骤配置模型，旁边的模型作为默认值' : native ? assistant?'本机 Codex · 通过工作台工具执行任务':'原生 Agent · 在独立副本中编码' : 'Taskflow 执行工具 · 支持 API 与本机 CLI'}
         onClick={() => anchor ? close() : position()}>
-        {native ? <Bot /> : <GitFork />}{custom ? assistant ? '协作分工' : '按步骤' : native ? '原生 Agent' : 'Taskflow'}<ChevronDown />
+        {native ? <Bot /> : <GitFork />}{custom ? assistant ? '协作分工' : '按步骤' : assistant ? native ? '原生' : '托管' : native ? '原生 Agent' : 'Taskflow'}<ChevronDown />
       </button>
       {anchor && createPortal(
         <div ref={popup} role="menu" aria-label="选择执行模式" className="deskPopover executorMenu" style={anchor}>
@@ -170,6 +170,6 @@ function ExecutorMenu({ catalog, selection, onSelect, onRefresh, busy, repositor
 }
 
 export function WorkflowControls(props: Props) {
-  return <><ExecutorMenu {...props} /><ModelPicker {...props} /></>;
+  return <><ExecutorMenu {...props} /><ModelPicker {...props} chat={props.assistant}/></>;
 }
 export type WorkflowControlsProps = Props;

@@ -30,6 +30,8 @@ export const agentBridge = {
               to: { type: 'string' },
               script: { type: 'string' },
               query: { type: 'string' },
+              question: { type: 'string' },
+              options: { type: 'array', items: { type: 'string' } },
               find: { type: 'string' },
               with: { type: 'string' },
               rows: { type: 'integer' },
@@ -124,7 +126,7 @@ export function createLeadModels({ workflows, registry, openThread = openAgentTh
       throw err;
     }
   }
-  async function native({ turn, agent, binding, messages, invoke, signal, onReady, onProgress }) {
+  async function native({ turn, agent, binding, messages, invoke, signal, onReady, onProgress, onDelta }) {
     const slot = await open(turn, binding, signal, agent.depth > 0);
     let failed = true;
     try {
@@ -133,6 +135,7 @@ export function createLeadModels({ workflows, registry, openThread = openAgentTh
         reasoningEffort: binding.reasoningEffort,
         invoke,
         onReady,
+        onDelta,
         onEvent(item) {
           if (item.type === 'agentMessage' && item.phase === 'commentary') onProgress?.(item.text);
         },

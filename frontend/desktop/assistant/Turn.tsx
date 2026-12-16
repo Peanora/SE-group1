@@ -61,6 +61,8 @@ type Props = {
   disabled: boolean;
   control: (verb: string) => void;
   resume: () => void;
+  reply?: (text: string) => void;
+  resumeLabel?: string;
   materials: (id: string) => void;
   develop: (turn: AgentTurn) => void;
   error: (message: string) => void;
@@ -271,7 +273,7 @@ function ConfirmExternal({
     </section>
   );
 }
-export function Turn({ turn, disabled, control, resume, materials, develop, error }: Props) {
+export function Turn({ turn, disabled, control, resume, reply, resumeLabel, materials, develop, error }: Props) {
   const [detail, display] = useState<View>();
   const [saved, setSaved] = useState('');
   const [copied, copy] = useState(false);
@@ -295,7 +297,29 @@ export function Turn({ turn, disabled, control, resume, materials, develop, erro
   return (
     <article className="agentTurn" id={'turn-' + turn.id} data-status={turn.status}>
       <TextGoal text={turn.goal} />
-      <Attachments files={turn.attachments} />
+      <Attachments
+        files={turn.attachments.filter((f) => !turn.clarifications?.some((c) => c.files.includes(f.path)))}
+      />
+      {[...turn.steering, ...(turn.clarifications ?? [])]
+        .sort((a, b) => a.time.localeCompare(b.time))
+        .map((row, index) =>
+          'text' in row ? (
+            <div className="chatAddition" key={row.time + index}>
+              <TextGoal text={row.text} />
+              {running && <small>{row.delivered === 'current' ? '已收到补充' : '已排入下一步'}</small>}
+            </div>
+          ) : (
+            <div className="chatClarification" key={row.time + index}>
+              <div className="speaker">
+                <BrandMark />
+                <span>Taskflow</span>
+              </div>
+              <MarkdownBody text={row.question} />
+              <TextGoal text={row.reply} />
+              <Attachments files={turn.attachments.filter((f) => row.files.includes(f.path))} />
+            </div>
+          ),
+        )}
       <div className="speaker">
         <BrandMark />
         <span>Taskflow</span>
@@ -305,7 +329,9 @@ export function Turn({ turn, disabled, control, resume, materials, develop, erro
           </small>
         )}
       </div>
-      <Trace turn={turn} look={look} />
+      {(!finished || turn.steps.length > 0 || turn.files.length > 0 || turn.calls.length > 1) && (
+        <Trace turn={turn} look={look} />
+      )}
       {turn.pending && running && (
         <ConfirmExternal
           key={turn.pending.id}
@@ -319,11 +345,6 @@ export function Turn({ turn, disabled, control, resume, materials, develop, erro
           }}
         />
       )}
-      {turn.steering.map((s) => (
-        <div key={s.time} className="agentSteer">
-          {s.delivered === 'current' ? '原生会话已接收' : running ? '已排入下一步' : '追加要求'}　{s.text}
-        </div>
-      ))}
       {turn.workersLog.length > 0 && (
         <div className="agentWorkers">
           {turn.workersLog.map((worker) => (
@@ -357,9 +378,11 @@ export function Turn({ turn, disabled, control, resume, materials, develop, erro
           <span>
             {turn.pending
               ? '已暂停外部操作，等待你的决定'
-              : turn.publication?.active.length
-                ? turn.publication.active.join('、')
-                : turn.steps.at(-1)?.detail?.slice(0, 108) || '正在了解任务和可用工具…'}
+              : turn.partial
+                ? '正在回复…'
+                : turn.publication?.active.length
+                  ? turn.publication.active.join('、')
+                  : turn.steps.at(-1)?.detail?.slice(0, 108) || '正在了解任务和可用工具…'}
           </span>
           <button disabled={disabled} onClick={() => control('pause')}>
             <Pause />
@@ -369,6 +392,11 @@ export function Turn({ turn, disabled, control, resume, materials, develop, erro
             <Square />
             停止
           </button>
+        </div>
+      )}
+      {running && turn.partial && (
+        <div className="chatPreview" aria-label="正在生成的答复">
+          {turn.partial}
         </div>
       )}
       {turn.answer && (
@@ -383,6 +411,15 @@ export function Turn({ turn, disabled, control, resume, materials, develop, erro
             return () => look('artifact', file.path, { fileId: file.id });
           }}
         />
+      )}
+      {reply && !!turn.choices?.length && (
+        <div className="chatChoices" role="group" aria-label="建议回答">
+          {turn.choices.map((value) => (
+            <button key={value} disabled={disabled} title="填入回答，按 Enter 发送" onClick={() => reply(value)}>
+              {value}
+            </button>
+          ))}
+        </div>
       )}
       {turn.issue && (
         <div className="agentIssue">
@@ -509,7 +546,7 @@ export function Turn({ turn, disabled, control, resume, materials, develop, erro
         {['failed', 'interrupted', 'paused', 'limited'].includes(turn.status) && !turn.unsafe && (
           <button disabled={disabled} onClick={resume}>
             <Play />
-            核对后继续
+            {resumeLabel || '核对后继续'}
           </button>
         )}
       </div>

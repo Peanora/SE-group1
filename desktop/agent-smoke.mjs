@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import { mkdtemp, writeFile, readFile, mkdir, rm } from 'node:fs/promises';
 import { digest } from '../lib/agentic/workspace/library.mjs';
 import { parseWorkbook } from '../lib/agentic/workspace/tables.mjs';
+import { chatReply, checkChat } from './chat-scenarios.mjs';
 
+const chatOnly = process.argv.includes('--chat');
 const temp = await mkdtemp(path.join(tmpdir(), 'tf-unified-smoke-'));
 const folder = path.join(temp, 'survey'),
   profile = path.join(temp, 'profile');
@@ -26,6 +28,7 @@ function reply(body) {
   const text = body.messages.at(-1).content;
   const data = JSON.parse(body.messages[1].content.split('\n').slice(1).join('\n'));
   assert.ok(!JSON.stringify(data).includes('no-secret-data'));
+  if (chatOnly) return chatReply(text, data);
   if (text.includes('缺少配图')) {
     if (!data.latest.length) return { plan: '先核对表格与文件名', actions: [{ tool: 'read', path: '记录.csv' }] };
     assert.match(JSON.stringify(data.latest), /河岸/);
@@ -136,7 +139,11 @@ const server = createServer(async (req, res) => {
         model,
         object: 'chat.completion',
         choices: [
-          { index: 0, message: { role: 'assistant', content: JSON.stringify(value) }, finish_reason: 'stop' },
+          {
+            index: 0,
+            message: { role: 'assistant', content: typeof value === 'string' ? value : JSON.stringify(value) },
+            finish_reason: 'stop',
+          },
         ],
         usage: { prompt_tokens: 13, completion_tokens: 5, total_tokens: 18 },
       }),
@@ -147,7 +154,7 @@ const server = createServer(async (req, res) => {
     res.end();
   }
 });
-const executablePath = process.argv[2];
+const executablePath = process.argv.slice(2).find((arg) => arg !== '--chat');
 let app, page;
 async function shot(name) {
   if (!screen || !page) return;
@@ -213,9 +220,10 @@ async function close() {
 }
 async function send(text) {
   await page.getByLabel('输入需求或指令').fill(text);
-  await btn('发送').click();
+  await btn('本轮设置').click();
+  await page.getByRole('button', { name: /本次单独确认/ }).click();
   const grant = page.getByRole('dialog', { name: '确认本轮任务' });
-  await grant.getByText(model, { exact: false }).first().waitFor();
+  await grant.locator('.agentTargets').getByText(model, { exact: false }).first().waitFor();
   assert.ok(await grant.locator('.agentTargets').isVisible());
   return grant;
 }
@@ -497,7 +505,22 @@ try {
   await writeFile(path.join(folder, 'a.jpg'), 'fixture picture');
   await writeFile(path.join(folder, '.env'), 'no-secret-data');
   await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
-  await run();
+  if (chatOnly) {
+    await checkChat({
+      launch: async () => {
+        await launch();
+        return page;
+      },
+      close,
+      btn,
+      shot,
+      calls,
+      resize,
+      waitDone,
+    });
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({ test: 'desktop quick chat', simulation: calls.length, errors }));
+  } else await run();
 } catch (error) {
   await shot('error').catch(() => {});
   console.error('Fixture calls:', calls, 'Errors:', errors);

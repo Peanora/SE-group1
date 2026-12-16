@@ -67,6 +67,8 @@ import { Grant } from './assistant/Grant';
 import { useAssistant, type AgentTurn, type Upload } from './assistant/session';
 import { Attachments, addUploads } from './assistant/Attachments';
 import { ActivityButton } from './assistant/Activity';
+import { useQuickChat } from './assistant/quick';
+import { ChatOptions, SendNotice, MissingModel } from './assistant/ChatOptions';
 import { Welcome, Ideas } from './Welcome';
 import { CommandPalette, type CommandItem } from './CommandPalette';
 import { Elapsed, ModelActivity, StageStrip, RunStats } from './RunActivity';
@@ -74,6 +76,7 @@ import './styles.css';
 import { PanelDivider } from './PanelDivider';
 import './workspace.css';
 import './assistant/assistant.css';
+import './assistant/chat.css';
 
 const tabs = [
   ['flow', '流程', Workflow],
@@ -118,6 +121,7 @@ function App({
   const [modelSelection, setModelSelection] = useState<ModelSelection | undefined>(initial.modelSelection);
   const [teamSelection, setTeamSelection] = useState<ModelSelection | undefined>(initial.assistantSelection);
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
+  const [catalogIssue, setCatalogIssue] = useState('');
   const [contextSnap, setContextSnap] = useState<ContextSnapshot | null>(null);
   const [draft, setDraft] = useState('');
   const [mode, setMode] = useState<'auto' | 'work' | 'ask'>('auto');
@@ -128,7 +132,7 @@ function App({
       const entries = Object.entries(overrides || {}).filter(([key]) => ['spec','planning','review'].includes(key));
       return entries.length ? { ...defaults, overrides: Object.fromEntries(entries) } : defaults;
     }
-    if(!catalog||catalog.environment.configured||catalog.providers.length||
+    if(!catalog||catalog.environment.configured||
       (catalog.specRoleBinding&&catalog.specRoleBinding!=='env'))return;
     const codex=catalog.localClis.find(c=>c.id==='codex-local'&&c.configured);
     if(codex)return {targetId:codex.id,model:codex.defaultModel||codex.model,executor:'native'};
@@ -174,6 +178,16 @@ function App({
   const following = useRef(true);
   const prev = useRef({ id: run?.id, status });
   const thread = { projectId: pid, runId: run?.id };
+  const lock = useRef(false);
+  const quick = useQuickChat({
+    pid, runId: run?.id, folder: dir, active: mode === 'auto' && !agent.running && agent.ready,
+    last: agent.turns.at(-1), catalog, selection: assistantSelection, uploads,
+    initialLimit: initial.chatLimit, setError,
+  });
+  const inputText = draft.trim() || (mode === 'auto' && uploads.length
+    ? quick.pending ? '已补充附件，请继续。' : '请阅读附件，简要说明内容和可以继续处理的事项。'
+    : '');
+  const canSend = !busy && !loading && !!inputText && (mode !== 'auto' || !!agent.running || !!quick.brief);
 
   const selectedModelInfo = useMemo(
     () => resolveSelectionInfo(catalog, modelSelection),
@@ -188,8 +202,10 @@ function App({
     try {
       const next = await desktop<ModelCatalog>('models');
       setCatalog(next);
-    } catch {
-      /* Catalog refreshes silently on boot or settings close. */
+      setCatalogIssue('');
+    } catch (error) {
+      setCatalog(null);
+      setCatalogIssue('无法加载模型配置。' + reason(error));
     }
   }, []);
 
@@ -274,7 +290,8 @@ function App({
     void desktop<Preferences>('setPrefs', { pinned: next }).then(save).catch(e => setError(reason(e)));
   }
   async function perform(task: () => Promise<unknown>) {
-    if (busy) return;
+    if (busy || lock.current) return;
+    lock.current = true;
     setBusy(true);
     setError('');
     try {
@@ -282,7 +299,11 @@ function App({
     } catch (e) {
       setError(reason(e));
     } finally {
+      lock.current = false;
       setBusy(false);
+      if (task === send || task === reviewSend || task === refreshModelsAndClis) requestAnimationFrame(() => {
+        if (!document.querySelector('dialog[open], [role="dialog"]')) input.current?.focus();
+      });
     }
   }
   const studio = () => void desktop('studio', thread).catch((e) => setError(reason(e)));
@@ -477,13 +498,36 @@ function App({
     if(!files.length)return;
     if(mode==='auto'){
       setUploads(await addUploads(uploads,files));
-      input.current?.focus();
+      requestAnimationFrame(()=>input.current?.focus());
     }else if(files.length===1&&/\.(md|txt|docx)$/i.test(files[0].name))await importFile(files[0]);
     else throw Error('请选择一份 Markdown、TXT 或 DOCX 需求文档。');
   }
+  async function reviewSend() {
+    if (!inputText || busy || loading) return;
+    const projectId = pid ?? await create(inputText, undefined, undefined, true);
+    agent.setGrant({ projectId, text: inputText, uploads, cap: quick.cap,
+      readOnly: quick.readOnly, workers: quick.workers });
+  }
+  function canResumeDirectly(turn: AgentTurn) {
+    const info = quick.brief;
+    return !!info && !quick.pending && !turn.external && !turn.calls.some(c => c.unknown)
+      && info.workers === turn.workers && info.readOnly === turn.readOnly
+      && info.compute === turn.compute && info.contribute === turn.contribute;
+  }
+  function resumeTurn(turn: AgentTurn) {
+    if (!canResumeDirectly(turn)) {
+      agent.setGrant({ projectId: turn.owner, text: turn.goal, existing: turn, cap: quick.cap });
+      return;
+    }
+    void perform(async () => {
+      const next = await quick.resume(turn);
+      following.current = true;
+      agent.merge(next);
+    });
+  }
   async function send() {
-    const text = draft.trim();
-    if (!text || busy) return;
+    if (!canSend) return;
+    const text = inputText;
     following.current = true;
     setRole('');
     if (agent.running) {
@@ -492,8 +536,18 @@ function App({
       return;
     }
     if (mode === 'auto') {
-      const projectId=pid??await create(text,undefined,undefined,true);
-      agent.setGrant({projectId,text,uploads});
+      try {
+        const owner = pid ?? await create(text, undefined, undefined, true);
+        agent.merge(await quick.submit(owner, text));
+        setDraft('');
+        setSourceName('');
+        setUploads([]);
+        following.current = true;
+      } catch (error) {
+        setDraft(draft);
+        setUploads(uploads);
+        throw error;
+      }
       return;
     }
     if (!pid) {
@@ -861,7 +915,7 @@ function App({
                         <div className="reply">需求已经保存。你可以继续补充，也可以确认流程后开始开发。</div>
                       )}
                       </>}
-                      {conversation&&!agent.turns.length&&<div className="agentPending">
+                      {conversation&&agent.ready&&!agent.turns.length&&!busy&&<div className="agentPending">
                         <p>任务草稿已保存，尚未发送给模型。</p>
                         <button onClick={()=>{setDraft(source);input.current?.focus();}}>取回草稿</button>
                       </div>}
@@ -869,7 +923,11 @@ function App({
                         .sort((a,b)=>('created' in a?a.created:a.time).localeCompare('created' in b?b.created:b.time))
                         .map(m=>'goal' in m?
                           <Turn key={m.id} turn={m} disabled={busy||!!agent.running&&agent.running.id!==m.id}
-                            resume={()=>agent.setGrant({projectId:m.owner,text:m.goal,existing:m})}
+                            resume={()=>resumeTurn(m)}
+                            resumeLabel={canResumeDirectly(m) ? '继续 · 最多 ' + quick.cap + ' 次' : undefined}
+                            reply={mode==='auto' && m.id===quick.pending?.id ? text=>{
+                              setDraft(text); input.current?.focus();
+                            }:undefined}
                             control={verb=>void perform(()=>agent.control(verb))}
                             materials={id=>{setPublication(id);setMaterials(true);}}
                             develop={turn=>void perform(()=>prepareDevelopment(turn))} error={setError}/>
@@ -1035,7 +1093,7 @@ function App({
                 </div>
               </div>
             )}
-            <div className="composerArea">
+            <div className={'composerArea' + (mode === 'auto' ? ' chatFirst' : '')}>
               {project && scrolledUp && <button className="jumpLatest" title="滚动到最新消息" onClick={() => {
                 following.current = true;
                 bottom.current?.scrollIntoView({ block: 'end', behavior: 'smooth' });
@@ -1049,7 +1107,23 @@ function App({
                   </button>
                 </div>
               )}
+              {mode==='auto' && !agent.running && catalogIssue &&
+                <div className="quickError" role="alert"><span>{catalogIssue}</span>
+                  <button disabled={busy} onClick={()=>void loadModels()}>重新加载</button></div>}
+              {mode==='auto' && !agent.running && <MissingModel quick={quick} catalog={catalog}
+                refresh={()=>void perform(refreshModelsAndClis)}
+                settings={controls.onOpenSettings} chooseCodex={()=>{
+                  const cli=catalog?.localClis.find(c=>c.id==='codex-local'&&c.configured);
+                  if(cli) updateTeamSelection({targetId:cli.id,model:cli.defaultModel||cli.model,executor:'native'});
+                }}/>}
               <div className="composer">
+                {mode==='auto' && (quick.pending||quick.detached) && <div className="replyContext">
+                  <span>{quick.pending?'回答上一条提问':'作为新任务发送'}</span>
+                  <button disabled={busy} onClick={()=>{
+                    if(quick.pending) quick.skip(); else quick.restore();
+                    input.current?.focus();
+                  }}>{quick.pending?'改为新任务':'回到追问'}</button>
+                </div>}
                 {mode==='auto'&&<Attachments files={uploads} remove={name=>setUploads(old=>old.filter(f=>f.path!==name))}/>}
                 {sourceName && (
                   <div className="attachment">
@@ -1070,13 +1144,14 @@ function App({
                   ref={input}
                   autoFocus
                   aria-label="输入需求或指令"
+                  aria-describedby={mode==='auto'&&!agent.running?'send-notice':undefined}
                   rows={3}
                   value={draft}
                   disabled={busy}
-                  maxLength={pid ? 16000 : 100000}
+                  maxLength={agent.running ? 4000 : quick.pending || (pid && mode!=='auto') ? 16000 : 100000}
                   placeholder={
                     agent.running ? '追加要求，下一步会据此调整…' : mode==='auto'
-                      ? pid?'接着上一轮工作，或提出新任务…':dir?'可以分析、查找、修改副本，或制作成果…':'告诉 Taskflow 你想完成什么…'
+                      ? quick.pending?'直接回答，或补充文件…':pid?'接着聊，或说说下一件事…':dir?'想让我帮你处理这个目录里的什么？':'告诉我想做什么，或把文件拖进来…'
                       : !pid
                       ? dir ? '描述想为这个仓库做的修改…' : '描述你的需求，或拖入一份需求文档…'
                       : mode === 'ask'
@@ -1086,10 +1161,16 @@ function App({
                           : '提出修改要求，或向主管提问…'
                   }
                   onChange={(e) => setDraft(e.target.value)}
+                  onPaste={(e) => {
+                    if(mode !== 'auto' || agent.running || !e.clipboardData.files.length) return;
+                    e.preventDefault();
+                    const files=Array.from(e.clipboardData.files);
+                    void perform(()=>importInputs(files));
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault();
-                      void perform(send);
+                      if (!e.repeat && canSend) void perform(send);
                     }
                   }}
                 />
@@ -1121,12 +1202,14 @@ function App({
                       value={mode}
                       onChange={(e) => setMode(e.target.value as 'auto' | 'work' | 'ask')}
                     >
-                      <option value="auto">通用 Agent</option>
+                      <option value="auto">自动</option>
                       <option value="work">{run ? '调整开发' : pid ? '补充需求' : '软件开发'}</option>
                       {pid&&<option value="ask">咨询主管</option>}
                     </select>
                   )}
                   <WorkflowControls {...(mode === 'auto' ? teamControls : controls)} busy={busy || !!agent.running} />
+                  {mode==='auto' && !agent.running && <ChatOptions quick={quick} catalog={catalog}
+                    disabled={busy||!agent.ready} canReview={!!inputText&&!busy&&!loading} custom={()=>void perform(reviewSend)}/>}
                   <div className="grow" />
                   {mode==='auto'?<ActivityButton key={pid} turns={agent.turns}/>:<ContextMeter snapshot={contextSnap} onRefresh={loadContext} />}
                   {agent.running&&!draft.trim()?(
@@ -1140,7 +1223,7 @@ function App({
                       className="send"
                       title="发送 (Enter)"
                       aria-label={agent.running?'追加要求':'发送'}
-                      disabled={!draft.trim() || busy || loading}
+                      disabled={!canSend}
                       onClick={() => void perform(send)}
                     >
                       <ArrowUp />
@@ -1173,6 +1256,7 @@ function App({
                 )}
                 {!pid && mode!=='auto' && <button className="attachText" onClick={() => attached.current?.click()}><Paperclip />导入需求</button>}
                 <div className="grow" />
+                {mode==='auto' && !agent.running && <SendNotice quick={quick} catalog={catalog}/>}
                 {(mode!=='auto'||run)&&<button onClick={() => showPane('flow')}>
                   <GitFork />
                   {run ? '查看进度' : '流程预览'}

@@ -19,7 +19,11 @@ function peer() {
     "if(method==='turn/start')n++;const turnId='turn-'+n,threadId='good';",
     'const event=(method,values)=>emit({method,params:{turnId,threadId,...values}});',
     "const tool=(id,over={})=>emit({method:'item/tool/call',id,params:{turnId,threadId,tool:'taskflow',callId:'request-'+n,arguments:{actions:[{tool:'list'}]},...over}});",
-    "if(method==='turn/start'){reply({turn:{id:turnId}});event('turn/started',{});tool(600,{threadId:'other'});}",
+    "if(method==='turn/start'){reply({turn:{id:turnId}});event('turn/started',{});",
+    "event('item/agentMessage/delta',{threadId:'other',itemId:'wrong',delta:'other thread'});",
+    "event('item/agentMessage/delta',{turnId:'stale',itemId:'wrong',delta:'stale'});",
+    "event('item/reasoning/textDelta',{itemId:'private',delta:'hidden'});",
+    "event('item/agentMessage/delta',{itemId:'part',delta:'message '+n});tool(600,{threadId:'other'});}",
     'if(id===600&&result.success===false)tool(601);',
     "if(id===601&&result.success&&result.contentItems[0].text.includes('received'))tool(602);",
     "if(id===602&&!result.success){event('item/completed',{item:{type:'agentMessage',text:'done '+n}});event('thread/tokenUsage/updated',{tokenUsage:{total:{inputTokens:10*n,outputTokens:2*n}}});event('turn/completed',{turn:{id:turnId,status:'completed'}});}",
@@ -39,7 +43,9 @@ test('native tool events are scoped, consumed once, and two turns use the same t
   try {
     const actionLog = [];
     for (let i = 1; i <= 2; i++) {
+      const deltas = [];
       const response = await thread.turn({
+        onDelta: (id, text) => deltas.push([id, text]),
         prompt: 'do it',
         signal,
         invoke: async (actions) => {
@@ -48,6 +54,7 @@ test('native tool events are scoped, consumed once, and two turns use the same t
         },
       });
       assert.equal(response.text, 'done ' + i);
+      assert.deepEqual(deltas, [['part', 'message ' + i]]);
       assert.equal(response.threadId, 'good');
       assert.equal(response.usage.inputTokens, 10);
     }

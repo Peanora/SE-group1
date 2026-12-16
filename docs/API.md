@@ -4,12 +4,14 @@
 
 默认通用会话使用桌面主窗口的 `assistant` 进程间调用。主进程从当前项目关联取得目录，控制器按项目校验访问，未增加任意路径读取的 HTTP 路由。具体操作见[控制器](../lib/agentic/assistant/hub.mjs)和[会话指南](UNIFIED_AGENT.md)。
 
-桌面 `modelPlan` 的 `assistant: true` 只解析通用会话的四个协作角色，返回服务标识、模型、执行方和可选推理强度，不启动模型。偏好中的 `assistantSelection` 与软件流程的 `modelSelection` 分开保存。首次使用通用会话时可沿用已有模型和对应角色，最终请核对本次确认框的实际绑定。
+桌面 `modelPlan` 的 `assistant: true` 只解析通用会话的四个协作角色，返回服务标识、模型、执行方和可选推理强度，不启动模型。偏好中的 `assistantSelection` 与软件流程的 `modelSelection` 分开保存。首次使用通用会话时可沿用已有模型和对应角色。默认发送上限用 `chatLimit` 保存，支持 1、3、6、10、20，缺省为 6。
 
 | 操作 | 参数与约束 |
 | --- | --- |
-| `estimate`、`start` | 提交 `projectId`、目标、文件摘要、选择、权限、条件和本次额度。后者须带一次性 `grant`、`confirmed: true` 和附件内容。继续时传旧轮次 `id`，不可改写旧条件 |
-| `status`、`history`、`sync` | 查本轮或会话记录。离线作品在人工选择后可用 `sync` 将复验状态带回会话 |
+| `brief` | 发送前解析服务、权限和本次可用额度。无模型调用，不签发执行授权。仅此操作支持未建会话时的 `projectId: "_new"`。返回 `targets`、`allowance`、`remaining`、权限和配置摘要 `stamp` |
+| `estimate`、`start` | 提交 `projectId`、目标、文件摘要、选择、权限、条件和本次额度。直接发送时两步都核对 `stamp`。执行还需一次性 `grant`、`confirmed: true` 和附件内容。该凭据绑定包含正文的完整任务、会话和旧轮次版本 |
+| 继续或回答 | 提交旧轮次 `id`。处于 `question` 时以 `text` 作为回答，仅上传新增附件。原模型、权限和验收条件锁定，累计附件仍受原上限约束。已有剩余额度时，实际可用额度取剩余额度和本次上限的较小值 |
+| `status`、`history`、`sync` | 查本轮或会话记录。运行中 `status.partial` 只返回当前主线程尚未完成的可见答复，历史中只保存已完成答复和 `clarifications` 问答记录。离线作品在人工选择后可用 `sync` 将复验状态带回会话 |
 | `steer`、`pause`、`stop` | 向运行中的同一任务追加、暂停或停止。暂停后重新报价才可继续 |
 | `decide`、`link` | 外部工具每次需要对应的 `challenge` 与布尔值 `allow`。软件流程只能关联同一项目实际存在的运行 |
 | `script`、`artifact`、`shot` | 按脚本摘要或文件 ID 读取已记录的脚本、文本、表格、图像和截图 |

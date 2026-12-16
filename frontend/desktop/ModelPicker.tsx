@@ -140,6 +140,7 @@ function computeAnchor(el: HTMLElement | null, width = 340): AnchorRect | null {
 
 export function ModelPicker({
   catalog,
+  chat,
   selection,
   busy,
   onSelect,
@@ -148,6 +149,7 @@ export function ModelPicker({
   onOpenRoles,
 }: {
   catalog: ModelCatalog | null;
+  chat?:boolean;
   selection?: ModelSelection;
   busy?: boolean;
   onSelect: (next: ModelSelection | null) => void;
@@ -300,7 +302,7 @@ export function ModelPicker({
         }}
       >
         <span className={'modelDot kind-' + (resolved.cliKey || resolved.kind)} aria-hidden="true" />
-        <span className="modelPillLabel">{selection?.overrides && '默认 · '}{resolved.isRoleDefault && resolved.kind !== 'unset' ? '按角色分配' : resolved.shortLabel}</span>
+        <span className="modelPillLabel">{!chat&&selection?.overrides && '默认 · '}{!chat&&resolved.isRoleDefault && resolved.kind !== 'unset' ? '按角色分配' : resolved.shortLabel}</span>
         {activeEffort && EFFORT_META[activeEffort] && (
           <span className="modelEffortBadge">{EFFORT_META[activeEffort].label}</span>
         )}

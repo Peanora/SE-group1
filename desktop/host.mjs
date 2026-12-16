@@ -265,7 +265,7 @@ process.on('message', async (message) => {
     if(message.agentRunning)return send({seq,result:assistant.running(message.agentRunning)});
     if(message.assistant){
       const {root,action}=message.assistant;
-      app.store.get(action.projectId);
+      if (action.verb !== 'brief' || action.projectId !== '_new') app.store.get(action.projectId);
       if(action.verb==='link')app.store.getRun(action.projectId,action.runId);
       return send({seq,result:await assistant.dispatch(root,action)});
     }
