@@ -378,6 +378,50 @@ test('SE-E3: latest same-candidate isolation, title collision, skip masking, and
   assert.deepEqual(idCollisionRtm.rows[0].missingMatrixIds, ['TM-002']);
 });
 
+const runtimeContract = {
+  id: 'NFR-101', category: 'compatibility', requirement: '遵守平台运行契约，使用内置模块。',
+  metric: '不安装额外依赖', testableClause: '在 Node.js 22 启动 ESM 应用，实际访问 JSON 接口并使用 node:sqlite 持久化。',
+};
+function evaluateCompatibility(nfr, example = {}, matrix = {}) {
+  const testPlan = { testMatrix: [{ id: 'TM-501', reqId: nfr.id, viewport: 'api', ...matrix }] };
+  const http = { name: '[TM-501] [NFR-101] 启动并访问资源', recordedRequests: 1, passed: true, ...example };
+  const spec = { nonFunctionalRequirements: [nfr] };
+  return appendNfrRowsToRtm({ rows: [] }, {
+    spec, testPlan, attempts: [{ http: { passed: 1, failed: 0, cases: [http] } }],
+  }).nfrRows[0];
+}
+
+test('a server runtime contract uses recorded HTTP cases in planning and final verification', () => {
+  const spec = { ...BASE_SPEC, nonFunctionalRequirements: [runtimeContract] };
+  const dr = normalizeDesignReviewOutput({ verdict: 'pass', testPlan: { testMatrix: [] } }, { spec });
+  const row = dr.testPlan.testMatrix.find(item => item.reqId === runtimeContract.id);
+  assert.equal(row.viewport, 'api');
+  const evidence = evaluateCompatibility(runtimeContract);
+  assert.equal(evidence.status, 'verified');
+  assert.deepEqual(evidence.verifiedMatrixIds, ['TM-501']);
+  assert.equal(evidence.matrixResults[0].expectedChannel, 'http');
+});
+
+test('runtime compatibility still rejects no-op, skipped, failed, unlinked and wrong-channel cases', () => {
+  for (const example of [{ recordedRequests: 0 }, { skipped: true }, { name: '[TM-502] unrelated' }]) {
+    assert.equal(evaluateCompatibility(runtimeContract, example).status, 'untested');
+  }
+  assert.equal(evaluateCompatibility(runtimeContract, { passed: false }).status, 'failed');
+  assert.equal(evaluateCompatibility(runtimeContract, {}, { viewport: 'desktop' }).status, 'untested');
+});
+
+test('an HTTP-only runtime check cannot stand in for browser, layout, mixed or unspecified compatibility', () => {
+  for (const constraint of ['页面渲染正常', '浏览器支持', '支持移动端', 'Chrome and Safari', 'desktop layout', '适配 390px']) {
+    for (const field of ['testableClause', 'metric']) {
+      const nfr = { ...runtimeContract, [field]: runtimeContract[field] + ' ' + constraint };
+      assert.equal(evaluateCompatibility(nfr).status, 'untested', constraint);
+    }
+    assert.equal(evaluateCompatibility(runtimeContract, {}, { expectedResult: constraint }).status, 'untested');
+  }
+  assert.equal(evaluateCompatibility({ ...runtimeContract, testableClause: '兼容当前环境' }).status, 'untested');
+  assert.equal(evaluateCompatibility({ ...runtimeContract, category: 'usability' }).status, 'untested');
+});
+
 test('SE-E4: NFR word boundary prevents "API requires login" and "random domain" from misclassifying as desktop UI', () => {
   const spec = {
     title: 'Auth API',
