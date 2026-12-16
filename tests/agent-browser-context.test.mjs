@@ -5,7 +5,6 @@ import path from 'node:path';
 import { applyProjectFiles } from '../lib/runtime/project-files.mjs';
 import { installWebShell } from '../lib/runtime/web-delivery.mjs';
 import { computeSourceHash } from '../lib/agentic/coder/workspace.mjs';
-import { verifyBehavior } from '../lib/agentic/reports/behavior-evidence.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { launchEdgeBrowser, runAcceptanceSuiteOnWorkspace } from '../lib/agentic/acceptance/runner.mjs';
@@ -101,6 +100,9 @@ test('browser labels cannot verify documentation before reading managed evidence
     ' const view = await readDelivery();',
     ' expect(view.sourceHash).toBe(' + quoted + ');',
     ' expect(Object.keys(view.documents)).toEqual(["README.md","docs/verification.md"]);',
+    ' expect(view.verification.sourceHash).toBe(view.sourceHash);',
+    ' expect(view.verification.cases.map(row => row.name)).toEqual(["home", "another view"]);',
+    ' expect(view.verification.cases.every(row => row.passed && !row.skipped)).toBe(true);',
     ' expect(view.http).toEqual({passed: 2,failed: 0,notRun: 0});',
     ' await expect(page.getByRole("button")).toHaveText(view.documents["README.md"].split(": ")[1].slice(0,-1));',
     '});',
@@ -124,6 +126,90 @@ test('browser labels cannot verify documentation before reading managed evidence
   assert.equal(suite.http.passed, 2, JSON.stringify(suite.http.failures));
   assert.equal(suite.sourceHash, sourceHash);
   assert.equal(suite.browserSuite.passed, 3, JSON.stringify(suite.browserSuite.failures));
+  const { verifyBehavior } = await import('../lib/agentic/reports/behavior-evidence.mjs');
   assert.deepEqual(suite.browserSuite.cases.map(c =>
     verifyBehavior({ status: 'verified' }, requirement, 'browser', [c]).status), ['verified', 'untested', 'untested']);
+});
+
+test('review routing handles localized punctuation, rejects mixed paths and does not infer scope from prose', async () => {
+  const { issueSuite } = await import('../lib/agentic/review/decision.mjs');
+  const cases = [
+    ['browser.test.mjs：TM-001、TM-020', 'browser'],
+    ['browser.test.mjs： TM-028，版本与证据', 'browser'],
+    ['tests/http.test.mjs：13-18，测试项', 'http'],
+    ['delivery/acceptance/browser.test.mjs: [REQ-101]', 'browser'],
+    ['browser.test.mjs：TM-001、http.test.mjs：15', null],
+    ['src/browser.test.mjs：TM-020', null],
+    ['src/app.mjs：browser.test.mjs', null],
+    ['browser.test.mjs：TM-020x', null],
+    ['browser.test.mjs：TM-020、src/app.mjs', null],
+  ];
+  for (const [target, expected] of cases) assert.equal(issueSuite({ target }), expected, target);
+});
+
+test('assign matching verified test IDs only, preserving overlapping targets and every unrelated block', async () => {
+  const { buildTargetedGapRepair, assignedGaps, interruptedGapDraft } = await import('../lib/agentic/acceptance/browser-gaps.mjs');
+  const titles = ['[TM-001] First', '[TM-010] Isolated', '[TM-020] Restart', '[TM-028] Read docs'];
+  const browserSuite = { ok: true, cases: titles.map((title, i) => ({ caseId: 'case-' + i, passed: true, title })) };
+  const gaps = ['TM-001、TM-020', 'TM-028，核验历史说明'].map((target, i) => ({
+    target: 'browser.test.mjs：' + target, detail: 'Adjacent example [TM-010]', key: 'gap-' + i,
+    severity: 'blocking', category: 'verification_gap', evidenceStatus: 'reported',
+  }));
+  const scripts = { browserTestCode: 'frozen', browserTitles: titles };
+  const stage = { scripts, execution: { allPassed: true, browserSuite, sourceHash } };
+  const draft = interruptedGapDraft(stage, { issues: gaps });
+  assert.equal(draft.resumeCode, 'frozen');
+  assert.deepEqual(draft.cases.map(c => c.passed), [false, true, false, false]);
+  assert.ok(browserSuite.cases.every(c => c.passed));
+  assert.equal(assignedGaps(draft.issues, { caseId: 'case-3' })[0].key, 'gap-1');
+  assert.equal(assignedGaps(draft.issues, { caseId: 'case-1' }).length, 0);
+  assert.equal(interruptedGapDraft(stage, { issues: gaps, httpFailures: [{}] }), undefined);
+  assert.equal(interruptedGapDraft(stage, { issues: [{ ...gaps[0], evidenceStatus: 'unverified' }] }), undefined);
+  for (const extra of [{ target: 'browser.test.mjs：TM-001、TM-999' }, { matrixGap: true }, { caseId: 'unknown' }]) {
+    assert.equal(buildTargetedGapRepair(browserSuite, scripts, [{ ...gaps[0], ...extra }, gaps[1]]), null);
+  }
+});
+
+test('current delivery receipt binds both independent test code and actual source and omits private HTTP details', async () => {
+  const { deliverySnapshot } = await import('../lib/agentic/acceptance/delivery-evidence.mjs');
+  const { createHash } = await import('node:crypto');
+  const script = '// independent';
+  const scriptHash = createHash('sha256').update(script).digest('hex');
+  const http = { ...completed, passed: 1, testedScriptHash: scriptHash, testedSourceHash: sourceHash,
+    cases: [{ name: 'home', passed: true, requestLog: ['private'] }] };
+  const proof = deliverySnapshot(material, http, sourceHash, script).verification;
+  assert.deepEqual(proof, { sourceHash, scriptHash, cases: [{ name: 'home', passed: true, skipped: false }] });
+  assert.throws(() => deliverySnapshot(material, http, sourceHash, 'different'), /different HTTP run/u);
+  assert.throws(() => deliverySnapshot(material, { ...http, testedSourceHash: '0'.repeat(64) }, sourceHash, script), /different HTTP run/u);
+  assert.equal(deliverySnapshot(material, completed, sourceHash).verification, null);
+});
+
+test('interrupted targeted edits retain per-case progress and isolate independent feedback', async () => {
+  const cases = [first, next].map((title, i) => ({ title, passed: false, gapRepair: true, line: i * 7 + 3, caseId: 'case-' + (i + 1) }));
+  const issues = cases.map(c => ({ caseId: c.caseId, key: 'gap-' + c.caseId, title: c.title }));
+  const block = name => '{\n' + body(name, '', 'Start').slice(header.length + 1) + '\n}';
+  const saved = [], prompts = [];
+  const options = {
+    requirements: 'Start button', candidateFiles, startRuntime, launchBrowser: launchEdgeBrowser,
+    cases, titles: [first, next], feedback: { issues }, resumeCode: [header, block(first), block(next)].join('\n'),
+    onBrowserDraft(d) { saved.push(structuredClone(d)); },
+    async chat({ messages }) {
+      const prompt = messages.at(-1).content;
+      prompts.push(prompt);
+      if (prompts.length === 2) throw Error('interrupted after one edit');
+      assert.match(prompt, /gap-case-2/u);
+      assert.doesNotMatch(prompt, /gap-case-1/u);
+      return { content: body(next, ' await expect(button).toBeEnabled();', 'Start') };
+    },
+  };
+  await assert.rejects(authorBrowserTestsDirect(options), /interrupted after one edit/u);
+  const draft = saved.at(-1);
+  assert.deepEqual(draft.completed, ['case-2']);
+  const result = await authorBrowserTestsDirect({ ...options, draft, resumeCode: draft.resumeCode, async chat({ messages }) {
+    assert.match(messages.at(-1).content, /gap-case-1/u);
+    assert.doesNotMatch(messages.at(-1).content, /gap-case-2/u);
+    return { content: body(first, ' await expect(button).toBeVisible();', 'Start') };
+  } });
+  assert.ok(result.code.includes('toBeVisible') && result.code.includes('toBeEnabled'));
+  assert.deepEqual(saved.at(-1).completed, ['case-2', 'case-1']);
 });
