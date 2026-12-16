@@ -3,11 +3,19 @@ import { storedEvidenceAvailable } from '../lib/agentic/workflow/evidence-policy
 import { evaluateReleasePrerequisites } from '../lib/agentic/workflow/node-registry.mjs';
 import { inspectLocalGitRepo } from '../lib/runtime/git-worktree.mjs';
 
+function failedStep(run, phase) {
+  if (phase !== 'acceptance' || run.automaticDelivery.status !== 'failed') return;
+  if (run.workflowGraph?.nodes?.some((n) => n.id === phase)) return;
+  return ['review', 'e2e_test', 'api_test'].find((id) => run.nodeTraces?.[id]?.status === 'failed');
+}
+
 function activeStep(run) {
   if (run.pendingHumanNodeId) return run.pendingHumanNodeId;
   if (run.executionMode === 'brownfield') return run.currentNodeId;
   const phase = run.automaticDelivery?.phase;
   if (phase === 'awaiting_prd_approval') return 'meeting';
+  const failed = failedStep(run, phase);
+  if (failed) return failed;
   if (phase && run.nodeTraces?.[phase]) return phase;
   const active = Object.values(run.nodeTraces ?? {}).find((t) => ['running', 'failed'].includes(t.status));
   return active?.nodeId || run.currentNodeId || phase;
@@ -15,7 +23,16 @@ function activeStep(run) {
 
 function describeNodes(run) {
   const traces = run.nodeTraces ?? {};
-  const nodes = run.workflowGraph?.nodes ?? Object.keys(traces).map((id) => ({ id }));
+  // On standard workflow failure the controller may record a phase marker
+  // beside the actual API / E2E / review nodes. An explicit graph owns its IDs.
+  const nodes =
+    run.workflowGraph?.nodes ??
+    Object.keys(traces)
+      .filter(
+        (id) =>
+          !(id === 'acceptance' && traces[id].status === 'pending' && !traces[id].attempt && traces.review),
+      )
+      .map((id) => ({ id }));
   const activeId = activeStep(run);
   return nodes
     .filter((n) => n.enabled !== false)
@@ -85,17 +102,59 @@ async function verifyRelease({ store, agenticDelivery }, run, repo, commit) {
 }
 
 function progressMessage(ad) {
-  return String(
+  const message = String(
     ad.error?.message ||
       ad.error ||
       ad.progress?.message ||
       ad.message ||
       '开发流程正在更新，请查看节点进度。',
   ).slice(0, 600);
+  const limit = /^Reached max coding attempts \((\d+)\) without passing independent acceptance\.$/u.exec(
+    message,
+  );
+  return limit ? `已完成 ${limit[1]} 轮编码，独立验收仍未通过，交付和后续任务已暂停。` : message;
 }
 
 function attemptHistory(ad) {
-  return (ad.attempts ?? []).map((attempt, i) => ({ number: i + 1, routing: attempt.routing }));
+  return (ad.attempts ?? []).map((attempt, i) => ({
+    number: i + 1,
+    routing: attempt.routing,
+  }));
+}
+
+function failedAttempt(ad) {
+  const last = ad.attempts?.at(-1);
+  if (!last?.candidateCommit) return undefined;
+  const blockers = (last.review?.issues ?? []).filter((issue) => issue.severity === 'blocking');
+  return {
+    commit: last.candidateCommit,
+    checks: describeChecks({
+      http: last.http,
+      browserSuite: last.browser,
+      contractSuite: last.contract,
+    }),
+    count: blockers.length,
+    blockers: blockers.slice(0, 8).map((issue) => ({
+      category: issue.category,
+      title: String(issue.title || issue.key || '待复核').slice(0, 140),
+    })),
+  };
+}
+
+function priorBatches(run) {
+  const active = new Set(
+    Object.values(run.taskStatuses ?? {})
+      .filter((task) => task?.executionMode === 'parallel')
+      .map((task) => task.parallelBatchId),
+  );
+  return (run.parallelIntegration?.batches ?? [])
+    .filter((b) => b.batchId && b.commitSha && b.appliedTaskIds?.length && !active.has(b.batchId))
+    .slice(-32)
+    .map((b) => ({
+      id: b.batchId,
+      tasks: b.appliedTaskIds.slice(0, 32),
+      commit: b.commitSha,
+    }));
 }
 
 // Only the coder records actual parallel execution. A shared schedule layer
@@ -121,7 +180,12 @@ function describeWork(run) {
       });
     }
   }
-  return { total: run.tasks.length, passed, parallelBatches: batches.size, tasks };
+  return {
+    total: run.tasks.length,
+    passed,
+    parallelBatches: batches.size,
+    tasks,
+  };
 }
 
 function record(run, ad, repo) {
@@ -228,6 +292,8 @@ export function createDevelopmentAccess(app, redact = (x) => x) {
       executor: executorPlan(run.modelSelection),
       unknownUsageCalls: ad.usage?.unknownUsageCalls,
       work: describeWork(run),
+      priorBatches: priorBatches(run),
+      lastAttempt: result.status === 'failed' ? failedAttempt(ad) : undefined,
       warnings: notes(run, result.status).filter((warning) => warning !== message),
     });
   }

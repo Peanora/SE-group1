@@ -1,4 +1,5 @@
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { mkdir, cp, readFile, writeFile, rename, copyFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -55,6 +56,7 @@ async function build() {
     'desktop/main.mjs',
     'desktop/materials.mjs',
     'desktop/assistant.mjs',
+    'desktop/development.mjs',
     'desktop/cli',
     'desktop/host.mjs',
     'desktop/runtime.mjs',
@@ -85,6 +87,11 @@ async function build() {
     });
   }
   await verifyReviewRuntime();
+  // With no IPC start message the host only loads its modules and exits.
+  // Check the copied controller with the bundled Node, outside the source tree.
+  execFileSync(path.join(resources, 'node.exe'), ['desktop/host.mjs'], {
+    cwd: app, windowsHide: true, timeout: 30_000, stdio: 'pipe',
+  });
   console.log(pathToFileURL(path.join(dest, 'Taskflow.exe')).href);
 }
 await build();

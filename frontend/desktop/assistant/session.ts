@@ -73,6 +73,15 @@ export type Route = {
   evidence?: string;
   retry?: boolean;
 };
+type DevelopmentCheck = {
+  id: string;
+  passed?: number;
+  failed?: number;
+  skipped?: number | boolean;
+  notRun?: number;
+  cases?: string[];
+};
+
 export type DevelopmentWork = {
   total: number;
   passed: number;
@@ -213,16 +222,16 @@ export type AgentTurn = {
       unknownUsageCalls?: number;
       coldStart?: boolean;
       work?: DevelopmentWork;
+      priorBatches?: { id: string; tasks: string[]; commit: string }[];
+      lastAttempt?: {
+        commit: string;
+        checks: DevelopmentCheck[];
+        count: number;
+        blockers: { category: string; title: string }[];
+      };
       attempts?: { number: number; routing: string }[];
       nodes: { id: string; title: string; status: string; attempt: number }[];
-      checks: {
-        id: string;
-        passed?: number;
-        failed?: number;
-        skipped?: number | boolean;
-        notRun?: number;
-        cases?: string[];
-      }[];
+      checks: DevelopmentCheck[];
     };
   };
   publication?: {

@@ -2,8 +2,21 @@ import { ArrowUpRight, GitFork, RefreshCw } from 'lucide-react';
 import { labels, stageLabel, stageState } from '../bridge';
 import type { AgentTurn, DevelopmentWork } from './session';
 
-const checks: Record<string, string> = { http: '接口', browserSuite: '浏览器', contractSuite: '合同' };
-const executors = { managed: 'Taskflow 托管', native: '原生 Agent', mixed: '含原生 Agent' };
+const checks: Record<string, string> = {
+  http: '接口',
+  browserSuite: '浏览器',
+  contractSuite: '合同',
+};
+const executors = {
+  managed: 'Taskflow 托管',
+  native: '原生 Agent',
+  mixed: '含原生 Agent',
+};
+type Report = NonNullable<NonNullable<AgentTurn['workflow']>['report']>;
+const categories: Record<string, string> = {
+  code_defect: '应用缺陷',
+  verification_gap: '验收缺口',
+};
 
 type Props = {
   turn: AgentTurn;
@@ -16,7 +29,8 @@ function WorkList({ work, previous = false }: { work: DevelopmentWork; previous?
   return (
     <details className="developmentWork">
       <summary>
-        {previous ? '返工前的研发分工' : '研发分工'}　{work.passed}/{work.total} 项通过 · {work.parallelBatches} 个并行批次有记录
+        {previous ? '返工前的研发分工' : '研发分工'}　{work.passed}/{work.total} 项通过
+        {!!work.parallelBatches && ` · ${work.parallelBatches} 个并行批次有记录`}
       </summary>
       {previous && <p>这些提交属于返工前的版本。请在节点与验收记录中核对当前版本。</p>}
       {work.tasks.map((task) => (
@@ -34,6 +48,49 @@ function WorkList({ work, previous = false }: { work: DevelopmentWork; previous?
       ))}
       {work.tasks.length < work.total && <p>其余任务请在开发流程中查看。</p>}
     </details>
+  );
+}
+
+function PriorBatches({ batches }: { batches: NonNullable<Report['priorBatches']> }) {
+  return (
+    <details className="developmentHistory">
+      <summary>返工前的并行开发　{batches.length} 个批次</summary>
+      {batches.map((batch) => (
+        <div className="developmentTask" key={batch.id}>
+          <strong>{batch.tasks.join('、')}</strong>
+          <span title={batch.commit}>提交 {batch.commit.slice(0, 8)}</span>
+          <small>并行批次 {batch.id}</small>
+        </div>
+      ))}
+    </details>
+  );
+}
+
+function Attempt({ attempt }: { attempt: NonNullable<Report['lastAttempt']> }) {
+  return (
+    <div className="developmentAttempt">
+      <div className="developmentLine">
+        <strong title={attempt.commit}>最近候选 {attempt.commit.slice(0, 8)}</strong>
+        {attempt.checks.map((c) => (
+          <span key={c.id}>
+            {checks[c.id] || c.id}{' '}
+            {c.skipped === true ? '已跳过' : `${c.passed ?? '?'} 通过 · ${c.failed ?? '?'} 失败`}
+            {!!c.notRun && ` · ${c.notRun} 未运行`}
+          </span>
+        ))}
+      </div>
+      {!!attempt.count && (
+        <details>
+          <summary>评审阻塞　{attempt.count} 项</summary>
+          {attempt.blockers.map((issue, i) => (
+            <div key={i} className="developmentWarning">
+              {categories[issue.category] || '待核对'}　{issue.title}
+            </div>
+          ))}
+          {attempt.count > attempt.blockers.length && <p>其余问题请在开发流程中查看。</p>}
+        </details>
+      )}
+    </div>
   );
 }
 
@@ -86,8 +143,15 @@ export function Development({ turn, disabled, open, refresh }: Props) {
               {message}
             </p>
           ))}
-          {work && (!workflow?.previousWork || work.tasks.some((task) => task.status)) && <WorkList work={work} />}
-          {workflow?.previousWork && <WorkList work={workflow.previousWork} previous />}
+          {report.lastAttempt && <Attempt attempt={report.lastAttempt} />}
+          {work && (!workflow?.previousWork || work.tasks.some((task) => task.status)) && (
+            <WorkList work={work} />
+          )}
+          {report.priorBatches?.length ? (
+            <PriorBatches batches={report.priorBatches} />
+          ) : workflow?.previousWork ? (
+            <WorkList work={workflow.previousWork} previous />
+          ) : null}
           <details>
             <summary>节点与验收记录</summary>
             {report.executor && <p>工作流执行配置　{executors[report.executor]}</p>}

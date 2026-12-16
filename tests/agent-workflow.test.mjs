@@ -55,6 +55,70 @@ test('workflow reports distinguish an actual parallel batch from a shared plan l
   assert.equal(updated.verified, false);
 });
 
+test('a full repair retains actual prior batch commits even when the desk missed the incremental version', async () => {
+  const { createDevelopmentAccess } = await import('../desktop/development.mjs');
+  const older = 'a'.repeat(40);
+  const final = 'b'.repeat(40);
+  const run = {
+    id: 'r', projectId: 'p', status: 'failed',
+    tasks: [{ id: 'A' }, { id: 'B' }, { id: 'C' }],
+    taskStatuses: { A: { status: 'passed', commitSha: final }, B: { status: 'passed', commitSha: final } },
+    parallelIntegration: {
+      batches: [
+        { batchId: 'first', appliedTaskIds: ['A', 'B'], fallbackTaskIds: ['C'], commitSha: older },
+        { batchId: 'skipped', requestedTaskIds: ['A', 'C'], appliedTaskIds: [], fallbackTaskIds: ['A', 'C'] },
+      ],
+    },
+  };
+  const access = createDevelopmentAccess({ store: { getPersistedRunSnapshot: () => run } });
+  const { work, priorBatches } = await access.read('p', 'r');
+  assert.equal(work.parallelBatches, 0);
+  assert.equal(work.tasks[0].commit, final);
+  assert.deepEqual(priorBatches, [{ id: 'first', tasks: ['A', 'B'], commit: older }]);
+  run.taskStatuses.A = { status: 'passed', executionMode: 'parallel', parallelBatchId: 'first', commitSha: older };
+  assert.deepEqual((await access.read('p', 'r')).priorBatches, []);
+});
+
+test('failed acceptance reports the actual review and candidate checks separately from release proof', async () => {
+  const { createDevelopmentAccess } = await import('../desktop/development.mjs');
+  const commit = 'd'.repeat(40);
+  const run = {
+    id: 'r', projectId: 'p', status: 'failed', currentNodeId: 'coding',
+    nodeTraces: {
+      coding: { status: 'passed' }, api_test: { status: 'failed' }, e2e_test: { status: 'passed' },
+      review: { status: 'failed' }, release: { status: 'pending' }, acceptance: { status: 'pending', attempt: 0 },
+    },
+    automaticDelivery: {
+      status: 'failed', phase: 'acceptance', error: 'Reached max coding attempts (3) without passing independent acceptance.',
+      attempts: [
+        { candidateCommit: 'a'.repeat(40) },
+        {
+          candidateCommit: commit, http: { passed: 4, failed: 1 }, browser: { passed: 2, failed: 0 },
+          review: { complete: true, issues: [
+            { title: '提示', severity: 'advisory' },
+            { title: '写入失败', severity: 'blocking', category: 'code_defect' },
+            { title: '缺少断言', severity: 'blocking', category: 'verification_gap' },
+          ] },
+        },
+      ],
+    },
+  };
+  const access = createDevelopmentAccess({ store: { getPersistedRunSnapshot: () => run } });
+  const report = await access.read('p', 'r');
+  assert.equal(report.phase, 'review');
+  assert.deepEqual(report.nodes.map(n => n.id), ['coding', 'api_test', 'e2e_test', 'review', 'release']);
+  assert.match(report.message, /3.*未通过/u);
+  assert.equal(report.lastAttempt.commit, commit);
+  assert.deepEqual(report.lastAttempt.checks.map(c => [c.id, c.passed, c.failed]), [['http', 4, 1], ['browserSuite', 2, 0]]);
+  assert.deepEqual(report.lastAttempt.blockers.map(item => item.title), ['写入失败', '缺少断言']);
+  assert.deepEqual(report.checks, []);
+  assert.equal(report.verified, false);
+  assert.equal(report.archive, undefined);
+  assert.equal(report.commit, undefined);
+  run.workflowGraph = { nodes: [{ id: 'acceptance', title: '自定义检查' }] };
+  assert.deepEqual((await access.read('p', 'r')).nodes.map(n => n.title), ['自定义检查']);
+});
+
 test('saved workflow reports follow actual progress, list blockers and distinguish skipped checks', async () => {
   const { createDevelopmentAccess } = await import('../desktop/development.mjs');
   const run = {
@@ -235,6 +299,11 @@ test('development node preserves prior artifacts, waits for approved release, th
   assert.equal(rewind.workflow.previousWork.parallelBatches, 1);
   assert.equal(rewind.workflow.report.work.passed, 0);
   assert.equal(rewind.workflow.report.verified, false);
+  report.work = { total: 2, passed: 2, parallelBatches: 0, tasks: [{ id: 'middle', commit: 'b'.repeat(40) }] };
+  await f.send('sync', { id });
+  report.work = { total: 2, passed: 0, parallelBatches: 0, tasks: [{ id: 'last' }] };
+  const nextRewind = await f.send('sync', { id });
+  assert.equal(nextRewind.workflow.previousWork.parallelBatches, 1);
   for (const status of ['awaiting_prd_approval', 'failed', 'stopped', 'completed']) {
     report.status = status;
     const pending = await f.send('sync', { id });
