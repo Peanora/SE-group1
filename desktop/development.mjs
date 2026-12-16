@@ -188,6 +188,16 @@ function describeWork(run) {
   };
 }
 
+function decisions(ad) {
+  return {
+    strategy: ad.strategy,
+    windows: ad.windows,
+    recentDecisions: ad.recoveries?.slice(-4).map(({ round, action, reason }) => ({ round, action, reason })),
+    inputTokens: ad.usage?.inputTokens,
+    cachedInputTokens: ad.usage?.cachedInputTokens,
+  };
+}
+
 function record(run, ad, repo) {
   const verification = ad.releaseVerification ?? {};
   return {
@@ -206,6 +216,7 @@ function record(run, ad, repo) {
     nodes: describeNodes(run),
     mode: repo ? 'brownfield' : 'greenfield',
     checks: describeChecks(verification),
+    ...decisions(ad),
     calls: ad.usage?.calls,
     commit: repo ? run.brownfieldState?.brownfield?.headCommitSha : ad.delivery?.candidateCommit,
     coldStart: verification.coldStart?.skipped ? undefined : verification.coldStart?.passed,

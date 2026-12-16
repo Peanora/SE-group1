@@ -138,6 +138,8 @@ export function Development({ turn, disabled, open, refresh }: Props) {
               })}
             </div>
           )}
+          {report.strategy && report.strategy.mode !== 'configured' && <p>实际分工 · {report.strategy.reason}</p>}
+          {report.recentDecisions?.map((d, i) => <p key={i}>第 {d.round} 轮 · {d.reason}</p>)}
           {report.warnings?.map((message, i) => (
             <p className="developmentWarning" key={i}>
               {message}
@@ -184,6 +186,10 @@ export function Development({ turn, disabled, open, refresh }: Props) {
               </p>
             )}
             <p>运行　{runId}</p>
+            {report.inputTokens != null && <p>已知输入　{report.inputTokens.toLocaleString()} token
+              {report.cachedInputTokens != null && '，其中缓存命中 ' + report.cachedInputTokens.toLocaleString()}</p>}
+            {report.windows && <p>上下文控制　{report.windows.measured} 次测量中有 {report.windows.compacted} 次压缩，
+              单次发送峰值约 {report.windows.peakEstimate.toLocaleString()} token。压缩前后估算共减少 {report.windows.estimatedRemoved.toLocaleString()} token。</p>}
             {report.revision && <p>需求版本　{report.revision}</p>}
             {report.graphHash && <p>工作流摘要　{report.graphHash}</p>}
             {verified && edition && (

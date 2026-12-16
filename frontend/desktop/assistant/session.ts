@@ -201,6 +201,7 @@ export type AgentTurn = {
     nodeId: string;
     sources: { path: string; hash: string }[];
     previousWork?: DevelopmentWork;
+    strategy?: { mode: string; reason: string };
     recommended?: { id: string; tag: string; label: string; digest: string };
     ticket?: { id: string };
     report?: {
@@ -218,6 +219,11 @@ export type AgentTurn = {
       executor?: 'managed' | 'native' | 'mixed';
       archive?: string;
       commit?: string;
+      strategy?: { mode: string; reason: string };
+      recentDecisions?: { round: number; action: string; reason: string }[];
+      windows?: { measured: number; compacted: number; estimatedRemoved: number; invalidated: number; duplicates: number; peakEstimate: number };
+      inputTokens?: number | null;
+      cachedInputTokens?: number | null;
       calls?: number;
       unknownUsageCalls?: number;
       coldStart?: boolean;

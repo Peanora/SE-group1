@@ -460,6 +460,7 @@ function App({
       template: proposal?.proposal?.template,
       workflow: Boolean(proposal?.workflow),
       recommendedVersionId: proposal?.workflow?.recommended?.id,
+      strategy: proposal?.workflow?.strategy,
       challenge:
         status === 'awaiting_prd_approval'
           ? ((ad?.prdApproval ?? run?.prdApproval)?.challengeId ?? undefined)

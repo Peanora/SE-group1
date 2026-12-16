@@ -382,7 +382,12 @@ async function checkProposal() {
   await workflow.selectOption('fast');
   assert.equal(await dialog.getByText('需求会议结束后等我确认').count(), 0);
   await workflow.selectOption('standard');
+  await dialog.getByText('需求基线生成后等我确认').waitFor();
+  const adaptive = dialog.getByLabel('让主 Agent 按任务规模安排开发');
+  assert.equal(await adaptive.isChecked(), true);
+  await adaptive.uncheck();
   await dialog.getByText('需求会议结束后等我确认').waitFor();
+  await adaptive.check();
   await workflow.selectOption(locked.id);
   await dialog.getByText('已锁定 ' + locked.versionTag, { exact: false }).waitFor();
   await shot('11-locked-workflow');

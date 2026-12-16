@@ -235,7 +235,7 @@ test('node registry and workflow validator enforce prerequisites, release gates,
     attemptNumber: 1,
     candidate: { status: 'completed', files, candidateCommit, sourceHash },
     stage,
-    policyHash: digest('agentic-acceptance-playwright-v8'),
+    policyHash: digest('agentic-acceptance-playwright-v9'),
   };
   const cp = {
     priorNodeTraces: {},

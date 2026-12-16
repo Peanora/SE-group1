@@ -41,6 +41,7 @@ export type Request = {
   revision?: string;
   proposalId?: string;
   workflow?: boolean;
+  strategy?: { mode: string; reason: string };
   recommendedVersionId?: string;
   template?: 'standard'|'fast';
 };
@@ -77,6 +78,7 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
       .catch((e) => ready(reason(e)));
   }, [req.action]);
   const [useRepo, setUseRepo] = useState(Boolean(dir)&&!req.proposalId);
+  const [adaptive, setAdaptive] = useState(true);
   const [choice, choose] = useState<string>(template);
   const [versions, setVersions] = useState<WorkflowVersionRecord[]>([]);
   const [versionIssue, setVersionIssue] = useState('');
@@ -94,6 +96,7 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
   }, [workflowStart, req.projectId]);
   const version = !useRepo && workflowStart ? versions.find(v => v.id === choice) : undefined;
   const selectedTemplate = useRepo || version ? 'standard' : workflowStart ? (choice === 'fast' ? 'fast' : 'standard') : template;
+  const canAdapt = workflowStart && !useRepo && !version && selectedTemplate === 'standard';
   const selectedNodes = version?.graph.nodes.filter(n => n.enabled);
   const humanNodes = selectedNodes?.filter(n => n.requireHumanApproval).map(n => n.title || stageLabel(n.id));
   const [edited, setEdited] = useState(req.text);
@@ -189,6 +192,7 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
         ? await desktop<{ turnId: string; ticket: string }>('assistant', {
             projectId: pid, id: req.proposalId, verb: 'prepareDevelopment', folder: dir,
             revision, generation, mode: repo ? 'brownfield' : 'greenfield',
+            adaptive: Boolean(canAdapt && adaptive),
             template: selectedTemplate, versionId: version?.id,
             modelSelection, requirePrdApproval, ...repository,
           })
@@ -302,10 +306,18 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
                 {dir}
               </label>
             )}
+            {canAdapt && <>
+              <label>
+                <input type="checkbox" checked={adaptive} onChange={e => setAdaptive(e.target.checked)} />
+                让主 Agent 按任务规模安排开发
+              </label>
+              {adaptive && <p>{req.strategy?.mode !== 'configured' && req.strategy?.reason ? '初步判断 · ' + req.strategy.reason + '。' : ''}
+                需求明确时直接按原文生成规格，遇到风险或依赖会补充研讨与规划。保留审批和独立验收。</p>}
+            </>}
             {!version && selectedTemplate === 'standard' && (
               <label>
                 <input type="checkbox" checked={approval} onChange={(e) => setApproval(e.target.checked)} />
-                需求会议结束后等我确认
+                {canAdapt && adaptive ? '需求基线生成后等我确认' : '需求会议结束后等我确认'}
               </label>
             )}
           </>

@@ -324,7 +324,7 @@ test('SE-N-3: positive multi-row (separate & multi-[TM] title), single-row [NFR-
       http: {
         passed: 1,
         failed: 0,
-        cases: [{ name: '[NFR-001] auth check via generic tag', passed: true, recordedRequests: 1 }],
+        cases: [{ name: '[NFR-001] auth check via generic tag', passed: true, recordedRequests: 2, requestLog: [{ status: 401 }, { status: 403 }] }],
       },
     }],
   }).nfrRows[0];
