@@ -156,7 +156,13 @@ test('official MCP pauses on a broken locator, repairs just that spec, then nati
   assert.equal(entries.get('delivery/acceptance/browser.test.mjs').content, result.scripts.browserTestCode);
   const verified = await verifyAgenticDeliveryArchive({ zipBytes: sealed.zipBytes, expectedSha256: sealed.sha256,
     outputDir: rootDir, startRuntime, runBrowser: true, coldStartCheck: sandbox });
-  assert.equal(verified.status, 'checks_passed', JSON.stringify(verified.browserSuite?.failures));
+  assert.equal(verified.status, 'checks_passed', JSON.stringify({
+    browserFailures: verified.browserSuite?.failures,
+    coldStart: verified.coldStart,
+    http: verified.http,
+    sourceUnchanged: verified.sourceUnchanged,
+    terminationConfirmed: verified.terminationConfirmed,
+  }));
   assert.equal(verified.http.passed, 1);
   assert.equal(verified.browserSuite.runner, 'playwright-test');
   assert.equal(verified.browserSuite.passed, 2);

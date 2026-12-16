@@ -9,7 +9,7 @@ async function loadFrontendModule(relPath) {
   if (!viteServer) {
     viteServer = await createServer({
       root: process.cwd(),
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, watch: null },
       ssr: { external: ['lucide-react', '@xyflow/react', 'react', 'react-dom'] },
       appType: 'custom',
       logLevel: 'silent',
