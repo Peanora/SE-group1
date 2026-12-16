@@ -132,6 +132,11 @@ test('Stage 1: greenfield diamond middle layer runs 2 Devs concurrently in light
   const turnsByTask = new Map();
   let activeParallel = 0;
   let peakParallel = 0;
+  // Scheduling a second isolated clone easily takes longer than a fixed
+  // sleep on a busy machine. Neither worker may finish its first call until
+  // the other actually enters; serial execution must still fail this test.
+  const firstCalls = new Set();
+  const bothStarted = Promise.withResolvers();
 
   const llm = {
     async chat({ messages, purpose }) {
@@ -142,7 +147,13 @@ test('Stage 1: greenfield diamond middle layer runs 2 Devs concurrently in light
       if (taskId === 'TASK-002' || taskId === 'TASK-003') {
         activeParallel += 1;
         peakParallel = Math.max(peakParallel, activeParallel);
-        await delay(30);
+        if (step === 1) {
+          firstCalls.add(taskId);
+          if (firstCalls.size === 2) bothStarted.resolve();
+          await Promise.race([bothStarted.promise, delay(5000, null, { ref: false }).then(() => {
+            throw Error('Both workers must enter their first call before either can finish');
+          })]);
+        }
         activeParallel -= 1;
       }
 
@@ -197,6 +208,7 @@ test('Stage 1: greenfield diamond middle layer runs 2 Devs concurrently in light
   });
 
   assert.equal(result.status, 'completed', result.error || '');
+  assert.deepEqual([...firstCalls].sort(), ['TASK-002', 'TASK-003']);
   assert.equal(peakParallel, 2, 'TASK-002 and TASK-003 must execute concurrently');
   assert.equal(result.parallelSummary.succeededInParallel, 2);
   assert.equal(result.parallelSummary.fallbackToSerial, 0);

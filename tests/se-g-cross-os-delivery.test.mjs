@@ -653,3 +653,28 @@ test('enforces manifest completeness, policy/source/test bindings, ZIP safety, a
   assert.equal(mutatedSourceResult.sourceUnchanged, false);
   assert.equal(mutatedSourceResult.status, 'checks_failed');
 });
+
+test('v8 support is bound to the policy and exact host fixture before restart observations', async t => {
+  const outDir = await mkdtemp(path.join(os.tmpdir(), 'se-g-v8-fixtures-'));
+  t.after(() => rm(outDir, { recursive: true, force: true }));
+  const pathInZip = 'delivery/acceptance/fixtures.mjs';
+  const { zipBytes } = await sealFixtureArchive();
+  const current = readWebArchiveEntries(zipBytes).entries.get(pathInZip).content;
+  const original = current.replace(/  readDelivery: async[\s\S]*?  restartApp: async/u, '  restartApp: async')
+    .replace("pw.test.step('Restart application with same database', async () => ", '').replace('    }));', '    });');
+  assert.equal(sha256(original), 'f33e58b2bf313cebd4c837c883fe20804d20e2cac69e1f2da722024b5e203adb');
+  const check = (fixture, version) => {
+    const prior = repackArchive(zipBytes, ({ files, manifest }) => {
+      files.set(pathInZip, fixture);
+      manifest.policyHash = sha256('agentic-acceptance-playwright-' + version);
+    });
+    return verifyAgenticDeliveryArchive({
+      zipBytes: prior.zipBytes, outputDir: outDir, startRuntime: createMockRuntime(),
+      launchBrowser: async () => { throw Error('MOCK_BROWSER_STAGE_REACHED'); },
+      runBrowser: true, coldStartCheck: passColdStart(),
+    });
+  };
+  await assert.rejects(check(original, 'v8'), /MOCK_BROWSER_STAGE_REACHED/u);
+  await assert.rejects(check(original + ' ', 'v8'), /native Playwright fixtures/u);
+  await assert.rejects(check(original, 'v9'), /native Playwright fixtures/u);
+});

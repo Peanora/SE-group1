@@ -213,3 +213,65 @@ test('interrupted targeted edits retain per-case progress and isolate independen
   assert.ok(result.code.includes('toBeVisible') && result.code.includes('toBeEnabled'));
   assert.deepEqual(saved.at(-1).completed, ['case-2', 'case-1']);
 });
+
+test('document repair sees only exact managed Markdown and excludes stale and unrelated files', async () => {
+  const { executeReadOnlySourceTool, buildHealerUserPrompt } = await import('../lib/agentic/acceptance/playwright-healer.mjs');
+  const { deliverySnapshot } = await import('../lib/agentic/acceptance/delivery-evidence.mjs');
+  const delivery = deliverySnapshot(material, completed, sourceHash);
+  const read = (path, snapshot) => executeReadOnlySourceTool('read_file', { path }, material, snapshot);
+  assert.match(read('README.md'), /not found/u);
+  assert.match(read('docs/verification.md', delivery), /Button smoke test/u);
+  assert.match(read('README.md', { documents: { 'README.md': 'different' } }), /not found/u);
+  assert.match(read('docs/../README.md', delivery), /not found/u);
+  const options = { input: { candidateFiles: material, requirements: 'Show a button', delivery },
+    scenario: { name: 'button' }, code: 'const evidence = await readDelivery();', history: [] };
+  assert.match(buildHealerUserPrompt(options), /Button smoke test/u);
+  assert.doesNotMatch(buildHealerUserPrompt({ ...options, code: 'await page.click("button");' }), /Button smoke test/u);
+});
+
+test('healer retains complete tool batches, newest observations and assigned document before broad file reads', async () => {
+  const { healerWindow } = await import('../lib/agentic/acceptance/healer-context.mjs');
+  const { estimateMessagesTokens } = await import('../lib/agentic/context-budget.mjs');
+  const fixed = [{ role: 'system', content: 'contract' }, { role: 'user', content: 'actual failed step' }];
+  const calls = replies => [{ role: 'assistant', content: '', tool_calls: replies.map((_, i) =>
+    ({ id: String(i), type: 'function', function: { name: 'read_file', arguments: '{}' } })) },
+  ...replies.map((content, i) => ({ role: 'tool', tool_call_id: String(i), content }))];
+  const doc = 'FILE docs/verification.md (lines 1-9 of 9):\n' + 'verified case\n'.repeat(100) + 'ORIGINAL_RECEIPT';
+  const small = [...fixed, ...calls([doc, 'file a', 'file b', 'file c', 'file d', 'file e'])];
+  assert.deepEqual(healerWindow(small, []).messages, small);
+  const large = [...fixed, ...calls(['obsolete read']), ...calls([doc, ...Array(5).fill('x'.repeat(15000))])];
+  const tools = [{ type: 'function', description: 'items'.repeat(520) }];
+  const { messages, stats } = healerWindow(large, tools);
+  assert.ok(stats.removed > 0 && stats.olderGroups === 1);
+  assert.equal(stats.sent, estimateMessagesTokens(messages, tools));
+  assert.ok(stats.sent <= stats.budget && stats.budget <= 48000);
+  assert.equal(messages[3].content, doc);
+  assert.deepEqual(messages.slice(3).map(m => m.tool_call_id), messages[2].tool_calls.map(c => c.id));
+  assert.doesNotMatch(JSON.stringify(messages), /obsolete read/u);
+  assert.throws(() => healerWindow(large, tools, { limit: 90 }), { code: 'context_budget_exceeded' });
+});
+
+test('after replay the next healer sees the current failing module and evidence instead of superseded tool calls', async () => {
+  const { healCaseWithTools } = await import('../lib/agentic/acceptance/playwright-healer.mjs');
+  const initialCode = body('edit', '', 'STALE_BUTTON');
+  const updated = body('edit', '', 'FRESH_BUTTON');
+  let calls = 0;
+  const result = await healCaseWithTools({ input: { requirements: 'show the actual text', candidateFiles,
+    repairNotes: [], async chat({ messages, _contextWindow }) {
+      calls++;
+      assert.ok(_contextWindow.sent <= _contextWindow.budget);
+      const code = calls === 1 ? updated : body('edit', '', 'Start');
+      if (calls === 2) {
+        assert.equal(messages.length, 2);
+        assert.match(messages[1].content, /FRESH_BUTTON/u);
+        assert.match(messages[1].content, /updated locator/u);
+        assert.doesNotMatch(messages[1].content, /STALE_BUTTON/u);
+        assert.match(messages[1].content, /Previous Repair Attempts/u);
+      }
+      const args = { code, cause: 'selector', diagnosis: 'updated locator' };
+      return { toolCalls: [{ id: String(calls), name: 'run_playwright_case', arguments: args, argumentsText: JSON.stringify(args) }] };
+    } }, scenario: { name: 'edit' }, initialCode, initialFailure: { message: 'missing initial locator' },
+  runCase: async () => calls === 1 ? { message: 'updated locator does not match' } : null });
+  assert.equal(calls, 2);
+  assert.equal(result.status, 'passed');
+});
