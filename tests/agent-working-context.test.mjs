@@ -231,3 +231,48 @@ test('repair remembers only observed test ids for unchanged UI, never inputs, AP
   const now = updateBrowserHints(safe,files,args('resource-1'),probe('resource-1',true));
   assert.ok(!now.timedOut.includes('resource-1'));
 });
+
+function together(...pairs) {
+  return [{ role: 'assistant', tool_calls: pairs.flatMap(p => p[0].tool_calls) }, ...pairs.map(p => p[1])];
+}
+const lookup = (id, ...facts) => pair(id, 'query_facts', {}, { ok: true, total: facts.length, facts });
+const contract = (n, versionHash = 'v1', note = 'value-' + n) => ({
+  kind: 'contract', factId: 'API-' + n, versionHash, payload: { note, description: 'title'.repeat(100) },
+});
+
+test('one batch uses the visible union of overlapping reads and versioned facts without dropping result pairs', async () => {
+  const log = [...prefix, ...together(ranged('wide', 4, 30), ranged('middle', 8, 12), ranged('tail', 24, 36),
+    lookup('many', contract(1), contract(2)), lookup('shared', contract(2), contract(3)))];
+  const { messages, stats } = await windowOf(log, []);
+  const payload = JSON.stringify(messages);
+  for (let i = 4; i <= 36; i++) assert.equal(payload.split('row_' + i + ' =').length, 2, 'source line ' + i);
+  for (let i = 1; i <= 3; i++) assert.equal(payload.split('value-' + i).length, 2, 'fact ' + i);
+  assert.deepEqual(messages.filter(m => m.role === 'tool').map(m => m.tool_call_id), ['wide','middle','tail','many','shared']);
+  assert.equal(stats.overlapLines, 12);
+  assert.equal(stats.duplicateFacts, 1);
+});
+
+test('a repeated fact is safe to omit only when an identical, complete copy remains in the sent window', async () => {
+  const log = [...prefix, ...lookup('old', contract(5), contract(3), contract(7, 'v1', 'conflicting-value')),
+    ...lookup('new', contract(5), contract(3, 'v2', 'different-revision'), contract(7))];
+  const { messages, stats } = await windowOf(log, []);
+  const older = JSON.parse(messages.find(m => m.tool_call_id === 'old').content);
+  assert.equal(older.total, 3);
+  assert.deepEqual(older.duplicateFactIds, ['API-5']);
+  assert.deepEqual(older.facts.map(x => x.payload.note), ['value-3','conflicting-value']);
+  assert.equal(stats.duplicateFacts, 1);
+  const huge = contract(8, 'v1', 'long'.repeat(5000));
+  const clipped = await windowOf([...prefix, ...lookup('earlier', huge), ...lookup('later', huge)], [], { budget: 1700 });
+  assert.equal(clipped.stats.duplicateFacts ?? 0, 0);
+  assert.equal(JSON.parse(clipped.messages.at(-1).content).facts[0].truncated, true);
+});
+
+test('a discarded large group cannot hide earlier matching results that still fit', async () => {
+  const small = ranged('kept', 23, 23);
+  const repeated = ranged('same', 23, 23);
+  const huge = { role: 'assistant', extra_content: { signature: 'x'.repeat(16000) }, tool_calls: repeated[0].tool_calls };
+  const tail = pair('tiny', 'list_files', {}, { ok: true, files: ['src/z.mjs'] });
+  const { messages, stats } = await windowOf([...prefix, ...small, huge, repeated[1], ...tail], [], { budget: 1300 });
+  assert.match(JSON.stringify(messages), /row_23 =/u);
+  assert.equal(stats.olderGroups, 1);
+});

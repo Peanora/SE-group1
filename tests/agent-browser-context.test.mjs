@@ -5,7 +5,6 @@ import path from 'node:path';
 import { applyProjectFiles } from '../lib/runtime/project-files.mjs';
 import { installWebShell } from '../lib/runtime/web-delivery.mjs';
 import { computeSourceHash } from '../lib/agentic/coder/workspace.mjs';
-import { deliverySnapshot, deliveryGuidance } from '../lib/agentic/acceptance/delivery-evidence.mjs';
 import { verifyBehavior } from '../lib/agentic/reports/behavior-evidence.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -77,7 +76,8 @@ const sourceHash = computeSourceHash(material);
 const completed = { passed: 2, failed: 0, terminationConfirmed: true, cases: [], failures: [], ok: true };
 const requirement = { scenario: '打开 README.md 对照版本及验证记录。', expectedResult: '检查页面操作和自动化结果' };
 
-test('delivery evidence uses the current version only, omits unrelated files, and is sent only for documentation scenarios', () => {
+test('delivery evidence uses the current version only, omits unrelated files, and is sent only for documentation scenarios', async () => {
+  const { deliverySnapshot, deliveryGuidance } = await import('../lib/agentic/acceptance/delivery-evidence.mjs');
   assert.throws(() => deliverySnapshot(material, completed, '0'.repeat(64)), /hash mismatch/u);
   assert.equal(deliverySnapshot(material, { ...completed, skipped: true }, sourceHash), null);
   const snapshot = deliverySnapshot(material, completed, sourceHash);
