@@ -47,6 +47,20 @@ test('page refresh and sequential writes are not evidence of restart or overlapp
   assert.equal(result(row, [{ observations: { concurrentWrites: true } }]).status, 'verified');
 });
 
+test('an isolated SQLite ABORT needs the actual failed write and retry even without an explicit status or lock', () => {
+  const rollback = { scenario: '在隔离数据库中使插入触发 SQLite ABORT，解除中止条件后重试。', expectedResult: '失败无部分写入，重试成功。' };
+  const fake = { observations: { statuses: { 500: 1, 201: 1 }, retryWrites: 1 } };
+  assert.equal(result(rollback, [fake]).status, 'untested');
+  const real = { observations: { faults:{ abort:1 }, retriedFaults:{abort:1}, retryWrites:1, statuses:{500:1,201:1} } };
+  assert.equal(result(rollback, [real]).status, 'verified');
+  const wrong = { observations: { ...real.observations, retriedFaults:{busy:1}, faults:{abort:1,busy:1} } };
+  assert.equal(result(rollback, [wrong]).status, 'untested');
+  const unrelated = { scenario: '允许主动取消预约时中止表单提交' };
+  assert.equal(result(unrelated,[{ requestLog:[{status:200}] }]).status, 'verified');
+  const noLockCode = {scenario:'数据库繁忙，释放写锁后重试', expectedResult:'拒绝写入并在重试后成功'};
+  assert.equal(result(noLockCode,[real]).status,'untested');
+});
+
 const prefix = `import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resetApp, requestJson, restartApp } from './harness.mjs';`;
@@ -112,6 +126,7 @@ test('[REQ-001] [TM-002] refresh',async ({page})=>{
     const { observations } = suite.http.cases[0];
     assert.deepEqual(observations.faults, { busy: 1, abort: 1 });
     assert.equal(observations.retryWrites, 1);
+    assert.deepEqual(observations.retriedFaults, { busy: 1 });
     assert.equal(observations.restartReads, 1);
     assert.equal(result(fault, suite.http.cases).status, 'verified');
     assert.equal(result({ scenario: '服务重启后仍可查看' }, suite.browserSuite.cases, 'desktop').status, 'verified');

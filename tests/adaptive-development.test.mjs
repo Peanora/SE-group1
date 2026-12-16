@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { assessScopeProfile, formatScopeGuidance } from '../lib/agentic/spec/scope-profile.mjs';
 import { buildPmPlanSystemPrompt } from '../lib/agentic/prompts/planning.mjs';
-import { createDeliveryContext, cleanupDeliveryContext } from '../lib/agentic/nodes/context.mjs';
+import { captureStageSnapshot, createDeliveryContext, cleanupDeliveryContext } from '../lib/agentic/nodes/context.mjs';
 import { meetingNode } from '../lib/agentic/nodes/meeting.mjs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -75,4 +75,70 @@ test('adaptive intake retains original human approval and source even without ro
   assert.equal(ctx.meetingResult.seatOutputs.length, 0);
   assert.ok(ctx.meetingResult.prdHash);
   assert.equal(ctx.runDesignReview, true);
+});
+
+test('modular assignments cover evidence, true dependencies and layout without granting a protected or arbitrary path', async () => {
+  const { buildAdaptivePlan } = await import('../lib/agentic/planning.mjs');
+  const source = '提供验证记录。不得修改 src/server.js。';
+  const expanded = { ...spec, dataModel: ['按功能模块拆分，后端负责持久化'] };
+  const plan = buildAdaptivePlan(expanded, { mode: 'modular' }, source);
+  assert.equal(plan.structure.ok, true);
+  const paths = plan.tasks.flatMap(t => t.writePaths);
+  for (const p of ['docs/verification.md', 'public/api.js', 'src/domain.mjs']) assert.ok(paths.includes(p), p);
+  assert.ok(!paths.includes('src/server.js'));
+  assert.ok(plan.tasks.every(task => task.writePaths.length <= 3));
+  const extra = buildAdaptivePlan(expanded, { mode: 'modular' }, '新增 src/export.mjs 文件');
+  assert.equal(extra.structure.ok, false);
+  assert.deepEqual(extra.structure.unmapped, ['src/export.mjs']);
+  const lookup = '登记记录并支持 GET /api/list?status=pending';
+  assert.equal((await decide({ requirements: lookup, adaptive: true })).intake, 'source');
+  assert.equal((await decide({ requirements: '将表单改成多人录入并处理写冲突', adaptive: true })).intake, 'discussion');
+});
+
+test('disabled seat calls prevent second-round costs even on divergent embedded estimates', async () => {
+  const { runWidebandDelphi } = await import('../lib/agentic/planning.mjs');
+  const calls = [];
+  const providedSeats = [1, 5, 20].map((n, index) => ({
+    seat: 'estimator-' + (index + 1),
+    estimates: [{ taskId: 'TASK-001', metrics: Object.fromEntries(['modelCalls', 'codingRounds', 'changedLoc']
+      .map(key => [key, { optimistic: n, mostLikely: n, pessimistic: n }])) }],
+  }));
+  const result = await runWidebandDelphi({
+    tasks: [{ id: 'TASK-001', title: 'A' }], providedSeats, allowSeatCalls: false,
+    llm: { async chat({ purpose }) { calls.push(purpose); throw Error('unexpected cost'); } },
+  });
+  assert.deepEqual(calls, []);
+  assert.equal(result.summary.llmCalls, 0);
+  assert.deepEqual(result.summary.skippedSecondRoundTaskIds, ['TASK-001']);
+  assert.deepEqual(result.summary.secondRoundTaskIds, []);
+  assert.equal(result.tasks[0].final.sourceRound, 1);
+});
+
+test('planning and developer tools agree on verification documents and protected paths', async () => {
+  const { sanitizePlannedFilePath } = await import('../lib/agentic/planning.mjs');
+  const prompt = buildPmPlanSystemPrompt(assessScopeProfile({ requirements }));
+  assert.match(prompt.split('\n').find(line => line.includes('valid writable workspace path')), /docs\//u);
+  assert.equal(sanitizePlannedFilePath('docs/verification.md'), 'docs/verification.md');
+  assert.equal(sanitizePlannedFilePath('src/server.js'), null);
+});
+
+test('a paused adaptive run retains the reviewed decision only while its original plan and source are current', async t => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), 'adaptive-resume-'));
+  t.after(async () => rm(rootDir, { force: true, recursive: true }));
+  const make = async (snapshot, override) => {
+    const ctx = await createDeliveryContext({ requirements, rootDir, workflowTemplate: 'standard', adaptive: true,
+      ...(snapshot ? { resumeFrom: { mode: 'resume_greenfield_gate', greenfieldSnapshot: snapshot } } : {}), ...override });
+    await cleanupDeliveryContext(ctx);
+    return ctx;
+  };
+  const current = await make();
+  current.taskPlan = { planRevision: 'plan-2' };
+  current.strategy = { ...current.strategy, mode: 'deliberate', reason: '经设计评审重排任务' };
+  const saved = structuredClone(captureStageSnapshot(current));
+  const resumed = await make(saved);
+  assert.deepEqual(resumed.strategy, current.strategy);
+  assert.equal((await make({ ...saved, taskPlan: undefined })).strategy.mode, 'modular');
+  assert.equal((await make({ ...saved, intakeHash: 'stale' })).strategy.mode, 'modular');
+  assert.equal((await make(saved, { adaptive: false })).strategy.mode, 'configured');
+  assert.equal((await make(saved, { workflowVersionId: 'locked' })).strategy.mode, 'configured');
 });

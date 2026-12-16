@@ -111,4 +111,123 @@ test('recovered window stats contain no provider payload or user text', async ()
     { contextWindow: { sent: 2000, removed: 0 } }, {}];
   assert.deepEqual(summarizeWindows(receipts), { measured: 2, compacted: 1, estimatedRemoved: 3000,
     invalidated: 3, duplicates: 2, peakEstimate: 4000 });
+  const partial = summarizeWindows([{ inputTokens: 9000, contextWindow: { sent: 4000, overlapLines: 11 } },
+    { inputTokens: null, contextWindow: { sent: 6500 } }, { inputTokens: 22100 }]);
+  assert.equal(partial.measured, 2);
+  assert.equal(partial.peakEstimate, 6500);
+  assert.equal(partial.reported, 1);
+  assert.equal(partial.peakReported, 9000);
+  assert.equal(partial.overlapLines, 11);
+});
+
+function ranged(id, startLine, endLine, make = n => 'row_' + n + ' = ' + '界'.repeat(34)) {
+  const path = 'public/list.js';
+  const content = Array.from({ length: endLine - startLine + 1 }, (_, i) => make(startLine + i)).join('\n');
+  return pair(id, 'read_file', { path, startLine, endLine },
+    { ok: true, path, startLine, endLine, totalLines: 243, content });
+}
+
+test('overlapping ranges retain each unique line once including both ends of a split result', async () => {
+  const log = [...prefix, ...ranged('whole', 1, 65), ...ranged('inside', 18, 44), ...ranged('cross', 40, 55)];
+  const original = structuredClone(log);
+  const { messages, stats } = await windowOf(log, []);
+  assert.deepEqual(log, original);
+  const payload = JSON.stringify(messages);
+  for (let i = 1; i <= 65; i++) assert.equal(payload.split('row_' + i + ' =').length, 2, 'duplicate or missing line ' + i);
+  assert.equal(stats.overlapLines, 43);
+  const { segments } = JSON.parse(messages.find(m => m.tool_call_id === 'whole').content);
+  assert.deepEqual(segments.map(s => [s.startLine,s.endLine]), [[1,17],[56,65]]);
+  assert.deepEqual(messages.filter(m => m.role === 'tool').map(m => m.tool_call_id), ['whole','inside','cross']);
+  assert.ok(stats.removed > 1000);
+});
+
+test('compaction keeps new lines not visible in a clipped probe and does not equate mismatched content', async () => {
+  const segment = n => n === 22 ? 'newest-tail-marker' : 'row-' + n;
+  const log = [...prefix, ...ranged('target', 22, 22, segment),
+    ...ranged('bulk', 1, 45, n => n === 22 ? segment(n) : 'dense'.repeat(500))];
+  const { messages } = await windowOf(log, [], { budget: 1800 });
+  assert.match(JSON.stringify(messages), /newest-tail-marker/);
+  const diff = await windowOf([...prefix, ...ranged('first', 10, 14), ...ranged('other', 12, 16, n => 'other-' + n)], []);
+  assert.equal(diff.stats.overlapLines ?? 0, 0);
+  assert.match(JSON.stringify(diff.messages), /other-12/);
+});
+
+test('short tool results release unused space for large reads in the same batch', async () => {
+  const one = ranged('many', 1, 35);
+  const two = pair('tiny', 'list_files', {}, { ok: true, files: ['src/z.mjs'] });
+  const input = [...prefix, { role: 'assistant', tool_calls: [one[0].tool_calls[0],two[0].tool_calls[0]] }, one[1], two[1]];
+  const budget = estimateMessagesTokens(input, []) + 10;
+  const { messages, stats } = await windowOf(input, [], { budget });
+  assert.match(JSON.stringify(messages), /row_35 =/u);
+  assert.ok(stats.sent <= budget);
+});
+
+test('submission state survives history loss and only applies to the exact revision checked', async () => {
+  const stage = { full: true, browser: true, planned: ['README.md','src/app.mjs'], existing: new Set(['src/app.mjs']) };
+  const input = [...prefix, ...pair('pass','run_self_check',{},{
+    ok: true, sourceHash: 'pass-1', tests: { passed: 16, failed: 0 }, smoke: { status: 200 } })];
+  for (let i = 0; i < 15; i++) input.push(...ranged('later-' + i, i + 1, i + 10));
+  const view = async () => (await windowOf(input, [], { stage, budget: 2200 })).messages;
+  const first = await view();
+  assert.deepEqual(first.slice(0,2),prefix);
+  assert.equal(first.at(-1).tool_call_id,'later-14');
+  assert.match(first[2].content,/pass-1/);
+  assert.match(first[2].content,/16/);
+  assert.match(first[2].content,/probe_browser/);
+  assert.match(first[2].content,/README\.md/);
+  input.push(...pair('try','probe_browser',{}, {ok:false, error:'Step #4 (waitFor) failed',
+    steps:[{ok:false,index:4,target:'picker-option',action:'waitFor'}]}));
+  assert.match((await view())[2].content,/picker-option/);
+  input.push(...pair('done','probe_browser',{}, {ok:true, steps:[{ok:true}]}));
+  assert.doesNotMatch((await view())[2].content,/picker-option/);
+  input.push(...pair('write','write_file',{path:'README.md'},{ok:true,path:'README.md',revision:'next-2'}));
+  const changed = (await view())[2].content;
+  assert.doesNotMatch(changed,/pass-1|picker-option|README\.md/);
+  assert.match(changed,/run_self_check/);
+  input.push(...pair('next','run_self_check',{}, {ok:true, sourceHash:'pass-3',tests:{passed:18}}));
+  const latest = (await view())[2].content;
+  assert.match(latest,/pass-3/);
+  assert.doesNotMatch(latest,/pass-1/);
+  assert.match(latest,/probe_browser/);
+});
+
+test('a single large requested fact stays identifiable with a useful preview and no false empty result', async () => {
+  const full = {kind:'contract', factId:'API-099', versionHash:'v4', payload:{definition:'POST /services ' + 'large'.repeat(3500)}};
+  const input = [...prefix, ...pair('lookup','query_facts',{ ids:['API-099'] },{ok:true,total:1,facts:[full]})];
+  const { messages } = await windowOf(input, [], { budget: 690 });
+  const receipt = JSON.parse(messages.at(-1).content);
+  assert.ok(receipt.truncated);
+  assert.equal(receipt.total,1);
+  assert.equal(receipt.facts[0].factId,'API-099');
+  assert.match(JSON.stringify(receipt.facts[0]),/POST \/services/);
+});
+
+test('repair remembers only observed test ids for unchanged UI, never inputs, API data or proof of a pass', async () => {
+  const { updateBrowserHints, browserHints } = await import('../lib/agentic/coder/browser-hints.mjs');
+  const files = [{path:'public/main.js',content:'page'}, {path:'src/app.mjs',content:'router'}];
+  const probe = (target,ok) => ({steps:[{index:1,action:'waitFor',target,ok,error:ok ? null : 'Timeout 5000ms exceeded',value:'private-user-value'}],
+    ok, responses:[{url:'secret-route'}]});
+  const args = testId => ({steps:[{action:'waitFor',testId}]});
+  const failed = updateBrowserHints(null, files, args('resource-1'), probe('resource-1',false));
+  const fixed = updateBrowserHints(failed, files, args('resource-item-1'), probe('resource-item-1',true));
+  const safe = updateBrowserHints(fixed, files, {steps:[{selector:'private-selector'}]},probe('private-selector',true));
+  assert.doesNotMatch(JSON.stringify(safe), /private-|secret-route|responses|passed/);
+  const copied = structuredClone(safe);
+  const hints = browserHints(copied, [...files, {path:'src/db.mjs',content:'repaired'}]);
+  assert.deepEqual(hints.observed,['resource-item-1']);
+  assert.deepEqual(hints.timedOut,['resource-1']);
+  const stage = { full:true, browser:true, hints };
+  const checked = [...prefix,...pair('check','run_self_check',{},{ok:true,sourceHash:'review-2'})];
+  const prompt = await windowOf(checked,[],{stage});
+  assert.match(prompt.messages[2].content,/resource-item-1/);
+  assert.match(prompt.messages[2].content,/probe_browser/);
+  const changed = await windowOf([...checked,...edit('ui','public/main.js',true)],[],{stage});
+  assert.doesNotMatch(JSON.stringify(changed.messages),/resource-item-1/);
+  for (const path of ['src/app.mjs','public/main.js']) {
+    assert.equal(browserHints(copied,files.map(f => f.path===path?{...f,content:'edited'}:f)),undefined);
+  }
+  const hidden = updateBrowserHints(safe,files,{steps:[{testId:'missing',state:'hidden',action:'waitFor'}]},probe('missing',true));
+  assert.ok(!hidden.observed.includes('missing'));
+  const now = updateBrowserHints(safe,files,args('resource-1'),probe('resource-1',true));
+  assert.ok(!now.timedOut.includes('resource-1'));
 });

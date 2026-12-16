@@ -188,8 +188,15 @@ export function Development({ turn, disabled, open, refresh }: Props) {
             <p>运行　{runId}</p>
             {report.inputTokens != null && <p>已知输入　{report.inputTokens.toLocaleString()} token
               {report.cachedInputTokens != null && '，其中缓存命中 ' + report.cachedInputTokens.toLocaleString()}</p>}
-            {report.windows && <p>上下文控制　{report.windows.measured} 次测量中有 {report.windows.compacted} 次压缩，
-              单次发送峰值约 {report.windows.peakEstimate.toLocaleString()} token。压缩前后估算共减少 {report.windows.estimatedRemoved.toLocaleString()} token。</p>}
+            {report.windows && <>
+              <p>上下文控制　{report.windows.measured} 次测量中有 {report.windows.compacted} 次压缩，
+                平台估算共删减 {report.windows.estimatedRemoved.toLocaleString()} token。
+                消息与工具定义的单次峰值约 {report.windows.peakEstimate.toLocaleString()} token。</p>
+              {report.windows.peakReported != null && <p>对应的 {report.windows.reported} 条服务回执中，
+                实际输入峰值为 {report.windows.peakReported.toLocaleString()} token。用量以服务回执为准。</p>}
+              <p>已过滤 {report.windows.invalidated} 条失效记录、{report.windows.duplicates} 条重复记录
+                {report.windows.overlapLines ? '和 ' + report.windows.overlapLines.toLocaleString() + ' 行重叠代码' : ''}。</p>
+            </>}
             {report.revision && <p>需求版本　{report.revision}</p>}
             {report.graphHash && <p>工作流摘要　{report.graphHash}</p>}
             {verified && edition && (

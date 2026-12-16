@@ -221,7 +221,7 @@ export type AgentTurn = {
       commit?: string;
       strategy?: { mode: string; reason: string };
       recentDecisions?: { round: number; action: string; reason: string }[];
-      windows?: { measured: number; compacted: number; estimatedRemoved: number; invalidated: number; duplicates: number; peakEstimate: number };
+      windows?: { measured: number; compacted: number; estimatedRemoved: number; invalidated: number; duplicates: number; peakEstimate: number; overlapLines?: number; reported?: number; peakReported?: number };
       inputTokens?: number | null;
       cachedInputTokens?: number | null;
       calls?: number;

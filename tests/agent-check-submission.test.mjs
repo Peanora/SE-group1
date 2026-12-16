@@ -60,3 +60,26 @@ test('failed preflight, unchanged incremental draft and skipped browser all proh
   await call('probe_browser', { submit: true, steps: [] });
   assert.ok(!stage.finished);
 });
+
+test('a rejected change points to its source line without echoing credential values, paths or rejected code', async t => {
+  const { call } = await harness(t);
+  const file = 'src/app.mjs';
+  for (const [kind, sample] of [['宿主路径', '/home/private-machine/example'], ['凭据', 'api_key="fixture-placeholder"']]) {
+    const content = ['export function createApp() {', '  return {};', '}', '// ' + sample].join('\n');
+    const { output, mutated } = await call('write_file', { path: file, content });
+    assert.equal(mutated, false);
+    assert.equal(output.ok, false);
+    assert.equal(output.path, file);
+    assert.match(output.error, /第 4 行/u);
+    assert.ok(output.error.includes(kind));
+    assert.doesNotMatch(JSON.stringify(output), /private-machine|fixture-placeholder|createApp|api_key/u);
+  }
+  assert.equal((await call('read_file', { path: file })).output.ok, false);
+  const safe = 'export function createApp() {\n  return {};\n}';
+  assert.ok((await call('write_file', { path: file, content: safe })).mutated);
+  const rejected = await call('edit_file', { path: file, target: 'return {};', replacement: 'return "/tmp/not-for-export";' });
+  assert.equal(rejected.mutated, false);
+  assert.match(rejected.output.error, /第 2 行/u);
+  assert.doesNotMatch(JSON.stringify(rejected), /not-for-export/u);
+  assert.equal((await call('read_file', { path: file })).output.content, safe);
+});

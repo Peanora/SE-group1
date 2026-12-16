@@ -91,3 +91,30 @@ test('draft recovery stops on identical unchanged failure and never overrides an
   assert.equal(planDraftRecovery(ctx, coding, true).action, 'repair_draft');
   assert.equal(planDraftRecovery(ctx, coding, false).action, 'hold_draft');
 });
+
+test('resume from a frozen candidate preserves and partitions mixed failures consistently through draft recovery', async () => {
+  const { rewindCheckpoint, freezeExecution } = await import('../lib/agentic/delivery/checkpoint.mjs');
+  const { computeSourceHash } = await import('../lib/agentic/coder/workspace.mjs');
+  const { draftFeedback } = await import('../lib/agentic/nodes/coding.mjs');
+  const files = [{ path: 'src/app.mjs', content: 'export const createApp = () => ({});' }];
+  const candidate = { status: 'completed', candidateCommit: 'c'.repeat(40), sourceHash: computeSourceHash(files), files };
+  const code = 'import test from "node:test"; import assert from "node:assert/strict"; import { requestJson } from "./harness.mjs"; test("[REQ-001] ok", async () => { const r = await requestJson("/"); assert.equal(r.status, 200); });';
+  const stage = { nodeId: 'api_test', candidateCommit: candidate.candidateCommit,
+    scripts: { httpTestCode: code, httpHash: hash(code) }, execution: { ...execution, sourceHash: candidate.sourceHash } };
+  const last = { ...candidate, routing: 'rework_code', http: { ...execution.http, scriptHash: hash(code) },
+    review: { ...acceptance.review, blockingVerificationGaps: [issue],
+      candidateCommit: candidate.candidateCommit, sourceHash: candidate.sourceHash } };
+  const restore = () => {
+    const saved = freezeExecution({ lastCoding: candidate, acceptanceStage: stage, attemptNumber: 1 });
+    return rewindCheckpoint({ greenfieldSnapshot: { execution: saved, attempts: [last] } }, 'coding').greenfieldSnapshot.codingDraft;
+  };
+  const draft = restore();
+  assert.equal(draft.scripts.httpTestCode, code);
+  assert.deepEqual(draft.feedback.http, []);
+  assert.deepEqual(draft.feedback.disputedHttp, [name]);
+  assert.deepEqual(draft.feedback.blockingIssues.map(x => x.key), ['real']);
+  const nested = draftFeedback({ codingDraft: draft }, { error: 'probe_browser: repair' });
+  assert.deepEqual(nested.previousReview.disputedHttp, [name]);
+  last.http.scriptHash = 'stale';
+  assert.deepEqual(restore().feedback.http, execution.http.failures);
+});

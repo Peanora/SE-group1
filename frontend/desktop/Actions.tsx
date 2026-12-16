@@ -276,7 +276,7 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
               <>
                 <label>开发工作流
                   <select aria-label="开发工作流" value={choice} onChange={e => choose(e.target.value)}>
-                    <option value="standard">标准流程 · 含需求会议和任务拆解</option>
+                    <option value="standard">标准流程 · 需求确认与任务拆解</option>
                     <option value="fast">快速流程 · 沿用交付验收</option>
                     {versions.map(v => <option key={v.id} value={v.id}>{v.versionTag} · {v.label || '已锁定流程'}{v.id===req.recommendedVersionId && '（Agent 建议）'}</option>)}
                   </select>
@@ -311,7 +311,7 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
                 <input type="checkbox" checked={adaptive} onChange={e => setAdaptive(e.target.checked)} />
                 让主 Agent 按任务规模安排开发
               </label>
-              {adaptive && <p>{req.strategy?.mode !== 'configured' && req.strategy?.reason ? '初步判断 · ' + req.strategy.reason + '。' : ''}
+              {adaptive && <p>{text === req.text.trim() && req.strategy?.mode !== 'configured' && req.strategy?.reason ? '初步判断 · ' + req.strategy.reason + '。' : ''}
                 需求明确时直接按原文生成规格，遇到风险或依赖会补充研讨与规划。保留审批和独立验收。</p>}
             </>}
             {!version && selectedTemplate === 'standard' && (

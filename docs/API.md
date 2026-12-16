@@ -2,6 +2,8 @@
 
 ## 桌面端和需求变更
 
+桌面通用会话确认开发方案时，控制器把主 Agent 提议的 `develop.approach` 和用户选择绑定到启动凭据。允许的建议值为 `direct`、`modular`、`deliberate`。最终选择以运行数据为准。普通 HTTP 启动参数不能代替会话关联。同步后的研发摘要可包含 `strategy`、`recentDecisions`、`windows`、`inputTokens`、`cachedInputTokens`。字段缺失表示没有相应记录。各字段和恢复规则见[上下文与返工](AGENT_CONTEXT.md)。
+
 默认通用会话使用桌面主窗口的 `assistant` 进程间调用。主进程从当前项目关联取得目录，控制器按项目校验访问，未增加任意路径读取的 HTTP 路由。具体操作见[控制器](../lib/agentic/assistant/hub.mjs)和[会话指南](UNIFIED_AGENT.md)。
 
 桌面 `modelPlan` 的 `assistant: true` 只解析通用会话的四个协作角色，返回服务标识、模型、执行方和可选推理强度，不启动模型。偏好中的 `assistantSelection` 与软件流程的 `modelSelection` 分开保存。首次使用通用会话时可沿用已有模型和对应角色。默认发送上限用 `chatLimit` 保存，支持 1、3、6、10、20，缺省为 6。
@@ -14,7 +16,7 @@
 | `status`、`history`、`sync` | 查本轮或会话记录。运行中 `status.partial` 只返回当前主线程尚未完成的可见答复，历史中只保存已完成答复和 `clarifications` 问答记录。离线作品在人工选择后可用 `sync` 将复验状态带回会话 |
 | `steer`、`pause`、`stop` | 向运行中的同一任务追加、暂停或停止。暂停后重新报价才可继续 |
 | `decide` | 外部工具每次需要对应的 `challenge` 与布尔值 `allow` |
-| `prepareDevelopment` | 传待确认轮次 `id`、`revision`、`generation`、`mode`、`template` 和可选 `versionId`。请求同时绑定 `modelSelection`、`requirePrdApproval`，存量仓库另绑定 `targetRepoPath`、`sourceCommit`。核对输入后返回 `{turnId, ticket}`。仅桌面端。正式启动仍须用户确认 |
+| `prepareDevelopment` | 传待确认轮次 `id`、`revision`、`generation`、`mode`、`template` 和可选 `versionId`。通用会话发起的新建标准 Web 任务可以显式传 `adaptive: true`。请求同时绑定 `modelSelection`、`requirePrdApproval`，存量仓库另绑定 `targetRepoPath`、`sourceCommit`。核对输入后返回 `{turnId, ticket}`。仅桌面端。正式启动仍须用户确认 |
 | `link`、`sync` | 新项目启动请求携带 `assistantTicket` 和预期来源版本。服务端绑定实际运行，按票据恢复漏收的启动回执。已有运行的返工和迭代只允许所选项目内、提案之后的匹配记录。同步本身不请求模型 |
 | `script`、`artifact`、`shot` | 按脚本摘要或文件 ID 读取已记录的脚本、文本、表格、图像和截图 |
 | `preview`、`export` | 仅开放已完成的交付版本。主进程在独立窗口预览页面，或经另存对话框写入新文件并比对摘要 |

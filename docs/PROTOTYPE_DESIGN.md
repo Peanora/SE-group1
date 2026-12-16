@@ -2,6 +2,8 @@
 
 ## 通用会话与执行层
 
+[分工、上下文与返工](AGENT_CONTEXT.md)列出桌面确认、交付上下文、工具回执、版本绑定和独立验收的衔接。
+
 [能力目录](../lib/agentic/assistant/catalog.mjs)按权限和实测环境裁剪动作。[任务图](../lib/agentic/assistant/router.mjs)调度本地步骤和限额协作者，按[节点约定](../lib/agentic/assistant/routing-plan.mjs)保留失败历史和上游依赖。[运行器](../lib/runtime/isolated-program.mjs)按次创建临时副本，程序输出经常规文件校验进入台账。[程序复验](../lib/agentic/assistant/gates.mjs)、[数据核对](../lib/agentic/assistant/criteria.mjs)及[复核记录](../lib/agentic/assistant/worker-proof.mjs)共同参与交付判断。[跨领域评测](../scripts/benchmark-core.mjs)在交付侧另行读取 ZIP 并评分。详见[执行和验证指南](AGENT_CORE.md)。
 
 [默认聊天入口](../frontend/desktop/assistant/quick.ts)在本机核对实际服务、目录、附件指纹与权限。点击发送时，工作台先建立会话，再核对刚才展示的范围、为本条消息取得一次性执行凭据并启动。用户主动指定条件时才打开详细确认框。执行方变化、目录不一致或附件被替换都会阻止本次发送。
