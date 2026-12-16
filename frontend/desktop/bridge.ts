@@ -26,6 +26,7 @@ export type Preferences = {
   pinned?: string[];
   theme?: ThemeMode;
   modelSelection?: ModelSelection;
+  assistantSelection?: ModelSelection;
 };
 
 export type UsageInfo = {

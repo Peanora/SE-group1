@@ -1,0 +1,203 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { desktop, reason } from '../bridge';
+
+export type FileItem = {
+  id: string;
+  path: string;
+  size: number;
+  hash: string;
+  version: number;
+  origin?: string;
+  check: { summary: string };
+};
+export type Upload = { path: string; size: number; hash: string; data: string };
+export type Step = {
+  id: string;
+  agent: string;
+  title: string;
+  detail: string;
+  status: string;
+  time: string;
+  tool?: string;
+};
+export type AgentTurn = {
+  id: string;
+  owner: string;
+  goal: string;
+  status: string;
+  limit: number;
+  created: string;
+  updated: string;
+  answer?: string;
+  issue?: string;
+  unsafe?: boolean;
+  readOnly: boolean;
+  workers: boolean;
+  compute: boolean;
+  contribute: boolean;
+  required: {
+    path: string;
+    rows?: number;
+    contains?: string;
+    sum?: { column: string; value: number };
+    interaction?: { click: string; appears: string };
+  }[];
+  steering: { time: string; text: string; delivered?: string }[];
+  workersLog: {
+    name: string;
+    id: number;
+    parent: string;
+    goal: string;
+    status: string;
+    answer?: string;
+    depth: number;
+    allowance: number;
+    used?: number;
+    files: FileItem[];
+    evidence?: string;
+  }[];
+  calls: {
+    model: string;
+    actualModel?: string;
+    agent: string;
+    status: string;
+    inputTokens: number | null;
+    outputTokens: number | null;
+    cachedInputTokens?: number | null;
+    unknown: boolean;
+    executor: string;
+    thread?: string;
+    effort?: string;
+  }[];
+  steps: Step[];
+  files: FileItem[];
+  calculations: { codeHash: string; inputHash: string; outputHash: string; paths: string[] }[];
+  inputs: { path: string; hash: string }[];
+  references: { path: string; hash: string; id: string; version: number; kind?: string }[];
+  attachments: { path: string; size: number }[];
+  directories: { key: string; prefix: string; deep: boolean; count: number; truncated: boolean; hash: string }[];
+  external: boolean;
+  disconnected?: boolean;
+  pending?: {
+    id: string;
+    server: string;
+    destination: string;
+    name: string;
+    describe: boolean;
+    arguments: Record<string, unknown>;
+  };
+  extensionsLog: { name: string; server: string; status: string; argumentHash: string; requested: string }[];
+  pages: { path: string; engine: string; checks: { width: number; image: { id: string }; checked: string[] }[] }[];
+  verification?: { key: string; inputs: number; files: number; proofs: { checks: string[]; path: string }[] };
+  proposal?: { request: string; template: 'standard' | 'fast'; runId?: string };
+  publication?: {
+    id: string;
+    status: string;
+    done: number;
+    total: number;
+    active: string[];
+    hash?: string;
+    version?: number;
+  };
+};
+export type PermissionRequest = { projectId: string; text: string; existing?: AgentTurn; uploads?: Upload[] };
+export function agentCall<T>(projectId: string, verb: string, extra: Record<string, unknown> = {}) {
+  return desktop<T>('assistant', { ...extra, projectId, verb });
+}
+export function useAssistant(pid: string | undefined, setError: (message: string) => void) {
+  const [turns, setTurns] = useState<AgentTurn[]>([]);
+  const [grant, setGrant] = useState<PermissionRequest>();
+  const owner = useRef(pid);
+  owner.current = pid;
+  const live = turns.filter((t) => t.owner === pid);
+  const running = live.find((t) => t.status === 'running');
+  const request = grant?.projectId === pid ? grant : undefined;
+  const merge = useCallback((next: AgentTurn) => {
+    if (owner.current !== next.owner) return;
+    setTurns((old) => {
+      const rows = old.filter((t) => t.owner === next.owner);
+      const found = rows.find((t) => t.id === next.id);
+      if (found && found.updated > next.updated) return rows;
+      return found ? rows.map((t) => (t.id === next.id ? next : t)) : [...rows, next];
+    });
+  }, []);
+  const refresh = useCallback(async () => {
+    if (!pid) return;
+    const rows = await agentCall<AgentTurn[]>(pid, 'history');
+    for (const [i, row] of rows.entries())
+      if (row.status === 'approval' && row.publication) {
+        try {
+          rows[i] = await agentCall<AgentTurn>(pid, 'sync', { id: row.id });
+        } catch (e) {
+          setError(reason(e));
+        }
+      }
+    if (owner.current === pid)
+      setTurns((old) => {
+        const newer = old.filter(
+          (item) => item.owner === pid && !rows.some((t) => t.id === item.id && t.updated >= item.updated),
+        );
+        return [...rows.filter((row) => !newer.some((n) => n.id === row.id)), ...newer].sort((a, b) =>
+          a.created.localeCompare(b.created),
+        );
+      });
+  }, [pid, setError]);
+  const syncId = live.find(
+    (t) =>
+      t.status === 'approval' &&
+      !t.disconnected &&
+      ['running', 'pausing', 'stopping'].includes(t.publication?.status ?? ''),
+  )?.id;
+  useEffect(() => {
+    if (!pid || !syncId) return;
+    let disposed = false;
+    let timer = 0;
+    const tick = async () => {
+      try {
+        const row = await agentCall<AgentTurn>(pid, 'sync', { id: syncId });
+        if (disposed) return;
+        merge(row);
+        if (row.status !== 'approval') return;
+      } catch (e) {
+        if (!disposed) setError(reason(e));
+      }
+      if (!disposed) timer = window.setTimeout(() => void tick(), 1400);
+    };
+    timer = window.setTimeout(() => void tick(), 600);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+    };
+  }, [pid, syncId, merge, setError]);
+  useEffect(() => {
+    setTurns([]);
+    void refresh().catch((e) => setError(reason(e)));
+  }, [refresh, setError]);
+  useEffect(() => {
+    if (!pid || !running) return;
+    let disposed = false;
+    let timer = 0;
+    const tick = async () => {
+      try {
+        const row = await agentCall<AgentTurn>(pid, 'status', { id: running.id });
+        if (disposed) return;
+        merge(row);
+        if (row.status !== 'running') return;
+      } catch (e) {
+        if (disposed) return;
+        setError(reason(e));
+      }
+      timer = window.setTimeout(() => void tick(), 750);
+    };
+    timer = window.setTimeout(() => void tick(), 320);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+    };
+  }, [running?.id, pid, setError, merge]);
+  async function control(verb: string, text?: string) {
+    if (!pid || !running) return;
+    merge(await agentCall<AgentTurn>(pid, verb, { id: running.id, text }));
+  }
+  return { turns: live, running, request, setGrant, merge, refresh, control };
+}

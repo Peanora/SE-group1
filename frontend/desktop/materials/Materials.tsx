@@ -39,6 +39,9 @@ import './materials.css';
 
 type Props = {
   folder?: string;
+  projectId?: string;
+  initialRun?: string;
+  useProject?: boolean;
   pick: () => Promise<void>;
   controls: Controls;
   close: () => void;
@@ -87,7 +90,7 @@ function Recent({
   );
 }
 
-export function Materials({ folder, pick, controls, close, toggleTheme, dark }: Props) {
+export function Materials({ folder, projectId, initialRun, useProject, pick, controls, close, toggleTheme, dark }: Props) {
   const [scan, setScan] = useState<Inventory>();
   const [mappings, setMappings] = useState<Mapping[]>([]);
   const [job, setJob] = useState<Job>();
@@ -106,8 +109,8 @@ export function Materials({ folder, pick, controls, close, toggleTheme, dark }: 
   const side = useRef<HTMLDivElement>(null);
   const locked = useRef(false);
   const send: Request = useCallback(
-    (verb, details = {}) => desktop('workspace', { ...details, folder, verb }),
-    [folder],
+    (verb, details = {}) => desktop('workspace', { ...details, folder, verb, projectId, useProject }),
+    [folder, projectId, useProject],
   );
   const perform: Perform = useCallback((task) => {
     if (locked.current) return;
@@ -162,9 +165,9 @@ export function Materials({ folder, pick, controls, close, toggleTheme, dark }: 
     if (!folder) return;
     perform(async () => {
       const items = await refreshList();
-      await load(items.find((s) => running(s.status))?.id ?? items[0]?.id);
+      await load(initialRun ?? items.find((s) => running(s.status))?.id ?? items[0]?.id);
     });
-  }, [folder, perform, load, refreshList]);
+  }, [folder, initialRun, perform, load, refreshList]);
   useEffect(() => {
     if (!job || !running(job.status)) return;
     let disposed = false;

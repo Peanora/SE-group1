@@ -9,6 +9,7 @@ import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import { inspectFolder, readText, runConsole } from './files.mjs';
 import { controllerRuntime } from './runtime.mjs';
 import { handleMaterials } from './materials.mjs';
+import { handleAssistant } from './assistant.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const home = process.env.TASKFLOW_DESKTOP_HOME || path.join(app.getPath('appData'), 'Taskflow Desktop');
@@ -226,6 +227,10 @@ async function updateDesktopPrefs(p) {
   else if (p.modelSelection && typeof p.modelSelection === 'object') {
     preferences.modelSelection = sanitizeModelSelection(p.modelSelection);
   }
+  if (p.assistantSelection === null) delete preferences.assistantSelection;
+  else if (p.assistantSelection && typeof p.assistantSelection === 'object') {
+    preferences.assistantSelection = sanitizeModelSelection(p.assistantSelection);
+  }
   await savePrefs();
   return preferences;
 }
@@ -243,7 +248,7 @@ async function workspaceAction(op, p) {
     }
     return preferences;
   }
-  const root = preferences.materialsDir;
+  const root = p.useProject ? preferences.folders[p.projectId || '_new'] : preferences.materialsDir;
   if (!root || p.folder !== root) throw Error('资料位置已改变，请重新选择文件夹。');
   const action = { ...p, selection: sanitizeModelSelection(p.selection || {}) };
   return handleMaterials({ main, root, home, callHost, action });
@@ -251,6 +256,10 @@ async function workspaceAction(op, p) {
 async function dispatch(id, op, p) {
   const dir = preferences.folders[id];
   if (op === 'prefs') return preferences;
+  if (op === 'assistant') {
+    const action = {...p, selection:sanitizeModelSelection(p.selection || {})};
+    return handleAssistant({main,root:dir,home,action,callHost});
+  }
   if (['pickMaterials', 'workspace'].includes(op)) return workspaceAction(op, p);
   if (op === 'setPrefs') return updateDesktopPrefs(p);
   if (op === 'select') {
@@ -263,6 +272,15 @@ async function dispatch(id, op, p) {
     await savePrefs();
     return preferences;
   }
+  if (op === 'pick' || op === 'detach') return folderAction(id,op);
+  if (op === 'cli') return cliAction(id, dir, p);
+  if (op === 'ls') return inspectFolder(dir, p.path);
+  if (op === 'read') return readText(dir, p.path);
+  if (op === 'console') return runConsole(dir, p.text);
+  return windowAction(op, p);
+}
+async function folderAction(id,op) {
+  if (await callHost({agentRunning:id})) throw Error('请先暂停当前任务，再切换或解除目录。');
   if (op === 'pick') {
     const result = await dialog.showOpenDialog(main, { title: '选择项目目录', properties: ['openDirectory'] });
     if (!result.canceled) {
@@ -276,11 +294,6 @@ async function dispatch(id, op, p) {
     await savePrefs();
     return preferences;
   }
-  if (op === 'cli') return cliAction(id, dir, p);
-  if (op === 'ls') return inspectFolder(dir, p.path);
-  if (op === 'read') return readText(dir, p.path);
-  if (op === 'console') return runConsole(dir, p.text);
-  return windowAction(op, p);
 }
 async function cliAction(owner, dir, p) {
   const { op: verb, key, id, text, cols, rows, model } = p;
@@ -322,9 +335,9 @@ function windowAction(op, p) {
     }
     return;
   }
-  if (op === 'studio' || op === 'settings' || op === 'roles') {
+  if (op === 'studio' || op === 'settings' || op === 'roles' || op === 'mcp') {
     const sub = openWindow(
-      op === 'roles'
+      op === 'mcp' ? '/factory.html?view=mcp' : op === 'roles'
         ? '/agent-settings.html'
         : op === 'settings'
           ? '/api-settings.html'
@@ -374,7 +387,7 @@ async function boot() {
     if (quitting) return;
     e.preventDefault();
     if (main.webContents.isLoading() || main.webContents.isCrashed()) return app.quit();
-    void callHost({ cli: { op: 'running' } }).then(
+    void callHost({ lifecycle: true }).then(
       (cliActive) => {
         if (!main.isDestroyed()) main.webContents.send('desktop-event', { closing: true, cliActive });
       },

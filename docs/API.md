@@ -2,6 +2,19 @@
 
 ## 桌面端和需求变更
 
+默认通用会话使用桌面主窗口的 `assistant` 进程间调用。主进程从当前项目关联取得目录，控制器按项目校验访问，未增加任意路径读取的 HTTP 路由。具体操作见[控制器](../lib/agentic/assistant/hub.mjs)和[会话指南](UNIFIED_AGENT.md)。
+
+桌面 `modelPlan` 的 `assistant: true` 只解析通用会话的四个协作角色，返回服务标识、模型、执行方和可选推理强度，不启动模型。偏好中的 `assistantSelection` 与软件流程的 `modelSelection` 分开保存。首次使用通用会话时可沿用已有模型和对应角色，最终请核对本次确认框的实际绑定。
+
+| 操作 | 参数与约束 |
+| --- | --- |
+| `estimate`、`start` | 提交 `projectId`、目标、文件摘要、选择、权限、条件和本次额度。后者须带一次性 `grant`、`confirmed: true` 和附件内容。继续时传旧轮次 `id`，不可改写旧条件 |
+| `status`、`history`、`sync` | 查本轮或会话记录。离线作品在人工选择后可用 `sync` 将复验状态带回会话 |
+| `steer`、`pause`、`stop` | 向运行中的同一任务追加、暂停或停止。暂停后重新报价才可继续 |
+| `decide`、`link` | 外部工具每次需要对应的 `challenge` 与布尔值 `allow`。软件流程只能关联同一项目实际存在的运行 |
+| `script`、`artifact`、`shot` | 按脚本摘要或文件 ID 读取已记录的脚本、文本、表格、图像和截图 |
+| `preview`、`export` | 仅开放已完成的交付版本。主进程在独立窗口预览页面，或经另存对话框写入新文件并比对摘要 |
+
 「资料创作」使用桌面主窗口的 `pickMaterials` 和 `workspace` 进程间调用。前者打开系统选取框，后者要求 `folder` 等于该窗口已选目录。主进程处理导出与预览，子进程只接受[指定操作](../desktop/materials.mjs)。可查阅[任务协议与状态](WORKSPACE_AGENTS.md)。没有新增可从 HTTP 传入本机文件路径的接口。
 
 通过 [Taskflow Desktop](DESKTOP.md) 启动的控制器要求主进程附加本次会话生成的请求令牌，令牌缺失或不匹配返回 `403`。常规 `npm start` 的访问方式保持不变。

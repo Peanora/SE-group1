@@ -198,7 +198,8 @@ try {
   const btn = (name) => page.getByRole('button', { name, exact: true });
   const draft = page.getByLabel('输入需求或指令');
   await draft.waitFor();
-  await page.getByText('想做个什么项目？').waitFor();
+  await page.getByText('今天想完成什么？').waitFor();
+  assert.equal(await page.getByLabel('对话模式').inputValue(), 'auto');
   await png(page, 'welcome');
   assert.equal((await fetch(new URL('/api/projects', page.url()))).status, 403);
   await app.evaluate(({ dialog }, folder) => {
@@ -259,6 +260,7 @@ try {
   assert.equal(await page.locator('.cliSession').count(), 0);
   await page.getByTitle('关闭面板').click();
   console.log('CLI terminal cancellation, PTY input, detach, replay, exit and manual stop OK');
+  await page.getByLabel('对话模式').selectOption('work');
   await draft.fill('校园活动报名系统。允许学生报名和取消，管理员可以设置名额。');
   await btn('发送').click();
   await btn('开始开发').click();
@@ -345,6 +347,7 @@ try {
   await btn('返工').waitFor({ timeout: 17000 });
   assert.ok(refused > 0);
   const firstRun = refused;
+  await page.getByLabel('对话模式').selectOption('work');
   await page.getByLabel('输入需求或指令').fill('请补充候补满员的边界测试。');
   await btn('发送').click();
   assert.equal(await page.getByLabel('补充意见').inputValue(), '请补充候补满员的边界测试。');

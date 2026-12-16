@@ -9,7 +9,7 @@ import { codexErrorDetail as errorDetail } from '../../lib/core/codex-provider.m
 const limits = { handshake: 45_000, request: 30_000, turn: 900_000 };
 const setting = (key, value) => ['-c', key + '=' + value];
 
-function serverProcess(launch, cwd, readOnly) {
+function serverProcess(launch, cwd, readOnly, bridged = false) {
   const env = cliEnvironment('codex');
   env.CODEX_HOME = path.join(os.homedir(), '.codex');
   // No inherited provider credentials, desktop IPC handles, MCP servers or project hooks.
@@ -25,6 +25,7 @@ function serverProcess(launch, cwd, readOnly) {
     ...setting('sandbox_mode', readOnly ? '"read-only"' : '"workspace-write"'), ...setting('sandbox_workspace_write.network_access', 'false'),
     ...setting('mcp_servers', '{}'), ...setting('project_doc_max_bytes', '0'),
     ...setting('skills.include_instructions', 'false'), ...setting('skills.bundled.enabled', 'false'),
+    ...(bridged ? ['shell_tool','unified_exec','shell_snapshot','multi_agent','code_mode'].flatMap(k=>setting('features.'+k,'false')) : []),
     ...['apps', 'plugins', 'hooks', 'multi_agent_v2', 'image_generation'].flatMap(k => setting('features.' + k, 'false')),
     ...(process.platform === 'win32' ? setting('windows.sandbox', '"mxc"') : []),
   ];
@@ -47,7 +48,7 @@ function failure(message) {
   return Object.assign(new Error(message), { code: 'codex_app_server', transportRetriesHandled: true });
 }
 
-function connect(child, notify) {
+function connect(child, notify, onTool) {
   const pending = new Map();
   const closed = once(child, 'close').catch(() => {});
   const fault = Promise.withResolvers();
@@ -79,6 +80,13 @@ function connect(child, notify) {
   }
   function receive(msg) {
     if (msg.method && msg.id != null) {
+      if (msg.method === 'item/tool/call' && onTool) {
+        Promise.resolve().then(() => onTool(msg.params)).then(
+          result => send({id:msg.id,result}),
+          () => send({id:msg.id,result:{success:false,contentItems:[{type:'inputText',text:'未获准执行此工具。'}]}}),
+        ).catch(fail);
+        return;
+      }
       const result = msg.method === 'item/permissions/requestApproval' ? { permissions: {}, scope: 'turn' } : { decision: 'decline' };
       if (msg.method.endsWith('/requestApproval')) send({ id: msg.id, result });
       else send({ id: msg.id, error: { code: -32601, message: 'Unsupported Taskflow host request' } });
@@ -166,14 +174,16 @@ async function checkTools(rpc, threadId) {
   }
 }
 
-async function startThread(rpc, { cwd, model, readOnly }) {
-  await rpc.request('initialize', { clientInfo: { name: 'taskflow_desktop', title: 'Taskflow', version: '0.3.0' } }, limits.handshake);
+async function startThread(rpc, { cwd, model, readOnly, bridge }) {
+  await rpc.request('initialize', { clientInfo: { name: 'taskflow_desktop', title: 'Taskflow', version: '0.3.0' },
+    ...(bridge ? {capabilities:{experimentalApi:true}} : {}) }, limits.handshake);
   rpc.send({ method: 'initialized', params: {} });
   const config = await threadConfig(rpc, cwd);
   const requested = model === 'codex-default' ? undefined : model;
   const result = await rpc.request('thread/start', {
     cwd, approvalPolicy: 'never', sandbox: readOnly ? 'read-only' : 'workspace-write', ephemeral: true, modelProvider: 'openai',
-    config, model: requested, developerInstructions: readOnly ? readerInstructions : devInstructions,
+    config, model: requested, developerInstructions: bridge?.instructions ?? (readOnly ? readerInstructions : devInstructions),
+    ...(bridge ? {dynamicTools:[bridge.tool]} : {}),
   }, limits.handshake);
   checkThread(result, cwd, requested, readOnly);
   await checkTools(rpc, result.thread.id);
@@ -192,7 +202,8 @@ function turnInput(cwd, threadId, prompt, effort, { readOnly, outputSchema }) {
 }
 
 function consumeItem(state, item, onEvent) {
-  if (item?.type === 'agentMessage') state.text = item.text;
+  if (item?.type === 'agentMessage' && item.phase === 'commentary') onEvent(item);
+  else if (item?.type === 'agentMessage') state.text = item.text;
   if (item?.type === 'fileChange' || item?.type === 'commandExecution') onEvent(item);
 }
 
@@ -201,7 +212,10 @@ function consume(state, method, params, onEvent) {
   const turnId = params.turnId ?? params.turn?.id;
   if (!turnId || (state.turnId && turnId !== state.turnId)) return;
   if (method === 'turn/started') state.turnId = turnId;
-  if (method === 'thread/tokenUsage/updated') state.usage = params.tokenUsage?.total;
+  if (method === 'thread/tokenUsage/updated') {
+    state.usage = params.tokenUsage?.total;
+    state.lastUsage = params.tokenUsage?.last;
+  }
   if (method === 'item/completed') consumeItem(state, params.item, onEvent);
   if (method === 'turn/completed') {
     state.completed = true;
@@ -275,4 +289,65 @@ export async function runAppServer(options) {
     await rpc.close();
     if (state.usage) options.onUsage?.({ usage: state.usage });
   }
+}
+
+// A resident lead thread is scoped to one Taskflow conversation, directory, model and grant policy.
+// Only the active turn may invoke its bridge; ordinary software seats remain one-shot and isolated.
+export async function openAgentThread({launch,cwd,model,bridge,signal,boot=serverProcess}) {
+  let current=null,closed=false,previous=null;
+  const seen=new Set(),finished=new Set();
+  function notify(method,params) {
+    const turn=params.turnId??params.turn?.id;
+    if(current&&!finished.has(turn))consume(current.state,method,params,current.onEvent);
+  }
+  async function tool(params){
+    const entry=current;
+    if(!entry||!params?.callId||seen.has(params.callId)||params.tool!==bridge.tool.name||
+      !params.turnId||params.threadId!==entry.state.threadId||params.turnId!==entry.state.turnId||
+      entry.state.completed||entry.signal.aborted||finished.has(params.turnId))throw Error('不匹配的工具回调。');
+    seen.add(params.callId);
+    const results=await entry.invoke(params.arguments?.actions);
+    const text=JSON.stringify(results);
+    return {success:results.every(r=>r.ok),contentItems:[{type:'inputText',text:text.length>20000?text.slice(0,20000)+'…已截断':text}]};
+  }
+  const rpc=connect(boot(launch,cwd,true,true),notify,tool);
+  const readyDeadline=executionDeadline(signal,limits.handshake);
+  let ready;
+  try {
+    ready=await Promise.race([startThread(rpc,{cwd,model,readOnly:true,bridge}),rpc.failed,readyDeadline.promise]);
+  } catch(err){
+    await rpc.close();
+    throw err;
+  } finally {readyDeadline.dispose();}
+  const close=async()=>{
+    if(closed)return;
+    closed=true;
+    await rpc.close();
+  };
+  async function turn({prompt,reasoningEffort,signal,invoke,onReady,onEvent=()=>{},onUsage,timeoutMs=limits.turn}){
+    if(closed||current)throw failure('原生会话已关闭或正在工作。');
+    signal.throwIfAborted();
+    const state={done:Promise.withResolvers(),completed:false};
+    const deadline=executionDeadline(signal,timeoutMs);
+    const wait=promise=>Promise.race([promise,rpc.failed,deadline.promise]);
+    current={state,invoke,signal,onEvent};
+    try{
+      const response=await executeTurn(rpc,state,wait,ready,{cwd,prompt,reasoningEffort,readOnly:true,signal,onReady,onUsage});
+      const total=state.usage;
+      const usage=total?Object.fromEntries(['inputTokens','outputTokens','cachedInputTokens'].map(k=>[
+        k,Number.isSafeInteger(total[k])&&total[k]>=(previous?.[k]??0)?total[k]-(previous?.[k]??0):null,
+      ])):null;
+      previous=total;
+      return {...response,usage,threadId:ready.thread.id,turnId:state.turnId};
+    }catch(err){
+      if(state.turnId&&!state.completed)await rpc.request('turn/interrupt',{threadId:state.threadId,turnId:state.turnId},1100).catch(()=>{});
+      await close();
+      throw err;
+    }finally{
+      if(state.turnId)finished.add(state.turnId);
+      current=null;
+      deadline.dispose();
+    }
+  }
+  return {turn,close,id:ready.thread.id,model:ready.model};
 }

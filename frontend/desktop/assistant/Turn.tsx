@@ -1,0 +1,519 @@
+import { useState, useRef, useEffect } from 'react';
+import {
+  AlertCircle,
+  ArrowUpRight,
+  Check,
+  ChevronRight,
+  Code2,
+  Copy,
+  Download,
+  FileText,
+  FolderOpen,
+  GitFork,
+  Image,
+  LoaderCircle,
+  MonitorPlay,
+  Pause,
+  Play,
+  Square,
+  Users,
+  X,
+} from 'lucide-react';
+import { BrandMark } from '../../studio/Sidebar';
+import { MarkdownBody } from '../MarkdownBody';
+import { Elapsed } from '../RunActivity';
+import { reason } from '../bridge';
+import { agentCall, type AgentTurn, type FileItem } from './session';
+import { Attachments } from './Attachments';
+
+const states: Record<string, string> = {
+  running: '正在执行',
+  approval: '等待确认',
+  handed: '已转入开发流程',
+  completed: '已完成',
+  question: '需要补充',
+  paused: '已暂停',
+  failed: '执行未完成',
+  limited: '已达授权上限',
+  stopped: '已停止',
+  interrupted: '上次运行中断',
+  unknown: '回执不明',
+  sent: '已发出',
+};
+const size = (n: number) => (n < 1024 ? n + ' B' : (n / 1024).toFixed(1) + ' KB');
+const externalState: Record<string, string> = {
+  pending: '等待确认',
+  sent: '已发送',
+  unknown: '回执不明',
+  received: '收到回执',
+  declined: '未批准',
+  error: '工具异常',
+};
+const stateSummary = (turn: AgentTurn) =>
+  turn.status === 'completed'
+    ? turn.files.length || turn.publication
+      ? '已核对成果'
+      : '已回复'
+    : states[turn.status];
+
+type Props = {
+  turn: AgentTurn;
+  disabled: boolean;
+  control: (verb: string) => void;
+  resume: () => void;
+  materials: (id: string) => void;
+  develop: (turn: AgentTurn) => void;
+  error: (message: string) => void;
+};
+type Sheet = { name: string; rows: string[][]; count: number };
+type View = { title: string; text?: string; url?: string; truncated?: boolean; sheets?: Sheet[] };
+
+function GridPreview({ sheets }: { sheets: Sheet[] }) {
+  const [selected, select] = useState(0);
+  const table = sheets[selected];
+  return (
+    <section className="agentGrid">
+      <nav>
+        {sheets.map(({ name, count }, i) => (
+          <button aria-pressed={selected === i} key={i} onClick={() => select(i)}>
+            {name} · {count} 行
+          </button>
+        ))}
+      </nav>
+      <div>
+        <table>
+          <thead>
+            <tr>
+              {table.rows[0]?.map((cell, i) => (
+                <th key={i} scope="col">
+                  {cell}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {table.rows.slice(1).map((row, i) => (
+              <tr key={i}>
+                {row.map((cell, j) => (
+                  <td key={j}>{cell}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+function Detail({ data, close }: { data: View; close: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    ref.current?.showModal();
+    return () => ref.current?.close();
+  }, []);
+  return (
+    <dialog ref={ref} className="agentDetail" aria-label={data.title} onCancel={close}>
+      <header>
+        <strong>{data.title}</strong>
+        <span className="grow" />
+        {data.text && (
+          <button title="复制内容" onClick={() => void navigator.clipboard.writeText(data.text!)}>
+            <Copy />
+          </button>
+        )}
+        <button title="关闭预览" onClick={close}>
+          <X />
+        </button>
+      </header>
+      {data.url ? (
+        <img alt={data.title} src={data.url} />
+      ) : data.sheets ? (
+        <GridPreview sheets={data.sheets} />
+      ) : (
+        <pre>{data.text}</pre>
+      )}
+      {data.truncated && <p className="agentClip">仅显示部分内容，导出文件保留完整数据。</p>}
+    </dialog>
+  );
+}
+function TextGoal({ text }: { text: string }) {
+  return (
+    <div className="user sourceText">
+      {text.length > 900 ? (
+        <details>
+          <summary>{text.slice(0, 100)}…</summary>
+          {text}
+        </details>
+      ) : (
+        text
+      )}
+    </div>
+  );
+}
+
+function Trace({ turn, look }: { turn: AgentTurn; look: (verb: string, title: string, args: object) => void }) {
+  const last = turn.steps.at(-1);
+  const busy = turn.status === 'running';
+  return (
+    <details className="agentTrace">
+      <summary>
+        <ChevronRight />
+        {busy ? <LoaderCircle className="agentSpin" /> : turn.status === 'completed' ? <Check /> : <AlertCircle />}
+        <span>
+          {turn.pending
+            ? '等你确认操作'
+            : busy
+              ? last?.status === 'running'
+                ? last.title
+                : turn.workersLog.some((w) => w.status === 'running')
+                  ? '正在协作'
+                  : '正在思考'
+              : stateSummary(turn)}
+        </span>
+        <small>
+          {turn.steps.length} 步，{turn.calls.length}/{turn.limit} 次
+        </small>
+        {busy && <Elapsed since={turn.created} title="本轮用时" />}
+      </summary>
+      {turn.steps.map((s) => (
+        <div key={s.id} className={'agentStep ' + s.status}>
+          <i />
+          <b>{s.title}</b>
+          <small>{s.agent}</small>
+          <span>{s.detail}</span>
+        </div>
+      ))}
+      {turn.inputs.length + turn.references.length + turn.directories.length > 0 && (
+        <details>
+          <summary>
+            查看来源（{turn.inputs.length + turn.references.length} 份文件，{turn.directories.length} 份目录清单）
+          </summary>
+          {turn.inputs.map((f) => (
+            <p key={f.path}>
+              {f.path} <code title={f.hash}>{f.hash.slice(0, 16)}</code>
+            </p>
+          ))}
+          {turn.references.map((f) => (
+            <p key={f.path}>
+              {f.kind === 'attachment' ? '附件' : '历史成果'}　{f.path.replace(/^attachment:/, '')} v{f.version} ·{' '}
+              {f.id.slice(0, 8)}　<code title={f.hash}>{f.hash.slice(0, 16)}</code>
+            </p>
+          ))}
+          {turn.directories.map((f) => (
+            <p key={f.key}>
+              {f.prefix || '工作目录'} {f.deep ? '含子目录' : '当前层'} · {f.count} 项
+              {f.truncated ? '（部分）' : ''}　<code title={f.hash}>{f.hash.slice(0, 16)}</code>
+            </p>
+          ))}
+        </details>
+      )}
+      {turn.extensionsLog.map((op, i) => (
+        <p key={i} title={op.argumentHash}>
+          {op.server} / {op.name}　{externalState[op.status]}
+        </p>
+      ))}
+      {turn.calculations.map((c, i) => (
+        <button key={i} onClick={() => look('script', '隔离计算 ' + (i + 1), { codeHash: c.codeHash })}>
+          <Code2 /> 查看计算脚本 {i + 1}
+        </button>
+      ))}
+      {turn.verification?.proofs.map((proof, i) => (
+        <p key={i}>
+          {proof.path}　{proof.checks.join('，') || '已回读'}
+        </p>
+      ))}
+      {turn.verification && <p className="agentDigest">核对记录　{turn.verification.key}</p>}
+      <details>
+        <summary>模型与用量（{turn.calls.length}）</summary>
+        {turn.calls.map((item, i) => (
+          <p key={i}>
+            {item.agent}　{item.actualModel || item.model} {item.effort}　
+            {item.executor === 'native' ? '原生' : '托管'}　{states[item.status]}
+            <br />
+            {item.unknown ? '用量不明' : '输入 ' + item.inputTokens + '，输出 ' + item.outputTokens + ' tokens'}
+            {item.thread ? '　会话 ' + item.thread : ''}
+          </p>
+        ))}
+      </details>
+    </details>
+  );
+}
+function ConfirmExternal({
+  request,
+  decide,
+}: {
+  request: NonNullable<AgentTurn['pending']>;
+  decide: (allow: boolean) => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  function send(allow: boolean) {
+    setBusy(true);
+    void decide(allow).finally(() => setBusy(false));
+  }
+  return (
+    <section className="agentDecision" role="group" aria-label="确认外部操作">
+      <strong>
+        是否允许{request.describe ? '从' : '连接'} {request.server} {request.describe ? '读取参数说明' : '调用'}{' '}
+        {request.name}？
+      </strong>
+      <p>{request.destination}</p>
+      <pre>{JSON.stringify(request.arguments, null, 2)}</pre>
+      <p>服务将收到以上参数，可能修改外部数据或产生费用。返回的文本会提供给当前模型。3 分钟后自动拒绝。</p>
+      <footer>
+        <button disabled={busy} onClick={() => send(false)}>
+          拒绝
+        </button>
+        <button disabled={busy} onClick={() => send(true)}>
+          仅允许这一次
+        </button>
+      </footer>
+    </section>
+  );
+}
+export function Turn({ turn, disabled, control, resume, materials, develop, error }: Props) {
+  const [detail, display] = useState<View>();
+  const [saved, setSaved] = useState('');
+  const [copied, copy] = useState(false);
+  const running = turn.status === 'running';
+  const finished = turn.status === 'completed';
+  const latest = [...new Map(turn.files.map((f) => [f.path, f])).values()];
+  const firstCall = turn.calls[0];
+  const call = <T,>(verb: string, extra: object = {}) => agentCall<T>(turn.owner, verb, { id: turn.id, ...extra });
+  const fail = (err: unknown) => error(reason(err));
+  const look = (verb: string, title: string, args: object) =>
+    void call<View>(verb, args)
+      .then((result) => display({ ...result, title }))
+      .catch(fail);
+  function save(item?: FileItem) {
+    void call<string | null>('export', { fileId: item?.id })
+      .then((file) => {
+        if (file) setSaved(file);
+      })
+      .catch(fail);
+  }
+  return (
+    <article className="agentTurn" id={'turn-' + turn.id} data-status={turn.status}>
+      <TextGoal text={turn.goal} />
+      <Attachments files={turn.attachments} />
+      <div className="speaker">
+        <BrandMark />
+        <span>Taskflow</span>
+        {firstCall && (
+          <small className="speakerModel">
+            {firstCall.model} {firstCall.executor === 'native' ? '原生' : ''}
+          </small>
+        )}
+      </div>
+      <Trace turn={turn} look={look} />
+      {turn.pending && running && (
+        <ConfirmExternal
+          key={turn.pending.id}
+          request={turn.pending}
+          decide={async (allow) => {
+            try {
+              await call('decide', { challenge: turn.pending!.id, allow });
+            } catch (e) {
+              fail(e);
+            }
+          }}
+        />
+      )}
+      {turn.steering.map((s) => (
+        <div key={s.time} className="agentSteer">
+          {s.delivered === 'current' ? '原生会话已接收' : running ? '已排入下一步' : '追加要求'}　{s.text}
+        </div>
+      ))}
+      {turn.workersLog.length > 0 && (
+        <div className="agentWorkers">
+          {turn.workersLog.map((worker) => (
+            <details key={worker.id} className={'workerDepth' + worker.depth}>
+              <summary>
+                <Users />
+                {worker.name}
+                <small>
+                  {states[worker.status]} · {worker.used ?? 0}/{worker.allowance} 次
+                </small>
+              </summary>
+              <p>{worker.goal}</p>
+              {worker.answer && <MarkdownBody text={worker.answer} />}
+              {worker.files.map((f) => (
+                <button key={f.id} onClick={() => look('artifact', f.path, { fileId: f.id })}>
+                  <FileText />
+                  {f.path} v{f.version} · {turn.files.some((a) => a.origin === f.id) ? '已纳入' : '候选稿'}
+                </button>
+              ))}
+              {worker.evidence && (
+                <p className="agentDigest" title={worker.evidence}>
+                  协作记录　{worker.evidence.slice(0, 16)}
+                </p>
+              )}
+            </details>
+          ))}
+        </div>
+      )}
+      {running && (
+        <div className="agentLive">
+          <span>
+            {turn.pending
+              ? '已暂停外部操作，等待你的决定'
+              : turn.publication?.active.length
+                ? turn.publication.active.join('、')
+                : turn.steps.at(-1)?.detail?.slice(0, 108) || '正在了解任务和可用工具…'}
+          </span>
+          <button disabled={disabled} onClick={() => control('pause')}>
+            <Pause />
+            暂停
+          </button>
+          <button disabled={disabled} onClick={() => control('stop')}>
+            <Square />
+            停止
+          </button>
+        </div>
+      )}
+      {turn.answer && (
+        <MarkdownBody
+          text={turn.answer}
+          fileLink={(path, label) => {
+            const file = latest.find((f) => f.path === path || encodeURI(f.path) === path);
+            if (!file || !finished) return undefined;
+            if (/下载|导出|download/iu.test(label)) return () => save(file);
+            if (turn.pages.some((p) => p.path === file.path))
+              return () => void call('preview', { path: file.path }).catch(fail);
+            return () => look('artifact', file.path, { fileId: file.id });
+          }}
+        />
+      )}
+      {turn.issue && (
+        <div className="agentIssue">
+          <AlertCircle />
+          <span>{turn.issue}</span>
+        </div>
+      )}
+      {turn.proposal && (
+        <div className="agentProposal">
+          <p>{turn.proposal.request}</p>
+          {turn.proposal.runId ? (
+            <small>已关联开发记录　{turn.proposal.runId}</small>
+          ) : (
+            <button disabled={disabled} onClick={() => develop(turn)}>
+              <GitFork />
+              核对开发方案
+              <ArrowUpRight />
+            </button>
+          )}
+        </div>
+      )}
+      {turn.publication && (
+        <div className="agentProposal">
+          <p>
+            离线作品　{turn.publication.done}/{turn.publication.total} 步　{turn.publication.active.join('、')}
+          </p>
+          {turn.publication.hash && (
+            <p title={turn.publication.hash}>
+              作品 v{turn.publication.version} · {turn.publication.hash.slice(0, 16)}
+            </p>
+          )}
+          <button disabled={turn.disconnected} onClick={() => materials(turn.publication!.id)}>
+            <FolderOpen />
+            {turn.disconnected ? '请先重新关联原目录' : '查看资料与作品'}
+          </button>
+        </div>
+      )}
+      {latest.length > 0 && (
+        <div className="agentFiles">
+          <div className="agentFilesHead">
+            <strong>{finished ? '本轮成果' : '成果草稿'}</strong>
+            {finished && (
+              <button onClick={() => save()}>
+                <Download />
+                导出 ZIP
+              </button>
+            )}
+          </div>
+          {latest.map((f) => (
+            <div key={f.id} className="agentFile">
+              <button
+                className="agentFilename"
+                title={f.path}
+                onClick={() => look('artifact', f.path, { fileId: f.id })}
+              >
+                <FileText />
+                <span>
+                  <strong>{f.path}</strong>
+                  <small>
+                    {size(f.size)}　{f.check.summary}
+                    {f.version > 1 ? '　v' + f.version : ''}
+                  </small>
+                </span>
+              </button>
+              {finished && turn.pages.some((p) => p.path === f.path) && (
+                <button title="打开交互预览" onClick={() => void call('preview', { path: f.path }).catch(fail)}>
+                  <MonitorPlay />
+                  预览
+                </button>
+              )}
+              {finished && (
+                <button aria-label={'导出 ' + f.path} title="导出文件" onClick={() => save(f)}>
+                  <Download />
+                </button>
+              )}
+            </div>
+          ))}
+          {turn.pages.map((page) => (
+            <div key={page.path} className="agentShots">
+              {page.checks.map((c) => (
+                <button
+                  key={c.width}
+                  onClick={() => look('shot', page.path + '　' + c.width + 'px', { fileId: c.image.id })}
+                >
+                  <Image />
+                  {c.width}px 截图
+                </button>
+              ))}
+            </div>
+          ))}
+          {turn.files.length > latest.length && (
+            <details className="agentOld">
+              <summary>历史草稿</summary>
+              {turn.files
+                .filter((f) => !latest.includes(f))
+                .map((f) => (
+                  <button key={f.id} onClick={() => look('artifact', f.path, { fileId: f.id })}>
+                    {f.path} v{f.version}
+                  </button>
+                ))}
+            </details>
+          )}
+          {saved && <p className="agentSaved">已导出并核对　{saved}</p>}
+        </div>
+      )}
+      <div className="agentFooter">
+        {turn.answer && (
+          <button
+            className="copyReply"
+            title="复制答复"
+            onClick={() =>
+              void navigator.clipboard
+                .writeText(turn.answer!)
+                .then(() => {
+                  copy(true);
+                  setTimeout(() => copy(false), 1500);
+                })
+                .catch(fail)
+            }
+          >
+            {copied ? <Check /> : <Copy />}
+          </button>
+        )}
+        {['failed', 'interrupted', 'paused', 'limited'].includes(turn.status) && !turn.unsafe && (
+          <button disabled={disabled} onClick={resume}>
+            <Play />
+            核对后继续
+          </button>
+        )}
+      </div>
+      {detail && <Detail data={detail} close={() => display(undefined)} />}
+    </article>
+  );
+}

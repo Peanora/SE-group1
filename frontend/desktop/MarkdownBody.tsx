@@ -92,9 +92,10 @@ function parseBlocks(source: string): Block[] {
   return blocks;
 }
 
-function renderInline(text: string): ReactNode[] {
+type FileOpener = (path: string, label: string) => (() => void) | undefined;
+function inlineTokens(text: string, fileLink?: FileOpener): ReactNode[] {
   const nodes: ReactNode[] = [];
-  const tokenRe = /(`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|(?<!\*)\*[^*\n]+\*(?!\*))/g;
+  const tokenRe = /(\[[^\]\n]{1,180}\]\(@\/[^)\n]{1,360}\)|`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|(?<!\*)\*[^*\n]+\*(?!\*))/g;
   let last = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -102,7 +103,13 @@ function renderInline(text: string): ReactNode[] {
   while ((match = tokenRe.exec(text)) !== null) {
     if (match.index > last) nodes.push(text.slice(last, match.index));
     const token = match[0];
-    if (token.startsWith('`') && token.endsWith('`')) {
+    if (token.startsWith('[')) {
+      const pivot = token.indexOf('](@/');
+      const label = token.slice(1, pivot);
+      const path = token.slice(pivot + 4, -1);
+      const open = fileLink?.(path, label);
+      nodes.push(open ? <button type="button" className="assistantFileLink" key={idx++} onClick={open} title={path}>{label}</button> : token);
+    } else if (token.startsWith('`') && token.endsWith('`')) {
       nodes.push(<code key={idx++} className="mdInlineCode">{token.slice(1, -1)}</code>);
     } else if ((token.startsWith('**') && token.endsWith('**')) || (token.startsWith('__') && token.endsWith('__'))) {
       nodes.push(<strong key={idx++}>{token.slice(2, -2)}</strong>);
@@ -137,7 +144,8 @@ function CodeBlock({ lang, text }: { lang: string; text: string }) {
   );
 }
 
-export function MarkdownBody({ text }: { text: string }) {
+export function MarkdownBody({ text, fileLink }: { text: string; fileLink?: FileOpener }) {
+  const renderInline = (line: string) => inlineTokens(line, fileLink);
   const blocks = parseBlocks(text);
   if (!blocks.length) return <p className="mdPara">{text}</p>;
   return (

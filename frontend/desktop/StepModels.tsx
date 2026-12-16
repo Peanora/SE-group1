@@ -25,7 +25,7 @@ const isCodex = (item?: WorkflowNodeModel) => item?.targetId === 'codex-local' &
 const keyOf = (item: WorkflowNodeModel) => (item.executor || 'managed') + '/' + item.targetId;
 const stepName = (id: string, repo?: boolean) => id === 'api_test' && repo ? '仓库测试' : stageLabel(id);
 
-function available(catalog: ModelCatalog | null): Source[] {
+export function available(catalog: ModelCatalog | null): Source[] {
   if (!catalog) return [];
   const result: Source[] = [];
   for (const cli of catalog.localClis.filter(c => c.role && c.configured)) {
@@ -65,15 +65,16 @@ export function NodeSummary({ plan, repository, catalog }: {
   </details>;
 }
 
-function SourceRow({ id, item, sources, catalog, repository, change, resolved }: {
+export function SourceRow({ id, item, sources, catalog, repository, change, resolved, caption, fallback }: {
   id: string; item?: WorkflowNodeModel; sources: Source[]; catalog: ModelCatalog | null; repository?: boolean;
+  caption?: string; fallback?: string;
   change: (value?: WorkflowNodeModel) => void; resolved?: WorkflowNodeModel;
 }) {
   const options = sources.filter(s => s.id !== 'cli-agy' || id === 'coding' || s.executor === 'managed');
   const cli = catalog?.localClis.find(c => c.id === item?.targetId);
   const models = [...new Set([item?.model, cli?.defaultModel, ...(cli?.models ?? []).map(m => m.id)].filter(Boolean))];
   const choices = cli?.models?.find(m => m.id === item?.model)?.supportedEfforts || cli?.supportedEfforts || [];
-  const name = stepName(id, repository);
+  const name = caption || stepName(id, repository);
   const setSource = (key: string) => {
     const next = options.find(s => keyOf({ targetId: s.id, executor: s.executor }) === key);
     change(next ? { targetId: next.id, executor: next.executor, ...(next.model ? { model: next.model } : {}) } : undefined);
@@ -82,8 +83,8 @@ function SourceRow({ id, item, sources, catalog, repository, change, resolved }:
   return <div className="stepRow">
     <span>{name}</span>
     <select aria-label={name + '执行方'} value={item ? keyOf(item) : ''} onChange={e => setSource(e.target.value)}>
-      <option value="">{repository && id === 'api_test' ? '仅仓库脚本' : '跟随默认'}</option>
-      {item && !options.some(s => s.id === item.targetId && s.executor === item.executor)
+      <option value="">{fallback ?? (repository && id === 'api_test' ? '仅仓库脚本' : '跟随默认')}</option>
+      {item && !options.some(s => s.id === item.targetId && s.executor === (item.executor || 'managed'))
         && <option disabled value={keyOf(item)}>服务不可用</option>}
       {options.map(s => <option key={s.executor + s.id} value={s.executor + '/' + s.id}>{s.label}</option>)}
     </select>

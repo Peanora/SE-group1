@@ -207,7 +207,7 @@ async function resumed(session) {
   assert.ok((await page.locator('.mf-log').innerText()).includes('重做'));
   const details = await page.evaluate(async (f) => {
     const get = async (verb, rest = {}) =>
-      (await window.taskflow.call('workspace', { verb, folder: f, ...rest })).value;
+      (await window.taskflow.call('workspace', { verb, folder: f, useProject:true, ...rest })).value;
     const item = (await get('list'))[0];
     return get('status', { runId: item.id });
   }, folder);

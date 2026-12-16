@@ -1,5 +1,11 @@
 # 当前实现结构
 
+## 通用会话与执行层
+
+桌面默认从[会话组件](../frontend/desktop/assistant/session.ts)经[主进程](../desktop/assistant.mjs)进入[会话控制器](../lib/agentic/assistant/hub.mjs)。控制器将实际目录、模型、协作权限、附件指纹、请求额度和交付检查绑定到一次确认。[执行循环](../lib/agentic/assistant/loop.mjs)按工具结果选择下一步，也可以委派带文件范围的子任务。各子任务独立保存候选稿，主任务显式纳入后重新验收。完成状态、调用记录和文件内容进入独立的 [SQLite 台账](../lib/agentic/assistant/ledger.mjs)。
+
+原生 Codex 通过[会话适配器](../desktop/cli/lead.mjs)与动态工具执行，托管 API 和 CLI 通过结构化动作调用相同的[工具实现](../lib/agentic/assistant/tools.mjs)。[专业流程](../lib/agentic/assistant/workflows.mjs)可按需调用下方的离线资料引擎，也可提出待批准的软件任务。开发流程的审批、测试与交付继续使用各自的凭据。具体决策和重启边界见[通用会话指南](UNIFIED_AGENT.md)。
+
 ## 调度和资料作品
 
 [Router](../lib/agentic/workflow/router.mjs) 给已有[软件工作流](../lib/agentic/workflow/scheduler.mjs)记录逐步路由，保持拓扑顺序和原审批。对于桌面端的[资料创作](WORKSPACE_AGENTS.md)，[任务定义](../lib/agentic/workspace/tickets.mjs)规定依赖和可写范围，[引擎](../lib/agentic/workspace/engine.mjs)根据已验收的结果分批扩展子任务。[工作区](../lib/agentic/workspace/hub.mjs)与[证据存储](../lib/agentic/workspace/store.mjs)按目录隔离历史。两条路径复用桌面角色解析，资料作品另有固定渲染器与离线包验收。

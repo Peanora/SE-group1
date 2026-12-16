@@ -62,12 +62,18 @@ import { resolveSelectionInfo } from './ModelPicker';
 import { planTitle, WorkflowControls } from './WorkflowControls';
 import { ContextMeter } from './ContextMeter';
 import { Materials } from './materials/Materials';
+import { Turn } from './assistant/Turn';
+import { Grant } from './assistant/Grant';
+import { useAssistant, type AgentTurn, type Upload } from './assistant/session';
+import { Attachments, addUploads } from './assistant/Attachments';
+import { ActivityButton } from './assistant/Activity';
 import { Welcome, Ideas } from './Welcome';
 import { CommandPalette, type CommandItem } from './CommandPalette';
 import { Elapsed, ModelActivity, StageStrip, RunStats } from './RunActivity';
 import './styles.css';
 import { PanelDivider } from './PanelDivider';
 import './workspace.css';
+import './assistant/assistant.css';
 
 const tabs = [
   ['flow', '流程', Workflow],
@@ -105,13 +111,35 @@ function App({
   const ctx = useRunContext();
   const { project, projects, currentRun: run, automatic: ad, activeRunStatus: status } = ctx;
   const pid = project?.id;
+  const agent = useAssistant(pid,setError);
+  const conversation = project?.source?.filename === '会话.md';
   const [prefs, save] = useState(initial);
   const [theme, setTheme] = useState<ThemeMode>(initial.theme === 'dark' ? 'dark' : 'light');
   const [modelSelection, setModelSelection] = useState<ModelSelection | undefined>(initial.modelSelection);
+  const [teamSelection, setTeamSelection] = useState<ModelSelection | undefined>(initial.assistantSelection);
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
   const [contextSnap, setContextSnap] = useState<ContextSnapshot | null>(null);
   const [draft, setDraft] = useState('');
   const [mode, setMode] = useState<'auto' | 'work' | 'ask'>('auto');
+  const assistantSelection = useMemo<ModelSelection|undefined>(()=>{
+    if (teamSelection) return teamSelection;
+    if (modelSelection) {
+      const { overrides, ...defaults } = modelSelection;
+      const entries = Object.entries(overrides || {}).filter(([key]) => ['spec','planning','review'].includes(key));
+      return entries.length ? { ...defaults, overrides: Object.fromEntries(entries) } : defaults;
+    }
+    if(!catalog||catalog.environment.configured||catalog.providers.length||
+      (catalog.specRoleBinding&&catalog.specRoleBinding!=='env'))return;
+    const codex=catalog.localClis.find(c=>c.id==='codex-local'&&c.configured);
+    if(codex)return {targetId:codex.id,model:codex.defaultModel||codex.model,executor:'native'};
+    return modelSelection;
+  },[catalog,modelSelection,teamSelection]);
+  const proposalSelection = useMemo(() => {
+    if (modelSelection || !assistantSelection) return modelSelection;
+    const defaults = { ...assistantSelection };
+    delete defaults.overrides;
+    return defaults;
+  }, [assistantSelection, modelSelection]);
   const [template, setTemplate] = useState<'standard' | 'fast'>('standard');
   const [left, setLeft] = useState(true);
   const [right, setRight] = useState(false);
@@ -122,10 +150,12 @@ function App({
   const [focus, setFocus] = useState('');
   const [palette, setPalette] = useState(false);
   const [materials, setMaterials] = useState(false);
+  const [publication, setPublication] = useState<string>();
   const [scrolledUp, setScrolledUp] = useState(false);
   const [copied, setCopied] = useState('');
   const [dragging, setDragging] = useState(false);
-  const drafts = useRef(new Map<string, { text: string; file: string }>());
+  const [uploads,setUploads]=useState<Upload[]>([]);
+  const drafts = useRef(new Map<string, { text: string; file: string;uploads:Upload[] }>());
   const [busy, setBusy] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const [stream, setStream] = useState('');
@@ -195,6 +225,13 @@ function App({
       .then((updated) => save(updated))
       .catch(() => {});
   };
+  const updateTeamSelection = (next: ModelSelection | null) => {
+    const selection = next ?? { targetId: 'spec' };
+    setTeamSelection(selection);
+    void desktop<Preferences>('setPrefs', { assistantSelection: selection })
+      .then(save)
+      .catch((error) => setError(reason(error)));
+  };
 
   const refreshModelsAndClis = async () => {
     await desktop('cli', { projectId: pid, op: 'refresh' });
@@ -217,11 +254,12 @@ function App({
     setLeft(hiddenByPanel || !left);
   }
   function restoreDraft(next?: string, submitted = false) {
-    if (!submitted && draft) drafts.current.set(pid ?? '_new', { text: draft, file: sourceName });
+    if (!submitted && (draft||uploads.length)) drafts.current.set(pid ?? '_new', { text: draft, file: sourceName,uploads });
     else drafts.current.delete(pid ?? '_new');
     const saved = drafts.current.get(next ?? '_new');
     setDraft(saved?.text ?? '');
     setSourceName(saved?.file ?? '');
+    setUploads(saved?.uploads??[]);
     setScrolledUp(false);
   }
   const copyText = (id: string, text: string) => {
@@ -254,6 +292,7 @@ function App({
       showPane(pane === 'cli' && right ? 'cli' : 'files');
     });
   const refresh = async () => {
+    await agent.refresh();
     const { projects: list } = await studioApi.listProjects();
     ctx.setProjects(list);
     if (pid && list.some((p) => p.id === pid)) await ctx.loadProject(pid, run?.id);
@@ -277,7 +316,7 @@ function App({
           ctx.isRunActive ||
           asking ||
           busy ||
-          draft.trim() ||
+          draft.trim() || uploads.length || agent.running ||
           projects.some((p) => p.id !== pid && p.latestRunStatus === 'running')
         )
           setExit(true);
@@ -335,7 +374,7 @@ function App({
   }, [pid, run?.id]);
   useEffect(() => {
     const keys = (e: KeyboardEvent) => {
-      if (materials || e.isComposing || request || exit || busy || palette || (e.target instanceof Element && e.target.closest('.xterm'))) return;
+      if (materials || agent.request || e.isComposing || request || exit || busy || palette || document.querySelector('dialog[open]') || (e.target instanceof Element && e.target.closest('.xterm'))) return;
       if (e.ctrlKey && e.key === 'b') {
         e.preventDefault();
         sidebar();
@@ -357,13 +396,15 @@ function App({
     window.addEventListener('keydown', keys);
     return () => window.removeEventListener('keydown', keys);
   });
-  async function switchProject(id: string, inherit = false) {
+  async function switchProject(id: string, inherit = false, chat = false) {
     const current = await ctx.loadProject(id);
     restoreDraft(id, inherit);
     following.current = true;
     if (!inherit) setTemplate(current?.workflowTemplate ?? 'standard');
     save(await desktop<Preferences>('select', { projectId: id, inherit }));
-    showPane('flow');
+    if (!inherit) setMode('auto');
+    if (chat || (!inherit && !current)) closePane();
+    else showPane('flow');
     setWide(false);
   }
   function newSession() {
@@ -384,7 +425,7 @@ function App({
     const row = await desktop<Message>('note', { projectId: pid, runId, text, system });
     setMessages((prev) => [...prev, row]);
   }
-  function open(action: Intent, text = '') {
+  function open(action: Intent, text = '', proposal?:AgentTurn) {
     if (!pid) return;
     setError('');
     following.current = true;
@@ -394,6 +435,7 @@ function App({
       runId: run?.id,
       status,
       text,
+      proposalId:proposal?.id,template:proposal?.proposal?.template,
       challenge:
         status === 'awaiting_prd_approval'
           ? ((ad?.prdApproval ?? run?.prdApproval)?.challengeId ?? undefined)
@@ -401,19 +443,20 @@ function App({
       revision: project?.sourceVersion?.revision ?? project?.currentSourceRevision,
     });
   }
-  async function create(text: string, docx?: string, filename?: string) {
+  async function create(text: string, docx?: string, filename?: string, chat=false) {
     const title =
       (filename ?? sourceName).replace(/\.(md|txt|docx)$/i, '') ||
       text.split(/[\n。！？]/)[0].replace(/^#{1,6}\s+/u, '').trim().slice(0, 32) ||
       '新项目';
     const { project: p } = await studioApi.createProject({
-      filename: filename || sourceName || '需求.md',
+      filename: chat?'会话.md':filename || sourceName || '需求.md',
       name: title,
       ...(docx ? { fileBase64: docx } : { content: text }),
     });
     const { projects: list } = await studioApi.listProjects();
     ctx.setProjects(list);
-    await switchProject(p.id, true);
+    await switchProject(p.id, true,chat);
+    return p.id;
   }
   async function importFile(file: File) {
     if (file.size > 4 * 1024 * 1024) throw Error('文档大小超过 4 MB');
@@ -430,20 +473,34 @@ function App({
       input.current?.focus();
     }
   }
+  async function importInputs(files:File[]){
+    if(!files.length)return;
+    if(mode==='auto'){
+      setUploads(await addUploads(uploads,files));
+      input.current?.focus();
+    }else if(files.length===1&&/\.(md|txt|docx)$/i.test(files[0].name))await importFile(files[0]);
+    else throw Error('请选择一份 Markdown、TXT 或 DOCX 需求文档。');
+  }
   async function send() {
     const text = draft.trim();
     if (!text || busy) return;
     following.current = true;
     setRole('');
+    if (agent.running) {
+      await agent.control('steer',text);
+      setDraft('');
+      return;
+    }
+    if (mode === 'auto') {
+      const projectId=pid??await create(text,undefined,undefined,true);
+      agent.setGrant({projectId,text,uploads});
+      return;
+    }
     if (!pid) {
       await create(text);
       return;
     }
-    if (
-      mode === 'ask' ||
-      (mode === 'auto' &&
-        /(?:[?？]$|^(?:为什么|请问|能否|怎么|如何|分析|帮我分析|检查一下|现在进度|还有哪些))/.test(text))
-    ) {
+    if (mode === 'ask') {
       open('ask', text);
       return;
     }
@@ -467,6 +524,17 @@ function App({
     setPending(text);
     await note(intentText[action] || '请核对当前状态。', true);
     if (action !== 'inspect') open(action, text);
+  }
+  async function prepareDevelopment(turn:AgentTurn) {
+    if(!pid||!project||!turn.proposal)return;
+    const text=turn.proposal.request;
+    if(run){
+      const action=await desktop<Intent>('route',thread);
+      if(action==='inspect')throw Error('请先核对当前软件运行状态。');
+      open(action,text,turn);
+      return;
+    }
+    open('start',text,turn);
   }
   async function ask(text: string) {
     setRequest(undefined);
@@ -500,6 +568,12 @@ function App({
     if (request?.action !== 'pause') setPending('');
     await note(text, true, id);
     await ctx.loadProject(pid, id);
+    if(request?.proposalId&&id){
+      try{
+        agent.merge(await desktop<AgentTurn>('assistant',{verb:'link',projectId:pid,id:request.proposalId,runId:id}));
+        setMode('auto');
+      }catch(e){setError('开发流程已提交，关联记录失败。'+reason(e));}
+    }
     ctx.setProjects((await studioApi.listProjects()).projects);
     showPane('flow');
   }
@@ -549,6 +623,7 @@ function App({
     onOpenRoles: () => void desktop('roles').catch((e) => setError(reason(e))),
   };
 
+  const teamControls = { ...controls, selection: assistantSelection, assistant: true, onSelect: updateTeamSelection };
   const commands: CommandItem[] = [
     { label: '新建会话', icon: SquarePen, keys: 'Ctrl N', run: newSession },
     { label: '打开目录', icon: FolderOpen, run: pick },
@@ -569,7 +644,7 @@ function App({
   return (
     <div className={'desk' + (wide && right ? ' expanded' : '')}>
       {left && (
-        <aside inert={materials}>
+        <aside inert={materials||!!agent.request}>
           <div className="brand drag">
             <BrandMark />
             <span>Taskflow</span>
@@ -577,10 +652,6 @@ function App({
           <button className="new" onClick={newSession} disabled={busy}>
             <SquarePen />
             新建会话<kbd>Ctrl N</kbd>
-          </button>
-          <button className="sideAction" onClick={() => setMaterials(true)}>
-            <LibraryBig />
-            资料创作
           </button>
           <button className="sideAction" onClick={() => setPalette(true)} disabled={busy}>
             <Search />
@@ -604,7 +675,7 @@ function App({
                 >
                   {pinned.includes(p.id) ? <Pin /> : <MessageSquare />}
                   <span>{p.name}</span>
-                  {(pid === p.id ? ctx.isRunActive : p.latestRunStatus === 'running') && <i className="dot" />}
+                  {(pid === p.id ? ctx.isRunActive||agent.running : p.latestRunStatus === 'running') && <i className="dot" />}
                 </button>
                 <button type="button" className="pinProject" aria-label={(pinned.includes(p.id) ? '取消置顶 ' : '置顶 ') + p.name}
                   title={pinned.includes(p.id) ? '取消置顶' : '置顶项目'} onClick={() => togglePin(p.id)}>
@@ -638,7 +709,7 @@ function App({
               </div>
             ))}
             {!historyItems.length && (
-              <p>创建的项目会保存在这里</p>
+              <p>在这里继续之前的任务</p>
             )}
           </div>
           <div className="foot">
@@ -672,7 +743,7 @@ function App({
           </div>
         </aside>
       )}
-      <div className="main" inert={materials}>
+      <div className="main" inert={materials||!!agent.request}>
         <header className="bar drag">
           <button title="切换侧栏 (Ctrl+B)" onClick={() => sidebar()}>
             <PanelLeft />
@@ -727,7 +798,7 @@ function App({
             onDragOver={event => {
               if (!event.dataTransfer.types.includes('Files')) return;
               event.preventDefault();
-              if (!pid && !busy) setDragging(true);
+              if ((!pid||mode==='auto') && !busy&&!agent.running) setDragging(true);
             }}
             onDragLeave={event => {
               if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
@@ -735,13 +806,12 @@ function App({
             onDrop={event => {
               event.preventDefault();
               setDragging(false);
-              if (pid || busy) return;
-              const file = event.dataTransfer.files[0];
-              if (file && /\.(md|txt|docx)$/i.test(file.name)) void perform(() => importFile(file));
-              else setError('请选择 Markdown、TXT 或 DOCX 文档。');
+              if ((pid&&mode!=='auto')||busy||agent.running)return;
+              const files=Array.from(event.dataTransfer.files);
+              void perform(()=>importInputs(files));
             }}
           >
-            {dragging && <div className="dragDocument"><FileText />松开以导入需求文档</div>}
+            {dragging && <div className="dragDocument"><FileText />{mode==='auto'?'松开以添加附件':'松开以导入需求文档'}</div>}
             {!project ? (
               <Welcome loading={loading} repo={projectName} />
             ) : (
@@ -773,7 +843,7 @@ function App({
                     </>
                   ) : (
                     <>
-                      <div className="user sourceText">
+                      {!conversation&&<><div className="user sourceText">
                         {source.length > 1800 ? (
                           <details>
                             <summary>{source.slice(0, 125)}…</summary>
@@ -790,9 +860,20 @@ function App({
                       {!run && (
                         <div className="reply">需求已经保存。你可以继续补充，也可以确认流程后开始开发。</div>
                       )}
-                      {messages
-                        .filter((m) => !m.runId || m.runId === run?.id)
-                        .map((m) => (
+                      </>}
+                      {conversation&&!agent.turns.length&&<div className="agentPending">
+                        <p>任务草稿已保存，尚未发送给模型。</p>
+                        <button onClick={()=>{setDraft(source);input.current?.focus();}}>取回草稿</button>
+                      </div>}
+                      {[...messages.filter(m=>!m.runId||m.runId===run?.id),...agent.turns]
+                        .sort((a,b)=>('created' in a?a.created:a.time).localeCompare('created' in b?b.created:b.time))
+                        .map(m=>'goal' in m?
+                          <Turn key={m.id} turn={m} disabled={busy||!!agent.running&&agent.running.id!==m.id}
+                            resume={()=>agent.setGrant({projectId:m.owner,text:m.goal,existing:m})}
+                            control={verb=>void perform(()=>agent.control(verb))}
+                            materials={id=>{setPublication(id);setMaterials(true);}}
+                            develop={turn=>void perform(()=>prepareDevelopment(turn))} error={setError}/>
+                          :(
                           <div key={m.id} className={'message ' + m.role}>
                             {m.role === 'assistant' && (
                               <div className="speaker">
@@ -946,9 +1027,9 @@ function App({
                       {ctx.awaiting && <p>点击「查看详情」核对完整内容。可直接输入修订要求，或批准继续。</p>}
                     </div>
                   )}
-                  <div className="controls">
+                  {(!conversation||!!run||mode==='work')&&<div className="controls">
                     <RunTools open={(a) => open(a, a === 'retry' ? pending : '')} studio={studio} />
-                  </div>
+                  </div>}
                   {pending && status === 'paused' && <p className="pendingHint">补充要求已保留。选择「返工」可带入本次意见。</p>}
                   <div ref={bottom} />
                 </div>
@@ -969,6 +1050,7 @@ function App({
                 </div>
               )}
               <div className="composer">
+                {mode==='auto'&&<Attachments files={uploads} remove={name=>setUploads(old=>old.filter(f=>f.path!==name))}/>}
                 {sourceName && (
                   <div className="attachment">
                     <FileText />
@@ -993,7 +1075,9 @@ function App({
                   disabled={busy}
                   maxLength={pid ? 16000 : 100000}
                   placeholder={
-                    !pid
+                    agent.running ? '追加要求，下一步会据此调整…' : mode==='auto'
+                      ? pid?'接着上一轮工作，或提出新任务…':dir?'可以分析、查找、修改副本，或制作成果…':'告诉 Taskflow 你想完成什么…'
+                      : !pid
                       ? dir ? '描述想为这个仓库做的修改…' : '描述你的需求，或拖入一份需求文档…'
                       : mode === 'ask'
                         ? '询问项目进度、架构方案、问题原因或变更影响…'
@@ -1010,40 +1094,44 @@ function App({
                   }}
                 />
                 <div className="tools">
-                  {!pid && (
+                  {(!pid||mode==='auto')&&!agent.running && (
                     <>
                       <input
                         hidden
                         type="file"
                         ref={attached}
-                        accept=".md,.txt,.docx"
+                        multiple={mode==='auto'}
+                        accept={mode==='auto'?undefined:'.md,.txt,.docx'}
                         onChange={(e) => {
-                          const file = e.target.files?.[0];
+                          const files=Array.from(e.target.files??[]);
                           e.target.value = '';
-                          if (file) void perform(() => importFile(file));
+                          void perform(()=>importInputs(files));
                         }}
                       />
-                      <button className="composerIconBtn" title="导入需求文档" onClick={() => attached.current?.click()}>
+                      <button className="composerIconBtn" title={mode==='auto'?'添加附件':'导入需求文档'} disabled={busy} onClick={() => attached.current?.click()}>
                         <Plus />
                       </button>
                     </>
                   )}
-                  {pid && (
+                  {!agent.running && (
                     <select
                       className="composerSelect"
                       aria-label="对话模式"
+                      disabled={busy||!!uploads.length}
                       value={mode}
                       onChange={(e) => setMode(e.target.value as 'auto' | 'work' | 'ask')}
                     >
-                      <option value="auto">项目主管</option>
-                      <option value="work">{run ? '调整开发' : '补充需求'}</option>
-                      <option value="ask">咨询主管</option>
+                      <option value="auto">通用 Agent</option>
+                      <option value="work">{run ? '调整开发' : pid ? '补充需求' : '软件开发'}</option>
+                      {pid&&<option value="ask">咨询主管</option>}
                     </select>
                   )}
-                  <WorkflowControls {...controls} />
+                  <WorkflowControls {...(mode === 'auto' ? teamControls : controls)} busy={busy || !!agent.running} />
                   <div className="grow" />
-                  <ContextMeter snapshot={contextSnap} onRefresh={loadContext} />
-                  {asking ? (
+                  {mode==='auto'?<ActivityButton key={pid} turns={agent.turns}/>:<ContextMeter snapshot={contextSnap} onRefresh={loadContext} />}
+                  {agent.running&&!draft.trim()?(
+                    <button className="send isStop" title="暂停当前任务" onClick={()=>void perform(()=>agent.control('pause'))}><Square/></button>
+                  ):asking ? (
                     <button className="send isStop" title="停止回复" onClick={() => void desktop('cancel', thread)}>
                       <Square />
                     </button>
@@ -1051,7 +1139,7 @@ function App({
                     <button
                       className="send"
                       title="发送 (Enter)"
-                      aria-label="发送"
+                      aria-label={agent.running?'追加要求':'发送'}
                       disabled={!draft.trim() || busy || loading}
                       onClick={() => void perform(send)}
                     >
@@ -1061,12 +1149,12 @@ function App({
                 </div>
               </div>
               <div className="under">
-                <button title={dir || '选择项目目录'} onClick={pick}>
+                <button title={dir || '选择项目目录'} disabled={!!agent.running} onClick={pick}>
                   <FolderOpen />
                   <span>{dir?.split(/[\\/]/).at(-1) || '打开目录'}</span>
                   {!dir && <ChevronDown />}
                 </button>
-                {dir && (
+                {dir && !agent.running && (
                   <button
                     title="解除目录关联"
                     onClick={() => void perform(async () => save(await desktop<Preferences>('detach', thread)))}
@@ -1074,20 +1162,21 @@ function App({
                     <X />
                   </button>
                 )}
-                {dir && !run && <span className="repoFlow" title="使用独立工作树执行项目测试、审查并交付候选分支">仓库流程</span>}
-                {((!dir && !run) || ad?.canIterate) && (
+                {mode==='auto'&&<button onClick={()=>setMaterials(true)} aria-label="资料创作" title="使用本地资料工具，无需模型"><LibraryBig/>离线资料工具</button>}
+                {mode!=='auto'&&dir && !run && <span className="repoFlow" title="使用独立工作树执行项目测试、审查并交付候选分支">仓库流程</span>}
+                {mode!=='auto'&&((!dir && !run) || ad?.canIterate) && (
                   <select className="composerSelect" aria-label="工作流" value={template}
                     onChange={e => setTemplate(e.target.value as 'standard' | 'fast')}>
                     <option value="standard">标准流程</option>
                     <option value="fast">快速流程</option>
                   </select>
                 )}
-                {!pid && <button className="attachText" onClick={() => attached.current?.click()}><Paperclip />导入需求</button>}
+                {!pid && mode!=='auto' && <button className="attachText" onClick={() => attached.current?.click()}><Paperclip />导入需求</button>}
                 <div className="grow" />
-                <button onClick={() => showPane('flow')}>
+                {(mode!=='auto'||run)&&<button onClick={() => showPane('flow')}>
                   <GitFork />
                   {run ? '查看进度' : '流程预览'}
-                </button>
+                </button>}
               </div>
               {!project && !dir && !loading && <Ideas onPick={text => {
                 setDraft(text);
@@ -1131,7 +1220,8 @@ function App({
                 focus={focus}
                 setFocus={setFocus}
                 onUseForChat={(sel) => {
-                  updateModelSelection(sel);
+                  if (mode === 'auto') updateTeamSelection(sel);
+                  else updateModelSelection(sel);
                   closePane();
                   input.current?.focus();
                 }}
@@ -1142,10 +1232,14 @@ function App({
           )}
         </div>
       </div>
+      {agent.request&&<Grant request={agent.request} folder={dir} runId={run?.id} controls={teamControls}
+        pick={pick}
+        cancel={()=>{if(!agent.request?.existing){setDraft(agent.request?.text??'');setUploads(agent.request?.uploads??[]);}agent.setGrant(undefined);}}
+        started={t=>{agent.merge(t);agent.setGrant(undefined);if(!agent.request?.existing){setDraft('');setSourceName('');setUploads([]);}following.current=true;}}/>}
       {materials && (
-        <Materials key={prefs.materialsDir} folder={prefs.materialsDir}
-          pick={async () => save(await desktop<Preferences>('pickMaterials'))} controls={controls}
-          close={() => setMaterials(false)} toggleTheme={toggleTheme} dark={theme === 'dark'} />
+        <Materials key={dir||prefs.materialsDir} folder={dir||prefs.materialsDir} projectId={pid} useProject={!!dir} initialRun={publication}
+          pick={async () => {setPublication(undefined);save(await desktop<Preferences>('pick',thread));}} controls={controls}
+          close={() => {setMaterials(false);setPublication(undefined);void agent.refresh();}} toggleTheme={toggleTheme} dark={theme === 'dark'} />
       )}
       {palette && (
         <CommandPalette commands={commands} projects={historyItems}
@@ -1154,9 +1248,9 @@ function App({
       {request && (
         <Control
           req={request}
-          controls={controls}
+          controls={request.proposalId?{...controls,selection:proposalSelection}:controls}
           dir={dir}
-          template={template}
+          template={request.template??template}
           modelSummary={
             selectedModelInfo.kind !== 'unset'
               ? `${selectedModelInfo.providerLabel} · ${selectedModelInfo.modelLabel}`

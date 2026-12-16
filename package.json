@@ -10,6 +10,7 @@
   "scripts": {
     "desktop": "npm run ui:build && electron desktop/main.mjs",
     "desktop:test": "npm run ui:build && node desktop/smoke.mjs",
+    "desktop:test:assistant": "npm run ui:build && node desktop/agent-smoke.mjs",
     "desktop:test:materials": "npm run ui:build && node desktop/materials-smoke.mjs",
     "desktop:pack": "npm run ui:build && node desktop/pack.mjs",
     "start": "node scripts/start-local.mjs",

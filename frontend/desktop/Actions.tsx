@@ -38,6 +38,8 @@ export type Request = {
   challenge?: string;
   status: string;
   revision?: string;
+  proposalId?: string;
+  template?: 'standard'|'fast';
 };
 type Props = {
   req: Request;
@@ -71,7 +73,7 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
       })
       .catch((e) => ready(reason(e)));
   }, [req.action]);
-  const [useRepo, setUseRepo] = useState(Boolean(dir));
+  const [useRepo, setUseRepo] = useState(Boolean(dir)&&!req.proposalId);
   const [edited, setEdited] = useState(req.text);
   const action = req.action;
   const graph = run?.workflowGraph?.nodes;
@@ -132,6 +134,9 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
   const canEdit = ['revise', 'decision', 'iterate', 'retry', 'approve'].includes(action);
   const text = edited.trim();
   const source = project?.source?.content ?? project?.source?.text ?? '';
+  const proposed=req.proposalId&&action==='start'
+    ? project?.source?.filename==='会话.md'?text:source+'\n\n本次补充要求\n'+text
+    : source;
   const dispatch = async () => {
     if (!project || stale) return;
     const pid = project.id;
@@ -143,9 +148,20 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
     let resultId = run?.id;
     if (action === 'start') {
       const repo = useRepo && dir ? (await studioApi.inspectGitRepo(dir)).repo : null;
+      let startFrom=project;
+      if(req.proposalId&&proposed!==source){
+        const revision=project.sourceVersion?.revision??project.currentSourceRevision;
+        const generation=project.sourceVersion?.generation??project.sourceGeneration;
+        if(!revision||generation==null)throw Error('缺少会话版本，请刷新。');
+        await studioApi.updateSource(pid,revision,generation,'需求.md',proposed);
+        startFrom=(await studioApi.getProject(pid)).project;
+        const current=startFrom.source?.content??startFrom.source?.text??'';
+        if(current.trim().replaceAll('\r\n','\n')!==proposed.trim().replaceAll('\r\n','\n'))
+          throw Error('需求已变化，未启动开发。请刷新后核对。');
+      }
       const { run: created } = await studioApi.startRun(pid, {
-        expectedSourceRevision: project.sourceVersion?.revision ?? project.currentSourceRevision,
-        expectedSourceGeneration: project.sourceVersion?.generation ?? project.sourceGeneration,
+        expectedSourceRevision: startFrom.sourceVersion?.revision ?? startFrom.currentSourceRevision,
+        expectedSourceGeneration: startFrom.sourceVersion?.generation ?? startFrom.sourceGeneration,
         modelUsageConfirmed: true,
         modelSelection,
         workflowTemplate: repo ? 'standard' : template,
@@ -219,7 +235,9 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
         {action === 'start' && (
           <>
             <p>{useRepo ? '已有仓库 · 按工作流执行增量开发' : (template === 'fast' ? '快速流程' : '标准流程') + ' · 新建项目'}</p>
-            <pre>{source}</pre>
+            {req.proposalId?<><p>确认后将下方要求保存为新的需求版本并单独授权开发流程。通用会话的剩余次数不会转入开发。</p>
+              <textarea value={edited} aria-label="开发方案" rows={5} maxLength={16000} onChange={event=>setEdited(event.target.value)}/>
+              {project?.source?.filename!=='会话.md'&&<details><summary>保留并追加到原需求</summary><pre>{source}</pre></details>}</>:<pre>{source}</pre>}
             {!useRepo && readiness && <p className="alert">{readiness}</p>}
             {dir && (
               <label>
@@ -328,6 +346,7 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
               busy ||
               stale ||
               (editablePlan && !selection.plan) ||
+              (action==='start'&&Boolean(req.proposalId)&&!text) ||
               (action === 'retry' && !impact?.nodes?.length) ||
               (needsReason && !text) ||
               (['decision', 'revise', 'iterate'].includes(action) && !text) ||

@@ -1,5 +1,7 @@
 import { startServer } from '../server.mjs';
 import { createWorkspaceHub } from '../lib/agentic/workspace/hub.mjs';
+import { createAgentDesk } from '../lib/agentic/assistant/hub.mjs';
+import { createLeadModels } from './cli/lead.mjs';
 import { modelTimeoutMs } from '../lib/agentic/llm.mjs';
 import { repositoryDefaultsForRetry } from '../lib/agentic/workflow/repository-defaults.mjs';
 import { buildContextSnapshot, consult, contextFor, nextAction, retryImpact } from './supervisor.mjs';
@@ -15,6 +17,8 @@ import { knownContextWindowForModel, normalizeEffort } from './cli/discovery-met
 let app;
 let workflows;
 let workroom;
+let assistant;
+let leadModels;
 const active = new Map();
 const send = (data) => {
   if (process.connected) process.send(data);
@@ -112,6 +116,7 @@ async function handleContextRequest({ projectId, runId, selection }, journal, re
 async function handle(input, seq) {
   const { op } = input;
   if (op === 'models') return modelCatalogView();
+  if (op === 'modelPlan' && input.assistant) return leadModels.preview(input.selection);
   if (op === 'modelPlan') return createDesktopWorkflows(registry, app.agentSettings, nativeSessions).select(input.selection);
   const journal = createHistory();
   const redact = (value) => app.mcpStore.redact(app.agentSettings.redact(value));
@@ -210,6 +215,7 @@ async function stop() {
   sessions.shutdown();
   nativeSessions.shutdown();
   for (const abort of active.values()) abort.abort();
+  await assistant?.close();
   await workroom?.close();
   if (app) {
     app.server.closeAllConnections();
@@ -239,7 +245,29 @@ process.on('message', async (message) => {
         workflows,
         redact: value => app.mcpStore.redact(app.agentSettings.redact(value)),
       });
+      const clean = value => app.mcpStore.redact(app.agentSettings.redact(value));
+      leadModels = createLeadModels({ workflows, registry });
+      assistant = createAgentDesk({
+        base: path.join(path.dirname(message.start.dataDir), 'assistant'),
+        ...leadModels, workroom, mcpStore: app.mcpStore, redact: clean,
+        async context(owner,runId) {
+          const project=app.store.get(owner);
+          const run=runId?app.store.getRun(owner,runId).run:null;
+          const notes=(await createHistory().list(owner))
+            .filter((note) => !note.runId || note.runId === runId)
+            .slice(-5).map((note) => ({ role: note.role, text: note.text.slice(0, 1200) }));
+          return clean({...(run||project.source?.filename!=='会话.md'?contextFor(project,run):{}),notes});
+        },
+      });
       return send({ seq, result: app.url });
+    }
+    if(message.lifecycle)return send({seq,result:assistant.running()||sessions.running()});
+    if(message.agentRunning)return send({seq,result:assistant.running(message.agentRunning)});
+    if(message.assistant){
+      const {root,action}=message.assistant;
+      app.store.get(action.projectId);
+      if(action.verb==='link')app.store.getRun(action.projectId,action.runId);
+      return send({seq,result:await assistant.dispatch(root,action)});
     }
     if (message.workspace) {
       const { root, action } = message.workspace;

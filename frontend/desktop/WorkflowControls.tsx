@@ -5,9 +5,11 @@ import type { WorkflowModelPlan } from '../studio/types';
 import { desktop, reason, type ModelCatalog, type ModelSelection } from './bridge';
 import { EFFORT_META, ModelPicker } from './ModelPicker';
 import { NodeSummary, StepModels } from './StepModels';
+import { TeamModels } from './assistant/TeamModels';
 
 type Props = {
   catalog: ModelCatalog | null;
+  assistant?: boolean;
   repository?: boolean;
   selection?: ModelSelection;
   busy: boolean;
@@ -34,18 +36,18 @@ export function planTitle(plan?: WorkflowModelPlan) {
   return [executor, name, effort && '推理 ' + effort].filter(Boolean).join(' · ');
 }
 
-export function useModelPlan(active: boolean, selection?: ModelSelection, catalog?: ModelCatalog | null) {
+export function useModelPlan(active: boolean, selection?: ModelSelection, catalog?: ModelCatalog | null, assistant = false) {
   const [state, setState] = useState<{ plan?: WorkflowModelPlan; error?: string; selection?: ModelSelection }>({});
   useEffect(() => {
     let live = true;
     setState({});
     if (active) {
-      void desktop<WorkflowModelPlan>('modelPlan', { selection: selection ?? { targetId: 'spec' } })
+      void desktop<WorkflowModelPlan>('modelPlan', { selection: selection ?? { targetId: 'spec' }, assistant })
         .then((plan) => { if (live) setState({ plan, selection }); })
         .catch((err) => { if (live) setState({ error: reason(err), selection }); });
     }
     return () => { live = false; };
-  }, [active, selection, catalog]);
+  }, [active, selection, catalog, assistant]);
   return state.selection === selection ? state : {};
 }
 
@@ -73,7 +75,7 @@ export function PlanDetail({ plan, error, repository, catalog }: {
   );
 }
 
-function ExecutorMenu({ catalog, selection, onSelect, onRefresh, busy, repository }: Props) {
+function ExecutorMenu({ catalog, selection, onSelect, onRefresh, busy, repository, assistant }: Props) {
   const trigger = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
   const [anchor, setAnchor] = useState<{ left: number; bottom: number }>();
@@ -85,8 +87,13 @@ function ExecutorMenu({ catalog, selection, onSelect, onRefresh, busy, repositor
   const providers = [
     { id: 'codex-local', name: 'Codex', login: '请安装 Codex 并用 ChatGPT 登录。' },
     { id: 'cli-agy', name: 'Antigravity', login: '请安装 agy 并登录 Google 账号。' },
-  ].map(p => ({ ...p, cli: catalog?.localClis.find(cli => cli.id === p.id) }));
+  ].filter(p => !assistant || p.id === 'codex-local').map(p => ({ ...p, cli: catalog?.localClis.find(cli => cli.id === p.id) }));
   const close = () => setAnchor(undefined);
+  const closeConfig = () => {
+    setConfiguring(false);
+    // The trigger stays inert until the top-layer dialog has closed.
+    requestAnimationFrame(() => trigger.current?.focus());
+  };
   const position = () => {
     const rect = trigger.current?.getBoundingClientRect();
     if (rect) setAnchor({
@@ -128,9 +135,9 @@ function ExecutorMenu({ catalog, selection, onSelect, onRefresh, busy, repositor
     <>
       <button type="button" className={'executor' + (native || custom ? ' native' : '')} ref={trigger}
         aria-label="执行模式" aria-haspopup="menu" aria-expanded={Boolean(anchor)} disabled={busy}
-        title={custom ? '已按步骤配置模型，旁边的模型作为默认值' : native ? '原生 Agent · 在独立副本中编码' : 'Taskflow 执行工具 · 支持 API 与本机 CLI'}
+        title={custom ? assistant?'已按协作角色选择模型':'已按步骤配置模型，旁边的模型作为默认值' : native ? assistant?'本机 Codex · 通过工作台工具执行任务':'原生 Agent · 在独立副本中编码' : 'Taskflow 执行工具 · 支持 API 与本机 CLI'}
         onClick={() => anchor ? close() : position()}>
-        {native ? <Bot /> : <GitFork />}{custom ? '按步骤' : native ? '原生 Agent' : 'Taskflow'}<ChevronDown />
+        {native ? <Bot /> : <GitFork />}{custom ? assistant ? '协作分工' : '按步骤' : native ? '原生 Agent' : 'Taskflow'}<ChevronDown />
       </button>
       {anchor && createPortal(
         <div ref={popup} role="menu" aria-label="选择执行模式" className="deskPopover executorMenu" style={anchor}>
@@ -141,12 +148,12 @@ function ExecutorMenu({ catalog, selection, onSelect, onRefresh, busy, repositor
             const selected = native && selection?.targetId === id;
             return <button key={id} role="menuitemradio" aria-checked={selected} disabled={!cli?.configured} onClick={() => select(cli)}>
               <Bot /><span><b>{name} 原生 Agent</b><small>{cli?.configured
-                ? '使用本机 ' + name + ' 在独立副本中编码。'
+                ? assistant?'使用本机 Codex 会话，根据工具结果继续执行。':'使用本机 ' + name + ' 在独立副本中编码。'
                 : login}</small></span>{selected && <Check />}
             </button>;
           })}
           <button role="menuitem" className="openSteps" onClick={() => { close(); setConfiguring(true); }}>
-            <SlidersHorizontal /><span><b>按步骤配置</b><small>混合开发、全流程 Codex 或逐步选择模型</small></span>{custom && <Check />}
+            <SlidersHorizontal /><span><b>{assistant?'配置协作模型':'按步骤配置'}</b><small>{assistant?'为主 Agent、研究、分析和复核分别选择服务与模型。':'混合开发、全流程 Codex 或逐步选择模型'}</small></span>{custom && <Check />}
           </button>
           {providers.some(p => !p.cli?.configured) && <button disabled={refreshing} onClick={async () => {
             setError(''); setRefreshing(true);
@@ -154,8 +161,10 @@ function ExecutorMenu({ catalog, selection, onSelect, onRefresh, busy, repositor
           }}>{refreshing ? '正在检测…' : '重新检测本机 CLI'}</button>}
           {error && <p className="alert">{error}</p>}
         </div>, document.body)}
-      {configuring && <StepModels catalog={catalog} selection={selection} repository={repository}
-        usePlan={useModelPlan} onSelect={onSelect} onClose={() => { setConfiguring(false); trigger.current?.focus(); }} />}
+      {configuring && assistant && <TeamModels catalog={catalog} selection={selection}
+        usePlan={useModelPlan} onSelect={onSelect} onClose={closeConfig} />}
+      {configuring && !assistant && <StepModels catalog={catalog} selection={selection} repository={repository}
+        usePlan={useModelPlan} onSelect={onSelect} onClose={closeConfig} />}
     </>
   );
 }

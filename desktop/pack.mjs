@@ -54,6 +54,7 @@ async function build() {
   const release = [
     'desktop/main.mjs',
     'desktop/materials.mjs',
+    'desktop/assistant.mjs',
     'desktop/cli',
     'desktop/host.mjs',
     'desktop/runtime.mjs',
