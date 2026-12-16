@@ -33,7 +33,7 @@ export function planTitle(plan?: WorkflowModelPlan) {
   const effort = plan.reasoningEffort && EFFORT_META[plan.reasoningEffort]?.label;
   const executor = plan.executor === 'native' ? '原生 Agent' : 'Taskflow';
   const name = plan.bindings ? '按角色分配' : plan.model;
-  return [executor, name, effort && '推理 ' + effort].filter(Boolean).join(' · ');
+  return [executor, name, effort && '推理强度 ' + effort].filter(Boolean).join(' · ');
 }
 
 export function useModelPlan(active: boolean, selection?: ModelSelection, catalog?: ModelCatalog | null, assistant = false) {

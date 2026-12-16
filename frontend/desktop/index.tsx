@@ -649,8 +649,13 @@ function App({
     (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
   const projectName = dir?.split(/[\\/]/).at(-1);
   const source = project?.source?.content ?? project?.source?.text ?? '';
-  const active = run?.pendingHumanNodeId ?? ad?.phase ?? run?.currentNodeId ?? '';
   const traces = run?.nodeTraces ?? ad?.nodeTraces ?? {};
+  const phase = run?.pendingHumanNodeId ?? ad?.phase ?? run?.currentNodeId ?? '';
+  const failedTest = phase === 'acceptance' && status === 'failed' && !run?.workflowGraph?.nodes?.some(n => n.id === phase)
+    ? ['review', 'e2e_test', 'api_test'].find(id => traces[id]?.status === 'failed')
+    : undefined;
+  const active = failedTest ?? phase;
+  const attemptLimit = /^Reached max coding attempts \((\d+)\) without passing independent acceptance\.$/u.exec(ad?.error ?? '');
   const approval = ad?.prdApproval ?? run?.prdApproval;
   const isMeetingDecision = status === 'awaiting_prd_approval' ||
     (status === 'awaiting_human' && (run?.pendingHumanNodeId ?? run?.currentNodeId) === 'meeting');
@@ -1066,7 +1071,7 @@ function App({
                       {ad?.error && (
                         <div className="runIssue">
                           <CircleAlert />
-                          <div><strong>{ad.error}</strong>
+                          <div><strong>{attemptLimit ? `已完成 ${attemptLimit[1]} 轮编码，独立验收仍未通过。请查看评审阻塞项。` : ad.error}</strong>
                             {ad.error.includes('API 基础地址') && <p>上次运行缺少可用的 API 配置。选择本机 Codex 或有效的 API，再从出错步骤返工。</p>}
                           </div>
                           <button title="复制错误" onClick={() => copyText('issue', ad.error || '')}>

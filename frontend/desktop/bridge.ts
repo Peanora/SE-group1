@@ -202,4 +202,4 @@ export const stages = [
   ['release', '封装复验'],
 ];
 
-export const stageLabel = (id: string) => stages.find((s) => s[0] === id)?.[1] ?? id;
+export const stageLabel = (id: string) => id === 'acceptance' ? '独立验收' : stages.find((s) => s[0] === id)?.[1] ?? id;
