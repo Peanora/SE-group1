@@ -582,3 +582,45 @@ for (const [description, value, publish, pass] of [
       assert.ok(row.runs.some((r) => r.command === 'node-test' && r.status === 'passed'));
     } else assert.match(suite.answer, publish ? /loaded=41/u : /Cannot find module/u);
   });
+
+test('direct development returns an evidence-bound handoff without another model turn', async (t) => {
+  const f = await fixture(t, () => answer(direct));
+  const { id } = await f.run({ text: '交付后给我实际检查结果、版本和未验证事项。', limit: 1 });
+  const { report } = await f.launch(id);
+  f.release();
+  Object.assign(report, {
+    commit: 'a'.repeat(40), coldStart: true,
+    checks: [{ id: 'http', passed: 13, failed: 0 }, { id: 'browserSuite', passed: 4, failed: 0, notRun: 0 }],
+  });
+  const result = await f.send('sync', { id });
+  assert.equal(result.status, 'completed');
+  assert.ok(result.answer.includes(report.archive) && result.answer.includes(report.commit));
+  assert.match(result.answer, /冷启动通过/u);
+  assert.match(result.answer, /接口.*13.*通过/u);
+  assert.match(result.answer, /浏览器.*4.*通过/u);
+  assert.match(result.answer, /未验证/u);
+  await f.restart();
+  for (const item of [await f.send('status', { id }), (await f.send('history'))[0], await f.send('sync', { id })]) {
+    assert.equal(item.answer, result.answer);
+    assert.equal(item.updated, result.updated);
+  }
+  report.evidence = digest('other release');
+  const changed = await f.send('sync', { id });
+  assert.equal(changed.status, 'invalidated');
+  assert.ok(!changed.answer.includes(report.archive));
+  assert.equal(f.calls.length, 1);
+});
+
+test('the automatic handoff distinguishes skipped and omitted suites from passes', async (t) => {
+  const f = await fixture(t, () => answer(direct));
+  const { id } = await f.run({ limit: 1 });
+  const { report } = await f.launch(id);
+  f.release();
+  report.checks = [{ id: 'browserSuite', passed: 3, skipped: true, cases: ['malformed instruction'] }];
+  const { answer: text } = await f.send('sync', { id });
+  assert.match(text, /浏览器.{0,10}跳过/u);
+  assert.match(text, /冷启动.{0,8}未/u);
+  assert.match(text, /接口.{0,8}未/u);
+  assert.doesNotMatch(text, /3 项通过|malformed instruction/u);
+  assert.equal(f.calls.length, 1);
+});
