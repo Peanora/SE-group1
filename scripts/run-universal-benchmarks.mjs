@@ -18,12 +18,17 @@ import { runUniversalBrowserProbe } from '../lib/agentic/acceptance/playwright-u
 import { inspectWorkerOutput } from '../lib/agentic/workflow/worker-supervisor.mjs';
 import { selectInitialTopology } from '../lib/agentic/workflow/topology-router.mjs';
 import { scoreUniversalBenchmarkRuns, renderBenchmarkScorecardMarkdown } from '../lib/agentic/benchmarks/universal-suite.mjs';
+import { installedPython } from '../lib/runtime/python-installation.mjs';
 import { scaffoldBenchA, scaffoldBenchB, scaffoldBenchC } from './benchmarks/bench-fixtures.mjs';
 
 const execFileAsync = promisify(execFile);
 
-function resolvePythonBin() {
-  return process.platform === 'win32' ? 'python' : 'python3';
+let cachedPythonBin = null;
+async function resolvePythonBin() {
+  if (!cachedPythonBin) {
+    cachedPythonBin = (await installedPython()) || (process.platform === 'win32' ? 'python' : 'python3');
+  }
+  return cachedPythonBin;
 }
 
 async function applyChanges(workspace, changes) {
@@ -78,15 +83,16 @@ async function runBenchBLive(launch, model) {
   try {
     const { commit, requirements } = await scaffoldBenchB(repoDir);
     const onboarded = await onboardProject(repoDir, { dryRun: true });
-    const project = await store.create({ name: 'Bench B Expense Ledger', source: requirements });
+    const project = await store.create({ name: 'Bench B Expense Ledger', source: { content: requirements, filename: 'requirements.md' } });
     const engine = createWorkflowEngine({
       store,
       worktreesRoot,
       memoryStore,
-      resolveLlm: (role, scope) => {
+      resolveLlm: (role, runObj, scope = {}) => {
+        const activeRun = runObj || { projectId: project.id, id: 'bench-b' };
         const base = role === 'coding'
-          ? createNativeCoder({ launch, model, run: { projectId: project.id, id: 'bench-b' }, nativeSessions })
-          : createNativeReader({ launch, model, run: { projectId: project.id, id: 'bench-b' }, role, scope, nativeSessions });
+          ? createNativeCoder({ launch, model, run: activeRun, nativeSessions })
+          : createNativeReader({ launch, model, run: activeRun, role, scope, nativeSessions });
         return {
           ...base,
           async chat(opts) {
@@ -149,7 +155,7 @@ async function runBenchBLive(launch, model) {
 }
 
 async function verifyBenchCHidden(workspace) {
-  const py = resolvePythonBin();
+  const py = await resolvePythonBin();
   const dataCsv = path.join(workspace, 'hidden_input.csv');
   const outCsv = path.join(workspace, 'hidden_filtered.csv');
   await writeFile(dataCsv, [
@@ -213,7 +219,7 @@ async function runBenchCLive(launch, model) {
       },
     });
     await applyChanges(repoDir, out.changes);
-    const py = resolvePythonBin();
+    const py = await resolvePythonBin();
     let unitOk = false;
     try {
       await execFileAsync(py, ['-m', 'unittest', 'discover', '-s', 'tests'], { cwd: repoDir });
@@ -309,7 +315,7 @@ async function verifyBenchAHidden(adapter) {
 
 async function runPythonUnittest(cwd) {
   try {
-    await execFileAsync(resolvePythonBin(), ['-m', 'unittest', 'discover', '-s', 'tests'], { cwd });
+    await execFileAsync(await resolvePythonBin(), ['-m', 'unittest', 'discover', '-s', 'tests'], { cwd });
     return true;
   } catch {
     return false;
@@ -371,7 +377,7 @@ async function runBenchALive(launch, model) {
       manifest: {
         name: 'bench-a-inventory',
         archetype: 'web-fullstack',
-        commands: { start: `${resolvePythonBin()} backend/server.py`, healthcheckPath: '/healthz' },
+        commands: { start: 'python backend/server.py', healthcheckPath: '/healthz' },
       },
     });
     let probe = null;
