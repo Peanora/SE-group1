@@ -7,6 +7,7 @@ import { minimalEnv, runProcess } from '../../lib/runtime/managed-process.mjs';
 import { CODEX_MODEL_ENDPOINT, selectModelFetch } from '../../lib/core/codex-provider.mjs';
 import { knownContextWindowForModel, normalizeEffort } from './discovery-meta.mjs';
 import { runAntigravity } from './antigravity.mjs';
+import { ManagedReplyError, parseVirtualReply, validateManagedArguments } from '../../lib/core/managed-reply.mjs';
 
 export const modelKeys = new Set(['codex', 'claude', 'pi', 'opencode', 'gemini', 'agy']);
 const limit = 4 * 1024 * 1024;
@@ -254,8 +255,15 @@ export function buildPrompt(body, readOnly = false) {
     }),
   ].join('\n');
 }
-export function decodeTools(text, body) {
-  const value = parse(text.replace(/^ *\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60\s*$/giu, ''));
+function assertAllowed(calls, body, usage) {
+  const allowed = new Set(body.tools.map(t => t.function?.name));
+  const forced = body.tool_choice?.function?.name;
+  if (calls.some(call => typeof call?.name === 'string' && (!allowed.has(call.name) || (forced && forced !== call.name))))
+    throw new ManagedReplyError('cli_tool_forbidden', usage);
+}
+
+export function decodeTools(text, body, managedUsage = undefined) {
+  const value = parseVirtualReply(text, managedUsage);
   const choice = body.tool_choice;
   const forced = choice?.function?.name;
   if (
@@ -266,18 +274,15 @@ export function decodeTools(text, body) {
     choice !== 'required'
   )
     return { content: value.content };
-  if (choice === 'none' || !Array.isArray(value?.calls) || !value.calls.length) throw invalid();
-  const allowed = new Set(body.tools.map((t) => t.function?.name));
-  const toolCalls = value.calls.map((call) => {
-    if (!call || !allowed.has(call.name) || (forced && forced !== call.name)) throw invalid();
-    const args = call.arguments;
-    if (!args || typeof args !== 'object' || Array.isArray(args)) throw invalid();
-    return {
-      type: 'function',
-      id: 'cli_' + randomUUID(),
-      function: { name: call.name, arguments: JSON.stringify(args) },
-    };
-  });
+  if (choice === 'none') throw new ManagedReplyError('cli_tool_forbidden', managedUsage);
+  if (!Array.isArray(value?.calls) || !value.calls.length) throw new ManagedReplyError('cli_tool_schema', managedUsage);
+  assertAllowed(value.calls, body, managedUsage);
+  validateManagedArguments(value.calls, body.tools, managedUsage);
+  const toolCalls = value.calls.map(call => ({
+    type: 'function',
+    id: 'cli_' + randomUUID(),
+    function: { name: call.name, arguments: JSON.stringify(call.arguments) },
+  }));
   return { content: '', tool_calls: toolCalls };
 }
 function summarizeCliStderr(stderr) {
@@ -605,7 +610,7 @@ export function createCliConfig(item, run = runProcess) {
     const { text, usage, truncated } = await invoke(item, body, init.signal, run, undefined, true);
     if (truncated)
       return Response.json({ choices: [{ message: { content: '' }, finish_reason: 'length' }], usage });
-    const message = body.tools?.length ? decodeTools(text, body) : { content: text };
+    const message = body.tools?.length ? decodeTools(text, body, usage ?? {}) : { content: text };
     const finishReason =
       usage?.completion_tokens > body.max_tokens ? 'length' : message.tool_calls ? 'tool_calls' : 'stop';
     return Response.json({ choices: [{ message, finish_reason: finishReason }], usage });

@@ -196,10 +196,14 @@ export type AgentTurn = {
     proofs: { checks: string[]; path: string; source?: string; runId?: string }[];
   };
   proposal?: { request: string; template: 'standard' | 'fast'; runId?: string };
+  developments?: { workflow: NonNullable<AgentTurn['workflow']>; proposal: NonNullable<AgentTurn['proposal']> }[];
   invalidated?: boolean;
   workflow?: {
     nodeId: string;
     sources: { path: string; hash: string }[];
+    releaseInputs?: { nodeId: string; path: string; hash: string; archive: string }[];
+    backgroundStarted?: string;
+    backgroundFinished?: string;
     previousWork?: DevelopmentWork;
     strategy?: { mode: string; reason: string };
     recommended?: { id: string; tag: string; label: string; digest: string };
@@ -214,6 +218,8 @@ export type AgentTurn = {
       phase?: string;
       status: string;
       verified: boolean;
+      coordination?: { sequence: number; status: string; stable?: string; candidate?: string; blockers: string[];
+        current: { kind: string; stageIndex: number; taskId?: string; owner?: string }[] };
       message: string;
       warnings?: string[];
       executor?: 'managed' | 'native' | 'mixed';

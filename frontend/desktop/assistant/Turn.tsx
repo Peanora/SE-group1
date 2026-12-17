@@ -8,16 +8,18 @@ import {
   Download,
   FileText,
   FolderOpen,
+  GitBranch,
   Image,
   LoaderCircle,
   MonitorPlay,
+  PanelRight,
   Pause,
   Play,
   Square,
   Users,
   X,
 } from 'lucide-react';
-import { BrandMark } from '../../studio/Sidebar';
+import { HanserMark } from '../HanserMark';
 import { MarkdownBody } from '../MarkdownBody';
 import { Elapsed } from '../RunActivity';
 import { reason } from '../bridge';
@@ -88,6 +90,8 @@ type Props = {
   develop: (turn: AgentTurn) => void;
   refresh: () => void;
   error: (message: string) => void;
+  onInspectInPane?: (path: string) => void;
+  onOpenGraph?: () => void;
 };
 type Sheet = { name: string; rows: string[][]; count: number };
 type View = { title: string; text?: string; url?: string; truncated?: boolean; sheets?: Sheet[] };
@@ -318,6 +322,8 @@ export function Turn({
   develop,
   refresh,
   error,
+  onInspectInPane,
+  onOpenGraph,
 }: Props) {
   const [detail, display] = useState<View>();
   const [saved, setSaved] = useState('');
@@ -357,8 +363,8 @@ export function Turn({
           ) : (
             <div className="chatClarification" key={row.time + index}>
               <div className="speaker">
-                <BrandMark />
-                <span>Taskflow</span>
+                <HanserMark size={22} />
+                <span>HANSER</span>
               </div>
               <MarkdownBody text={row.question} />
               <TextGoal text={row.reply} />
@@ -367,17 +373,28 @@ export function Turn({
           ),
         )}
       <div className="speaker">
-        <BrandMark />
-        <span>Taskflow</span>
+        <HanserMark size={22} />
+        <span>HANSER</span>
         {firstCall && (
           <small className="speakerModel">
             {firstCall.model}{' '}
             {firstCall.executor === 'native'
               ? '原生'
               : firstCall.executor === 'managed'
-                ? 'Taskflow 托管'
+                ? '托管'
                 : ''}
           </small>
+        )}
+        {onOpenGraph && ((turn.routes?.length ?? 0) > 0 || turn.workersLog.length > 0 || turn.steps.length > 1) && (
+          <button
+            type="button"
+            className="speakerGraphBtn"
+            title="在右侧查看编排任务图"
+            onClick={onOpenGraph}
+          >
+            <GitBranch />
+            任务图
+          </button>
         )}
       </div>
       {(!finished || turn.steps.length > 0 || turn.files.length > 0 || turn.calls.length > 1) && (
@@ -549,6 +566,16 @@ export function Turn({
                 >
                   <MonitorPlay />
                   预览
+                </button>
+              )}
+              {onInspectInPane && (
+                <button
+                  type="button"
+                  title="在右侧文件栏查看"
+                  aria-label={'在右侧查看 ' + f.path}
+                  onClick={() => onInspectInPane(f.path)}
+                >
+                  <PanelRight />
                 </button>
               )}
               {finished && (

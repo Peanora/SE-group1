@@ -1,5 +1,15 @@
 # 当前实现结构
 
+## 主管调度和候选版本
+
+[分阶段工作流](STAGE_COORDINATION.md)按业务目标组织会话任务。一个工程节点可以有多个开发阶段，多个工程按前件和凭据逐项批准。[会话控制器](../lib/agentic/assistant/development.mjs)核对工程输入与交付，[阶段调度器](../lib/agentic/workflow/stage-coordinator.mjs)持有阶段、执行权和版本指针。模型与工具只接收独立工作副本。
+
+运行记录里的 `coordination` 是展示用的状态摘要。恢复依据是私有检查点、调用台账和可核对的 Git 提交。受管工程的分支与 Taskflow 平台仓库分离。当前版已用固定模型回执离线验证。
+
+- [分期与并发估计](../lib/agentic/workflow/stage-capacity.mjs)和实际派发共用冲突与优先级规则。调度器按事件持久化在途人数和验收交叠，已通过阶段才能更新稳定版。
+- [测试计划补全](../lib/agentic/review/coverage-repair.mjs)只追加能匹配具体缺口的行。设计评审对最终计划重新执行覆盖检查、通道检查和独立 QA 投票。
+- [工具回执解析](../lib/core/managed-reply.mjs)在执行前校验整批请求。[开发轮次](../lib/agentic/coder/reply-correction.mjs)仅接受受控入口确认的零执行错误。[主管交接](../lib/agentic/workflow/stage-corrections.mjs)处理重复拒收和可辨认的停滞，沿用写入范围、父版本和轮次余量。用量台账保留拒收事件的已知用量。
+
 ## 通用会话与执行层
 
 [分工、上下文与返工](AGENT_CONTEXT.md)列出桌面确认、交付上下文、工具回执、版本绑定和独立验收的衔接。

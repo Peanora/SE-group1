@@ -21,7 +21,8 @@ const roleFor: Record<string, string> = {
   meeting: 'spec', spec: 'spec', planning: 'engineering', design_review: 'review', coding: 'coding',
   api_test: 'verification', e2e_test: 'verification', review: 'review',
 };
-const isCodex = (item?: WorkflowNodeModel) => item?.targetId === 'codex-local' && item.executor === 'native';
+const isNativeCli = (item?: WorkflowNodeModel) =>
+  (item?.targetId === 'codex-local' || item?.targetId === 'cli-agy') && item.executor === 'native';
 const keyOf = (item: WorkflowNodeModel) => (item.executor || 'managed') + '/' + item.targetId;
 const stepName = (id: string, repo?: boolean) => id === 'api_test' && repo ? '仓库测试' : stageLabel(id);
 
@@ -70,7 +71,7 @@ export function SourceRow({ id, item, sources, catalog, repository, change, reso
   caption?: string; fallback?: string;
   change: (value?: WorkflowNodeModel) => void; resolved?: WorkflowNodeModel;
 }) {
-  const options = sources.filter(s => s.id !== 'cli-agy' || id === 'coding' || s.executor === 'managed');
+  const options = sources;
   const cli = catalog?.localClis.find(c => c.id === item?.targetId);
   const models = [...new Set([item?.model, cli?.defaultModel, ...(cli?.models ?? []).map(m => m.id)].filter(Boolean))];
   const choices = cli?.models?.find(m => m.id === item?.model)?.supportedEfforts || cli?.supportedEfforts || [];
@@ -115,14 +116,17 @@ export function StepModels({ selection, catalog, onClose, onSelect, usePlan, rep
     return () => el.close();
   }, []);
   const sources = available(catalog);
-  const native = sources.find(s => s.id === 'codex-local' && s.executor === 'native');
+  const native = sources.find(s => s.id === draft.targetId && s.executor === 'native')
+    ?? sources.find(s => s.executor === 'native');
   const api = sources.find(s => !s.model && s.id === draft.targetId) ?? sources.find(s => !s.model);
-  const codex: WorkflowNodeModel = { targetId: 'codex-local', executor: 'native',
-    model: selection?.targetId === 'codex-local' && selection.model ? selection.model : native?.model,
-    ...(selection?.targetId === 'codex-local' && selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
+  const sameNative = Boolean(selection && selection.targetId === native?.id);
+  const nativePreset: WorkflowNodeModel = {
+    targetId: native?.id || 'codex-local', executor: 'native',
+    model: sameNative && selection?.model ? selection.model : native?.model,
+    ...(sameNative && selection?.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
   };
-  const fullNative = stepIds.every(id => isCodex(draft.overrides?.[id]));
-  const hybrid = !!api && draft.targetId === api.id && isCodex(draft.overrides?.coding)
+  const fullNative = stepIds.every(id => isNativeCli(draft.overrides?.[id])) || (!draft.overrides && draft.executor === 'native');
+  const hybrid = !!api && draft.targetId === api.id && isNativeCli(draft.overrides?.coding)
     && Object.keys(draft.overrides ?? {}).length === 1;
   const applyStep = (id: string, value?: WorkflowNodeModel) => {
     const overrides = { ...draft.overrides };
@@ -146,11 +150,11 @@ export function StepModels({ selection, catalog, onClose, onSelect, usePlan, rep
         <button onClick={onClose} aria-label="关闭工作流配置"><X /></button></header>
       <div className="stepPresets">
         <button aria-pressed={!draft.overrides && draft.executor !== 'native'} onClick={managed}><GitFork />全程托管</button>
-        <button disabled={!native || !api} title={!api ? '请先配置 API 服务' : 'API 负责需求和评审，Codex 负责编码'} aria-pressed={hybrid}
-          onClick={() => setDraft({ targetId: api?.id, executor: 'managed', overrides: { coding: codex } })}><Layers3 />混合开发</button>
+        <button disabled={!native || !api} title={!api ? '请先配置 API 服务' : 'API 负责需求和评审，原生 Agent 负责编码'} aria-pressed={hybrid}
+          onClick={() => setDraft({ targetId: api?.id, executor: 'managed', overrides: { coding: nativePreset } })}><Layers3 />混合开发</button>
         <button disabled={!native} aria-pressed={fullNative} onClick={() => setDraft({
-          ...codex, overrides: Object.fromEntries(stepIds.map(id => [id, codex])),
-        })}><Bot />全流程 Codex</button>
+          ...nativePreset, overrides: Object.fromEntries(stepIds.map(id => [id, nativePreset])),
+        })}><Bot />全流程原生</button>
       </div>
       <div className="stepRow stepHead"><span>工作流步骤</span><span>执行方</span><span>模型</span><span>推理</span></div>
       <div className="stepRows">{stepIds.filter(id => !repository || id !== 'e2e_test').map(id =>

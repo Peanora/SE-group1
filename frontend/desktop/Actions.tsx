@@ -1,4 +1,6 @@
 import { useState, useEffect } from 'react';
+import { StageEditor, stageWarning, supportsStages } from '../studio/stages/StageEditor';
+import type { StagePolicy } from '../studio/contracts';
 import { Check, CirclePause, Play, RotateCcw, Square, X, ListChecks } from 'lucide-react';
 import { useRunContext } from '../studio/RunContext';
 import { studioApi } from '../studio/api';
@@ -40,6 +42,9 @@ export type Request = {
   status: string;
   revision?: string;
   proposalId?: string;
+  engineeringNode?: string;
+  priorEngineering?: boolean;
+  independent?: { id: string; goal: string }[];
   workflow?: boolean;
   strategy?: { mode: string; reason: string };
   recommendedVersionId?: string;
@@ -79,6 +84,8 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
   }, [req.action]);
   const [useRepo, setUseRepo] = useState(Boolean(dir)&&!req.proposalId);
   const [adaptive, setAdaptive] = useState(true);
+  const [policy, setPolicy] = useState<StagePolicy>();
+  const [selectedIds, selectIndependent] = useState<string[]>([]);
   const [choice, choose] = useState<string>(template);
   const [versions, setVersions] = useState<WorkflowVersionRecord[]>([]);
   const [versionIssue, setVersionIssue] = useState('');
@@ -97,6 +104,11 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
   const version = !useRepo && workflowStart ? versions.find(v => v.id === choice) : undefined;
   const selectedTemplate = useRepo || version ? 'standard' : workflowStart ? (choice === 'fast' ? 'fast' : 'standard') : template;
   const canAdapt = workflowStart && !useRepo && !version && selectedTemplate === 'standard';
+  const staged = !useRepo && !version && selectedTemplate === 'standard' && supportsStages(project?.appProfile);
+  const stagePolicy = staged ? policy : undefined;
+  const selected = workflowStart ? req.independent?.filter(n => selectedIds.includes(n.id)).map(n => n.id) : undefined;
+  const independentIds = selected?.length ? selected : undefined;
+  const independent = !!independentIds;
   const selectedNodes = version?.graph.nodes.filter(n => n.enabled);
   const humanNodes = selectedNodes?.filter(n => n.requireHumanApproval).map(n => n.title || stageLabel(n.id));
   const [edited, setEdited] = useState(req.text);
@@ -160,7 +172,7 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
   const text = edited.trim();
   const source = project?.source?.content ?? project?.source?.text ?? '';
   const proposed=req.proposalId&&action==='start'
-    ? project?.source?.filename==='会话.md'?text:source+'\n\n本次补充要求\n'+text
+    ? project?.source?.filename==='会话.md'||req.priorEngineering?text:source+'\n\n本次补充要求\n'+text
     : source;
   const dispatch = async () => {
     if (!project || stale) return;
@@ -186,12 +198,13 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
       }
       const revision = startFrom.sourceVersion?.revision ?? startFrom.currentSourceRevision;
       const generation = startFrom.sourceVersion?.generation ?? startFrom.sourceGeneration;
-      const requirePrdApproval = version ? undefined : selectedTemplate === 'standard' && approval;
+      const requirePrdApproval = version ? undefined : selectedTemplate === 'standard' && (approval || !!stagePolicy?.origin);
       const repository = repo ? { targetRepoPath: repo.repoPath, sourceCommit: repo.sourceCommit } : {};
       const assistantTicket = workflowStart
         ? await desktop<{ turnId: string; ticket: string }>('assistant', {
             projectId: pid, id: req.proposalId, verb: 'prepareDevelopment', folder: dir,
             revision, generation, mode: repo ? 'brownfield' : 'greenfield',
+            nodeId: req.engineeringNode, stagePolicy, continueIndependent: independent, independentIds,
             adaptive: Boolean(canAdapt && adaptive),
             template: selectedTemplate, versionId: version?.id,
             modelSelection, requirePrdApproval, ...repository,
@@ -201,6 +214,7 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
         expectedSourceRevision: revision,
         expectedSourceGeneration: generation,
         assistantTicket,
+        stagePolicy, continueIndependent: independent, independentIds,
         workflowVersionId: version?.id,
         modelUsageConfirmed: true,
         modelSelection,
@@ -296,7 +310,8 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
             ) : <p>{useRepo ? '已有仓库 · 按工作流执行增量开发' : (selectedTemplate === 'fast' ? '快速流程' : '标准流程') + ' · 新建项目'}</p>}
             {req.proposalId?<><p>确认后将下方要求保存为新的需求版本并单独授权开发流程。通用会话的剩余次数不会转入开发。</p>
               <textarea value={edited} aria-label="开发方案" rows={5} maxLength={16000} onChange={event=>setEdited(event.target.value)}/>
-              {project?.source?.filename!=='会话.md'&&<details><summary>保留并追加到原需求</summary><pre>{source}</pre></details>}</>:<pre>{source}</pre>}
+              {req.priorEngineering ? <p>本次工程单独保存需求版本。此前工程继续按原版本核验。</p> :
+                project?.source?.filename!=='会话.md'&&<details><summary>保留并追加到原需求</summary><pre>{source}</pre></details>}</>:<pre>{source}</pre>}
             {!useRepo && readiness && <p className="alert">{readiness}</p>}
             {dir && (
               <label>
@@ -314,9 +329,19 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
               {adaptive && <p>{text === req.text.trim() && req.strategy?.mode !== 'configured' && req.strategy?.reason ? '初步判断 · ' + req.strategy.reason + '。' : ''}
                 需求明确时直接按原文生成规格，遇到风险或依赖会补充研讨与规划。保留审批和独立验收。</p>}
             </>}
+            {workflowStart && !!req.independent?.length && <fieldset>
+              <legend>会话里的独立任务</legend>
+              <p>勾选的任务可在开发期间使用原会话剩余额度。其余任务等正式交付后再继续。</p>
+              {req.independent.map(node => <label key={node.id}>
+                <input type="checkbox" checked={selectedIds.includes(node.id)}
+                  onChange={e => selectIndependent(e.target.checked ? [...selectedIds, node.id] : selectedIds.filter(id => id !== node.id))}/>
+                {node.goal}
+              </label>)}
+            </fieldset>}
+            {staged && <StageEditor previous={run} value={policy} change={setPolicy}/>}
             {!version && selectedTemplate === 'standard' && (
               <label>
-                <input type="checkbox" checked={approval} onChange={(e) => setApproval(e.target.checked)} />
+                <input type="checkbox" checked={approval || !!stagePolicy?.origin} disabled={!!stagePolicy?.origin} onChange={(e) => setApproval(e.target.checked)} />
                 {canAdapt && adaptive ? '需求基线生成后等我确认' : '需求会议结束后等我确认'}
               </label>
             )}
@@ -414,6 +439,7 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
               stale ||
               (editablePlan && !selection.plan) ||
               (action==='start'&&Boolean(req.proposalId)&&!text) ||
+              (action==='start' && Boolean(stageWarning(stagePolicy))) ||
               (action === 'retry' && !impact?.nodes?.length) ||
               (needsReason && !text) ||
               (['decision', 'revise', 'iterate'].includes(action) && !text) ||

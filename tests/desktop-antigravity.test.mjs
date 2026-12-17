@@ -97,7 +97,7 @@ test('Antigravity cancellation after the first delta stops the process before a 
   await assert.rejects(pending, /用户已取消/);
 });
 
-test('Antigravity runs only coding natively, imports scoped changes and leaves the original untouched', async t => {
+test('Antigravity runs coding and read-only steps natively, imports scoped changes and leaves the original untouched', async t => {
   const { root, launch } = await mock(t);
   const registry = createRegistry({ scan: async () => [launch] });
   const row = (await registry.refresh()).find(x => x.key === 'agy');
@@ -105,7 +105,11 @@ test('Antigravity runs only coding natively, imports scoped changes and leaves t
   const sessions = createNativeSessions();
   const routes = createDesktopWorkflows(registry, {}, sessions);
   const plan = routes.select({targetId:'cli-agy', executor:'native', model:item.model, reasoningEffort:'high'});
-  assert.ok(!routes.resolve('review',plan).nativeAgent);
+  const reviewer = routes.resolve('review',plan,{id:'r',projectId:'p'});
+  assert.equal(reviewer.nativeAgent, true);
+  assert.equal(reviewer.readOnly, true);
+  const managedPlan = routes.select({targetId:'cli-agy', executor:'managed', model:item.model, reasoningEffort:'high'});
+  assert.ok(!routes.resolve('review',managedPlan).nativeAgent);
   const coder = routes.resolve('coding',plan,{id:'r',projectId:'p'});
   const workspace = await mkdtemp(path.join(root,'repo-'));
   for (const file of ['app.js','.gemini','GEMINI.md']) await writeFile(path.join(workspace,file),'original');

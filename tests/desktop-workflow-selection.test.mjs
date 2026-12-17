@@ -18,14 +18,15 @@ const settings = {
   resolveProvider(id) { if (id !== 'saved') throw Error('unavailable'); return api; },
   resolve() { throw Error('API 基础地址无效。'); },
 };
-test('desktop run bindings isolate projects, carry model and effort, reserve native tools for coding', () => {
+test('desktop run bindings isolate projects, carry model and effort, and enable full-role native mode when selected', () => {
   const routes = createDesktopWorkflows(registry, settings);
   const a = routes.select({ targetId: codex.id, executor: 'native', model: 'gpt-explicit', reasoningEffort: 'medium' });
   const b = routes.select({ targetId: 'saved' });
   assert.equal(routes.resolve('spec', a).model, 'gpt-explicit');
   assert.equal(routes.resolve('verification', b).model, 'model-a');
   assert.equal(routes.resolve('coding', a).nativeAgent, true);
-  assert.ok(!routes.resolve('review', a).nativeAgent);
+  assert.equal(routes.resolve('review', a).nativeAgent, true);
+  assert.equal(routes.resolve('review', a).readOnly, true);
   assert.ok(!routes.resolve('coding', b).nativeAgent);
   assert.equal(a.reasoningEffort, 'medium');
   assert.equal(routes.select({targetId: codex.id}).model, 'gpt-local');

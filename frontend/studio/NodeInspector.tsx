@@ -1,4 +1,5 @@
 import { safeTrace } from '../../lib/agentic/diagnostics.mjs';
+import { StageBoard } from './stages/StageBoard';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ArrowRight, ChevronRight, FileText, History, MessagesSquare, Network, NotebookTabs, RefreshCw, TestTube2 } from 'lucide-react';
 import { formatDuration } from './api';
@@ -189,6 +190,7 @@ export function NodeInspector({
     {!afterProgress && progress}
     {selected === 'prd' ? <RequirementsBaseline key={baseline.hash || baseline.round} run={run} ad={ad} baseline={baseline} select={select} /> :
     <div className="tf-inspector-body" key={selected}>
+      {selected === 'coding' && run.coordination && <StageBoard run={run} key={run.id} compact/>}
       <div className="tf-heading-line tf-node-title">
         <div><h2>{resolvedTitle}</h2>
           <span className={'tf-state is-' + statusClass}>{stateName[node.status] || node.status}</span>

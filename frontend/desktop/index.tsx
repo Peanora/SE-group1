@@ -38,8 +38,10 @@ import {
   LibraryBig,
 } from 'lucide-react';
 import { RunProvider, useRunContext } from '../studio/RunContext';
+import { StageBoard } from '../studio/stages/StageBoard';
 import { studioApi, formatTime } from '../studio/api';
-import { BrandMark, runStatusText } from '../studio/Sidebar';
+import { runStatusText } from '../studio/Sidebar';
+import { HanserMark } from './HanserMark';
 import {
   desktop,
   formatTokens,
@@ -77,15 +79,21 @@ import { PanelDivider } from './PanelDivider';
 import './workspace.css';
 import './assistant/assistant.css';
 import './assistant/chat.css';
+import './hanser.css';
 
-const tabs = [
-  ['flow', '流程', Workflow],
+const primaryTabs = [
   ['files', '文件', Files],
+  ['flow', '流程', Workflow],
   ['diff', '差异', GitCompare],
-  ['terminal', '终端', TerminalSquare],
-  ['cli', 'CLI', SquareDashedBottomCode],
   ['preview', '预览', MonitorPlay],
 ] as const;
+
+const utilityTabs = [
+  ['terminal', '终端', TerminalSquare],
+  ['cli', 'CLI', SquareDashedBottomCode],
+] as const;
+
+const tabs = [...primaryTabs, ...utilityTabs] as const;
 
 
 const intentText: Record<Intent, string> = {
@@ -139,19 +147,26 @@ function App({
     return modelSelection;
   },[catalog,modelSelection,teamSelection]);
   const proposalSelection = useMemo(() => {
-    if (modelSelection || !assistantSelection) return modelSelection;
-    const defaults = { ...assistantSelection };
-    delete defaults.overrides;
-    return defaults;
-  }, [assistantSelection, modelSelection]);
+    if (modelSelection) return modelSelection;
+    if (assistantSelection) {
+      const defaults = { ...assistantSelection };
+      delete defaults.overrides;
+      return defaults;
+    }
+    if (!catalog || catalog.environment.configured || (catalog.specRoleBinding && catalog.specRoleBinding !== 'env')) return;
+    const nativeCli = catalog.localClis.find(c => (c.id === 'codex-local' || c.id === 'cli-agy') && c.configured);
+    if (nativeCli) return { targetId: nativeCli.id, model: nativeCli.defaultModel || nativeCli.model, executor: 'native' as const };
+    return modelSelection;
+  }, [assistantSelection, catalog, modelSelection]);
   const [template, setTemplate] = useState<'standard' | 'fast'>('standard');
   const [left, setLeft] = useState(true);
   const [right, setRight] = useState(false);
   const [wide, setWide] = useState(false);
   const [panelWidth, setPanelWidth] = useState<number>();
   const [showSteps, setShowSteps] = useState(false);
-  const [pane, setPane] = useState<Pane>('flow');
+  const [pane, setPane] = useState<Pane>('files');
   const [focus, setFocus] = useState('');
+  const [openFilePath, setOpenFilePath] = useState('');
   const [palette, setPalette] = useState(false);
   const [materials, setMaterials] = useState(false);
   const [publication, setPublication] = useState<string>();
@@ -448,6 +463,7 @@ function App({
   }
   function open(action: Intent, text = '', proposal?:AgentTurn) {
     if (!pid) return;
+    const latest = new Map(proposal?.routes?.map(row => [row.id, row] as const) ?? []);
     setError('');
     following.current = true;
     setRequest({
@@ -457,6 +473,10 @@ function App({
       status,
       text,
       proposalId: proposal?.id,
+      engineeringNode: proposal?.workflow?.nodeId,
+      priorEngineering: Boolean(proposal?.developments?.length),
+      independent: [...latest.values()].filter(row => row.kind !== 'development' && ['queued', 'blocked'].includes(row.status)
+        && row.after.every(id => latest.get(id)?.status === 'passed')).map(({ id, goal }) => ({ id, goal })),
       template: proposal?.proposal?.template,
       workflow: Boolean(proposal?.workflow),
       recommendedVersionId: proposal?.workflow?.recommended?.id,
@@ -594,6 +614,10 @@ function App({
       return;
     }
     const text=turn.proposal.request;
+    if (turn.developments?.length && turn.workflow && turn.status === 'approval') {
+      open('start', text, turn);
+      return;
+    }
     if(run){
       const action=await desktop<Intent>('route',thread);
       if(action==='inspect')throw Error('请先核对当前软件运行状态。');
@@ -717,8 +741,11 @@ function App({
       {left && (
         <aside inert={materials||!!agent.request}>
           <div className="brand drag">
-            <BrandMark />
-            <span>Taskflow</span>
+            <HanserMark size={28} />
+            <div className="brandText">
+              <span>HANSER</span>
+              <small>Agent Harness</small>
+            </div>
           </div>
           <button className="new" onClick={newSession} disabled={busy}>
             <SquarePen />
@@ -857,11 +884,12 @@ function App({
             <Workflow />
           </button>
           <button
-            className={right ? 'active' : ''}
+            className={right ? 'active panelToggleBtn' : 'panelToggleBtn'}
             title="切换工程面板"
             onClick={() => (right ? closePane() : showPane(pane))}
           >
             <PanelRight />
+            <span>{right ? '收起' : '工作栏'}</span>
           </button>
         </header>
         <div className="split">
@@ -935,8 +963,8 @@ function App({
                         )}
                       </div>
                       <div className="speaker">
-                        <BrandMark />
-                        <span>Taskflow</span>
+                        <HanserMark size={22} />
+                        <span>HANSER</span>
                       </div>
                       {!run && (
                         <div className="reply">需求已经保存。你可以继续补充，也可以确认流程后开始开发。</div>
@@ -958,12 +986,15 @@ function App({
                             }:undefined}
                             control={verb=>void perform(()=>agent.control(verb))}
                             materials={id=>{setPublication(id);setMaterials(true);}}
-                            develop={turn=>void perform(()=>prepareDevelopment(turn))} error={setError}/>
+                            develop={turn=>void perform(()=>prepareDevelopment(turn))}
+                            onInspectInPane={path=>{setOpenFilePath(path);showPane('files');}}
+                            onOpenGraph={()=>showPane('flow')}
+                            error={setError}/>
                           :(
                           <div key={m.id} className={'message ' + m.role}>
                             {m.role === 'assistant' && (
                               <div className="speaker">
-                                <BrandMark />
+                                <HanserMark size={22} />
                                 <span>项目主管</span>
                                 {m.providerName && <span className="speakerProv">{m.providerName}</span>}
                                 {m.model && <small className="speakerModel">{m.model}</small>}
@@ -1017,7 +1048,7 @@ function App({
                       {asking && (
                         <div className="message assistant isStreaming">
                           <div className="speaker">
-                            <BrandMark />
+                            <HanserMark size={22} />
                             <span>项目主管</span>
                             <span className="speakerProv">{selectedModelInfo.providerLabel}</span>
                             <small className="speakerModel">{selectedModelInfo.shortLabel}</small>
@@ -1113,6 +1144,7 @@ function App({
                       {ctx.awaiting && <p>点击「查看详情」核对完整内容。可直接输入修订要求，或批准继续。</p>}
                     </div>
                   )}
+                  {run?.coordination && <StageBoard run={run} key={run.id}/>}
                   {(!conversation||!!run||mode==='work')&&<div className="controls">
                     <RunTools open={(a) => open(a, a === 'retry' ? pending : '')} studio={studio} />
                   </div>}
@@ -1233,8 +1265,8 @@ function App({
                       value={mode}
                       onChange={(e) => setMode(e.target.value as 'auto' | 'work' | 'ask')}
                     >
-                      <option value="auto">自动</option>
-                      <option value="work">{run ? '调整开发' : pid ? '补充需求' : '软件开发'}</option>
+                      <option value="auto">主管调度</option>
+                      <option value="work">{run ? '调整当前运行' : pid ? '补充需求' : '直接启动工程'}</option>
                       {pid&&<option value="ask">咨询主管</option>}
                     </select>
                   )}
@@ -1304,26 +1336,49 @@ function App({
             <>
             {!wide && <PanelDivider width={panelWidth} onChange={setPanelWidth} />}
             <section className="inspector" style={panelWidth && !wide ? {width: 'clamp(320px, ' + panelWidth + 'px, 100% - 412px)'} : undefined}>
-              <nav>
-                {tabs.map(([id, label, Icon]) => (
-                  <button
-                    key={id}
-                    title={label}
-                    aria-label={label}
-                    className={pane === id ? 'tab selected' : 'tab'}
-                    onClick={() => showPane(id)}
-                  >
-                    <Icon />
-                    <span>{label}</span>
-                  </button>
-                ))}
+              <nav className="inspectorNav">
+                <div className="inspectorTabs" role="tablist" aria-label="右侧工作栏">
+                  {primaryTabs.map(([id, label, Icon]) => {
+                    const count =
+                      id === 'files'
+                        ? new Set(agent.turns.flatMap((t) => t.files.map((f) => f.path))).size
+                        : 0;
+                    return (
+                      <button
+                        key={id}
+                        title={id === 'flow' ? '编排任务图与流程' : label}
+                        aria-label={label}
+                        className={pane === id ? 'tab selected' : 'tab'}
+                        onClick={() => showPane(id)}
+                      >
+                        <Icon />
+                        <span>{label}</span>
+                        {count > 0 && <em className="tabCount">{count}</em>}
+                      </button>
+                    );
+                  })}
+                </div>
                 <div className="grow" />
-                <button title={wide ? '恢复分栏' : '展开面板'} onClick={() => setWide((v) => !v)}>
-                  {wide ? <Minimize2 /> : <Maximize2 />}
-                </button>
-                <button title="关闭面板" onClick={closePane}>
-                  <X />
-                </button>
+                <div className="inspectorUtils">
+                  {utilityTabs.map(([id, label, Icon]) => (
+                    <button
+                      key={id}
+                      title={label}
+                      aria-label={label}
+                      className={pane === id ? 'tab utilTab selected' : 'tab utilTab'}
+                      onClick={() => showPane(id)}
+                    >
+                      <Icon />
+                    </button>
+                  ))}
+                  <span className="navSep" aria-hidden="true" />
+                  <button title={wide ? '恢复分栏' : '展开面板'} onClick={() => setWide((v) => !v)}>
+                    {wide ? <Minimize2 /> : <Maximize2 />}
+                  </button>
+                  <button title="关闭面板" onClick={closePane}>
+                    <X />
+                  </button>
+                </div>
               </nav>
               <Engineer
                 key={[pid, run?.id, dir, pane].join(':')}
@@ -1334,6 +1389,14 @@ function App({
                 template={template}
                 focus={focus}
                 setFocus={setFocus}
+                turns={agent.turns}
+                openFilePath={openFilePath}
+                onClearOpenFile={() => setOpenFilePath('')}
+                onShowPane={showPane}
+                onInspectFile={(path) => {
+                  setOpenFilePath(path);
+                  showPane('files');
+                }}
                 onUseForChat={(sel) => {
                   if (mode === 'auto') updateTeamSelection(sel);
                   else updateModelSelection(sel);

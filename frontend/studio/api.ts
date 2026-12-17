@@ -48,6 +48,14 @@ function rememberNodeTrace(key: string, value: NodeTrace) {
 }
 
 export const studioApi = {
+  stageCommand: (projectId: string, runId: string, planRevision: string, command: import('./contracts').StageCommand) =>
+    requestJson<{ command: { id: string }; requiresResume: boolean }>(
+      `/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/control/stage-command`,
+      { method: 'POST', body: JSON.stringify({ ...command, id: crypto.randomUUID(), planRevision }) }),
+  stageEvidence: (projectId: string, runId: string, digest: string) =>
+    requestJson<{ digest: string; files: { path: string; content: string }[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/stage-evidence/${encodeURIComponent(digest)}`,
+      { cache: 'no-store' }),
   health: () => requestJson<HealthInfo>('/api/health', { cache: 'no-store' }),
   getStacks: () => requestJson<StackCatalogSnapshot>('/api/stacks', { cache: 'no-store' }),
   getRuntimeEnvironment: () => requestJson<{ environment: RuntimeEnvironmentInfo }>('/api/runtime/environment', { cache: 'no-store' }),
@@ -87,6 +95,9 @@ export const studioApi = {
       requirePrdApproval?: boolean;
       workflowVersionId?: string;
       assistantTicket?: { turnId: string; ticket: string };
+      stagePolicy?: import('./contracts').StagePolicy;
+      continueIndependent?: boolean;
+      independentIds?: string[];
       executionMode?: ExecutionMode;
       targetRepoPath?: string;
       sourceCommit?: string | null;
@@ -107,6 +118,9 @@ export const studioApi = {
         ...(payload.sourceCommit ? { sourceCommit: payload.sourceCommit } : {}),
         automaticDelivery: {
           modelUsageConfirmed: payload.modelUsageConfirmed,
+          ...(payload.stagePolicy ? { stagePolicy: payload.stagePolicy } : {}),
+          ...(payload.continueIndependent ? { continueIndependent: true } : {}),
+          ...(payload.independentIds?.length ? { independentIds: payload.independentIds } : {}),
           ...(payload.engine ? { engine: payload.engine } : {}),
           ...(payload.workflowTemplate ? { workflowTemplate: payload.workflowTemplate } : {}),
           ...(typeof payload.requirePrdApproval === 'boolean' ? { requirePrdApproval: payload.requirePrdApproval } : {}),

@@ -114,6 +114,7 @@ export function useStudioActions({
   }, [ctx, runMutation]);
 
   const handleStartDelivery = useCallback(async (opts: {
+    stagePolicy?: import('./contracts').StagePolicy;
     engine: 'agentic' | 'legacy';
     workflowTemplate: 'standard' | 'fast';
     requirePrdApproval: boolean;

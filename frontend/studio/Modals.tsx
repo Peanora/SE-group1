@@ -282,7 +282,12 @@ export function NewProjectModal({
   );
 }
 
+import { StageEditor, stageWarning, supportsStages } from './stages/StageEditor';
+import type { StagePolicy } from './contracts';
+
 export function StartDeliveryModal({
+  appProfile,
+  previous,
   requirements,
   open,
   busy,
@@ -298,8 +303,11 @@ export function StartDeliveryModal({
   projectId?: string;
   requirements: string;
   launchVersion?: WorkflowVersionRecord | null;
+  appProfile?: import('./types').AppProfile;
+  previous?: import('./types').RunRecord | null;
   onClose: () => void;
   onStart: (opts: {
+    stagePolicy?: StagePolicy;
     engine: 'agentic' | 'legacy';
     workflowTemplate: 'standard' | 'fast';
     requirePrdApproval: boolean;
@@ -321,6 +329,7 @@ export function StartDeliveryModal({
   const [repoError, setRepoError] = useState('');
   const [template, setTemplate] = useState<'standard' | 'fast'>('standard');
   const [requirePrdApproval, setRequirePrdApproval] = useState(true);
+  const [stagePolicy, setStagePolicy] = useState<StagePolicy>();
   const [lockedVersions, setLockedVersions] = useState<WorkflowVersionRecord[]>([]);
   const [selectedVersionId, setSelectedVersionId] = useState('');
   const [consented, setConsented] = useState(false);
@@ -347,6 +356,7 @@ export function StartDeliveryModal({
     if (!open) return;
     let active = true;
     setUseAgenticOverride(launchVersion ? true : null);
+    setStagePolicy(undefined);
     selectVersion(launchVersion);
     setLockedVersions(launchVersion ? [launchVersion] : []);
     setVersionError('');
@@ -368,9 +378,11 @@ export function StartDeliveryModal({
   const standard = template === 'standard';
   const locked = lockedVersions.find(v => v.id === selectedVersionId);
   const meeting = locked?.graph.nodes.find(n => n.id === 'meeting' && n.enabled !== false);
-  const humanMeeting = locked ? !!meeting?.requireHumanApproval : requirePrdApproval;
+  const canUseStages = useAgentic && standard && !selectedVersionId && executionMode === 'greenfield' && supportsStages(appProfile);
+  const requireRevisionReview = canUseStages && !!stagePolicy?.origin;
+  const humanMeeting = locked ? !!meeting?.requireHumanApproval : (requirePrdApproval || requireRevisionReview);
   const canStart = consented && !busy && !inspecting && (useAgentic ? agenticReady : legacyReady)
-    && (!selectedVersionId || Boolean(locked));
+    && (!selectedVersionId || Boolean(locked)) && (!canUseStages || !stageWarning(stagePolicy));
 
   const handleInspect = async () => {
     if (!targetRepoPath.trim()) {
@@ -405,6 +417,7 @@ export function StartDeliveryModal({
       engine: useAgentic ? 'agentic' : 'legacy',
       workflowTemplate: template,
       requirePrdApproval: useAgentic && humanMeeting,
+      ...(canUseStages && stagePolicy ? { stagePolicy } : {}),
       ...(useAgentic && selectedVersionId ? { workflowVersionId: selectedVersionId } : {}),
       executionMode: useAgentic ? executionMode : 'greenfield',
       ...(useAgentic && executionMode === 'brownfield' && !selectedVersionId
@@ -522,7 +535,7 @@ export function StartDeliveryModal({
                     id="automatic-require-prd-approval"
                     type="checkbox"
                     checked={humanMeeting}
-                    disabled={!!locked || !standard}
+                    disabled={!!locked || !standard || requireRevisionReview}
                     onChange={e => setRequirePrdApproval(e.target.checked)}
                   />
                   <span>
@@ -560,7 +573,7 @@ export function StartDeliveryModal({
                 <p>{executionMode === 'brownfield' ? '在独立工作副本中开发，验收后由你决定是否合并。' : locked
                   ? '使用已锁定的节点顺序和人工确认设置。'
                   : standard
-                  ? '一个开发 Agent 按任务逐项提交。接口与浏览器分开测试，独立审查后再解包复验。'
+                  ? '按任务计划提交。接口与浏览器分开测试，独立审查后再解包复验。'
                   : '保留开发自测、独立接口测试、浏览器验收、代码审查和解包复验。'}</p>
                 <small>{standard && executionMode !== 'brownfield'
                   ? '按每个开发任务 ' + (budget?.maxCoderTurnsPerTask ?? 48) + ' 步分配，联调可用前面剩余的步数。验收与返工另计。'
@@ -568,6 +581,7 @@ export function StartDeliveryModal({
               </> : '旧版流程按已配置的模型服务和预算执行。'}
             </div>
 
+            {canUseStages && <StageEditor previous={previous} value={stagePolicy} change={next => { setConsented(false); setStagePolicy(next); }}/>}
             {!useAgentic && agenticReady && (
               <label id="automatic-agentic-option" className="st-check">
                 <input id="automatic-agentic-engine" type="checkbox" checked={false} onChange={() => setUseAgenticOverride(true)} />

@@ -1,4 +1,5 @@
 @import "../styles/tokens.css";
+@import "./stages/stages.css";
 @import "./styles/base-shell.css";
 @import "./styles/requirements-spec.css";
 @import "./styles/dag-canvas.css";

@@ -10,6 +10,7 @@ const E2E_TESTS = new Set([
   'agentic-workbench-browser.test.mjs',
   'final-integration-e2e.test.mjs',
   'se-l-defect-replay.test.mjs',
+  'stage-delivery.test.mjs',
   'test-report-browser.test.mjs',
 ]);
 
@@ -31,6 +32,7 @@ const INTEGRATION_TESTS = new Set([
   'git-worktree-brownfield.test.mjs',
   'http-authoring.test.mjs',
   'macos-sandbox.test.mjs',
+  'managed-reply-recovery.test.mjs',
   'parallel-worktree-coder.test.mjs',
   'playwright-adapter.test.mjs',
   'playwright-agents.test.mjs',
@@ -49,6 +51,9 @@ const INTEGRATION_TESTS = new Set([
   'se-o-matrix-reverify.test.mjs',
   'session-switch.test.mjs',
   'sqlite-store-and-sse.test.mjs',
+  'stage-correction.test.mjs',
+  'stage-release.test.mjs',
+  'stage-restart.test.mjs',
   'start-local.test.mjs',
   'agent-core.test.mjs',
   'unified-agent.test.mjs',
@@ -72,7 +77,13 @@ const args = process.argv.slice(2);
 const layerIdx = args.indexOf('--layer');
 const layer = layerIdx >= 0 ? args[layerIdx + 1] : 'all';
 const reporter = args.includes('--dot') ? 'dot' : 'tap';
-const concurrency = layer === 'e2e' ? '2' : '4';
+// Limit simultaneous test files independently of the workers inside Taskflow.
+// Browser and sandbox tests can compete for process startup time on a busy host.
+const limits = args.filter(arg => arg === '--test-concurrency' || arg.startsWith('--test-concurrency='));
+if (limits.length > 1 || (limits.length && !/^--test-concurrency=[1-9]\d*$/u.test(limits[0]))) {
+  throw new Error('Pass --test-concurrency=N once, with a positive integer.');
+}
+const concurrency = limits[0]?.slice('--test-concurrency='.length) ?? (layer === 'e2e' ? '2' : '4');
 
 const allFiles = readdirSync(TESTS_DIR).filter(f => f.endsWith('.test.mjs')).sort();
 const selected = selectLayer(layer, allFiles).map(f => path.join('tests', f));

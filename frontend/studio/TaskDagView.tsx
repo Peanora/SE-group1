@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
+import { StageBoard } from './stages/StageBoard';
 import { BarChart3, FileText, GitBranch, List, Play } from 'lucide-react';
 import { describeRunWorkflowVersion } from './workflow-editor-helpers';
 import type {
@@ -135,6 +136,7 @@ export function TaskDagView({
 
   return (
     <div className="dag-view-root">
+      {run?.coordination && <StageBoard run={run} key={run.id} compact/>}
       <div className="dag-topbar dag-toolbar-unified">
         <div className="dag-toolbar-left">
           <div className="st-segmented" role="tablist" aria-label="任务编排视图模式">

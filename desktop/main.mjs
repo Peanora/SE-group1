@@ -131,6 +131,7 @@ const studioPaths = new Set([
 ]);
 const studioPage = (url) => safePage(url) && studioPaths.has(new URL(url).pathname);
 function openWindow(relative, primary = false) {
+  const iconFile = path.join(root, 'public', 'hanser-icon.png');
   const win = new BrowserWindow({
     width: primary ? 1440 : 1240,
     height: 910,
@@ -138,10 +139,17 @@ function openWindow(relative, primary = false) {
     minHeight: 610,
     autoHideMenuBar: true,
     show: false,
-    title: 'Taskflow Desktop',
-    backgroundColor: '#ffffff',
+    title: 'HANSER · Taskflow Desktop',
+    ...(existsSync(iconFile) ? { icon: iconFile } : {}),
+    backgroundColor: preferences.theme === 'dark' ? '#141210' : '#fcfbf8',
     ...(primary
-      ? { titleBarStyle: 'hidden', titleBarOverlay: { color: '#ffffff', symbolColor: '#303742', height: 44 } }
+      ? {
+          titleBarStyle: 'hidden',
+          titleBarOverlay:
+            preferences.theme === 'dark'
+              ? { color: '#141210', symbolColor: '#e8e2d8', height: 46 }
+              : { color: '#fcfbf8', symbolColor: '#26201b', height: 46 },
+        }
       : {}),
     webPreferences: {
       sandbox: true,
@@ -189,8 +197,8 @@ function applyWindowThemeOverlay(theme) {
   try {
     main.setTitleBarOverlay(
       theme === 'dark'
-        ? { color: '#0e1117', symbolColor: '#c8d2e2' }
-        : { color: '#ffffff', symbolColor: '#1d2735' },
+        ? { color: '#141210', symbolColor: '#e8e2d8' }
+        : { color: '#fcfbf8', symbolColor: '#26201b' },
     );
   } catch {
     /* ignore */

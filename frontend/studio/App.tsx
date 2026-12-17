@@ -303,7 +303,7 @@ function StudioShell({
         onCreate={actions.handleCreateProject}
       />
       <RuntimeEnvModal open={runtimeEnvOpen} onClose={() => setRuntimeEnvOpen(false)} onToast={showToast} />
-      <StartDeliveryModal requirements={ctx.project?.source?.content ?? ctx.project?.source?.text ?? ''} open={deliveryModalOpen} busy={busy} health={ctx.health} projectId={ctx.project?.id} launchVersion={launchVersion} onClose={closeDeliveryModal} onStart={actions.handleStartDelivery} />
+      <StartDeliveryModal previous={ctx.currentRun} appProfile={ctx.project?.appProfile} requirements={ctx.project?.source?.content ?? ctx.project?.source?.text ?? ''} open={deliveryModalOpen} busy={busy} health={ctx.health} projectId={ctx.project?.id} launchVersion={launchVersion} onClose={closeDeliveryModal} onStart={actions.handleStartDelivery} />
       <ConfirmModal options={confirmState} onResolve={settleConfirm} />
       <CommandPalette open={paletteOpen} query={paletteQuery} commands={paletteCommands} onQueryChange={setPaletteQuery} onClose={() => { setPaletteOpen(false); setPaletteQuery(''); }} />
       {toastMsg && <div className="st-toast" role="status">{toastMsg}</div>}

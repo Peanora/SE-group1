@@ -2,6 +2,7 @@ import { digest, hashJson } from '../lib/agentic/workspace/library.mjs';
 import { storedEvidenceAvailable } from '../lib/agentic/workflow/evidence-policy.mjs';
 import { evaluateReleasePrerequisites } from '../lib/agentic/workflow/node-registry.mjs';
 import { inspectLocalGitRepo } from '../lib/runtime/git-worktree.mjs';
+import { summarizeCoordination } from '../lib/agentic/workflow/stage-summary.mjs';
 
 function failedStep(run, phase) {
   if (phase !== 'acceptance' || run.automaticDelivery.status !== 'failed') return;
@@ -303,11 +304,18 @@ export function createDevelopmentAccess(app, redact = (x) => x) {
       executor: executorPlan(run.modelSelection),
       unknownUsageCalls: ad.usage?.unknownUsageCalls,
       work: describeWork(run),
+      ...summarizeCoordination(run.coordination),
       priorBatches: priorBatches(run),
       lastAttempt: result.status === 'failed' ? failedAttempt(ad) : undefined,
       warnings: notes(run, result.status).filter((warning) => warning !== message),
     });
   }
   const repository = (repoPath, expectedCommit) => inspectLocalGitRepo({ repoPath, expectedCommit });
-  return { read, source, find, versions, repository };
+  async function releaseFile(owner, id, archive, path) {
+    const run = store.getPersistedRunSnapshot(owner, id);
+    if (!archive || run.id !== id || run.projectId !== owner || run.status !== 'completed'
+      || run.automaticDelivery?.delivery?.sha256 !== archive) throw Error('前置工程版本与交付包不匹配。');
+    return app.agenticDelivery.readArchiveFile(null, run, path);
+  }
+  return { read, source, find, versions, repository, releaseFile };
 }

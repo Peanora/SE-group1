@@ -1042,6 +1042,10 @@ export interface ArchiveManifest {
 }
 
 export interface RunRecord {
+  stagePolicy?: import('./contracts').StagePolicy;
+  coordination?: import('./contracts').StageCoordination;
+  stageHistory?: import('./contracts').StageCoordination[];
+  stageCommands?: (import('./contracts').StageCommand & { id: string; error?: string; receivedAt?: string })[];
   modelSelection?: WorkflowModelPlan;
   id: string;
   projectId: string;

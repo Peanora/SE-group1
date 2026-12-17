@@ -48,17 +48,27 @@ async function snapshot(root, { source = false, signal } = {}) {
 
 function collectChanges(before, after, canWrite) {
   const changes = [];
+  const outOfScope = [];
   let bytes = 0;
   for (const key of before.keys()) {
     if (!after.has(key)) throw Error('原生模式暂不导入删除或重命名，请保留原文件。');
   }
   for (const [rel, value] of after) {
     if (before.get(rel)?.equals(value)) continue;
-    if (!canWrite(rel)) throw Error('原生 Agent 的变更超出任务写入范围，未导入。文件 ' + rel);
+    if (!canWrite(rel)) {
+      if (outOfScope.length < 8) outOfScope.push(rel);
+      continue;
+    }
     if (!isUtf8(value) || value.includes(0)) throw Error('原生模式只导入 UTF-8 文本。');
     bytes += value.length;
     if (bytes > maxChangeBytes) throw Error('原生 Agent 变更超过 2 MiB，未导入。');
     changes.push({ path: rel, content: value.toString('utf8') });
+  }
+  if (outOfScope.length) {
+    throw Object.assign(
+      Error('原生 Agent 的变更超出任务写入范围，未导入。文件 ' + outOfScope.join('、')),
+      { code: 'native_out_of_scope', outOfScopePaths: outOfScope },
+    );
   }
   return changes;
 }

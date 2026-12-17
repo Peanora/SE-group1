@@ -7,6 +7,91 @@
 
 export const CONTRACT_VERSION = '1.0.0' as const;
 
+export type StageRule = 'contract' | 'quick' | 'verified';
+export interface StageCard {
+  title: string;
+  after?: string;
+  owner?: string;
+  priority: number;
+  startWhen: StageRule;
+}
+export interface StageGoal {
+  goal: string;
+  owner?: string;
+  startWhen: StageRule | 'custom';
+  tasks: StageCard[];
+}
+export interface StagePolicy {
+  enabled: true;
+  version: 1;
+  startWhen: StageRule | 'custom';
+  maxDevelopers: number;
+  allowMvpOverlap?: boolean;
+  failFast: boolean;
+  stages: StageGoal[];
+  origin?: { runId: string; changeId: string; commit: string; digest: string };
+}
+export type StageRef = { version: string; digest: string; commit: string; branch: string; index: number };
+export interface StageCheck {
+  reproduction?: { confirmed: boolean; commit: string; digest: string; error?: string;
+    checks: { name: string; passed: boolean; detail?: string }[] };
+  status: string;
+  commit: string;
+  digest: string;
+  version: string;
+  suiteHash?: string;
+  finishedAt: string;
+  error?: string;
+  deferred: string[];
+  checks: { name: string; stage?: string; passed: boolean; skipped?: boolean; detail?: string;
+    steps?: { method?: string; path?: string; status?: number }[] }[];
+}
+export interface StageTaskView {
+  corrections?: number;
+  recovery?: { previous: string; owner: string; status: string; cause?: string; line?: number; column?: number; callIndex?: number };
+  controlRevision?: number;
+  parentId?: string; reused?: boolean; requiresRecheck?: boolean;
+  id: string; title: string; owner: string; priority: number; startWhen: StageRule;
+  dependsOn: string[]; requirementIds: string[]; writePaths: string[]; status: string; reason: string;
+  reads?: string[]; sharedEntities?: string[]; consumes?: string[]; acceptance?: string[];
+  preparation?: { base: StageRef; parent: string; contractHash: string; leaseId: string };
+  blocker?: string; lease?: string; attempts: number; touchedPaths: string[];
+  branch?: StageRef; integrated?: StageRef; draft?: { digest: string; summary: string; at: string };
+}
+export interface StageView {
+  requiresRecheck?: boolean;
+  index: number; id: string; goal: string; status: string; startWhen: StageRule | 'custom';
+  contract: string; contractHash: string; base?: StageRef; work?: StageRef; candidate?: StageRef;
+  tasks: StageTaskView[]; repair?: StageTaskView; quick?: StageCheck; qa?: StageCheck;
+}
+export interface StageIssue {
+  id: string; version: string; error: string; status: string; stageIndex: number; assignedTo?: string;
+  before: StageCheck; after?: StageCheck; comments: { note: string; time: string }[];
+  impact: { kind: string; producers: string[]; recalled: string[]; continues: string[]; reasons: string[]; owner: string };
+}
+export interface StageCoordination {
+  activity?: { peak: number; concurrentQa: string[]; corrections: number; reassignments: number } | null;
+  appliedCommands?: number;
+  sessionId: string;
+  scheduleRevision: number; origin?: StagePolicy['origin'];
+  scopeChange?: { id: string; taskId: string; note: string; affected: string[]; unaffected: string[];
+    recheck: string[]; base?: StageRef; at: string; reasons: { taskId: string; reason: string }[] };
+  planRevision: string; sequence: number; status: string; firstError?: string; pauseReason?: string;
+  stable?: StageRef; candidate?: StageRef; stages: StageView[]; issues: StageIssue[];
+  questions: { id: string; taskId: string; owner: string; text: string; answer?: string; sourceId?: string; answeredBy?: string }[];
+  events: { sequence: number; at: string; type: string; text: string; taskId?: string; owner?: string }[];
+  leases: { id: string; kind: string; taskId?: string; owner: string; status: string; base: StageRef;
+    stageIndex: number; startedAt: string; endedAt?: string; branch?: string; error?: string }[];
+  lastCommand?: { id: string; kind: string; error?: string };
+}
+export interface StageCommand {
+  sessionId?: string;
+  kind: 'answer' | 'feedback' | 'retry_check' | 'hold' | 'resume' | 'assign' | 'scope' | 'withdraw_change' | 'insert';
+  title?: string; path?: string; expectedRevision?: number; changeId?: string;
+  note?: string; owner?: string; priority?: number; taskId?: string; issueId?: string; questionId?: string;
+  expectedLease?: string; expectedAttempt?: number; expectedTaskRevision?: number;
+}
+
 // ---------------------------------------------------------------------------
 // Contract A: SQLite Storage & SSE Real-Time Events
 // ---------------------------------------------------------------------------
@@ -328,4 +413,88 @@ export interface WorktreeDiffSummary {
   changedFiles: string[];
   statSummary: string;
   patch: string;
+}
+
+// ---------------------------------------------------------------------------
+// Contract D: Delivery Stability Evidence, Fault Ownership & Blocker Ledger
+// ---------------------------------------------------------------------------
+
+export const EVIDENCE_PURPOSES = [
+  'readiness',
+  'business',
+  'regression',
+  'persistence',
+  'concurrency',
+  'security',
+] as const;
+export type EvidencePurpose = (typeof EVIDENCE_PURPOSES)[number];
+
+export const REQUEST_PHASES = ['setup', 'action', 'readback', 'cleanup'] as const;
+export type RequestPhase = (typeof REQUEST_PHASES)[number];
+
+export const FAULT_OWNERSHIPS = [
+  'application',
+  'verification',
+  'environment',
+  'contract_conflict',
+  'needs_triage',
+] as const;
+export type FaultOwnership = (typeof FAULT_OWNERSHIPS)[number];
+
+export const BLOCKER_STATUSES = [
+  'open',
+  'needs_triage',
+  'oscillating',
+  'resolved',
+  'superseded',
+] as const;
+export type BlockerStatus = (typeof BLOCKER_STATUSES)[number];
+
+export interface StepEvidenceRecord {
+  stepIndex: number;
+  phase: RequestPhase;
+  method: string;
+  path: string;
+  principalAlias: string | null;
+  hasAuth: boolean;
+  authConfirmed?: boolean;
+  status: number | null;
+  durationMs: number;
+  sideEffects?: Record<string, unknown>;
+}
+
+export interface BlockerLedgerEntry {
+  blockerId: string;
+  businessKey: string;
+  ownership: FaultOwnership;
+  status: BlockerStatus;
+  candidateCommit: string | null;
+  sourceHash: string | null;
+  scriptHash: string | null;
+  firstAssertion: string;
+  stepIndex: number | null;
+  target: string;
+  excludedCauses: string[];
+  nextCheck: string;
+  attempt: number;
+}
+
+export interface CrossModuleContract {
+  frozen: boolean;
+  contractHash: string | null;
+  authRoutes: string[];
+  protectedRoutes: string[];
+  errorCodeMap: {
+    missingField: number;
+    invalidCredentials: number;
+    unauthenticated: number;
+    forbidden: number;
+    conflict: number;
+  };
+  sharedEntities: Array<{
+    name: string;
+    frozen: boolean;
+    invariants: string[];
+  }>;
+  channelRequirements: Array<Record<string, unknown>>;
 }

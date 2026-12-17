@@ -1,5 +1,27 @@
 # 本地原型接口约定
 
+## 分阶段交付接口（实验，已做离线验证）
+
+新建标准 Node Web 运行时，`POST /api/projects/:projectId/runs` 的 `automaticDelivery.stagePolicy` 可显式启用[主管调度](STAGE_COORDINATION.md)。仍需 `modelUsageConfirmed: true`。不支持存量仓库、锁定的流程版本、自定义图和其他技术栈。被拒绝时不会自动退到其他执行方式。
+
+`stagePolicy.allowMvpOverlap` 为可选布尔值，默认关闭。设为 `true` 才允许符合条件的 V1 在 V0 快检后开工。`verified`、高风险和依赖限制保持生效。该字段随计划一起确认。`stagePolicy.failFast` 为 `true` 时不自动修复或重新派单。
+
+`coordination.activity` 返回实际派单的 `peak`、`concurrentQa`、`corrections` 和 `reassignments`，缺少记录时为 `null`。它们分别表示在途开发峰值、与下一期开发交叠的验收版本列表、原执行人纠正次数和主管重新派单次数。任务的 `recovery` 提供原执行人、接手人、原因和状态。相关事件为 `reply_correction`、`supervisor_reassign`、`correction_exhausted`。计划上的 `parallelPlan.overlapTaskIds` 仅表示可能提前派发。
+
+受控 CLI 工具回执可以记录 `cli_tool_json`、`cli_tool_schema`、`cli_tool_forbidden`、`cli_native_forbidden`。前两项在受控编码中需要同时具备整批未执行的主机证据才允许纠正。工具参数错误使用从 1 开始的 `callIndex`。语法位置可用时使用从 1 开始的 `line` 和 `column`。回执错误码或模型返回的文本本身均不能授权重试。
+
+| 接口 | 约定 |
+| --- | --- |
+| `GET /api/projects/:projectId/runs/:runId` | 读取 `coordination`、`stageCommands` 和 `stageHistory`。前端按事件序号重新读取运行。只有检查点保存原始文件和阶段脚本。 |
+| `POST /api/projects/:projectId/runs/:runId/control/stage-command` | 仅限本地执行入口。提交 `id`、`sessionId`、`planRevision`、`expectedRevision`、`kind` 及对应字段。返回 202 和 `{ command, requiresResume }`。表示记录已接收，执行结果看指令的 `receivedAt`、`error` 和事件。相同 ID 与内容可重发。旧执行、冲突编号或目标过期返回 409，输入错误返回 422。 |
+| `GET /api/projects/:projectId/runs/:runId/stage-evidence/:digest` | 本地只读。返回本运行当前或已归档的 `{ digest, files }`，摘要为 64 位 SHA-256。无效指针拒绝读取。 |
+
+任务级操作 `assign`、`hold`、`resume` 和 `insert` 携带 `taskId`、`expectedAttempt`、`expectedLease`、`expectedTaskRevision`。最后一项取自任务的 `controlRevision`，首版为 0。提交和出队时都会重新核对，防止旧页面覆盖其他人的交接。同一计划内不同任务可分别调整。`coordination.appliedCommands` 只计生效指令，`scheduleRevision` 只记录结构和范围变更。
+
+分配可传 `owner`、`priority`、`note`，插入还要传 `title`、`path` 和验收说明 `note`。答复使用 `answer` 加 `questionId` 和 `note`。缺陷处理使用 `feedback` 或 `retry_check` 加 `issueId` 和 `note`。变更使用 `scope` 加 `taskId` 和 `note`，撤回用 `withdraw_change` 加 `changeId`。暂停时只保存指令，在确认恢复后处理。
+
+桌面 `prepareDevelopment` 和正式启动都绑定 `stagePolicy`、`continueIndependent`、`independentIds`，变更任一选择必须重新核对。使用 `develop.fromRelease` 时每个条目为 `{nodeId,path}`，最多四项，仅限依赖链中已复验的正式交付包。单份文本最多 24 KiB，合成的提案沿用原有 16000 字符上限。
+
 ## 桌面端和需求变更
 
 桌面通用会话确认开发方案时，控制器把主 Agent 提议的 `develop.approach` 和用户选择绑定到启动凭据。允许的建议值为 `direct`、`modular`、`deliberate`。最终选择以运行数据为准。普通 HTTP 启动参数不能代替会话关联。同步后的研发摘要可包含 `strategy`、`recentDecisions`、`windows`、`inputTokens`、`cachedInputTokens`。字段缺失表示没有相应记录。各字段和恢复规则见[上下文与返工](AGENT_CONTEXT.md)。

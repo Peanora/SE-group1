@@ -115,6 +115,7 @@ export function applySseFrameToAutomatic(ad: AutomaticDeliveryStatus | null, fra
 }
 
 export function needsFullRefreshOnFrame(frame: SseEventFrame): boolean {
+  if (frame.eventType === 'node.log' && (frame as { kind?: string }).kind === 'stage_event') return true;
   if (frame.eventType === 'checkpoint.created' || frame.eventType === 'node.artifact') return true;
   if (frame.eventType === 'run.status') {
     return typeof frame.status === 'string' && TERMINAL_OR_GATE_STATUSES.has(frame.status);

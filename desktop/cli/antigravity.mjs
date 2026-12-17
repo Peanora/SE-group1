@@ -2,10 +2,12 @@ import { StringDecoder } from 'node:string_decoder';
 import path from 'node:path';
 import { runProcess } from '../../lib/runtime/managed-process.mjs';
 import { normalizeEffort } from './discovery-meta.mjs';
+import { ManagedReplyError } from '../../lib/core/managed-reply.mjs';
 
-function argumentsFor(model, effort, native) {
+function argumentsFor(model, effort, native, readOnly = false, resumeConversationId = null) {
   const deny = ['mcp(*)', 'read_url(*)', 'execute_url(*)'];
   if (!native) deny.push('command(*)', 'read_file(*)', 'write_file(*)');
+  else if (readOnly) deny.push('command(*)', 'write_file(*)');
   const settings = {
     agentMode: native ? 'accept-edits' : '',
     toolPermission: native ? 'proceed-in-sandbox' : 'strict',
@@ -16,24 +18,33 @@ function argumentsFor(model, effort, native) {
     '--input-format', 'stream-json', '--output-format', 'stream-json', '--disable-slash-commands',
     '--settings', JSON.stringify(settings),
     ...(native ? ['--mode', 'accept-edits', '--sandbox'] : []),
+    ...(resumeConversationId ? ['--resume', resumeConversationId] : []),
     ...(model && model !== 'agy-default' ? ['--model', model] : []),
     ...(effort ? ['--effort', effort] : []),
   ];
 }
 
-function reportTool(step, seen, onEvent) {
-  const name = step.tool_name || step.tool_info?.name;
-  if (step.state !== 'DONE' || seen.has(step.step_index)) return;
+const WRITE_TOOLS = new Set(['write_to_file', 'replace_file_content', 'multi_replace_file_content', 'sed_file']);
+
+function toolTargetPath(step) {
   const params = step.tool_info?.parameters;
-  if (name === 'run_command') onEvent?.({ type: 'commandExecution' });
-  else if (['write_to_file', 'replace_file_content', 'multi_replace_file_content'].includes(name)) {
-    onEvent?.({ type: 'fileChange', changes: [{ path: params?.TargetFile ?? params?.target_file }] });
+  return params?.TargetFile ?? params?.target_file;
+}
+
+function reportTool(step, seen, onEvent, readOnly = false) {
+  if (step.state !== 'DONE' || seen.has(step.step_index)) return;
+  const name = step.tool_name || step.tool_info?.name;
+  if (name === 'run_command') {
+    onEvent?.({ type: 'commandExecution' });
+    if (readOnly) onEvent?.({ type: 'fileChange', changes: [] });
+  } else if (WRITE_TOOLS.has(name)) {
+    onEvent?.({ type: 'fileChange', changes: [{ path: toolTargetPath(step) }] });
   }
   seen.add(step.step_index);
 }
 
 function validateOutput(output, result, native) {
-  if (output.stopReason === 'timeout') throw Error('Antigravity CLI 执行超时。');
+  if (output.stopReason === 'timeout') throw Object.assign(Error('Antigravity CLI 执行超时。'), { code: 'native_timeout' });
   if (output.truncated) throw Error('Antigravity CLI 输出过长，已停止。');
   if (!output.terminationConfirmed || output.stopReason || output.exitCode !== 0 ||
       result?.status !== 'SUCCESS' || result.error || typeof result.response !== 'string' ||
@@ -42,14 +53,19 @@ function validateOutput(output, result, native) {
   }
 }
 
-function eventStream({ native, onChunk, onEvent }) {
+function validInitRow(row, native) {
+  return row.event === 'init' && row.init?.permission_mode === (native ? 'proceed-in-sandbox' : 'strict');
+}
+
+function eventStream({ native, readOnly = false, onChunk, onEvent }) {
   const decoder = new StringDecoder('utf8');
   const seen = new Set();
   let pending = '', streamed = false, received = false, result, invalid = false;
+  let nativeViolation = false, conversationId = null;
   function consumeStep(step) {
     if (step?.step_type === 'tool' || step?.tool_name || step?.tool_info) {
-      if (!native) invalid = true;
-      else reportTool(step, seen, onEvent);
+      if (!native) { invalid = true; nativeViolation = true; }
+      else reportTool(step, seen, onEvent, readOnly);
     } else if (step?.step_type === 'agent_response' && typeof step.text_delta === 'string' && step.text_delta) {
       streamed = true;
       onChunk?.(step.text_delta);
@@ -59,10 +75,11 @@ function eventStream({ native, onChunk, onEvent }) {
     if (!line.trim()) return;
     let row;
     try { row = JSON.parse(line); } catch { invalid = true; return; }
-    if (invalid || result || !row || row.event === 'error') invalid = true;
-    else if (row.event === 'result') result = row.result;
+    if (typeof row?.conversation_id === 'string' && row.conversation_id) conversationId = row.conversation_id;
+    if (invalid || result || !row || row.event === 'error') { invalid = true; return; }
+    if (row.event === 'result') result = row.result;
     else if (row.event === 'step_update') consumeStep(row.step_update);
-    else if (row.event !== 'init' || row.init?.permission_mode !== (native ? 'proceed-in-sandbox' : 'strict')) invalid = true;
+    else if (!validInitRow(row, native)) invalid = true;
   }
   function onStdout(chunk) {
     received = true;
@@ -73,41 +90,58 @@ function eventStream({ native, onChunk, onEvent }) {
   function finish(output) {
     if (!received) onStdout(Buffer.from(output.stdout || ''));
     consume(pending + decoder.end());
-    if (invalid) throw Error('Antigravity 回执无效或文本阶段出现本机工具操作。');
+    if (nativeViolation) throw new ManagedReplyError('cli_native_forbidden');
+    if (invalid) throw Error('Antigravity 回执无效，无法确认执行情况。');
     validateOutput(output, result, native);
     if (!streamed) onChunk?.(result.response);
-    return result;
+    return { result, conversationId: conversationId || result.conversation_id || null };
   }
   return { onStdout, finish };
+}
+
+function nativeProcessEnv(cwd, env) {
+  const next = {
+    ...env,
+    TEMP: path.join(cwd, '.taskflow-tmp'),
+    TMP: path.join(cwd, '.taskflow-tmp'),
+    TMPDIR: path.join(cwd, '.taskflow-tmp'),
+  };
+  if (process.platform === 'win32') {
+    next.PATH += ';' + [path.join(next.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0'),
+      path.join(next.ProgramFiles, 'PowerShell', '7'), path.join(next.ProgramFiles, 'Git', 'cmd')].join(';');
+  }
+  return next;
+}
+
+function formatAntigravityUsage(result) {
+  return {
+    inputTokens: result.usage?.input_tokens,
+    outputTokens: result.usage?.output_tokens,
+    cachedInputTokens: result.usage?.cache_read_tokens,
+  };
 }
 
 // One stdin message per isolated process. Only a successful terminal receipt
 // authorizes the host to consume a reply or inspect the candidate changes.
 export async function runAntigravity({
-  launch, cwd, env, model, reasoningEffort, prompt, signal, native = false,
+  launch, cwd, env, model, reasoningEffort, prompt, signal, native = false, readOnly = false,
+  resumeConversationId = null,
+  timeoutMs = native ? 15 * 60 * 1000 : 10 * 60 * 1000,
   onChunk, onEvent, onUsage, run = runProcess,
 }) {
   signal?.throwIfAborted();
   if (Buffer.byteLength(prompt) > 4 * 1024 * 1024) throw Error('当前请求超过本机 CLI 的输入范围。');
-  const args = argumentsFor(model, normalizeEffort(reasoningEffort), native);
-  const { onStdout, finish } = eventStream({ native, onChunk, onEvent });
+  const args = argumentsFor(model, normalizeEffort(reasoningEffort), native, readOnly, resumeConversationId);
+  const { onStdout, finish } = eventStream({ native, readOnly, onChunk, onEvent });
   const input = JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n';
-  if (native) {
-    env = { ...env, TEMP: path.join(cwd, '.taskflow-tmp'), TMP: path.join(cwd, '.taskflow-tmp'),
-      TMPDIR: path.join(cwd, '.taskflow-tmp') };
-    if (process.platform === 'win32') {
-      env.PATH += ';' + [path.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0'),
-        path.join(env.ProgramFiles, 'PowerShell', '7'), path.join(env.ProgramFiles, 'Git', 'cmd')].join(';');
-    }
-  }
+  const runEnv = native ? nativeProcessEnv(cwd, env) : env;
   onUsage?.({ sent: true });
   const output = await run(launch.command, [...launch.prefix, ...args], {
-    cwd, env, input, signal, onStdout, timeoutMs: 3600000, maxOutputBytes: (native ? 32 : 4) * 1024 * 1024,
+    cwd, env: runEnv, input, signal, onStdout, timeoutMs, maxOutputBytes: (native ? 32 : 4) * 1024 * 1024,
   });
   signal?.throwIfAborted();
-  const result = finish(output);
-  const usage = { inputTokens: result.usage?.input_tokens, outputTokens: result.usage?.output_tokens,
-    cachedInputTokens: result.usage?.cache_read_tokens };
+  const { result, conversationId } = finish(output);
+  const usage = formatAntigravityUsage(result);
   onUsage?.({ usage });
-  return { text: result.response, usage, model };
+  return { text: result.response, usage, model, ...(conversationId ? { conversationId } : {}) };
 }

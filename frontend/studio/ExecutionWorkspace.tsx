@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { StageBoard } from './stages/StageBoard';
 import {
   AlertCircle,
   CheckCircle2,
@@ -560,6 +561,7 @@ export function ExecutionView({
 
   const runPanels = (
     <>
+      {view === 'testing' && run.coordination && <StageBoard run={run} key={run.id}/>}
       {view === 'testing' && (
         <TestReportPanel run={run} automatic={ad} busy={busy} onConfirm={onConfirm} onRetryNode={onRetryNode} />
       )}

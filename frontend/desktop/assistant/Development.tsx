@@ -115,6 +115,26 @@ export function Development({ turn, disabled, open, refresh }: Props) {
   const edition = report?.archive || report?.commit;
   return (
     <section className="agentProposal development" aria-label="软件工作流">
+      {!!turn.developments?.length && <details>
+        <summary>此前工程 · {turn.developments.length}</summary>
+        {turn.developments.map(({ workflow: item, proposal: prior }) => <div key={item.nodeId}>
+          <strong>{item.nodeId} · {item.report?.verified ? '已核对交付' : '需重新核对'}</strong>
+          <p>{item.report?.message} · {item.report?.archive ?? item.report?.commit}</p>
+          <small>运行 {prior.runId} · 调用 {item.report?.calls ?? '未提供'}</small>
+        </div>)}
+      </details>}
+      {!!workflow?.nodeId && <strong>工程节点 · {workflow.nodeId}</strong>}
+      {!!workflow?.releaseInputs?.length && <details>
+        <summary>引用的正式交付文件 · {workflow.releaseInputs.length}</summary>
+        {workflow.releaseInputs.map((input, i) => <p key={i} title={'交付包 ' + input.archive + ' / 文本 ' + input.hash}>
+          {input.nodeId} · {input.path} · {input.archive.slice(0, 12)}
+        </p>)}
+      </details>}
+      {report?.coordination && <p>
+        已验 {report.coordination.stable ?? '暂无'} · 待验 {report.coordination.candidate ?? '暂无'}
+        {' · '}执行中 {report.coordination.current.length} 项 · 未解决 {report.coordination.blockers.length} 项
+      </p>}
+      {workflow?.backgroundStarted && <p>{workflow.backgroundFinished ? '独立任务已调度' : '原会话中的独立工作正在进行'}</p>}
       {report && (
         <>
           <div className="developmentLine">

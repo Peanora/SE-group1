@@ -25,7 +25,8 @@ function checkFields(raw) {
 
 function request(raw) {
   checkFields(raw);
-  const { targetId = 'spec', model, executor = 'managed', reasoningEffort } = raw;
+  const { targetId = 'spec', model, executor: requestedExecutor, reasoningEffort } = raw;
+  const executor = requestedExecutor ?? (nativeKeys.has(targetId) ? 'native' : 'managed');
   if (!/^[a-zA-Z0-9_-]{1,80}$/u.test(targetId) || (model && !isValidModelId(model))
     || (reasoningEffort && normalizeEffort(reasoningEffort) !== reasoningEffort)
     || !['managed', 'native'].includes(executor)) throw new HttpError(400, '模型、推理强度或执行模式无效。');
@@ -33,12 +34,9 @@ function request(raw) {
   return { targetId, executor, ...(reasoningEffort ? { reasoningEffort } : {}) };
 }
 
-function bindStep(id, source, custom) {
+function bindStep(id, source) {
   const binding = source.bindings?.[workflowRoles[id]] ?? source;
-  const native = source.executor === 'native' && (custom || id === 'coding');
-  if (native && id !== 'coding' && binding.targetId !== 'codex-local') {
-    throw new HttpError(400, '只有 Codex 支持原生只读步骤，Antigravity 仅支持原生编码。');
-  }
+  const native = source.executor === 'native' && nativeKeys.has(binding.targetId);
   return {
     targetId: binding.targetId, model: binding.model, executor: native ? 'native' : 'managed',
     ...(binding.fingerprint ? { fingerprint: binding.fingerprint } : {}),
@@ -95,7 +93,7 @@ export function createDesktopWorkflows(registry, settings, nativeSessions) {
     for (const id of Object.keys(workflowRoles)) {
       try {
         const custom = Object.hasOwn(overrides, id);
-        nodes[id] = bindStep(id, custom ? selectOverride(overrides[id]) : plan, custom);
+        nodes[id] = bindStep(id, custom ? selectOverride(overrides[id], id) : plan, custom);
       } catch (err) {
         throw new HttpError(err.status || 400, titles[id] + ' · ' + err.message);
       }
@@ -123,7 +121,6 @@ export function createDesktopWorkflows(registry, settings, nativeSessions) {
       if (!key) throw new HttpError(409, '需要本机 Codex 或 Antigravity。');
       const options = { launch: registry.requireLaunch(key), model, reasoningEffort, run, nativeSessions };
       if (role === 'coding') return createNativeCoder(options);
-      if (key !== 'codex') throw new HttpError(409, '该步骤需要原生 Codex。');
       return createNativeReader({ ...options, role, scope });
     }
     return createAgenticLlm({ config });
@@ -131,8 +128,12 @@ export function createDesktopWorkflows(registry, settings, nativeSessions) {
   const pending = new Set();
   function resolve(role, selection, run, scope = {}) {
     const nodeId = scope.nodeId ?? defaultNodes[role];
+    const roleBinding = selection.bindings?.[role];
+    const defaultExecutor = roleBinding
+      ? (roleBinding.executor ?? (nativeKeys.has(roleBinding.targetId) && selection.executor === 'native' ? 'native' : 'managed'))
+      : (nativeKeys.has(selection.targetId) && selection.executor === 'native' ? 'native' : 'managed');
     const binding = selection.nodes ? selection.nodes[nodeId] : {
-      ...selection, ...selection.bindings?.[role], executor: role === 'coding' ? selection.executor : 'managed',
+      ...selection, ...roleBinding, executor: defaultExecutor,
     };
     if (!binding || workflowRoles[nodeId] !== role) throw new HttpError(409, '缺少匹配的步骤模型，请重新选择。');
     const provider = resolveProvider(role, binding, run, { ...scope, nodeId });
@@ -175,7 +176,7 @@ export function createDesktopWorkflows(registry, settings, nativeSessions) {
     for (const id of ids) {
       if (!Object.hasOwn(workflowRoles,id)) throw Error('任务角色不可用。');
       const custom = Object.hasOwn(overrides,id);
-      const source = custom ? selectOverride(overrides[id]) : selectDefault(defaults,[workflowRoles[id]]);
+      const source = custom ? selectOverride(overrides[id], id) : selectDefault(defaults,[workflowRoles[id]]);
       nodes[id] = bindStep(id,source,custom);
     }
     return nodes;

@@ -62,9 +62,12 @@ test('individual steps use their exact bindings, even for roles shared by severa
 test('only supported step names and credential-free selections can be submitted', () => {
   const routes = createDesktopWorkflows(registry, settings);
   for (const overrides of [[], { other: native }, { review: null }, { review: { ...api, apiKey: 'secret' } },
-    { review: { ...native, targetId: 'cli-agy' } }, { spec: { targetId: 'spec' } }, JSON.parse('{"__proto__":{}}')]) {
+    { spec: { targetId: 'spec' } }, JSON.parse('{"__proto__":{}}')]) {
     assert.throws(() => routes.select({ ...api, overrides }));
   }
+  const agyReview = routes.select({ ...api, overrides: { review: { ...native, targetId: 'cli-agy' } } });
+  assert.equal(agyReview.nodes.review.executor, 'native');
+  assert.equal(agyReview.nodes.review.targetId, 'cli-agy');
   assert.throws(() => routes.select({ ...api, overrides: { meeting: { targetId: 'missing' } } }), /需求会议/);
   assert.throws(() => routes.select({ ...api, nodes: { review: native } }));
 });
