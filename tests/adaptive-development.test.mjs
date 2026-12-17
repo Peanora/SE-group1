@@ -92,7 +92,7 @@ test('modular assignments cover evidence, true dependencies and layout without g
   assert.deepEqual(extra.structure.unmapped, ['src/export.mjs']);
   const lookup = '登记记录并支持 GET /api/list?status=pending';
   assert.equal((await decide({ requirements: lookup, adaptive: true })).intake, 'source');
-  assert.equal((await decide({ requirements: '将表单改成多人录入并处理写冲突', adaptive: true })).intake, 'discussion');
+  assert.equal((await decide({ requirements: '将表单改成多人录入并处理写冲突', adaptive: true })).intake, 'focused_roundtable');
 });
 
 test('disabled seat calls prevent second-round costs even on divergent embedded estimates', async () => {
