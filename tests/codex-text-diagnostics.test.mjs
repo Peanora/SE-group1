@@ -48,3 +48,39 @@ test('a complete Codex text receipt with startup warnings remains usable, tool o
   stream.splice(3, 0, { type: 'item.completed', item: { type: 'command_execution', command: secret } });
   await assert.rejects(run(stream, '', 0), /非文本/);
 });
+
+const diagnostic = { type: 'error', message: 'Reconnecting... ' + secret };
+const warning = { type: 'item.completed', item: { type: 'error', message: secret } };
+const answer = { type: 'item.completed', item: { type: 'agent_message', text: 'OK' } };
+const done = { type: 'turn.completed', usage: { input_tokens: 7797, cached_input_tokens: 6912, output_tokens: 5 } };
+
+test('Codex recovers text and usage after in-turn diagnostics (desktop CLI trace)', async () => {
+  for (const diagnostics of [[diagnostic], [warning], [...Array(4).fill(diagnostic), warning]]) {
+    const response = await run([...events, ...diagnostics, answer, done], '', 0);
+    const result = await response.json();
+    assert.equal(result.choices[0].message.content, 'OK');
+    assert.equal(result.choices[0].finish_reason, 'stop');
+    assert.deepEqual(result.usage, {
+      prompt_tokens: 7797, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 6912 },
+    });
+    assert.ok(!JSON.stringify(result).includes(secret));
+  }
+});
+
+test('Codex recovery requires fresh text and a single clean completion, never tool activity', async () => {
+  for (const tail of [
+    [diagnostic, answer], [answer, diagnostic, done], [answer, warning, done],
+    [diagnostic, { type: 'turn.failed' }, answer, done],
+    [diagnostic, { type: 'item.started', item: { type: 'command_execution' } }, answer, done],
+    [warning, { type: 'item.completed', item: { type: 'mcp_tool_call' } }, answer, done],
+    [diagnostic, answer, done, done], [answer, done, diagnostic],
+    [{ type: 'error' }, answer, done], [{ type: 'error', message: '' }, answer, done],
+    [{ type: 'item.completed', item: { type: 'error' } }, answer, done],
+    [diagnostic, { type: 'item.completed', item: { type: 'agent_message', text: ' ' } }, done],
+  ]) {
+    await assert.rejects(run([...events, ...tail], '', 0), err =>
+      err.code === 'codex_receipt_invalid' && !err.message.includes(secret));
+  }
+  await assert.rejects(run([diagnostic, ...events, answer, done], '', 0), { code: 'codex_receipt_invalid' });
+  await assert.rejects(run([...events, diagnostic, answer, done], '', 1), { code: 'codex_run_failed' });
+});
