@@ -11,6 +11,7 @@ import { createFactoryWorkbench } from './lib/integrations/factory-workbench.mjs
 import { factoryBinaryPath } from './lib/integrations/factory-release.mjs';
 import { createAgenticDeliveryService } from './lib/agentic/delivery.mjs';
 import { createAgenticLlm } from './lib/agentic/llm.mjs';
+import { openProjectMemoryStore } from './lib/agentic/memory/project-memory-store.mjs';
 import { createWorkflowEngine } from './lib/agentic/workflow-engine.mjs';
 import { loadEnv as loadEnvFile, respond, responseRedactors, serveStatic } from './lib/server/http-utils.mjs';
 import { createSettingsAndToolsRouter } from './lib/server/routes-settings-tools.mjs';
@@ -127,8 +128,17 @@ async function initCoreServices(options) {
   return { store, agentSettings, mcpStore, teamAccess, sourceChangeService };
 }
 
+function resolveMemoryStore(options, store) {
+  if (options.memoryStore !== undefined) {
+    return { memoryStore: options.memoryStore, ownedMemoryStore: null };
+  }
+  const owned = openProjectMemoryStore(path.join(store.directory, 'project-memory.sqlite'));
+  return { memoryStore: owned, ownedMemoryStore: owned };
+}
+
 export async function createApp(options = {}) {
   const { store, agentSettings, mcpStore, teamAccess, sourceChangeService } = await initCoreServices(options);
+  const { memoryStore, ownedMemoryStore } = resolveMemoryStore(options, store);
   const sseBroker = createSseBroker({ store });
   const desktopModels = options.desktopToken && !teamAccess ? options.desktopWorkflowModels?.(agentSettings) : null;
   const deliveryOptions = buildAgenticServiceOptions(options, store, agentSettings, sseBroker);
@@ -148,6 +158,7 @@ export async function createApp(options = {}) {
     store,
     sseBroker,
     worktreesRoot: path.join(store.directory, 'worktrees'),
+    memoryStore,
     resolveLlm: resolveWorkflowLlm,
     agenticDelivery,
   });
@@ -196,13 +207,14 @@ export async function createApp(options = {}) {
           await new Promise((resolve, reject) => server.close(error => (error ? reject(error) : resolve())));
         }
         teamAccess?.close();
+        ownedMemoryStore?.close?.();
         store.close?.();
       })();
     }
     return closing;
   };
 
-  return { server, store, sseBroker, workflowEngine, sourceChangeService, teamAccess, agentSettings, mcpStore, agenticDelivery, close };
+  return { server, store, memoryStore, sseBroker, workflowEngine, sourceChangeService, teamAccess, agentSettings, mcpStore, agenticDelivery, close };
 }
 
 export async function startServer(options = {}) {

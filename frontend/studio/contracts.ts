@@ -471,6 +471,12 @@ export const TOPOLOGY_MODES = [
 ] as const;
 export type TopologyMode = (typeof TOPOLOGY_MODES)[number];
 
+export const WORKFLOW_PRESETS = [
+  'standard',
+  'single_dev_mvp',
+] as const;
+export type WorkflowPreset = (typeof WORKFLOW_PRESETS)[number];
+
 export interface VerificationLevelAssessment {
   level: VerificationLevel;
   label: string;
