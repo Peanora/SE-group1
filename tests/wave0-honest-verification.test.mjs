@@ -147,6 +147,11 @@ test('Wave 0: evaluateVerificationLevel accurately distinguishes L1, L2, and L3'
   assert.equal(l2.level, 'L2_ENGINEERING');
   assert.ok(l2.unverifiedScopes.includes('缺少真机模拟器验证'));
 
+  const l2Nested = evaluateVerificationLevel({
+    brownfieldState: { brownfield: { testResult: { ok: true } } },
+  });
+  assert.equal(l2Nested.level, 'L2_ENGINEERING');
+
   const l3 = evaluateVerificationLevel({
     attempt: {
       browser: { runner: 'playwright-edge', realBrowserExecuted: true, ok: true, passed: 5, failed: 0 },
