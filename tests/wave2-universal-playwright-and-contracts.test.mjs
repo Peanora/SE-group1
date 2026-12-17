@@ -12,11 +12,12 @@ import {
   evaluateStageRegressionConflicts,
 } from '../lib/agentic/acceptance/assertion-lifecycle.mjs';
 import { cleanupDeliveryContext, createDeliveryContext } from '../lib/agentic/nodes/context.mjs';
-import { fixtureSource } from '../lib/agentic/acceptance/playwright-native.mjs';
+import { buildUniversalFixtureSource } from '../lib/agentic/acceptance/playwright-native.mjs';
 
-test('Wave 2: playwright-native fixture supports local multi-origin allowlist while preserving external blocking', () => {
-  assert.match(fixtureSource, /TASKFLOW_ALLOWED_LOCAL_ORIGINS/u);
-  assert.match(fixtureSource, /Blocked external request:/u);
+test('Wave 2: playwright-native universal fixture supports local multi-origin allowlist while preserving external blocking', () => {
+  const universalSource = buildUniversalFixtureSource();
+  assert.match(universalSource, /TASKFLOW_ALLOWED_LOCAL_ORIGINS/u);
+  assert.match(universalSource, /Blocked external request:/u);
 });
 
 test('Wave 2: stage coordination accepts non-legacy multi-stack profiles (React/FastAPI/CLI)', async () => {
