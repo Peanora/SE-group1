@@ -50,8 +50,12 @@ if (process.argv[1] && process.argv[1].endsWith('server.mjs')) {
 `);
   await writeFile(path.join(repoDir, 'app.test.mjs'), `import test from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
 import { appTitle } from './server.mjs';
-test('appTitle exists', () => assert.ok(appTitle.includes('Mini MVP')));
+test('appTitle exists and runtime test output must not dirty worktree', () => {
+  writeFileSync('test-runtime.sqlite', 'ephemeral-test-db');
+  assert.ok(appTitle.includes('Mini MVP'));
+});
 `);
   git(repoDir, ['add', '-A']);
   git(repoDir, ['commit', '-m', 'chore: initial web mvp']);
