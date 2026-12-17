@@ -76,6 +76,7 @@ function createScriptedCodingLlm(capturedPrompts) {
               arguments: JSON.stringify({
                 path: 'server.mjs',
                 content: `import http from 'node:http';
+import { writeFileSync } from 'node:fs';
 const port = Number(process.env.PORT || 3000);
 export const appTitle = 'Mini MVP v2';
 export function createServer() {
@@ -89,6 +90,7 @@ export function createServer() {
   });
 }
 if (process.argv[1] && process.argv[1].endsWith('server.mjs')) {
+  writeFileSync('data.sqlite', 'runtime-file-must-not-dirty-worktree');
   createServer().listen(port, '127.0.0.1');
 }
 `,
