@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import { createRegistry } from '../desktop/cli/catalog.mjs';
 import { createNativeCoder, createNativeReader, createNativeSessions } from '../desktop/cli/native-coder.mjs';
-import { createStore } from '../lib/core/store.mjs';
+import { ProjectStore } from '../lib/core/store.mjs';
 import { createWorkflowEngine } from '../lib/agentic/workflow-engine.mjs';
 import { openProjectMemoryStore } from '../lib/agentic/memory/project-memory-store.mjs';
 import { onboardProject } from '../lib/runtime/project-onboarder.mjs';
@@ -71,13 +71,14 @@ async function runBenchBLive(launch, model) {
 
   const memoryStore = openProjectMemoryStore(path.join(dataDir, 'project-memory.sqlite'));
   const nativeSessions = createNativeSessions({ memoryStore });
-  const store = createStore(dataDir);
+  const store = new ProjectStore(dataDir);
+  await store.init();
   const receipts = [];
 
   try {
     const { commit, requirements } = await scaffoldBenchB(repoDir);
     const onboarded = await onboardProject(repoDir, { dryRun: true });
-    const project = await store.createProject({ name: 'Bench B Expense Ledger', requirements });
+    const project = await store.create({ name: 'Bench B Expense Ledger', source: requirements });
     const engine = createWorkflowEngine({
       store,
       worktreesRoot,
@@ -96,15 +97,16 @@ async function runBenchBLive(launch, model) {
         };
       },
     });
-    const draft = engine.getOrInitDraft(project.id);
+    const { draft } = engine.getWorkflowDraftState(project.id);
     draft.executionMode = 'brownfield';
     draft.targetRepoPath = repoDir;
     draft.sourceCommit = commit;
     for (const node of draft.nodes) {
       node.enabled = ['intake', 'planning', 'coding', 'api_test', 'review', 'release'].includes(node.id);
     }
-    await engine.saveDraft(project.id, draft);
-    const run = await engine.startRun({ projectId: project.id, requirements });
+    engine.saveWorkflowDraftState(project.id, { draft });
+    const started = await engine.startBrownfieldRun(project.id, { requirements, awaitCompletion: true });
+    const run = store.getRun(project.id, started.id).run;
 
     const worktreePath = run.worktreePath;
     let hiddenOk = false;
