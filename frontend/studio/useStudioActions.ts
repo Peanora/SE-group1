@@ -117,6 +117,10 @@ export function useStudioActions({
     stagePolicy?: import('./contracts').StagePolicy;
     engine: 'agentic' | 'legacy';
     workflowTemplate: 'standard' | 'fast';
+    workflowPreset?: import('./contracts').WorkflowPreset;
+    enableE2e?: boolean;
+    enableReview?: boolean;
+    enableAutoRework?: boolean;
     requirePrdApproval: boolean;
     workflowVersionId?: string;
     executionMode?: ExecutionMode;
@@ -133,7 +137,8 @@ export function useStudioActions({
       });
       closeDeliveryModal();
       await ctx.loadProject(ctx.project!.id, run.id);
-      setView(opts.requirePrdApproval && opts.workflowTemplate === 'standard' ? 'meeting' : 'execution');
+      const goMeeting = opts.requirePrdApproval && opts.workflowTemplate === 'standard' && opts.workflowPreset !== 'single_dev_mvp';
+      setView(goMeeting ? 'meeting' : 'execution');
     }, { successToast: '已启动自动开发并交付工作流', fallbackError: '启动交付失败' });
   }, [ctx, runMutation, closeDeliveryModal, setView]);
 

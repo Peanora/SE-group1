@@ -257,6 +257,7 @@ export interface WorkflowGraphDraft {
   projectId: string;
   baseVersionTag: string | null;
   executionMode: ExecutionMode;
+  workflowPreset?: WorkflowPreset;
   enableCrossCritique?: boolean;
   targetRepoPath?: string | null;
   sourceCommit?: string | null;

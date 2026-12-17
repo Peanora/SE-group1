@@ -12,6 +12,7 @@ import { factoryBinaryPath } from './lib/integrations/factory-release.mjs';
 import { createAgenticDeliveryService } from './lib/agentic/delivery.mjs';
 import { createAgenticLlm } from './lib/agentic/llm.mjs';
 import { openProjectMemoryStore } from './lib/agentic/memory/project-memory-store.mjs';
+import { openCommandTrustStore } from './lib/runtime/command-trust.mjs';
 import { createWorkflowEngine } from './lib/agentic/workflow-engine.mjs';
 import { loadEnv as loadEnvFile, respond, responseRedactors, serveStatic } from './lib/server/http-utils.mjs';
 import { createSettingsAndToolsRouter } from './lib/server/routes-settings-tools.mjs';
@@ -139,6 +140,7 @@ function resolveMemoryStore(options, store) {
 export async function createApp(options = {}) {
   const { store, agentSettings, mcpStore, teamAccess, sourceChangeService } = await initCoreServices(options);
   const { memoryStore, ownedMemoryStore } = resolveMemoryStore(options, store);
+  const commandTrustStore = options.commandTrustStore ?? openCommandTrustStore(path.join(store.directory, 'command-trust.json'));
   const sseBroker = createSseBroker({ store });
   const desktopModels = options.desktopToken && !teamAccess ? options.desktopWorkflowModels?.(agentSettings) : null;
   const deliveryOptions = buildAgenticServiceOptions(options, store, agentSettings, sseBroker);
@@ -159,6 +161,8 @@ export async function createApp(options = {}) {
     sseBroker,
     worktreesRoot: path.join(store.directory, 'worktrees'),
     memoryStore,
+    commandTrustStore,
+    mcpStore,
     resolveLlm: resolveWorkflowLlm,
     agenticDelivery,
   });
@@ -187,7 +191,7 @@ export async function createApp(options = {}) {
     projects: createProjectsRouter({
       store, sourceChangeService, factoryWorkbench, factoryDeletionLocks, projectSourceVersion,
     }),
-    agentic: createAgenticRouter({ server, store, teamAccess, agenticDelivery, sseBroker, workflowEngine, desktopModels }),
+    agentic: createAgenticRouter({ server, store, teamAccess, agenticDelivery, sseBroker, workflowEngine, desktopModels, memoryStore, commandTrustStore }),
   };
 
   server.requestTimeout = 60_000;
@@ -214,7 +218,7 @@ export async function createApp(options = {}) {
     return closing;
   };
 
-  return { server, store, memoryStore, sseBroker, workflowEngine, sourceChangeService, teamAccess, agentSettings, mcpStore, agenticDelivery, close };
+  return { server, store, memoryStore, commandTrustStore, sseBroker, workflowEngine, sourceChangeService, teamAccess, agentSettings, mcpStore, agenticDelivery, close };
 }
 
 export async function startServer(options = {}) {

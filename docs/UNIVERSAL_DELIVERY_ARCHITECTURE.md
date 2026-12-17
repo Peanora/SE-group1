@@ -1,4 +1,4 @@
-# Taskflow 通用工程接管与分级验收架构（Wave 0–Wave 6）
+# Taskflow 通用工程接管与分级验收架构（Wave 0–Wave 7）
 
 本文档记录 `feat/universal-delivery-waves` 分支围绕**诚实验收分级、通用项目接管、Playwright 通用化、动态主 Router 与双层持久记忆、统一执行器边界、以及单 Dev MVP 极简工作流接线**完成的实现与验证范围。
 
@@ -16,6 +16,7 @@
 | **Wave 4** | 统一 `AgentExecutor` 协议（原生编码优先、API Agent 清晰边界）、环境变量凭据剥离与事后边界核查、跨项目异构基准矩阵（Bench A/B/C）与假通过率记分卡 | [executor-protocol.mjs](../lib/agentic/executors/executor-protocol.mjs)、[universal-suite.mjs](../lib/agentic/benchmarks/universal-suite.mjs) | [wave4-executor-and-benchmarks.test.mjs](../tests/wave4-executor-and-benchmarks.test.mjs) |
 | **Wave 5** | 主链路接线（`multi-stack-acceptance` 真实通用 Playwright、`stage-verification` 非零依赖隔离、`native-coder` 跨运行持久化记忆、`brownfield-nodes` 摸底/监督/通用浏览器验收）与实测脚本 | [native-coder.mjs](../desktop/cli/native-coder.mjs)、[brownfield-nodes.mjs](../lib/agentic/workflow/brownfield-nodes.mjs)、[run-universal-benchmarks.mjs](../scripts/run-universal-benchmarks.mjs) | [wave5-main-loop-wiring.test.mjs](../tests/wave5-main-loop-wiring.test.mjs) |
 | **Wave 6** | 正式入口默认挂载持久记忆（`server.mjs` / `desktop/host.mjs`）、`single_dev_mvp` 一等预设与动态拓扑接线、存量 `e2e_test` 证据与干净提交临时副本隔离验证、Windows CPython FastAPI/pytest 运行支持 | [server.mjs](../server.mjs)、[host.mjs](../desktop/host.mjs)、[contracts.mjs](../lib/core/contracts.mjs)、[brownfield.mjs](../lib/agentic/brownfield.mjs)、[brownfield-nodes.mjs](../lib/agentic/workflow/brownfield-nodes.mjs)、[project-adapter.mjs](../lib/runtime/project-adapter.mjs)、[native-http-runtime.mjs](../lib/runtime/native-http-runtime.mjs) | [wave6-single-dev-mvp-wiring.test.mjs](../tests/wave6-single-dev-mvp-wiring.test.mjs) |
+| **Wave 7** | `.taskflow/project.json` 命令指纹信任授权、`mcpStore` / `mcp-client` 接入 `ProjectAdapter` 独立验收与 L2/L3 分级、存量有界自动返工（含成本止损）与仓库 `commands.e2e` 执行、Studio 前端 `single_dev_mvp` 入口/指纹授权/L1-L3/长期记忆面板 | [command-trust.mjs](../lib/runtime/command-trust.mjs)、[mcp-verifier.mjs](../lib/runtime/mcp-verifier.mjs)、[brownfield-runner.mjs](../lib/agentic/workflow/brownfield-runner.mjs)、[Modals.tsx](../frontend/studio/Modals.tsx)、[UniversalDeliveryCard.tsx](../frontend/studio/UniversalDeliveryCard.tsx) | [wave7-universal-bridges-and-rework.test.mjs](../tests/wave7-universal-bridges-and-rework.test.mjs) |
 
 ## 二、已授权真实模型实测记录（`cli-agy` / `gemini-4-neon-medium`）
 

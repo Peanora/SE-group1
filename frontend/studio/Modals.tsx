@@ -4,11 +4,14 @@ import { CloudUpload, Container, FolderGit2, FolderPlus, Play, X } from 'lucide-
 import { studioApi } from './api';
 import type {
   AppProfile,
+  CommandTrustStatus,
   ExecutionMode,
   GitRepoInspection,
   HealthInfo,
+  ProjectManifestSummary,
   RuntimeEnvironmentInfo,
   StackCatalogSnapshot,
+  WorkflowPreset,
   WorkflowVersionRecord,
 } from './types';
 
@@ -310,6 +313,10 @@ export function StartDeliveryModal({
     stagePolicy?: StagePolicy;
     engine: 'agentic' | 'legacy';
     workflowTemplate: 'standard' | 'fast';
+    workflowPreset?: WorkflowPreset;
+    enableE2e?: boolean;
+    enableReview?: boolean;
+    enableAutoRework?: boolean;
     requirePrdApproval: boolean;
     workflowVersionId?: string;
     executionMode?: ExecutionMode;
@@ -326,8 +333,13 @@ export function StartDeliveryModal({
   const [executionMode, setExecutionMode] = useState<ExecutionMode>('greenfield');
   const [targetRepoPath, setTargetRepoPath] = useState('');
   const [repoInfo, setRepoInfo] = useState<GitRepoInspection | null>(null);
+  const [repoManifest, setRepoManifest] = useState<ProjectManifestSummary | null>(null);
+  const [commandTrust, setCommandTrust] = useState<CommandTrustStatus | null>(null);
+  const [approvingCommands, setApprovingCommands] = useState(false);
   const [repoError, setRepoError] = useState('');
   const [template, setTemplate] = useState<'standard' | 'fast'>('standard');
+  const [workflowPreset, setWorkflowPreset] = useState<WorkflowPreset>('standard');
+  const [enableRepoE2e, setEnableRepoE2e] = useState(true);
   const [requirePrdApproval, setRequirePrdApproval] = useState(true);
   const [stagePolicy, setStagePolicy] = useState<StagePolicy>();
   const [lockedVersions, setLockedVersions] = useState<WorkflowVersionRecord[]>([]);
@@ -341,6 +353,8 @@ export function StartDeliveryModal({
     setInspecting(false);
     setTargetRepoPath(path);
     setRepoInfo(null);
+    setRepoManifest(null);
+    setCommandTrust(null);
     setRepoError('');
   };
   const selectVersion = (v?: WorkflowVersionRecord | null) => {
@@ -348,6 +362,7 @@ export function StartDeliveryModal({
     setExecutionMode(v?.graph.executionMode ?? 'greenfield');
     resetRepo(v?.graph.targetRepoPath ?? '');
     setTemplate('standard');
+    setWorkflowPreset('standard');
     setRequirePrdApproval(true);
     setConsented(false);
   };
@@ -375,12 +390,13 @@ export function StartDeliveryModal({
 
   const budget = health?.agenticDelivery?.budget;
   const suggestion = open && requirements ? suggestWorkflow(requirements) : null;
-  const standard = template === 'standard';
   const locked = lockedVersions.find(v => v.id === selectedVersionId);
   const meeting = locked?.graph.nodes.find(n => n.id === 'meeting' && n.enabled !== false);
+  const isSingleDevMvp = !locked && workflowPreset === 'single_dev_mvp';
+  const standard = template === 'standard' && !isSingleDevMvp;
   const canUseStages = useAgentic && standard && !selectedVersionId && executionMode === 'greenfield' && supportsStages(appProfile);
   const requireRevisionReview = canUseStages && !!stagePolicy?.origin;
-  const humanMeeting = locked ? !!meeting?.requireHumanApproval : (requirePrdApproval || requireRevisionReview);
+  const humanMeeting = locked ? !!meeting?.requireHumanApproval : (!isSingleDevMvp && (requirePrdApproval || requireRevisionReview));
   const canStart = consented && !busy && !inspecting && (useAgentic ? agenticReady : legacyReady)
     && (!selectedVersionId || Boolean(locked)) && (!canUseStages || !stageWarning(stagePolicy));
 
@@ -393,16 +409,39 @@ export function StartDeliveryModal({
     setInspecting(true);
     setRepoError('');
     try {
-      const { repo } = await studioApi.inspectGitRepo(targetRepoPath.trim());
+      const { repo, onboarding, commandTrust: trust } = await studioApi.inspectGitRepo(targetRepoPath.trim());
       if (token !== inspection.current) return;
       setRepoInfo(repo);
+      setRepoManifest(onboarding?.manifest ?? null);
+      setCommandTrust(trust ?? null);
       setTargetRepoPath(repo.repoPath);
     } catch (err) {
       if (token !== inspection.current) return;
       setRepoInfo(null);
+      setRepoManifest(null);
+      setCommandTrust(null);
       setRepoError(err instanceof Error ? err.message : 'Git 仓库检测失败');
     } finally {
       if (token === inspection.current) setInspecting(false);
+    }
+  };
+
+  const handleApproveCommands = async () => {
+    if (!repoInfo?.repoPath || !commandTrust?.currentFingerprint) return;
+    setApprovingCommands(true);
+    setRepoError('');
+    try {
+      const res = await studioApi.approveRepoCommands(repoInfo.repoPath, commandTrust.currentFingerprint);
+      setCommandTrust({
+        approved: res.approved,
+        reason: 'matched',
+        currentFingerprint: commandTrust.currentFingerprint,
+        approval: res.approval,
+      });
+    } catch (err) {
+      setRepoError(err instanceof Error ? err.message : '命令指纹授权失败');
+    } finally {
+      setApprovingCommands(false);
     }
   };
 
@@ -415,7 +454,9 @@ export function StartDeliveryModal({
     }
     await onStart({
       engine: useAgentic ? 'agentic' : 'legacy',
-      workflowTemplate: template,
+      workflowTemplate: isSingleDevMvp ? 'fast' : template,
+      ...(isSingleDevMvp ? { workflowPreset: 'single_dev_mvp', enableAutoRework: true } : {}),
+      ...(isSingleDevMvp && executionMode === 'brownfield' ? { enableE2e: enableRepoE2e, enableReview: true } : {}),
       requirePrdApproval: useAgentic && humanMeeting,
       ...(canUseStages && stagePolicy ? { stagePolicy } : {}),
       ...(useAgentic && selectedVersionId ? { workflowVersionId: selectedVersionId } : {}),
@@ -501,7 +542,34 @@ export function StartDeliveryModal({
                     {repoError && <span style={{ color: '#dc2626', fontSize: 12 }}>{repoError}</span>}
                     {repoInfo && (
                       <div className="st-callout" style={{ marginTop: 6 }}>
-                        分支 <code>{repoInfo.defaultBranch}</code> · 提交 <code>{repoInfo.sourceCommit.slice(0, 10)}</code> · {repoInfo.existingPaths.length} 个文件 · 测试命令 <code>{repoInfo.testCommands[0]?.command || 'npm test'}</code>
+                        <div>
+                          分支 <code>{repoInfo.defaultBranch}</code> · 提交 <code>{repoInfo.sourceCommit.slice(0, 10)}</code> · {repoInfo.existingPaths.length} 个文件 · 测试命令 <code>{repoManifest?.commands?.test || repoInfo.testCommands[0]?.command || 'npm test'}</code>
+                        </div>
+                        {repoManifest && (
+                          <div style={{ marginTop: 4, fontSize: 12 }}>
+                            清单形态：<code>{repoManifest.archetype || 'generic-repo'}</code>
+                            {repoManifest.languages?.length ? <> · 语言 <code>{repoManifest.languages.join(', ')}</code></> : null}
+                            {repoManifest.mcpVerifiers?.length ? <> · MCP 验收器 <code>{repoManifest.mcpVerifiers.length}</code> 项</> : null}
+                          </div>
+                        )}
+                        {commandTrust && (
+                          <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
+                            <span>
+                              清单命令指纹 <code>{commandTrust.currentFingerprint.slice(0, 12)}</code>：
+                              <strong>{commandTrust.approved ? '已授权' : '未授权自定义命令'}</strong>
+                            </span>
+                            {!commandTrust.approved && (
+                              <button
+                                type="button"
+                                className="st-btn st-btn-ghost st-btn-sm"
+                                disabled={approvingCommands || busy}
+                                onClick={() => void handleApproveCommands()}
+                              >
+                                {approvingCommands ? '授权中…' : '批准清单命令指纹'}
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -511,17 +579,36 @@ export function StartDeliveryModal({
                   <label htmlFor="automatic-workflow-template">工作流</label>
                   <select
                     id="automatic-workflow-template"
-                    value={template}
-                    disabled={!!locked || executionMode === 'brownfield'}
+                    value={isSingleDevMvp ? 'single_dev_mvp' : template}
+                    disabled={!!locked}
                     onChange={e => {
-                      const next = e.target.value === 'fast' ? 'fast' : 'standard';
+                      const val = e.target.value;
+                      if (val === 'single_dev_mvp') {
+                        setWorkflowPreset('single_dev_mvp');
+                        setTemplate('fast');
+                        setRequirePrdApproval(false);
+                        return;
+                      }
+                      setWorkflowPreset('standard');
+                      const next = val === 'fast' ? 'fast' : 'standard';
                       setTemplate(next);
                       setRequirePrdApproval(next === 'standard');
                     }}
                   >
                     <option value="standard">{locked ? '按锁定版本执行' : executionMode === 'brownfield' ? '使用流程设计器中的草稿' : '标准流程 · 先讨论需求，再分步开发'}</option>
-                    <option value="fast">快速流程 · 直接设计与开发</option>
+                    {executionMode === 'greenfield' && <option value="fast">快速流程 · 直接设计与开发</option>}
+                    {!locked && <option value="single_dev_mvp">单 Dev MVP 极简模式 · 跳过会议/设计评审，带自动返工与持久记忆</option>}
                   </select>
+                  {isSingleDevMvp && executionMode === 'brownfield' && (
+                    <label className="st-check" style={{ marginTop: 6 }}>
+                      <input
+                        type="checkbox"
+                        checked={enableRepoE2e}
+                        onChange={e => setEnableRepoE2e(e.target.checked)}
+                      />
+                      <span>启用端到端验收（优先跑清单 <code>commands.e2e</code>，否则运行通用 Edge 探针）</span>
+                    </label>
+                  )}
                   {suggestion && !selectedVersionId && executionMode === 'greenfield' && (
                     <div className="st-callout" data-testid="workflow-suggestion">
                       <strong>建议使用{suggestion.template === 'fast' ? '快速' : '标准'}流程。</strong>
