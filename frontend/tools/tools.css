@@ -894,6 +894,111 @@ body[data-taskflow-tool] :focus-visible { outline: 2px solid var(--tool-accent);
 .factory-dashboard nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .factory-dashboard nav a { display: inline-flex; align-items: center; text-decoration: none; border-radius: 8px; }
 
+/* ================= NL CHAT-TO-MCP QUICK CONNECT ================= */
+.mcp-nl-form {
+  display: flex;
+  gap: 8px;
+  padding: 14px 18px 8px;
+}
+.mcp-nl-form input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--tool-line-strong);
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--tool-ink);
+  font-size: 13px;
+}
+.mcp-nl-form input:focus {
+  outline: none;
+  border-color: var(--tool-accent);
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.12);
+}
+.mcp-nl-examples {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 18px 14px;
+  font-size: 12px;
+  color: var(--tool-muted);
+}
+.mcp-nl-chip {
+  padding: 3px 9px;
+  border: 1px solid var(--tool-line);
+  border-radius: 999px;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.mcp-nl-chip:hover {
+  border-color: var(--tool-accent-line);
+  background: var(--tool-tint);
+  color: var(--tool-accent);
+}
+.mcp-nl-preview {
+  margin: 0 18px 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--tool-accent-line);
+  border-radius: 10px;
+  background: #f8faff;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mcp-nl-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+.mcp-nl-preview-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+  color: #334155;
+}
+.mcp-nl-preview-body code {
+  font-size: 12px;
+  background: #eef2ff;
+  padding: 1px 5px;
+  border-radius: 4px;
+  word-break: break-all;
+}
+.mcp-nl-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #15803d;
+  font-size: 12px;
+}
+.mcp-nl-warn {
+  color: #b45309;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 12px;
+}
+.mcp-nl-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.mcp-nl-preview-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 @media (max-width: 1080px) {
   .mcp-content-grid { grid-template-columns: minmax(0, 1fr); }
   .mcp-preset-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

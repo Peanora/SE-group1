@@ -11,9 +11,12 @@ import { createFactoryWorkbench } from './lib/integrations/factory-workbench.mjs
 import { factoryBinaryPath } from './lib/integrations/factory-release.mjs';
 import { createAgenticDeliveryService } from './lib/agentic/delivery.mjs';
 import { createAgenticLlm } from './lib/agentic/llm.mjs';
+import { openProjectMemoryStore } from './lib/agentic/memory/project-memory-store.mjs';
+import { openCommandTrustStore } from './lib/runtime/command-trust.mjs';
 import { createWorkflowEngine } from './lib/agentic/workflow-engine.mjs';
 import { loadEnv as loadEnvFile, respond, responseRedactors, serveStatic } from './lib/server/http-utils.mjs';
 import { createSettingsAndToolsRouter } from './lib/server/routes-settings-tools.mjs';
+import { createMcpNlRouter } from './lib/server/routes-mcp-nl.mjs';
 import { createRuntimeAndStacksRouter } from './lib/server/routes-runtime.mjs';
 import { createProjectsRouter } from './lib/server/routes-projects.mjs';
 import { createAgenticRouter } from './lib/server/routes-agentic.mjs';
@@ -60,6 +63,7 @@ async function routeApiRequest(ctx, routers) {
   if (await routers.settingsTools.handleTeam(reqCtx)) return;
   if (routers.settingsTools.handleHealth({ response, segments, method })) return;
   routers.settingsTools.enforceTeamGuard({ request, response, url, method });
+  if (await routers.mcpNl.handle(reqCtx)) return;
   if (await routers.settingsTools.handleSettingsAndMcp(reqCtx)) return;
   if (await routers.runtimeStacks.handle(reqCtx)) return;
   if (segments[1] === 'projects' && segments[2] && segments[3] === 'factory') {
@@ -127,8 +131,18 @@ async function initCoreServices(options) {
   return { store, agentSettings, mcpStore, teamAccess, sourceChangeService };
 }
 
+function resolveMemoryStore(options, store) {
+  if (options.memoryStore !== undefined) {
+    return { memoryStore: options.memoryStore, ownedMemoryStore: null };
+  }
+  const owned = openProjectMemoryStore(path.join(store.directory, 'project-memory.sqlite'));
+  return { memoryStore: owned, ownedMemoryStore: owned };
+}
+
 export async function createApp(options = {}) {
   const { store, agentSettings, mcpStore, teamAccess, sourceChangeService } = await initCoreServices(options);
+  const { memoryStore, ownedMemoryStore } = resolveMemoryStore(options, store);
+  const commandTrustStore = options.commandTrustStore ?? openCommandTrustStore(path.join(store.directory, 'command-trust.json'));
   const sseBroker = createSseBroker({ store });
   const desktopModels = options.desktopToken && !teamAccess ? options.desktopWorkflowModels?.(agentSettings) : null;
   const deliveryOptions = buildAgenticServiceOptions(options, store, agentSettings, sseBroker);
@@ -148,6 +162,9 @@ export async function createApp(options = {}) {
     store,
     sseBroker,
     worktreesRoot: path.join(store.directory, 'worktrees'),
+    memoryStore,
+    commandTrustStore,
+    mcpStore,
     resolveLlm: resolveWorkflowLlm,
     agenticDelivery,
   });
@@ -172,11 +189,12 @@ export async function createApp(options = {}) {
       server, store, teamAccess, agentSettings, mcpStore, factoryWorkbench, agenticDelivery,
       isClosing: () => Boolean(closing), factoryDeletionLocks, options,
     }),
+    mcpNl: createMcpNlRouter({ server, teamAccess, mcpStore, options }),
     runtimeStacks: createRuntimeAndStacksRouter({ server, store, teamAccess, options }),
     projects: createProjectsRouter({
       store, sourceChangeService, factoryWorkbench, factoryDeletionLocks, projectSourceVersion,
     }),
-    agentic: createAgenticRouter({ server, store, teamAccess, agenticDelivery, sseBroker, workflowEngine, desktopModels }),
+    agentic: createAgenticRouter({ server, store, teamAccess, agenticDelivery, sseBroker, workflowEngine, desktopModels, memoryStore, commandTrustStore }),
   };
 
   server.requestTimeout = 60_000;
@@ -196,13 +214,14 @@ export async function createApp(options = {}) {
           await new Promise((resolve, reject) => server.close(error => (error ? reject(error) : resolve())));
         }
         teamAccess?.close();
+        ownedMemoryStore?.close?.();
         store.close?.();
       })();
     }
     return closing;
   };
 
-  return { server, store, sseBroker, workflowEngine, sourceChangeService, teamAccess, agentSettings, mcpStore, agenticDelivery, close };
+  return { server, store, memoryStore, commandTrustStore, sseBroker, workflowEngine, sourceChangeService, teamAccess, agentSettings, mcpStore, agenticDelivery, close };
 }
 
 export async function startServer(options = {}) {

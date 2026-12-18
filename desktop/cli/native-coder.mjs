@@ -20,33 +20,71 @@ function trimHandoffSummary(text) {
   return clean.length > 600 ? clean.slice(-600) : clean;
 }
 
-function createRoleMemory() {
+function resolvePersistedSeat(memoryStore, run, seatKey, meta) {
+  if (!memoryStore || !run?.projectId || !seatKey) return null;
+  return memoryStore.resolveRoleSession({
+    projectId: run.projectId,
+    role: seatKey,
+    executor: meta?.executor || 'agy',
+    model: meta?.model || '',
+    paths: meta?.paths || [],
+  });
+}
+
+function pickText(primary, secondary, fallback = '') {
+  return primary || secondary || fallback;
+}
+
+function persistSeatRelease(memoryStore, run, seatKey, meta, nextId, reset, usageMeta) {
+  if (!memoryStore || !run || !run.projectId || !seatKey || reset || !nextId) return;
+  const prev = memoryStore.getRoleSession(run.projectId, seatKey) || {};
+  const info = meta || {};
+  const tokens = usageMeta && usageMeta.inputTokens != null ? usageMeta.inputTokens : prev.contextTokens;
+  memoryStore.saveRoleSession({
+    projectId: run.projectId,
+    role: seatKey,
+    executor: pickText(info.executor, prev.executor, 'agy'),
+    sessionId: nextId,
+    model: pickText(info.model, prev.model),
+    turnCount: Number(prev.turnCount || 0) + 1,
+    contextTokens: Number(tokens || 0),
+    lastCommit: pickText(info.commit, prev.lastCommit),
+  });
+}
+
+function createRoleMemory(memoryStore = null) {
   const seats = new Map();
   const busy = new Set();
   const makeKey = (run, seatKey) => run?.projectId && run?.id && seatKey
     ? `${run.projectId}:${run.id}:${seatKey}` : null;
   return {
-    acquire(run, seatKey) {
+    acquire(run, seatKey, meta = null) {
       const fullKey = makeKey(run, seatKey);
       if (!fullKey || busy.has(fullKey)) {
-        return { conversationId: null, handoffSummary: '', release() {} };
+        return { conversationId: null, handoffSummary: '', memoryContext: '', release() {} };
       }
       busy.add(fullKey);
-      const entry = seats.get(fullKey) ?? { conversationId: null, handoffSummary: '' };
+      const persisted = resolvePersistedSeat(memoryStore, run, seatKey, meta);
+      const localEntry = seats.get(fullKey);
+      const conversationId = localEntry?.conversationId ?? (persisted?.action === 'resume' ? persisted.session?.sessionId ?? null : null);
+      const handoffSummary = localEntry?.handoffSummary ?? '';
+      const memoryContext = persisted?.promptContext || '';
       let released = false;
       return {
-        conversationId: entry.conversationId,
-        handoffSummary: entry.handoffSummary,
-        release(nextId, reset = false, handoffSummary = '') {
+        conversationId,
+        handoffSummary,
+        memoryContext,
+        release(nextId, reset = false, nextHandoff = '', usageMeta = null) {
           if (released) return;
           released = true;
           busy.delete(fullKey);
           if (reset) {
-            if (handoffSummary) seats.set(fullKey, { conversationId: null, handoffSummary });
+            if (nextHandoff) seats.set(fullKey, { conversationId: null, handoffSummary: nextHandoff });
             else seats.delete(fullKey);
           } else if (typeof nextId === 'string' && nextId) {
             seats.set(fullKey, { conversationId: nextId, handoffSummary: '' });
           }
+          persistSeatRelease(memoryStore, run, seatKey, meta, nextId, reset, usageMeta);
         },
       };
     },
@@ -59,9 +97,9 @@ function createRoleMemory() {
 
 // Taskflow owns routing and cancellation. No renderer access to the process,
 // raw command stream, server thread IDs, account or absolute workspace paths.
-export function createNativeSessions() {
+export function createNativeSessions({ memoryStore = null } = {}) {
   const active = new Map();
-  const memory = createRoleMemory();
+  const memory = createRoleMemory(memoryStore);
   function open(run, task, model, cwd, provider) {
     const id = randomUUID();
     const ac = new AbortController();
@@ -97,7 +135,7 @@ export function createNativeSessions() {
   const matches = (item, projectId, runId) => Boolean(projectId && runId && item?.projectId === projectId && item.runId === runId);
   return {
     open,
-    acquireSeat: (run, seatKey) => memory.acquire(run, seatKey),
+    acquireSeat: (run, seatKey, meta) => memory.acquire(run, seatKey, meta),
     list: (projectId, runId) => [...active.values()].filter(s => matches(s, projectId, runId)).map(s => structuredClone(s.info)),
     async steer(projectId, runId, id, text) {
       const item = active.get(id);
@@ -113,11 +151,12 @@ export function createNativeSessions() {
   };
 }
 
-function nativePrompt({ messages, nativeTask }, resumed = false, handoffSummary = '') {
+function nativePrompt({ messages, nativeTask }, resumed = false, handoffSummary = '', memoryContext = '') {
   return [
     resumed
       ? 'Session context: continuing your developer seat in a fresh isolated workspace copy containing the latest integrated files. Inspect current files before editing.'
       : (handoffSummary ? 'Prior seat handoff (fresh session after context cap): ' + handoffSummary : ''),
+    !resumed && memoryContext ? memoryContext : '',
     ...messages.map(m => m.content),
     'Execution: use your native tools in this directory. The host handles independent verification after you return.',
     'Do not emit virtual tool calls. Add or edit UTF-8 text files only. Do not delete, rename or create links.',
@@ -144,11 +183,11 @@ function makeReceipt(meta, purpose, error = null) {
 function releaseSeatWithCap(seat, response, fallbackId, softCap) {
   const inputTokens = Number(response?.usage?.inputTokens ?? 0);
   if (softCap > 0 && inputTokens >= softCap) {
-    seat.release(null, true, trimHandoffSummary(response?.text));
+    seat.release(null, true, trimHandoffSummary(response?.text), response?.usage);
     return;
   }
   const nextId = response?.conversationId ?? fallbackId;
-  seat.release(nextId ?? null, !nextId);
+  seat.release(nextId ?? null, !nextId, '', response?.usage);
 }
 
 async function invokeWithSeat(invoke, seat, buildArgs, signal, softCap = DEFAULT_SEAT_CONTEXT_SOFT_CAP) {
@@ -186,7 +225,8 @@ export function createNativeCoder({ launch, model, reasoningEffort, run, nativeS
       if (!nativeTask) throw Error('原生编码需要工作流提供隔离工作区。');
       const meta = { start: Date.now(), model, transport: agy ? 'antigravity-cli' : 'codex-app-server' };
       const seatKey = agy ? 'dev:' + (nativeTask.owner || nativeTask.taskId || 'coding') : null;
-      const seat = nativeSessions.acquireSeat?.(run, seatKey) ?? { conversationId: null, handoffSummary: '', release() {} };
+      const seat = nativeSessions.acquireSeat?.(run, seatKey, { executor: agy ? 'agy' : 'codex', model, paths: nativeTask.writePaths })
+        ?? { conversationId: null, handoffSummary: '', memoryContext: '', release() {} };
       try {
         const result = await withNativeCopy(nativeTask, signal, async cwd => {
           const session = nativeSessions.open(run, nativeTask, model, cwd, agy ? 'Antigravity' : 'Codex');
@@ -194,7 +234,7 @@ export function createNativeCoder({ launch, model, reasoningEffort, run, nativeS
           const runSignal = signal ? AbortSignal.any([signal, session.signal]) : session.signal;
           try {
             const response = await invokeWithSeat(invoke, seat, (resumeConversationId, handoff) => ({
-              launch, cwd, model, reasoningEffort, prompt: nativePrompt(opts, Boolean(resumeConversationId), handoff),
+              launch, cwd, model, reasoningEffort, prompt: nativePrompt(opts, Boolean(resumeConversationId), handoff, seat.memoryContext || ''),
               ...(resumeConversationId ? { resumeConversationId } : {}),
               signal: runSignal,
               onEvent: session.onEvent, onReady: session.onReady, onUsage: update => Object.assign(meta, update),
@@ -239,12 +279,13 @@ function readerSeatKey(role, scope, purpose) {
   return nodeId;
 }
 
-function readerPrompt(scope, body, resumed) {
+function readerPrompt(scope, body, resumed, memoryContext = '') {
   const lead = scope.repoPath || scope.files?.length
     ? 'Inspect the relevant files in this snapshot before deciding. Distinguish existing behavior from requested changes. Cite only evidence permitted by the output contract. Read-only: do NOT edit files or run shell commands.'
     : 'This is a new project with no code yet. Use the supplied requirements. Read-only: do NOT edit files or run shell commands.';
   return [
     resumed ? 'Session context: continuing your read-only analyst seat on the current workspace snapshot.' : '',
+    !resumed && memoryContext ? memoryContext : '',
     lead,
     buildPrompt(body, true),
   ].filter(Boolean).join('\n');
@@ -269,7 +310,8 @@ export function createNativeReader({ launch, model, reasoningEffort, run, role, 
       const meta = { start: Date.now(), role, model, transport, commit: scope.commit };
       const task = { nodeId: scope.nodeId, taskId: purpose || scope.nodeId, readOnly: true };
       const seatKey = agy ? readerSeatKey(role, scope, purpose) : null;
-      const seat = nativeSessions.acquireSeat?.(run, seatKey) ?? { conversationId: null, release() {} };
+      const seat = nativeSessions.acquireSeat?.(run, seatKey, { executor: agy ? 'agy' : 'codex', model, commit: scope.commit })
+        ?? { conversationId: null, memoryContext: '', release() {} };
       try {
         const result = await withReadOnlyCopy(scope, signal, async cwd => {
           const session = nativeSessions.open(run, task, model, cwd, agy ? 'Antigravity' : 'Codex');
@@ -279,7 +321,7 @@ export function createNativeReader({ launch, model, reasoningEffort, run, role, 
             const response = await invokeWithSeat(invoke, seat, resumeConversationId => ({
               launch, cwd, model, reasoningEffort, readOnly: true, outputSchema: opts.outputSchema,
               ...(resumeConversationId ? { resumeConversationId } : {}),
-              prompt: readerPrompt(scope, body, Boolean(resumeConversationId)),
+              prompt: readerPrompt(scope, body, Boolean(resumeConversationId), seat.memoryContext || ''),
               signal: runSignal,
               onEvent: session.onEvent, onReady: session.onReady, onUsage: update => Object.assign(meta, update),
             }), runSignal);

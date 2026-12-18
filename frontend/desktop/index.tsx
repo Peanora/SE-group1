@@ -63,6 +63,7 @@ import { MarkdownBody } from './MarkdownBody';
 import { resolveSelectionInfo } from './ModelPicker';
 import { planTitle, WorkflowControls } from './WorkflowControls';
 import { ContextMeter } from './ContextMeter';
+import { ChatMcpConnectCard, tryParseChatMcpIntent, type ChatMcpIntent, type ChatMcpResult } from './ChatMcpConnectCard';
 import { Materials } from './materials/Materials';
 import { Turn } from './assistant/Turn';
 import { Grant } from './assistant/Grant';
@@ -173,6 +174,8 @@ function App({
   const [scrolledUp, setScrolledUp] = useState(false);
   const [copied, setCopied] = useState('');
   const [dragging, setDragging] = useState(false);
+  const [chatMcpIntent, setChatMcpIntent] = useState<ChatMcpIntent | null>(null);
+  const [chatMcpResult, setChatMcpResult] = useState<ChatMcpResult | null>(null);
   const [uploads,setUploads]=useState<Upload[]>([]);
   const drafts = useRef(new Map<string, { text: string; file: string;uploads:Upload[] }>());
   const [busy, setBusy] = useState(false);
@@ -550,6 +553,20 @@ function App({
       agent.merge(next);
     });
   }
+  async function submitAutoChat(text: string) {
+    try {
+      const owner = pid ?? await create(text, undefined, undefined, true);
+      agent.merge(await quick.submit(owner, text));
+      setDraft('');
+      setSourceName('');
+      setUploads([]);
+      following.current = true;
+    } catch (error) {
+      setDraft(text);
+      setUploads(uploads);
+      throw error;
+    }
+  }
   async function send() {
     if (!canSend) return;
     const text = inputText;
@@ -561,18 +578,16 @@ function App({
       return;
     }
     if (mode === 'auto') {
-      try {
-        const owner = pid ?? await create(text, undefined, undefined, true);
-        agent.merge(await quick.submit(owner, text));
-        setDraft('');
-        setSourceName('');
-        setUploads([]);
-        following.current = true;
-      } catch (error) {
-        setDraft(draft);
-        setUploads(uploads);
-        throw error;
+      if (!quick.pending && uploads.length === 0) {
+        const mcpDetected = await tryParseChatMcpIntent(text, dir);
+        if (mcpDetected) {
+          setChatMcpIntent(mcpDetected);
+          setChatMcpResult(null);
+          setDraft('');
+          return;
+        }
       }
+      await submitAutoChat(text);
       return;
     }
     if (!pid) {
@@ -1176,6 +1191,20 @@ function App({
                   const cli=catalog?.localClis.find(c=>c.id==='codex-local'&&c.configured);
                   if(cli) updateTeamSelection({targetId:cli.id,model:cli.defaultModel||cli.model,executor:'native'});
                 }}/>}
+              <ChatMcpConnectCard
+                intent={chatMcpIntent}
+                result={chatMcpResult}
+                onDismiss={() => { setChatMcpIntent(null); setChatMcpResult(null); }}
+                onSendAsChat={rawText => {
+                  setChatMcpIntent(null);
+                  setChatMcpResult(null);
+                  void perform(() => submitAutoChat(rawText));
+                }}
+                onCompleted={res => {
+                  setChatMcpIntent(null);
+                  setChatMcpResult(res);
+                }}
+              />
               <div className="composer">
                 {mode==='auto' && (quick.pending||quick.detached) && <div className="replyContext">
                   <span>{quick.pending?'回答上一条提问':'作为新任务发送'}</span>

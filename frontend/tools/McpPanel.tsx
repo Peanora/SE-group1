@@ -75,6 +75,18 @@ export interface McpPreset {
 
 export const MCP_PRESETS: McpPreset[] = [
   {
+    id: 'unity-mcp',
+    vendor: 'Unity 6 编辑器',
+    badge: 'Unity',
+    tone: 'violet',
+    transport: 'stdio',
+    defaultName: 'Unity 6 Live Editor MCP',
+    command: 'unity',
+    args: ['mcp', '--no-banner'],
+    hint: '连接本机运行中的 Unity 6 编辑器（需安装 com.unity.pipeline），支持实时编译、搭景、EditMode 测试与 PlayMode 截屏。',
+    needsAuth: false,
+  },
+  {
     id: 'github-http',
     vendor: 'GitHub（远程）',
     badge: 'GitHub',
@@ -727,6 +739,157 @@ function McpServerRow({
   );
 }
 
+interface ParsedMcpIntent {
+  ok: boolean;
+  error?: string;
+  summary?: string;
+  draft?: McpServerRecord;
+  warnings?: string[];
+  detectedHost?: { unityCliFound: boolean; unityCliPath: string; extractedRepoPath: string };
+  suggestedManifestVerifiers?: Array<{ id: string; serverId: string; tool: string; level: string }>;
+  syncRepoPath?: string;
+  requiresConfirmation?: boolean;
+}
+
+interface QuickAddResponse {
+  ok: boolean;
+  server: McpServerRecord | null;
+  probe: McpLastTest | null;
+  snapshot: McpSnapshot;
+  manifestSynced: { ok: boolean; path: string; mcpTools: string[]; mcpVerifierCount: number } | null;
+}
+
+function McpChatQuickConnect({
+  disabled,
+  onAdded,
+}: {
+  disabled: boolean;
+  onAdded: (res: QuickAddResponse) => void;
+}) {
+  const [prompt, setPrompt] = useState('');
+  const [parsing, setParsing] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [parsed, setParsed] = useState<ParsedMcpIntent | null>(null);
+  const [syncManifest, setSyncManifest] = useState(true);
+  const [localErr, setLocalErr] = useState('');
+
+  async function handleParse(e: FormEvent) {
+    e.preventDefault();
+    if (!prompt.trim()) return;
+    setParsing(true);
+    setLocalErr('');
+    try {
+      const res = await apiJson<ParsedMcpIntent>('/api/mcp-servers/parse-intent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt }),
+      });
+      setParsed(res);
+      setSyncManifest(Boolean(res.syncRepoPath && res.suggestedManifestVerifiers?.length));
+      if (!res.ok) setLocalErr(res.error || '未能解析出 MCP 配置');
+    } catch (err) {
+      setLocalErr(err instanceof Error ? err.message : '解析失败');
+    } finally {
+      setParsing(false);
+    }
+  }
+
+  async function handleConfirm() {
+    if (!parsed?.ok || !parsed.draft) return;
+    setConfirming(true);
+    setLocalErr('');
+    try {
+      const res = await apiJson<QuickAddResponse>('/api/mcp-servers/quick-add', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          server: parsed.draft,
+          runProbe: true,
+          ...(syncManifest && parsed.syncRepoPath ? {
+            syncManifestRepoPath: parsed.syncRepoPath,
+            manifestVerifiers: parsed.suggestedManifestVerifiers ?? [],
+          } : {}),
+        }),
+      });
+      setParsed(null);
+      setPrompt('');
+      onAdded(res);
+    } catch (err) {
+      setLocalErr(err instanceof Error ? err.message : '接入失败');
+    } finally {
+      setConfirming(false);
+    }
+  }
+
+  return (
+    <section className="mcp-card mcp-nl-card" aria-label="一句话对话接入 MCP">
+      <div className="mcp-card-head">
+        <div>
+          <h2><Sparkles size={15} className="mcp-h2-ico" /> 一句话对话接入 MCP</h2>
+          <p>直接描述要接的工具（如「帮我接本机 Unity MCP，项目在 E:\GameDev\TaskflowFighter3D」）或粘贴 URL / npx 命令，先预览确认再加密接入</p>
+        </div>
+      </div>
+      <form className="mcp-nl-form" onSubmit={e => void handleParse(e)}>
+        <input
+          id="mcp-nl-input"
+          type="text"
+          value={prompt}
+          disabled={disabled || parsing || confirming}
+          onChange={e => setPrompt(e.target.value)}
+          placeholder="例如：帮我接上本机 Unity MCP，项目在 E:\GameDev\TaskflowFighter3D"
+        />
+        <button type="submit" className="mcp-btn mcp-btn-primary" disabled={disabled || parsing || confirming || !prompt.trim()}>
+          {parsing ? <Loader2 size={13} className="mcp-spin" /> : <Sparkles size={13} />} 解析配置
+        </button>
+      </form>
+      <div className="mcp-nl-examples">
+        <span>快捷示例：</span>
+        <button type="button" className="mcp-nl-chip" onClick={() => setPrompt('帮我接上本机 Unity MCP，项目在 E:\\GameDev\\TaskflowFighter3D')}>本机 Unity MCP</button>
+        <button type="button" className="mcp-nl-chip" onClick={() => setPrompt('帮我接 Playwright MCP')}>Playwright 浏览器</button>
+        <button type="button" className="mcp-nl-chip" onClick={() => setPrompt('帮我接 Context7 文档 MCP')}>Context7 文档</button>
+      </div>
+      {localErr && <p className="mcp-row-err" style={{ margin: '0 18px 14px' }}>{localErr}</p>}
+      {parsed?.ok && parsed.draft && (
+        <div className="mcp-nl-preview" role="region" aria-label="待确认的 MCP 接入配置">
+          <div className="mcp-nl-preview-head">
+            <strong>{parsed.summary}</strong>
+            <span className="mcp-proto-tag">{parsed.draft.transport === 'http' ? 'Streamable HTTP' : 'Stdio 命令行'}</span>
+          </div>
+          <div className="mcp-nl-preview-body">
+            <div><span>ID / 名称：</span><code>{parsed.draft.id}</code> · {parsed.draft.name}</div>
+            <div>
+              <span>执行目标：</span>
+              <code>
+                {parsed.draft.transport === 'http'
+                  ? parsed.draft.url
+                  : `${parsed.draft.command} ${(parsed.draft.args ?? []).join(' ')}`.trim()}
+              </code>
+            </div>
+            {parsed.detectedHost?.unityCliFound && parsed.draft.presetId === 'unity-mcp' && (
+              <div className="mcp-nl-ok"><CheckCircle2 size={12} /> 已自动定位本机 Unity CLI：<code>{parsed.detectedHost.unityCliPath}</code></div>
+            )}
+            {parsed.warnings?.map(w => (
+              <div key={w} className="mcp-nl-warn">{w}</div>
+            ))}
+            {parsed.syncRepoPath && (parsed.suggestedManifestVerifiers?.length ?? 0) > 0 && (
+              <label className="mcp-nl-checkbox">
+                <input type="checkbox" checked={syncManifest} onChange={e => setSyncManifest(e.target.checked)} />
+                同步写入 <code>{parsed.syncRepoPath}\.taskflow\project.json</code> 的 Unity MCP 验收器（{parsed.suggestedManifestVerifiers!.length} 项）
+              </label>
+            )}
+          </div>
+          <div className="mcp-nl-preview-actions">
+            <button type="button" className="mcp-btn" disabled={confirming} onClick={() => setParsed(null)}>取消</button>
+            <button type="button" id="mcp-nl-confirm" className="mcp-btn mcp-btn-primary" disabled={confirming} onClick={() => void handleConfirm()}>
+              {confirming ? <Loader2 size={13} className="mcp-spin" /> : <Wifi size={13} />} 确认接入并测活
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function McpManagerPanel() {
   const [snapshot, setSnapshot] = useState<McpSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
@@ -831,6 +994,25 @@ export function McpManagerPanel() {
 
       <div className="mcp-content-grid">
         <div className="mcp-main-stack">
+          <McpChatQuickConnect
+            disabled={busy || !snapshot}
+            onAdded={res => {
+              setSnapshot(res.snapshot);
+              const name = res.server?.name || 'MCP 服务';
+              const probeText = res.probe?.ok
+                ? `已连通（发现 ${res.probe.toolCount} 个工具 · ${res.probe.latencyMs}ms）`
+                : `已保存，但当前探测未通过：${res.probe?.error || '请确认目标服务/编辑器已启动'}`;
+              const manifestText = res.manifestSynced ? `；已同步写入 ${res.manifestSynced.path}` : '';
+              if (res.probe?.ok) {
+                setError('');
+                setNotice(`已接入「${name}」：${probeText}${manifestText}`);
+              } else {
+                setNotice(`已保存「${name}」${manifestText}`);
+                setError(probeText);
+              }
+            }}
+          />
+
           <section className="mcp-card" aria-label="快捷接入 MCP 服务">
             <div className="mcp-card-head">
               <div>

@@ -5,6 +5,7 @@ import type {
   AuditEventRecord,
   AutomaticDeliveryStatus,
   CheckpointRecord,
+  CommandTrustStatus,
   ExecutionMode,
   GitRepoInspection,
   HealthInfo,
@@ -12,8 +13,11 @@ import type {
   NodePromptEntry,
   NodeTrace,
   ProjectDetail,
+  ProjectManifestSummary,
+  ProjectMemoryEntry,
   ProjectSummary,
   RetryNodeRequest,
+  RoleSessionRecord,
   RollbackCheckpointRequest,
   RunRecord,
   RuntimeEnvironmentInfo,
@@ -21,6 +25,7 @@ import type {
   WorkflowDraftResponse,
   WorkflowGraphDraft,
   WorkflowModelSelection,
+  WorkflowPreset,
   WorkflowVersionRecord,
 } from './types';
 
@@ -92,6 +97,10 @@ export const studioApi = {
       modelSelection?: WorkflowModelSelection;
       engine?: 'agentic' | 'legacy';
       workflowTemplate?: 'standard' | 'fast';
+      workflowPreset?: WorkflowPreset;
+      enableE2e?: boolean;
+      enableReview?: boolean;
+      enableAutoRework?: boolean;
       requirePrdApproval?: boolean;
       workflowVersionId?: string;
       assistantTicket?: { turnId: string; ticket: string };
@@ -114,6 +123,10 @@ export const studioApi = {
         ...(payload.workflowVersionId ? { workflowVersionId: payload.workflowVersionId } : {}),
         ...(payload.assistantTicket ? { assistantTicket: payload.assistantTicket } : {}),
         ...(payload.executionMode ? { executionMode: payload.executionMode } : {}),
+        ...(payload.workflowPreset ? { workflowPreset: payload.workflowPreset } : {}),
+        ...(typeof payload.enableE2e === 'boolean' ? { enableE2e: payload.enableE2e } : {}),
+        ...(typeof payload.enableReview === 'boolean' ? { enableReview: payload.enableReview } : {}),
+        ...(typeof payload.enableAutoRework === 'boolean' ? { enableAutoRework: payload.enableAutoRework } : {}),
         ...(payload.targetRepoPath ? { targetRepoPath: payload.targetRepoPath } : {}),
         ...(payload.sourceCommit ? { sourceCommit: payload.sourceCommit } : {}),
         automaticDelivery: {
@@ -140,10 +153,24 @@ export const studioApi = {
       body: JSON.stringify({ label }),
     }),
   inspectGitRepo: (repoPath: string, expectedCommit?: string | null) =>
-    requestJson<{ repo: GitRepoInspection }>('/api/git-repos/inspect', {
+    requestJson<{
+      repo: GitRepoInspection;
+      onboarding?: { manifest: ProjectManifestSummary } | null;
+      commandTrust?: CommandTrustStatus | null;
+    }>('/api/git-repos/inspect', {
       method: 'POST',
       body: JSON.stringify({ repoPath, ...(expectedCommit !== undefined ? { expectedCommit } : {}) }),
     }),
+  approveRepoCommands: (repoPath: string, fingerprint: string) =>
+    requestJson<{ approved: boolean; approval: CommandTrustStatus['approval'] }>('/api/git-repos/approve-commands', {
+      method: 'POST',
+      body: JSON.stringify({ repoPath, fingerprint }),
+    }),
+  getProjectMemory: (projectId: string) =>
+    requestJson<{ entries: ProjectMemoryEntry[]; sessions: RoleSessionRecord[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/memory`,
+      { cache: 'no-store' },
+    ),
   listCheckpoints: (projectId: string, runId: string) =>
     requestJson<{ checkpoints: CheckpointRecord[] }>(
       `/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/checkpoints`,

@@ -182,7 +182,7 @@ test('End-to-End Delivery: sdk-library (ts-npm-sdk) passes clean-room package in
   }
 });
 
-test('End-to-End Delivery: browser-extension (edge-chrome-extension) passes MV3 validation & ZIP reverify', async () => {
+test('End-to-End Delivery: browser-extension (edge-chrome-extension) reports L2 MV3 static check honestly instead of faking L3 E2E', async () => {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'tf-e2e-ext-'));
   try {
     const appProfile = { archetypeId: 'browser-extension', stackId: 'edge-chrome-extension', runtimeMode: 'auto' };
@@ -223,7 +223,11 @@ test('End-to-End Delivery: browser-extension (edge-chrome-extension) passes MV3 
       }),
     });
 
-    assert.equal(result.status, 'completed', `Extension delivery failed: ${result.error}`);
+    assert.equal(result.status, 'failed');
+    assert.match(result.error || '', /核心需求验证/u);
+    assert.equal(result.integrationReport?.layers?.[2]?.isRealBrowserE2e, false);
+    assert.doesNotMatch(result.integrationReport?.layers?.[2]?.name || '', /真实 Edge 桌面端到端/u);
+    assert.equal(result.integrationReport?.verificationLevel?.level, 'L2_ENGINEERING');
     assert.equal(result.releaseVerification?.status, 'checks_passed');
     assert.equal(hasVerifiedArchive(result.delivery, result.releaseVerification, appProfile), true);
   } finally {
@@ -231,7 +235,7 @@ test('End-to-End Delivery: browser-extension (edge-chrome-extension) passes MV3 
   }
 });
 
-test('End-to-End Delivery: web-game (web-canvas-game) passes static-web HTTP 200 & ZIP reverify', async () => {
+test('End-to-End Delivery: web-game (web-canvas-game) smoke probe without real Playwright reports L2 honestly and blocks fake L3 release', async () => {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), 'tf-e2e-game-'));
   try {
     const appProfile = { archetypeId: 'web-game', stackId: 'web-canvas-game', runtimeMode: 'auto' };
@@ -272,7 +276,11 @@ test('End-to-End Delivery: web-game (web-canvas-game) passes static-web HTTP 200
       }),
     });
 
-    assert.equal(result.status, 'completed', `Web-game delivery failed: ${result.error}`);
+    assert.equal(result.status, 'failed');
+    assert.match(result.error || '', /核心需求验证/u);
+    assert.equal(result.integrationReport?.layers?.[2]?.isRealBrowserE2e, false);
+    assert.match(result.integrationReport?.layers?.[2]?.name || '', /首页 HTTP 探活检查/u);
+    assert.equal(result.integrationReport?.verificationLevel?.level, 'L2_ENGINEERING');
     assert.equal(result.releaseVerification?.status, 'checks_passed');
     assert.equal(result.releaseVerification?.coldStart?.httpStatus, 200);
     assert.equal(hasVerifiedArchive(result.delivery, result.releaseVerification, appProfile), true);

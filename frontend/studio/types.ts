@@ -1041,12 +1041,71 @@ export interface ArchiveManifest {
   verifyCommand: string;
 }
 
+export interface ProjectManifestSummary {
+  version?: number;
+  name?: string;
+  archetype?: string;
+  languages?: string[];
+  frameworks?: string[];
+  commands?: Record<string, string | number | null | undefined>;
+  commandsFingerprint?: string;
+  mcpTools?: string[];
+  mcpVerifiers?: Array<{ id: string; serverId: string; tool: string; level?: string }>;
+  unverifiedScopes?: string[];
+}
+
+export interface CommandTrustStatus {
+  approved: boolean;
+  reason?: string;
+  currentFingerprint: string;
+  approval?: { repoPath: string; fingerprint: string; approvedBy: string; approvedAt: string } | null;
+}
+
+export interface ProjectMemoryEntry {
+  id: string;
+  projectId: string;
+  role: string;
+  category: string;
+  modulePath: string;
+  title: string;
+  content: string;
+  sourceRunId?: string | null;
+  createdAt: string;
+}
+
+export interface RoleSessionRecord {
+  projectId: string;
+  role: string;
+  executor: string;
+  sessionId: string;
+  model: string;
+  turnCount: number;
+  contextTokens: number;
+  lastCommit: string;
+  updatedAt: string;
+}
+
+export interface McpVerificationSummary {
+  ok: boolean;
+  skipped?: boolean;
+  executed: number;
+  passedCount: number;
+  failedCount: number;
+  highestLevel?: string | null;
+  results: Array<{ id: string; serverId: string; tool: string; level: string; ok: boolean; summary: string }>;
+}
+
 export interface RunRecord {
   stagePolicy?: import('./contracts').StagePolicy;
   coordination?: import('./contracts').StageCoordination;
   stageHistory?: import('./contracts').StageCoordination[];
   stageCommands?: (import('./contracts').StageCommand & { id: string; error?: string; receivedAt?: string })[];
   modelSelection?: WorkflowModelPlan;
+  verificationLevel?: import('./contracts').VerificationLevelAssessment | null;
+  topologyDecision?: { mode: string; action?: string; maxConcurrency?: number; reason?: string } | null;
+  projectManifest?: ProjectManifestSummary | null;
+  mcpVerification?: McpVerificationSummary | null;
+  autoReworkCount?: number;
   id: string;
   projectId: string;
   mode?: string;

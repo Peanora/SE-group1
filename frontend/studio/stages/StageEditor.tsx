@@ -3,10 +3,14 @@ import type { AppProfile, RunRecord } from '../types';
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
 
 type Props = { value?: StagePolicy; change: (policy?: StagePolicy) => void; previous?: RunRecord | null };
-export const supportsStages = (profile?: AppProfile) => !profile || (
-  profile.archetypeId === 'web-fullstack' && profile.stackId === 'node-zero-dep-web'
-  && (profile.effectiveRuntimeMode ?? profile.runtimeMode) !== 'docker'
-);
+export const supportsStages = (profile?: AppProfile) => {
+  if (!profile) return true;
+  const supportedArchetypes = new Set([
+    'web-fullstack', 'api-service', 'frontend-spa', 'cli-tool',
+    'worker-etl', 'sdk-library', 'bot-mcp', 'web-game', 'browser-extension',
+  ]);
+  return !profile.archetypeId || supportedArchetypes.has(profile.archetypeId);
+};
 const defaultPolicy: StagePolicy = { enabled: true, version: 1, maxDevelopers: 2, startWhen: 'quick', stages: [], failFast: false };
 export const rules = { contract: '依赖已锁定约定', quick: '上一版快检通过', verified: '上一版独立验收通过', custom: '按任务分别指定' };
 const priorities = ['优先', '常规', '稍后'];

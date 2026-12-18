@@ -257,6 +257,7 @@ export interface WorkflowGraphDraft {
   projectId: string;
   baseVersionTag: string | null;
   executionMode: ExecutionMode;
+  workflowPreset?: WorkflowPreset;
   enableCrossCritique?: boolean;
   targetRepoPath?: string | null;
   sourceCommit?: string | null;
@@ -449,6 +450,42 @@ export const BLOCKER_STATUSES = [
   'superseded',
 ] as const;
 export type BlockerStatus = (typeof BLOCKER_STATUSES)[number];
+
+export const VERIFICATION_LEVELS = [
+  'L1_EXECUTION',
+  'L2_ENGINEERING',
+  'L3_DOMAIN_ACCEPTANCE',
+] as const;
+export type VerificationLevel = (typeof VERIFICATION_LEVELS)[number];
+
+export const ASSERTION_SCOPES = ['invariant', 'stage_scoped'] as const;
+export type AssertionScope = (typeof ASSERTION_SCOPES)[number];
+
+export const TOPOLOGY_MODES = [
+  'single_agent',
+  'parallel_recon',
+  'contract_first',
+  'parallel_worktree',
+  'serial_conflict_recovery',
+  'diagnostic_assist',
+  'roundtable_review',
+] as const;
+export type TopologyMode = (typeof TOPOLOGY_MODES)[number];
+
+export const WORKFLOW_PRESETS = [
+  'standard',
+  'single_dev_mvp',
+] as const;
+export type WorkflowPreset = (typeof WORKFLOW_PRESETS)[number];
+
+export interface VerificationLevelAssessment {
+  level: VerificationLevel;
+  label: string;
+  verifiedScopes: string[];
+  unverifiedScopes: string[];
+  degradedChecks: string[];
+  realBrowserExecuted: boolean;
+}
 
 export interface StepEvidenceRecord {
   stepIndex: number;

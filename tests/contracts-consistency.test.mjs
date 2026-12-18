@@ -32,6 +32,10 @@ test('frontend/studio/contracts.ts matches lib/core/contracts.mjs runtime enums 
     'CRITIQUE_SEVERITIES',
     'PARALLEL_WORKER_STATUSES',
     'LOG_LEVELS',
+    'VERIFICATION_LEVELS',
+    'ASSERTION_SCOPES',
+    'TOPOLOGY_MODES',
+    'WORKFLOW_PRESETS',
   ];
 
   for (const key of sharedConstants) {

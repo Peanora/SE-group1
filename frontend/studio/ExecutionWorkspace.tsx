@@ -22,6 +22,7 @@ import { currentStage, stageName } from './ExecutionFlowChart';
 import { NodeInspector } from './NodeInspector';
 import { deriveDiagnostics, DiagnosticActionCard } from './DiagnosticActionCard';
 import { DeliverySummaryPanel } from './DeliverySummaryPanel';
+import { UniversalDeliveryCard } from './UniversalDeliveryCard';
 import { TestReportPanel, type ReportRetry } from './panels/TestReportPanel';
 import { ArchiveManifestCard, BrownfieldDiffCard, IterateCard, PreviewBanner, RunUsageArchive } from './DeliveryArtifactsCard';
 import { analyzeRunDiagnosis, stagePhrase, type RunDiagnosisModel } from './failure-diagnosis';
@@ -632,6 +633,7 @@ export function ExecutionView({
       />
 
       <BrownfieldDiffCard run={run} busy={busy} onMergeBranch={onMergeBranch} />
+      <UniversalDeliveryCard projectId={project.id} run={run} />
 
       {previewActive && previewUrl && (
         <PreviewBanner previewUrl={previewUrl} busy={busy} onStop={() => onTogglePreview(false)} />

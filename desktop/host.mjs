@@ -13,6 +13,7 @@ import { createRegistry } from './cli/catalog.mjs';
 import { createSessions } from './cli/sessions.mjs';
 import { createDesktopWorkflows } from './cli/workflow.mjs';
 import { createNativeSessions } from './cli/native-coder.mjs';
+import { openProjectMemoryStore } from '../lib/agentic/memory/project-memory-store.mjs';
 import { knownContextWindowForModel, normalizeEffort } from './cli/discovery-meta.mjs';
 
 let app;
@@ -26,8 +27,16 @@ const send = (data) => {
 };
 
 const registry = createRegistry();
-const nativeSessions = createNativeSessions();
+let memoryStore = null;
+let nativeSessions = createNativeSessions();
 const sessions = createSessions(registry, (terminal) => send({ terminal }));
+
+function initDesktopMemory(dataDir) {
+  memoryStore?.close?.();
+  memoryStore = openProjectMemoryStore(path.join(dataDir, 'project-memory.sqlite'));
+  nativeSessions = createNativeSessions({ memoryStore });
+  return memoryStore;
+}
 function terminalRequest(p) {
   if (p.op === 'running') return sessions.running();
   if (p.op === 'list') return { agents: registry.view(), sessions: sessions.list(p.owner) };
@@ -222,6 +231,7 @@ async function stop() {
     app.server.closeAllConnections();
     await app.close();
   }
+  memoryStore?.close?.();
   process.exit(0);
 }
 process.on('disconnect', stop);
@@ -231,8 +241,10 @@ process.on('message', async (message) => {
     if (message.stop) return await stop();
     if (message.start && !app) {
       await registry.refresh();
+      const desktopMemory = initDesktopMemory(message.start.dataDir);
       app = await startServer({
         desktopCli: registry,
+        memoryStore: desktopMemory,
         desktopWorkflowModels: settings => {
           workflows = createDesktopWorkflows(registry, settings, nativeSessions);
           return { ...workflows, claimDevelopment: (...args) => assistant.claimDevelopment(...args) };
