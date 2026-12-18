@@ -6,6 +6,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createApp } from '../server.mjs';
+import { createMcpStore } from '../lib/integrations/mcp-store.mjs';
+import { parseVerifyCommand, detectWorktreeVerifyCommand } from '../lib/agentic/workflow/brownfield-verification.mjs';
 import {
   computeManifestCommandsFingerprint,
   openCommandTrustStore,
@@ -302,5 +304,50 @@ test('Wave 7 (Block 4): HTTP APIs expose commandTrust inspect/approve and projec
     if (app) await app.close();
     await rm(repoDir, { recursive: true, force: true });
     await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('Wave 7 (Unity/MCP store bridge): real createMcpStore resolves via resolveServer and dotnet/manifest test commands parse cleanly', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'tf-w7-unity-bridge-'));
+  const stub = await startStubUnityMcpServer({ editModeFailed: 0, playModeOk: true });
+  try {
+    const mcpStore = await createMcpStore({ directory: path.join(dir, 'mcp') });
+    await mcpStore.save({
+      revision: 0,
+      servers: [
+        { id: 'unity-mcp', name: 'Unity MCP', transport: 'http', url: stub.url, enabled: true },
+      ],
+    });
+    const adapter = createProjectAdapter({
+      workspace: dir,
+      mcpStore,
+      manifest: {
+        name: 'unity-fighter',
+        archetype: 'game-engine',
+        mcpVerifiers: [
+          { id: 'unity-edit', serverId: 'unity-mcp', tool: 'run_editmode_tests', expectZeroField: 'failed', level: 'L2_ENGINEERING' },
+        ],
+      },
+    });
+    const res = await adapter.verifyMcp();
+    assert.equal(res.ok, true);
+    assert.equal(res.passedCount, 1);
+
+    const parsedDotnet = parseVerifyCommand('dotnet test Tests/FighterCore.Tests/FighterCore.Tests.csproj --nologo');
+    assert.equal(parsedDotnet.ok, true);
+    assert.equal(parsedDotnet.executable, 'dotnet');
+
+    await mkdir(path.join(dir, '.taskflow'), { recursive: true });
+    await writeFile(path.join(dir, '.taskflow', 'project.json'), JSON.stringify({
+      version: 1,
+      name: 'unity-fighter',
+      commands: { test: 'dotnet test Tests/FighterCore.Tests/FighterCore.Tests.csproj --nologo' },
+    }));
+    const detected = await detectWorktreeVerifyCommand(dir);
+    assert.equal(detected.source, '.taskflow/project.json');
+    assert.equal(detected.command, 'dotnet test Tests/FighterCore.Tests/FighterCore.Tests.csproj --nologo');
+  } finally {
+    await stub.close();
+    await rm(dir, { recursive: true, force: true });
   }
 });
