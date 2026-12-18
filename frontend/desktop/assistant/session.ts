@@ -154,6 +154,8 @@ export type AgentTurn = {
     inputTokens: number | null;
     outputTokens: number | null;
     cachedInputTokens?: number | null;
+    contextTokens?: number | null;
+    modelContextWindow?: number | null;
     unknown: boolean;
     executor: string;
     thread?: string;

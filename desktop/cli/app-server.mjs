@@ -213,17 +213,20 @@ function streamMessage(state, params) {
     state.onDelta?.(params.itemId, params.delta);
 }
 
+function applyTokenUsage(state, tokenUsage) {
+  const { total, last, modelContextWindow } = tokenUsage ?? {};
+  state.usage = total;
+  state.lastUsage = last;
+  if (Number.isSafeInteger(modelContextWindow) && modelContextWindow > 0) state.contextWindow = modelContextWindow;
+}
+
 function consume(state, method, params, onEvent) {
   if (!state.threadId || params.threadId !== state.threadId || state.completed) return;
   const turnId = params.turnId ?? params.turn?.id;
   if (!turnId || (state.turnId && turnId !== state.turnId)) return;
   if (method === 'turn/started') state.turnId = turnId;
   if (method === 'item/agentMessage/delta') streamMessage(state, params);
-  if (method === 'thread/tokenUsage/updated') {
-    const { total, last } = params.tokenUsage ?? {};
-    state.usage = total;
-    state.lastUsage = last;
-  }
+  if (method === 'thread/tokenUsage/updated') applyTokenUsage(state, params.tokenUsage);
   if (method === 'item/completed') consumeItem(state, params.item, onEvent);
   if (method === 'turn/completed') {
     state.completed = true;
@@ -276,7 +279,17 @@ async function executeTurn(rpc, state, wait, ready, options) {
   if (!state.completed) onReady?.(createSteer(rpc, state));
   const final = await wait(state.done.promise);
   checkCompletedTurn(final, state.turnId);
-  return { text: state.text ?? '', model: ready.model, usage: state.usage };
+  return {
+    text: state.text ?? '',
+    model: ready.model,
+    usage: state.usage
+      ? {
+          ...state.usage,
+          ...(Number.isSafeInteger(state.lastUsage?.inputTokens) ? { contextTokens: state.lastUsage.inputTokens } : {}),
+          ...(Number.isSafeInteger(state.contextWindow) ? { modelContextWindow: state.contextWindow } : {}),
+        }
+      : state.usage,
+  };
 }
 
 export async function runAppServer(options) {
@@ -342,9 +355,13 @@ export async function openAgentThread({launch,cwd,model,bridge,signal,boot=serve
     try{
       const response=await executeTurn(rpc,state,wait,ready,{cwd,prompt,reasoningEffort,readOnly:true,signal,onReady,onUsage});
       const total=state.usage;
-      const usage=total?Object.fromEntries(['inputTokens','outputTokens','cachedInputTokens'].map(k=>[
-        k,Number.isSafeInteger(total[k])&&total[k]>=(previous?.[k]??0)?total[k]-(previous?.[k]??0):null,
-      ])):null;
+      const usage=total?{
+        ...Object.fromEntries(['inputTokens','outputTokens','cachedInputTokens'].map(k=>[
+          k,Number.isSafeInteger(total[k])&&total[k]>=(previous?.[k]??0)?total[k]-(previous?.[k]??0):null,
+        ])),
+        ...(Number.isSafeInteger(state.lastUsage?.inputTokens)?{contextTokens:state.lastUsage.inputTokens}:{}),
+        ...(Number.isSafeInteger(state.contextWindow)?{modelContextWindow:state.contextWindow}:{}),
+      }:null;
       previous=total;
       return {...response,usage,threadId:ready.thread.id,turnId:state.turnId};
     }catch(err){

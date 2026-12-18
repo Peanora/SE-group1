@@ -33,7 +33,7 @@ export function knownContextWindowForModel(modelId) {
   if (/\[1m\]/i.test(id)) return 1_000_000;
   if (/gemini-2\.5|gemini-3|gemini-1\.5|gpt-4\.1/i.test(id)) return 1_000_000;
   if (/claude-(?:opus|sonnet|haiku)-4|claude-3\.7|claude-3\.5/i.test(id)) return 200_000;
-  if (/gpt-5\.4|gpt-5\.3|gpt-5\.2|gpt-5\.1|gpt-5(?!-mini)|codex/i.test(id)) return 400_000;
+  if (/gpt-6|gpt-5\.4|gpt-5\.3|gpt-5\.2|gpt-5\.1|gpt-5(?!-mini)|codex/i.test(id)) return 400_000;
   if (/gpt-4o|o1|o3|o4|deepseek|qwen|kimi|glm/i.test(id)) return 128_000;
   return null;
 }

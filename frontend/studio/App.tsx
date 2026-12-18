@@ -479,6 +479,44 @@ function StudioShell({
   );
 }
 
+export function StudioEmbedded({ initialView = 'overview' }: { initialView?: StudioViewId }) {
+  const [{ view, pinnedStage, preferredInspectorTab }, locate] = useState<{
+    view: StudioViewId;
+    pinnedStage: string;
+    preferredInspectorTab: InspectorTabId | null;
+  }>({ view: initialView, pinnedStage: '', preferredInspectorTab: null });
+  const [error, setError] = useState('');
+  const [toastMsg, setToastMsg] = useState('');
+  const toastTimer = useRef<number | null>(null);
+
+  const setView = useCallback((v: StudioViewId) => locate({ view: v, pinnedStage: '', preferredInspectorTab: null }), []);
+  const selectStage = useCallback((id: string) => locate({ view: viewForStage(id), pinnedStage: id, preferredInspectorTab: null }), []);
+  const openLogs = useCallback((stageId?: string) => {
+    const target = !stageId || stageId === 'release' ? 'coding' : stageId;
+    locate({ view: 'execution', pinnedStage: target, preferredInspectorTab: 'logs' });
+  }, []);
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToastMsg(''), 3200);
+  }, []);
+
+  return (
+    <StudioShell
+      view={view}
+      pinnedStage={pinnedStage}
+      preferredInspectorTab={preferredInspectorTab}
+      setView={setView}
+      selectStage={selectStage}
+      openLogs={openLogs}
+      toastMsg={toastMsg}
+      showToast={showToast}
+      error={error}
+      setError={setError}
+    />
+  );
+}
+
 export function StudioApp() {
   const [{ view, pinnedStage, preferredInspectorTab }, locate] = useState<{
     view: StudioViewId;
