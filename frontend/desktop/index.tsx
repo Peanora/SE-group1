@@ -31,6 +31,7 @@ import {
   SquarePen,
   Sun,
   TerminalSquare,
+  Users,
   Workflow,
   X,
   Zap,
@@ -85,6 +86,7 @@ const primaryTabs = [
   ['files', '文件', Files],
   ['flow', '编排', Workflow],
   ['diff', '改动', GitCompare],
+  ['bots', '班底', Users],
 ] as const;
 
 const utilityTabs = [

@@ -16,6 +16,10 @@ import type {
   ProjectManifestSummary,
   ProjectMemoryEntry,
   ProjectSummary,
+  ResidentBotMessage,
+  ResidentBotSeat,
+  CollaborationBoard,
+  CollaborationTicket,
   RetryNodeRequest,
   RoleSessionRecord,
   RollbackCheckpointRequest,
@@ -170,6 +174,57 @@ export const studioApi = {
     requestJson<{ entries: ProjectMemoryEntry[]; sessions: RoleSessionRecord[] }>(
       `/api/projects/${encodeURIComponent(projectId)}/memory`,
       { cache: 'no-store' },
+    ),
+  getProjectRoster: (projectId: string) =>
+    requestJson<{ bots: ResidentBotSeat[]; board: CollaborationBoard }>(
+      `/api/projects/${encodeURIComponent(projectId)}/roster`,
+      { cache: 'no-store' },
+    ),
+  upsertResidentBot: (projectId: string, payload: Partial<ResidentBotSeat> & { botId: string }) =>
+    requestJson<{ bot: ResidentBotSeat; bots: ResidentBotSeat[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/roster`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  getResidentBotMessages: (projectId: string, botId: string) =>
+    requestJson<{ bot: ResidentBotSeat; messages: ResidentBotMessage[]; memories: ProjectMemoryEntry[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/roster/${encodeURIComponent(botId)}/messages`,
+      { cache: 'no-store' },
+    ),
+  chatWithResidentBot: (
+    projectId: string,
+    botId: string,
+    payload: { prompt: string; confirmed?: boolean; recordOnly?: boolean; autoRotate?: boolean },
+  ) =>
+    requestJson<{
+      bot: ResidentBotSeat;
+      userMessage: ResidentBotMessage;
+      assistantMessage: ResidentBotMessage | null;
+      sessionRotated: boolean;
+    }>(
+      `/api/projects/${encodeURIComponent(projectId)}/roster/${encodeURIComponent(botId)}/chat`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  handoffResidentBot: (projectId: string, botId: string, payload: { summary?: string; title?: string; category?: string } = {}) =>
+    requestJson<{ rotated: boolean; bots: ResidentBotSeat[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/roster/${encodeURIComponent(botId)}/handoff`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  raiseCollaborationTicket: (
+    projectId: string,
+    payload: { fromBotId: string; kind?: string; taskId?: string; body: string; runId?: string },
+  ) =>
+    requestJson<{ ticket: CollaborationTicket; board: CollaborationBoard }>(
+      `/api/projects/${encodeURIComponent(projectId)}/collaboration/tickets`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  adjudicateCollaborationTicket: (
+    projectId: string,
+    ticketId: string,
+    payload: { ruling: string; updatedContract?: string | null; affectedBotIds?: string[] },
+  ) =>
+    requestJson<{ ticket: CollaborationTicket; notifiedBots: string[]; board: CollaborationBoard }>(
+      `/api/projects/${encodeURIComponent(projectId)}/collaboration/tickets/${encodeURIComponent(ticketId)}/adjudicate`,
+      { method: 'POST', body: JSON.stringify(payload) },
     ),
   listCheckpoints: (projectId: string, runId: string) =>
     requestJson<{ checkpoints: CheckpointRecord[] }>(

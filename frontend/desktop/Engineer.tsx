@@ -18,9 +18,10 @@ import { desktop, labels, reason, stages, stageLabel, stageState, type ModelSele
 import { PatchViewer } from './PatchViewer';
 import { StageCards, TaskGraph } from './TaskGraph';
 import { FileWorkbench } from './FileWorkbench';
+import { ResidentBotsPanel } from './ResidentBotsPanel';
 import type { AgentTurn } from './assistant/session';
 
-export type Pane = 'flow' | 'files' | 'diff' | 'terminal' | 'cli';
+export type Pane = 'flow' | 'files' | 'diff' | 'bots' | 'terminal' | 'cli';
 
 type Tools = {
   dir?: string;
@@ -488,6 +489,9 @@ export function Engineer(props: Tools) {
         onClearOpenFile={props.onClearOpenFile}
       />
     );
+  }
+  if (props.pane === 'bots') {
+    return <ResidentBotsPanel />;
   }
   const View = { flow: Flow, diff: Changes, terminal: Terminal, cli: CliPanel }[props.pane];
   return <View {...props} />;
