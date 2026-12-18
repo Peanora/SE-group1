@@ -61,7 +61,7 @@ function createRoleMemory(memoryStore = null) {
     acquire(run, seatKey, meta = null) {
       const fullKey = makeKey(run, seatKey);
       if (!fullKey || busy.has(fullKey)) {
-        return { conversationId: null, handoffSummary: '', memoryContext: '', release() {} };
+        return { conversationId: null, handoffSummary: '', memoryContext: '', persistThread: false, release() {} };
       }
       busy.add(fullKey);
       const persisted = resolvePersistedSeat(memoryStore, run, seatKey, meta);
@@ -69,11 +69,13 @@ function createRoleMemory(memoryStore = null) {
       const conversationId = localEntry?.conversationId ?? (persisted?.action === 'resume' ? persisted.session?.sessionId ?? null : null);
       const handoffSummary = localEntry?.handoffSummary ?? '';
       const memoryContext = persisted?.promptContext || '';
+      const persistThread = Boolean(memoryStore);
       let released = false;
       return {
         conversationId,
         handoffSummary,
         memoryContext,
+        persistThread,
         release(nextId, reset = false, nextHandoff = '', usageMeta = null) {
           if (released) return;
           released = true;
@@ -224,9 +226,9 @@ export function createNativeCoder({ launch, model, reasoningEffort, run, nativeS
       const { nativeTask, signal, purpose } = opts;
       if (!nativeTask) throw Error('原生编码需要工作流提供隔离工作区。');
       const meta = { start: Date.now(), model, transport: agy ? 'antigravity-cli' : 'codex-app-server' };
-      const seatKey = agy ? 'dev:' + (nativeTask.owner || nativeTask.taskId || 'coding') : null;
+      const seatKey = 'dev:' + (nativeTask.owner || nativeTask.taskId || 'coding');
       const seat = nativeSessions.acquireSeat?.(run, seatKey, { executor: agy ? 'agy' : 'codex', model, paths: nativeTask.writePaths })
-        ?? { conversationId: null, handoffSummary: '', memoryContext: '', release() {} };
+        ?? { conversationId: null, handoffSummary: '', memoryContext: '', persistThread: false, release() {} };
       try {
         const result = await withNativeCopy(nativeTask, signal, async cwd => {
           const session = nativeSessions.open(run, nativeTask, model, cwd, agy ? 'Antigravity' : 'Codex');
@@ -236,6 +238,7 @@ export function createNativeCoder({ launch, model, reasoningEffort, run, nativeS
             const response = await invokeWithSeat(invoke, seat, (resumeConversationId, handoff) => ({
               launch, cwd, model, reasoningEffort, prompt: nativePrompt(opts, Boolean(resumeConversationId), handoff, seat.memoryContext || ''),
               ...(resumeConversationId ? { resumeConversationId } : {}),
+              ...(seat.persistThread ? { persistThread: true } : {}),
               signal: runSignal,
               onEvent: session.onEvent, onReady: session.onReady, onUsage: update => Object.assign(meta, update),
             }), runSignal, seatContextSoftCap);
@@ -309,9 +312,9 @@ export function createNativeReader({ launch, model, reasoningEffort, run, role, 
         response_format: opts.jsonMode, max_tokens: opts.maxOutputTokens };
       const meta = { start: Date.now(), role, model, transport, commit: scope.commit };
       const task = { nodeId: scope.nodeId, taskId: purpose || scope.nodeId, readOnly: true };
-      const seatKey = agy ? readerSeatKey(role, scope, purpose) : null;
+      const seatKey = readerSeatKey(role, scope, purpose);
       const seat = nativeSessions.acquireSeat?.(run, seatKey, { executor: agy ? 'agy' : 'codex', model, commit: scope.commit })
-        ?? { conversationId: null, memoryContext: '', release() {} };
+        ?? { conversationId: null, memoryContext: '', persistThread: false, release() {} };
       try {
         const result = await withReadOnlyCopy(scope, signal, async cwd => {
           const session = nativeSessions.open(run, task, model, cwd, agy ? 'Antigravity' : 'Codex');
@@ -321,6 +324,7 @@ export function createNativeReader({ launch, model, reasoningEffort, run, role, 
             const response = await invokeWithSeat(invoke, seat, resumeConversationId => ({
               launch, cwd, model, reasoningEffort, readOnly: true, outputSchema: opts.outputSchema,
               ...(resumeConversationId ? { resumeConversationId } : {}),
+              ...(seat.persistThread ? { persistThread: true } : {}),
               prompt: readerPrompt(scope, body, Boolean(resumeConversationId), seat.memoryContext || ''),
               signal: runSignal,
               onEvent: session.onEvent, onReady: session.onReady, onUsage: update => Object.assign(meta, update),

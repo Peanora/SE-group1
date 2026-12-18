@@ -174,17 +174,27 @@ async function checkTools(rpc, threadId) {
   }
 }
 
-async function startThread(rpc, { cwd, model, readOnly, bridge }) {
+async function startThread(rpc, { cwd, model, readOnly, bridge, resumeConversationId, resumeThreadId, forkFromThreadId, persistThread = false }) {
   await rpc.request('initialize', { clientInfo: { name: 'taskflow_desktop', title: 'Taskflow', version: '0.3.0' },
     ...(bridge ? {capabilities:{experimentalApi:true}} : {}) }, limits.handshake);
   rpc.send({ method: 'initialized', params: {} });
   const config = await threadConfig(rpc, cwd);
   const requested = model === 'codex-default' ? undefined : model;
-  const result = await rpc.request('thread/start', {
-    cwd, approvalPolicy: 'never', sandbox: readOnly ? 'read-only' : 'workspace-write', ephemeral: true, modelProvider: 'openai',
-    config, model: requested, developerInstructions: bridge?.instructions ?? (readOnly ? readerInstructions : devInstructions),
+  const developerInstructions = bridge?.instructions ?? (readOnly ? readerInstructions : devInstructions);
+  const baseParams = {
+    cwd, approvalPolicy: 'never', sandbox: readOnly ? 'read-only' : 'workspace-write', modelProvider: 'openai',
+    config, model: requested, developerInstructions,
     ...(bridge ? {dynamicTools:[bridge.tool]} : {}),
-  }, limits.handshake);
+  };
+  const resumeId = resumeThreadId || resumeConversationId || null;
+  let result;
+  if (forkFromThreadId) {
+    result = await rpc.request('thread/fork', { ...baseParams, threadId: forkFromThreadId }, limits.handshake);
+  } else if (resumeId) {
+    result = await rpc.request('thread/resume', { ...baseParams, threadId: resumeId }, limits.handshake);
+  } else {
+    result = await rpc.request('thread/start', { ...baseParams, ephemeral: !persistThread }, limits.handshake);
+  }
   checkThread(result, cwd, requested, readOnly);
   await checkTools(rpc, result.thread.id);
   return result;
@@ -282,6 +292,8 @@ async function executeTurn(rpc, state, wait, ready, options) {
   return {
     text: state.text ?? '',
     model: ready.model,
+    threadId: state.threadId,
+    conversationId: state.threadId,
     usage: state.usage
       ? {
           ...state.usage,
@@ -314,7 +326,7 @@ export async function runAppServer(options) {
 
 // A resident lead thread is scoped to one Taskflow conversation, directory, model and grant policy.
 // Only the active turn may invoke its bridge; ordinary software seats remain one-shot and isolated.
-export async function openAgentThread({launch,cwd,model,bridge,signal,boot=serverProcess}) {
+export async function openAgentThread({launch,cwd,model,bridge,signal,boot=serverProcess,resumeThreadId=null,forkFromThreadId=null,persistThread=false}) {
   let current=null,closed=false,previous=null;
   const seen=new Set(),finished=new Set();
   function notify(method,params) {
@@ -335,7 +347,7 @@ export async function openAgentThread({launch,cwd,model,bridge,signal,boot=serve
   const readyDeadline=executionDeadline(signal,limits.handshake);
   let ready;
   try {
-    ready=await Promise.race([startThread(rpc,{cwd,model,readOnly:true,bridge}),rpc.failed,readyDeadline.promise]);
+    ready=await Promise.race([startThread(rpc,{cwd,model,readOnly:true,bridge,resumeThreadId,forkFromThreadId,persistThread}),rpc.failed,readyDeadline.promise]);
   } catch(err){
     await rpc.close();
     throw err;
