@@ -17,6 +17,7 @@
 | **Wave 5** | 主链路接线（`multi-stack-acceptance` 真实通用 Playwright、`stage-verification` 非零依赖隔离、`native-coder` 跨运行持久化记忆、`brownfield-nodes` 摸底/监督/通用浏览器验收）与实测脚本 | [native-coder.mjs](../desktop/cli/native-coder.mjs)、[brownfield-nodes.mjs](../lib/agentic/workflow/brownfield-nodes.mjs)、[run-universal-benchmarks.mjs](../scripts/run-universal-benchmarks.mjs) | [wave5-main-loop-wiring.test.mjs](../tests/wave5-main-loop-wiring.test.mjs) |
 | **Wave 6** | 正式入口默认挂载持久记忆（`server.mjs` / `desktop/host.mjs`）、`single_dev_mvp` 一等预设与动态拓扑接线、存量 `e2e_test` 证据与干净提交临时副本隔离验证、Windows CPython FastAPI/pytest 运行支持 | [server.mjs](../server.mjs)、[host.mjs](../desktop/host.mjs)、[contracts.mjs](../lib/core/contracts.mjs)、[brownfield.mjs](../lib/agentic/brownfield.mjs)、[brownfield-nodes.mjs](../lib/agentic/workflow/brownfield-nodes.mjs)、[project-adapter.mjs](../lib/runtime/project-adapter.mjs)、[native-http-runtime.mjs](../lib/runtime/native-http-runtime.mjs) | [wave6-single-dev-mvp-wiring.test.mjs](../tests/wave6-single-dev-mvp-wiring.test.mjs) |
 | **Wave 7** | `.taskflow/project.json` 命令指纹信任授权、`mcpStore` / `mcp-client` 接入 `ProjectAdapter` 独立验收与 L2/L3 分级、存量有界自动返工（含成本止损）与仓库 `commands.e2e` 执行、Studio 前端 `single_dev_mvp` 入口/指纹授权/L1-L3/长期记忆面板 | [command-trust.mjs](../lib/runtime/command-trust.mjs)、[mcp-verifier.mjs](../lib/runtime/mcp-verifier.mjs)、[brownfield-runner.mjs](../lib/agentic/workflow/brownfield-runner.mjs)、[Modals.tsx](../frontend/studio/Modals.tsx)、[UniversalDeliveryCard.tsx](../frontend/studio/UniversalDeliveryCard.tsx) | [wave7-universal-bridges-and-rework.test.mjs](../tests/wave7-universal-bridges-and-rework.test.mjs) |
+| **P0–P2 深化** | 诚实验收分级修复（探针降 L2、MCP fail-closed、跨栈交互式真 L3）、动态拓扑/监督器/契约冻结主链路实接、Codex `thread/resume` 与 `thread/fork`、项目常驻 Bot 班底 + 换班蒸馏 + 主管中转协作台及桌面端面板 | [verification-level.mjs](../lib/agentic/workflow/verification-level.mjs)、[playwright-universal.mjs](../lib/agentic/acceptance/playwright-universal.mjs)、[app-server.mjs](../desktop/cli/app-server.mjs)、[resident-bots.mjs](../lib/agentic/roster/resident-bots.mjs)、[routes-roster.mjs](../lib/server/routes-roster.mjs)、[ResidentBotsPanel.tsx](../frontend/desktop/ResidentBotsPanel.tsx) | [p0-p2-reliability-and-resident-bots.test.mjs](../tests/p0-p2-reliability-and-resident-bots.test.mjs) |
 
 ## 二、已授权真实模型实测记录（`cli-agy` / `gemini-4-neon-medium`）
 
@@ -42,6 +43,10 @@
   - 模型消耗：**仅 2 次原生回合**（编码 1 次 + 单席独立审查 1 次，未知用量 0 次，111,023 输入 / 28,089 输出 token，总耗时 242.7s）。
   - 持久记忆核验：Layer 1 记忆条目 `2` 条（预置规范注入编码提示词 + 完成后自动写入 ADR），Layer 2 原生岗位句柄 `codingSeatPersisted: true`。
   - 隐藏独立验收：`health_200`、`empty_project_400`、`create_project_201`、`trigger_single_dev_run`（`logs: 3`、`artifacts: 3`、`verifyOk: true`）、`sqlite_restart_persistence`（重启后保留项目与运行记录）5/5 通过；真实 Edge 浏览器成功渲染重启后的项目与完整 UI 且零 JS/页面异常，仅控制台记录 1 条浏览器默认 `/favicon.ico` 404。
+
+- **P3 冻结平台真实模型实测（2026-12-18，`cli-agy` / `gemini-4-neon-medium`，[run-p3-benchmark.mjs](../scripts/run-p3-benchmark.mjs)）**：
+  - **Track 1（真实 React 19 + Vite 8 + FastAPI + SQLite，走 `workflowEngine.startBrownfieldRun`，连续 3 次重复）**：`52f322e6`、`63886e6b`、`350fae27` 全部 `completed`，**Pass@1 = 3/3（100%）**，均通过契约冻结、真实交互式 Edge Playwright（8 次交互 + 重启持久化，真 `L3_DOMAIN_ACCEPTANCE`）与独立隐藏验收，假通过率 `0%`，累计 6 次原生回合（未知用量 0 次），单次平均 `202.3s`。
+  - **Track 2（连续 V1→V2→V3 演进 + 主管中转裁决 + 换班蒸馏）**：`ae699acc` → `51ba1807` → `dafa6894` 三轮均一次通过，V1+V2+V3 联合隐藏防回归通过（累计 6 次原生回合，未知用量 0 次，耗时 `263.5s`，沉淀记忆 6 条、裁决工单 1 条）。
 
 ## 三、已知边界与待验证项
 

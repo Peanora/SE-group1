@@ -1,5 +1,14 @@
 # Taskflow 状态与交接
 
+## 2026-12-18 P0 验收可信度修复、Codex 会话恢复与常驻 Bot 班底
+
+- **P0 可信度止血与主链路接通**：[playwright-universal.mjs](../lib/agentic/acceptance/playwright-universal.mjs) 白屏/报错健康探针降级为 `L2_ENGINEERING`（`probeOnly: true`），新增真实交互式跨栈 E2E 执行器 `runUniversalInteractiveE2e`（执行点击/填表/持久化后才获 `L3_DOMAIN_ACCEPTANCE`）；[brownfield-nodes.mjs](../lib/agentic/workflow/brownfield-nodes.mjs) 取消 `commands.e2e` 无条件标记真实浏览器，并接入公共契约冻结闸门（[contract-freeze.mjs](../lib/agentic/workflow/contract-freeze.mjs)）、监督器违规拦截（[worker-supervisor.mjs](../lib/agentic/workflow/worker-supervisor.mjs)）与事后边界核验（[executor-protocol.mjs](../lib/agentic/executors/executor-protocol.mjs)）；[mcp-verifier.mjs](../lib/runtime/mcp-verifier.mjs) 改为 fail-closed，拒收纯文本/零用例假通过；[brownfield-runner.mjs](../lib/agentic/workflow/brownfield-runner.mjs) 修正 [topology-router.mjs](../lib/agentic/workflow/topology-router.mjs) 入参与动作契约；基准套件将 Python `http.server` 轻量题更名为 `bench-a0-python-stdlib-web`，与真实 `bench-a-react-fastapi` 区分。
+- **P1/P2 原生会话恢复与常驻 Bot 班底**：[app-server.mjs](../desktop/cli/app-server.mjs) 补齐 Codex `thread/resume` / `thread/fork` 与持久化线程选项，[native-coder.mjs](../desktop/cli/native-coder.mjs) 为 Codex 与 Antigravity 统一启用 `role_sessions`；[project-memory-store.mjs](../lib/agentic/memory/project-memory-store.mjs)、[resident-bots.mjs](../lib/agentic/roster/resident-bots.mjs) 与 [routes-roster.mjs](../lib/server/routes-roster.mjs) 实现 5 席项目常驻 Bot（主管/架构/后端/前端/独立测试）、换班蒸馏防上下文腐化及主管中转 Hub-and-Spoke 协作台，桌面端工作台新增「班底」面板（[ResidentBotsPanel.tsx](../frontend/desktop/ResidentBotsPanel.tsx)）。
+- **本轮验证范围**：全部 P0–P2 改动使用离线回归、真实 SQLite、本地 HTTP、本地 Edge Playwright 交互测试与 Codex JSON-RPC 桩验证，并在冻结平台代码后使用已授权本机 `cli-agy`（`gemini-4-neon-medium`）完成 **P3 真实模型实测**（[run-p3-benchmark.mjs](../scripts/run-p3-benchmark.mjs)，总计 12 次原生回合、未知用量 0 次，注：原生回合内部子调用数不可见）：
+  - **Track 1（真实 React 19 + Vite 8 + FastAPI + SQLite，走完整 `workflowEngine` 正式工作流，连续 3 次重复实测）**：运行 `52f322e6` / `63886e6b` / `350fae27` **3/3 一次通过（Pass@1 = 100%、L3 达成率 100%、零人工干预 100%、假通过率 0%）**；3 次均触发契约冻结（`b74f2698…`）、真实 Edge 交互验收（8 次交互动作 + 重启持久化）与独立隐藏验收通过；每次 2 次原生回合，输入 `68.6K–69.7K` / 输出 `18.7K–19.2K` tokens，平均耗时 `202.3s`。
+  - **Track 2（连续三轮增量演进 V1→V2→V3 + 常驻班底 + 主管中转裁决 + 换班蒸馏）**：运行 `ae699acc`（V1，`460d37a3`）→ `51ba1807`（V2，`86e2d43c`）→ `dafa6894`（V3，`4856e22b`）**3/3 通过且 V1+V2+V3 联合隐藏防回归通过**（6 次原生回合，累计 `263.5s`，协作裁决 1 项、沉淀记忆 6 条）；实测暴露出 V1→V3 输入 token 递增（`43.4K → 103.0K → 178.5K`），已于实测后在 `project-memory-store.mjs` 补齐 `clearRoleSessionsByPrefix` 按角色族轮换（如 `dev:*`）并新增回归用例验证。
+  - Wave 0–7 历史实测与边界见[通用工程架构说明](UNIVERSAL_DELIVERY_ARCHITECTURE.md)。尚未完成 Codex 实机长程对比、Docker 多服务及 Unity 实机 PlayMode 评测。
+
 ## 2026-12-17 主管调度与分阶段交付，本地离线验证
 
 - 本轮针对受控 CLI 工具拒收、任务停滞、分期重排和测试计划漏项增加自动纠正。主管保存草稿并定向改派，依赖旧版本的工作须等修复版复验。看板显示已发生的开发峰值与跨期验收。V0 快检后提前开发 V1 需要显式勾选。
