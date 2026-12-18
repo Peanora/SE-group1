@@ -62,6 +62,7 @@ async function build() {
     'desktop/runtime.mjs',
     'desktop/preload.cjs',
     'desktop/files.mjs',
+    'desktop/preview-server.mjs',
     'desktop/journal.mjs',
     'desktop/supervisor.mjs',
     'server.mjs',

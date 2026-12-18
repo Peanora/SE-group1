@@ -1,12 +1,13 @@
-import { app, BrowserWindow, dialog, ipcMain, Notification, session } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, Notification, session } from 'electron';
 import { fork, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
-import { inspectFolder, readText, runConsole } from './files.mjs';
+import { inspectFolder, inspectGitChanges, locate, readAsset, readText, runConsole } from './files.mjs';
+import { createHtmlPreviewServer } from './preview-server.mjs';
 import { controllerRuntime } from './runtime.mjs';
 import { handleMaterials } from './materials.mjs';
 import { handleAssistant } from './assistant.mjs';
@@ -19,6 +20,7 @@ app.setAppUserModelId('Taskflow.Desktop');
 const token = randomBytes(32).toString('hex');
 const pending = new Map(),
   permitted = new Set();
+const htmlPreview = createHtmlPreviewServer();
 let main,
   host,
   origin,
@@ -130,8 +132,59 @@ const studioPaths = new Set([
   '/team.html',
 ]);
 const studioPage = (url) => safePage(url) && studioPaths.has(new URL(url).pathname);
+function applyWindowTaskbarIcon(win, { iconArg, icoPath }) {
+  if (iconArg && typeof win.setIcon === 'function') {
+    try {
+      win.setIcon(iconArg);
+    } catch {
+      /* ignore */
+    }
+  }
+  if (process.platform === 'win32' && icoPath && typeof win.setAppDetails === 'function') {
+    try {
+      win.setAppDetails({
+        appId: 'Taskflow.Desktop',
+        appIconPath: icoPath,
+        appIconIndex: 0,
+        relaunchDisplayName: 'HANSER · Taskflow',
+      });
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function resolveWindowIcon() {
+  const icoSrc = path.join(root, 'public', 'hanser-icon.ico');
+  const pngSrc = path.join(root, 'public', 'hanser-icon.png');
+  let icoPath = '';
+  if (existsSync(icoSrc)) {
+    icoPath = icoSrc;
+    try {
+      mkdirSync(home, { recursive: true });
+      const cached = path.join(home, 'hanser-icon.ico');
+      copyFileSync(icoSrc, cached);
+      icoPath = cached;
+    } catch {
+      /* fallback to icoSrc */
+    }
+  }
+  if (process.platform === 'win32' && icoPath) {
+    return { iconArg: icoPath, icoPath };
+  }
+  let image = icoPath ? nativeImage.createFromPath(icoPath) : nativeImage.createEmpty();
+  if (image.isEmpty() && existsSync(pngSrc)) {
+    try {
+      image = nativeImage.createFromBuffer(readFileSync(pngSrc));
+    } catch {
+      /* ignore */
+    }
+  }
+  return { iconArg: image.isEmpty() ? undefined : image, icoPath };
+}
+
 function openWindow(relative, primary = false) {
-  const iconFile = path.join(root, 'public', 'hanser-icon.png');
+  const winIcon = resolveWindowIcon();
   const win = new BrowserWindow({
     width: primary ? 1440 : 1240,
     height: 910,
@@ -140,15 +193,15 @@ function openWindow(relative, primary = false) {
     autoHideMenuBar: true,
     show: false,
     title: 'HANSER · Taskflow Desktop',
-    ...(existsSync(iconFile) ? { icon: iconFile } : {}),
-    backgroundColor: preferences.theme === 'dark' ? '#141210' : '#fcfbf8',
+    ...(winIcon.iconArg ? { icon: winIcon.iconArg } : {}),
+    backgroundColor: preferences.theme === 'dark' ? '#111317' : '#ffffff',
     ...(primary
       ? {
           titleBarStyle: 'hidden',
           titleBarOverlay:
             preferences.theme === 'dark'
-              ? { color: '#141210', symbolColor: '#e8e2d8', height: 46 }
-              : { color: '#fcfbf8', symbolColor: '#26201b', height: 46 },
+              ? { color: '#111317', symbolColor: '#e4e8f0', height: 46 }
+              : { color: '#ffffff', symbolColor: '#111418', height: 46 },
         }
       : {}),
     webPreferences: {
@@ -159,6 +212,7 @@ function openWindow(relative, primary = false) {
       ...(primary ? { preload: path.join(root, 'desktop', 'preload.cjs') } : {}),
     },
   });
+  applyWindowTaskbarIcon(win, winIcon);
   const id = win.webContents.id;
   permitted.add(id);
   win.on('closed', () => permitted.delete(id));
@@ -170,7 +224,10 @@ function openWindow(relative, primary = false) {
     if (studioPage(url)) openWindow(new URL(url).pathname + new URL(url).search);
     return { action: 'deny' };
   });
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => {
+    applyWindowTaskbarIcon(win, winIcon);
+    win.show();
+  });
   win.loadURL(origin + relative).catch((e) => {
     if (!quitting) dialog.showErrorBox('无法打开工作台', e.message);
   });
@@ -197,8 +254,8 @@ function applyWindowThemeOverlay(theme) {
   try {
     main.setTitleBarOverlay(
       theme === 'dark'
-        ? { color: '#141210', symbolColor: '#e8e2d8' }
-        : { color: '#fcfbf8', symbolColor: '#26201b' },
+        ? { color: '#111317', symbolColor: '#e4e8f0' }
+        : { color: '#ffffff', symbolColor: '#111418' },
     );
   } catch {
     /* ignore */
@@ -262,9 +319,25 @@ async function workspaceAction(op, p) {
   const action = { ...p, selection: sanitizeModelSelection(p.selection || {}) };
   return handleMaterials({ main, root, home, callHost, action });
 }
+const fsOps = {
+  ls: (dir, p) => inspectFolder(dir, p.path),
+  read: (dir, p) => readText(dir, p.path),
+  readAsset: (dir, p) => readAsset(dir, p.path),
+  gitChanges: (dir) => inspectGitChanges(dir),
+  console: (dir, p) => runConsole(dir, p.text),
+};
+const previewOps = {
+  stageHtml: (_id, _dir, p) => htmlPreview.stage(p.html),
+  stageDiskHtml: (_id, dir, p) => htmlPreview.stageDiskDir(dir, p.path, locate),
+  stageSite: async (id, dir, p) => {
+    const site = await callHost({ assistant: { root: dir, action: { projectId: id, verb: 'site', id: p.turnId, path: p.path } } });
+    return htmlPreview.stageSite(site.files, site.path);
+  },
+};
 async function dispatch(id, op, p) {
   const dir = preferences.folders[id];
   if (op === 'prefs') return preferences;
+  if (Object.hasOwn(previewOps, op)) return previewOps[op](id, dir, p);
   if (op === 'assistant') {
     const action = {...p, selection:sanitizeModelSelection(p.selection || {})};
     return handleAssistant({main,root:dir,home,action,callHost});
@@ -283,9 +356,7 @@ async function dispatch(id, op, p) {
   }
   if (op === 'pick' || op === 'detach') return folderAction(id,op);
   if (op === 'cli') return cliAction(id, dir, p);
-  if (op === 'ls') return inspectFolder(dir, p.path);
-  if (op === 'read') return readText(dir, p.path);
-  if (op === 'console') return runConsole(dir, p.text);
+  if (Object.hasOwn(fsOps, op)) return fsOps[op](dir, p);
   return windowAction(op, p);
 }
 async function folderAction(id,op) {
@@ -419,6 +490,7 @@ else {
     if (!host?.connected || quitting) return;
     e.preventDefault();
     quitting = true;
+    htmlPreview.close();
     for (const w of BrowserWindow.getAllWindows()) w.destroy();
     void saving.finally(() => {
       if (host.connected) host.send({ stop: true });

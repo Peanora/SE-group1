@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, mkdir, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { inspectFolder, readText, runConsole } from '../desktop/files.mjs';
+import { inspectFolder, inspectGitChanges, readAsset, readText, runConsole } from '../desktop/files.mjs';
+import { createHtmlPreviewServer } from '../desktop/preview-server.mjs';
 import { nextAction, contextFor, consult, retryImpact } from '../desktop/supervisor.mjs';
 import { createJournal } from '../desktop/journal.mjs';
 import { controllerRuntime } from '../desktop/runtime.mjs';
@@ -49,11 +50,52 @@ test('desktop directory boundaries, secret files, junctions and console', async 
     ['ok.txt'],
   );
   assert.equal(await readText(dir, 'ok.txt'), '文档');
+  await writeFile(path.join(dir, 'page.html'), '<h1>Hello</h1>');
+  await writeFile(path.join(dir, 'data.csv'), 'a,b\n1,2\n');
+  await writeFile(path.join(dir, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  assert.equal((await readAsset(dir, 'page.html')).kind, 'html');
+  assert.equal((await readAsset(dir, 'data.csv')).kind, 'table');
+  const svgAsset = await readAsset(dir, 'icon.svg');
+  assert.equal(svgAsset.kind, 'image');
+  assert.ok(svgAsset.dataUrl.startsWith('data:image/svg+xml;base64,'));
   for (const name of ['../other', '.env', 'back/repo/ok.txt', 'C:/test', 'ok.txt:ads']) {
     await assert.rejects(readText(dir, name));
+    await assert.rejects(readAsset(dir, name));
   }
   assert.equal(await runConsole(dir, 'cat ok.txt'), '文档');
   await assert.rejects(runConsole(dir, 'git status && echo unsafe'));
+  const nonGit = await inspectGitChanges(dir);
+  assert.equal(nonGit.state, 'not-repo');
+});
+
+test('desktop isolated HTML preview server stages single, multi-file site and disk bundles safely', async (t) => {
+  const srv = createHtmlPreviewServer();
+  t.after(() => srv.close());
+  const { url } = await srv.stage('<h1>Hello</h1><script>window.x=1</script>');
+  assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/p\/[a-f0-9]{32}$/);
+  const res = await fetch(url);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-security-policy') || '', /connect-src 'self'/);
+  assert.match(await res.text(), /window\.x=1/);
+  const missing = await fetch(url.replace(/\/p\/.+$/, '/p/' + '0'.repeat(32)));
+  assert.equal(missing.status, 404);
+
+  // Multi-file untruncated site (>200KB HTML + sibling JSON data)
+  const bigHtml = '<!-- ' + 'x'.repeat(240000) + ' --><h1>Full</h1><script src="./app.js"></script>';
+  const site = await srv.stageSite(
+    [
+      ['index.html', Buffer.from(bigHtml, 'utf8').toString('base64')],
+      ['app.js', Buffer.from('window.loaded = true;', 'utf8').toString('base64')],
+    ],
+    'index.html',
+  );
+  const siteHtmlRes = await fetch(site.url);
+  assert.equal(siteHtmlRes.status, 200);
+  const fetchedHtml = await siteHtmlRes.text();
+  assert.ok(fetchedHtml.length > 240000 && fetchedHtml.includes('app.js'));
+  const siblingRes = await fetch(new URL('./app.js', site.url));
+  assert.equal(siblingRes.status, 200);
+  assert.equal(await siblingRes.text(), 'window.loaded = true;');
 });
 
 test('desktop journal survives restart, isolates projects and refuses invalid keys', async (t) => {
