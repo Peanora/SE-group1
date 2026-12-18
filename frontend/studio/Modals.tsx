@@ -550,6 +550,9 @@ export function StartDeliveryModal({
                             清单形态：<code>{repoManifest.archetype || 'generic-repo'}</code>
                             {repoManifest.languages?.length ? <> · 语言 <code>{repoManifest.languages.join(', ')}</code></> : null}
                             {repoManifest.mcpVerifiers?.length ? <> · MCP 验收器 <code>{repoManifest.mcpVerifiers.length}</code> 项</> : null}
+                            {(repoManifest.archetype === 'game-engine' || repoManifest.frameworks?.includes('Unity')) && (
+                              <> · <a href="/factory.html?view=mcp" target="_blank" rel="noopener noreferrer">一句话接入 Unity MCP</a></>
+                            )}
                           </div>
                         )}
                         {commandTrust && (

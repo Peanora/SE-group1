@@ -4,9 +4,11 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createApp } from '../server.mjs';
 import { createMcpStore } from '../lib/integrations/mcp-store.mjs';
+import { parseMcpNaturalLanguageIntent } from '../lib/integrations/mcp-nl-installer.mjs';
+import { runBrownfieldDeliveryStep } from '../lib/agentic/brownfield.mjs';
 import { parseVerifyCommand, detectWorktreeVerifyCommand } from '../lib/agentic/workflow/brownfield-verification.mjs';
 import {
   computeManifestCommandsFingerprint,
@@ -349,5 +351,117 @@ test('Wave 7 (Unity/MCP store bridge): real createMcpStore resolves via resolveS
   } finally {
     await stub.close();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Wave 7 (NL Chat-to-MCP & Anti-Idle Retry): parse-intent, quick-add with manifest sync, and native zero-diff 1-time retry', async () => {
+  // 1. Deterministic NL parser tests (Unity, injection rejection, preset)
+  const unityParsed = parseMcpNaturalLanguageIntent({
+    prompt: '帮我接上本机 Unity MCP，项目在 E:\\GameDev\\TaskflowFighter3D',
+    detectUnityCli: () => ({ found: true, path: 'C:/Unity/unity.exe' }),
+  });
+  assert.equal(unityParsed.ok, true);
+  assert.equal(unityParsed.draft.id, 'unity-mcp');
+  assert.equal(unityParsed.draft.command, 'C:/Unity/unity.exe');
+  assert.deepEqual(unityParsed.draft.args, ['mcp', '--project-path', 'E:\\GameDev\\TaskflowFighter3D', '--no-banner']);
+  assert.equal(unityParsed.suggestedManifestVerifiers.length, 3);
+  assert.equal(unityParsed.requiresConfirmation, true);
+
+  const rejectedCmd = parseMcpNaturalLanguageIntent({ prompt: 'npx -y foo && calc.exe' });
+  assert.equal(rejectedCmd.ok, false);
+
+  // Strict main-chat trigger skips normal messages while matching direct MCP connect requests
+  const normalChat = parseMcpNaturalLanguageIntent({ prompt: '帮我把这个格斗游戏的跳跃高度调高一点', strictChatTrigger: true });
+  assert.equal(normalChat.ok, false);
+  assert.equal(normalChat.skipped, true);
+  const chatUnity = parseMcpNaturalLanguageIntent({
+    prompt: '帮我接一下本机 Unity 的 MCP',
+    repoPath: 'E:\\GameDev\\TaskflowFighter3D',
+    strictChatTrigger: true,
+    detectUnityCli: () => ({ found: true, path: 'C:/Unity/unity.exe' }),
+  });
+  assert.equal(chatUnity.ok, true);
+  assert.equal(chatUnity.draft.id, 'unity-mcp');
+  assert.equal(chatUnity.syncRepoPath, 'E:\\GameDev\\TaskflowFighter3D');
+
+  // 2. HTTP parse-intent + quick-add + live probe + manifest sync
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'tf-w7-nl-data-'));
+  const repoDir = await mkdtemp(path.join(os.tmpdir(), 'tf-w7-nl-repo-'));
+  const worktreesDir = await mkdtemp(path.join(os.tmpdir(), 'tf-w7-nl-wt-'));
+  const stub = await startStubUnityMcpServer({ editModeFailed: 0, playModeOk: true });
+  let app = null;
+  try {
+    app = await createApp({ dataDir, teamEnabled: false });
+    await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+    const { port } = app.server.address();
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const parseRes = await fetch(`${baseUrl}/api/mcp-servers/parse-intent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: `帮我接上 ${stub.url}` }),
+    });
+    assert.equal(parseRes.status, 200);
+    const parsedHttp = await parseRes.json();
+    assert.equal(parsedHttp.ok, true);
+    assert.equal(parsedHttp.draft.transport, 'http');
+    assert.equal(parsedHttp.draft.url, stub.url);
+
+    const addRes = await fetch(`${baseUrl}/api/mcp-servers/quick-add`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        server: { ...parsedHttp.draft, id: 'unity-mcp', name: 'Unity Local HTTP' },
+        runProbe: true,
+        syncManifestRepoPath: repoDir,
+        manifestVerifiers: unityParsed.suggestedManifestVerifiers,
+      }),
+    });
+    assert.equal(addRes.status, 200);
+    const added = await addRes.json();
+    assert.equal(added.ok, true);
+    assert.equal(added.server.id, 'unity-mcp');
+    assert.equal(added.manifestSynced.ok, true);
+    const syncedManifest = JSON.parse(await readFile(path.join(repoDir, '.taskflow', 'project.json'), 'utf8'));
+    assert.ok(syncedManifest.mcpTools.includes('unity-mcp'));
+    assert.equal(syncedManifest.mcpVerifiers.length, 3);
+
+    // 3. Native brownfield zero-diff automatic 1-time retry
+    git(repoDir, ['init', '-b', 'main']);
+    git(repoDir, ['config', 'user.name', 'Retry Test']);
+    git(repoDir, ['config', 'user.email', 'retry@local.invalid']);
+    await writeFile(path.join(repoDir, 'package.json'), JSON.stringify({ name: 'retry-repo', scripts: { test: 'node --test' } }));
+    await writeFile(path.join(repoDir, 'app.mjs'), 'export const v = 1;\n');
+    await writeFile(path.join(repoDir, 'app.test.mjs'), 'import test from "node:test"; import assert from "node:assert/strict"; import { v } from "./app.mjs"; test("v", () => assert.equal(v, 2));\n');
+    git(repoDir, ['add', '-A']);
+    git(repoDir, ['commit', '-m', 'init']);
+
+    let calls = 0;
+    const flakyNativeLlm = {
+      nativeAgent: true,
+      async chat({ messages }) {
+        calls += 1;
+        assert.match(messages[0].content, /non-interactive/iu);
+        if (calls === 1) return { content: 'checked repo', changes: [] };
+        assert.match(messages[1].content, /重要纠偏/u);
+        return { content: 'updated app.mjs', changes: [{ path: 'app.mjs', content: 'export const v = 2;\n' }] };
+      },
+    };
+    const bf = await runBrownfieldDeliveryStep({
+      llm: flakyNativeLlm,
+      repoPath: repoDir,
+      requirements: 'Update v from 1 to 2',
+      worktreesRoot: worktreesDir,
+      runId: 'retry-check-1',
+    });
+    assert.equal(calls, 2);
+    assert.equal(bf.ok, true);
+    assert.ok(bf.diff.changedFiles.includes('app.mjs'));
+  } finally {
+    if (app) await app.close();
+    await stub.close();
+    await rm(worktreesDir, { recursive: true, force: true });
+    await rm(repoDir, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true });
   }
 });
