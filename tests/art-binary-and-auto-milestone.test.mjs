@@ -215,3 +215,43 @@ test('auto-milestone detects large open-world projects and partitions explicit o
   assert.ok(balanced.length >= 2 && balanced.length <= 3);
   assert.equal(balanced.reduce((acc, m) => acc + m.tasks.length, 0), 10);
 });
+
+test('supervisor diagnose retries once when an assignment includes an out-of-card path and stays fail-closed on repeat', async () => {
+  const { diagnose } = await import('../lib/agentic/workflow/supervisor-diagnosis.mjs');
+  const cards = [
+    { id: 'TASK-009', owner: 'VisualArtVfxLead', writePaths: ['Assets/Scripts/Visuals/NeonArtAssetGenerator.cs'] },
+  ];
+  const ctx = { state: { brownfield: { headCommitSha: '0'.repeat(40) } }, ac: new AbortController() };
+  let calls = 0;
+  const recovered = await diagnose(ctx, cards, 'Shader.Find stripping', async (_c, prompt) => {
+    calls += 1;
+    if (calls === 1) {
+      return {
+        action: 'repair',
+        taskIds: ['TASK-009'],
+        reason: 'fix shader stripping',
+        assignments: [{ taskId: 'TASK-009', writePaths: ['ProjectSettings/GraphicsSettings.asset'] }],
+      };
+    }
+    assert.match(prompt, /ProjectSettings\/GraphicsSettings\.asset/u);
+    return {
+      action: 'repair',
+      taskIds: ['TASK-009'],
+      reason: 'add editor preprocess script inside Visuals subfolder',
+      assignments: [{ taskId: 'TASK-009', writePaths: ['Assets/Scripts/Visuals/Editor/UrpShaderPreprocess.cs'] }],
+    };
+  });
+  assert.equal(calls, 2);
+  assert.deepEqual(recovered.selected[0].repairPaths, ['Assets/Scripts/Visuals/Editor/UrpShaderPreprocess.cs']);
+
+  // Still fail-closed if second attempt ALSO violates scope
+  await assert.rejects(
+    () => diagnose(ctx, cards, 'Shader.Find stripping', async () => ({
+      action: 'repair',
+      taskIds: ['TASK-009'],
+      reason: 'still out of card',
+      assignments: [{ taskId: 'TASK-009', writePaths: ['ProjectSettings/GraphicsSettings.asset'] }],
+    })),
+    /返工写入范围必须来自原卡/u,
+  );
+});
