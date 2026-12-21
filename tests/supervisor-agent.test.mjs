@@ -190,3 +190,37 @@ test('compact repository planning requires contracts and preserves standard plan
   assert.doesNotMatch(compact, /delphi|estimate|storyPoints|hours/iu);
   assert.match(compact, /cross-module interface contracts/iu);
 });
+
+test('runSupervisorAgent delivers all parallel tool results when a batch exceeds 4 calls', async t => {
+  const bf = await fixture(t);
+  const ctx = { state: {}, ac: new AbortController(), tracer: { log() {} } };
+  let turn = 0;
+  let secondTurnObservations = [];
+  const llm = {
+    async chat({ messages }) {
+      turn += 1;
+      if (turn === 1) {
+        return {
+          content: JSON.stringify({
+            plan: 'read 6 queries in parallel',
+            tools: [
+              { name: 'environment' },
+              { name: 'list' },
+              { name: 'read', file: 'contract.md', line: 1 },
+              { name: 'read', file: 'math.mjs', line: 1 },
+              { name: 'search', text: 'projection' },
+              { name: 'search', text: 'Math' },
+            ],
+          }),
+        };
+      }
+      secondTurnObservations = JSON.parse(messages[1].content).observations || [];
+      return { content: JSON.stringify({ action: 'planning', reason: 'received all 6 observations' }) };
+    },
+  };
+  await runSupervisorAgent(ctx, { llm, revision: { repoPath: bf.worktreePath, commit: bf.headCommitSha } });
+  assert.equal(turn, 2);
+  assert.equal(secondTurnObservations.length, 6);
+  assert.equal(secondTurnObservations[0].call.name, 'environment');
+  assert.equal(secondTurnObservations[2].call.file, 'contract.md');
+});

@@ -94,3 +94,33 @@ test('collectChanges allows Unity temp test scene deletion, handles >2MiB scene 
   const missingReal = new Map([['ProjectSettings/ProjectVersion.txt', Buffer.from('m_EditorVersion: 6000.6.5f1\n')]]);
   assert.throws(() => collectChanges(before, missingReal, () => true), /删除或重命名/u);
 });
+
+test('collectChanges allows relocating an owned Unity asmdef/test into a subfolder while blocking arbitrary deletion', () => {
+  const before = new Map([
+    ['ProjectSettings/ProjectVersion.txt', Buffer.from('m_EditorVersion: 6000.6.5f1\n')],
+    ['Assets/Tests/EditMode/BootstrapEditMode.asmdef', Buffer.from('{"name":"BootstrapEditMode"}')],
+    ['Assets/Tests/EditMode/Feature.asmdef', Buffer.from('{"name":"Feature"}')],
+    ['Assets/Tests/EditMode/Feature.cs', Buffer.from('public class FeatureTests {}')],
+  ]);
+  const after = new Map([
+    ['ProjectSettings/ProjectVersion.txt', Buffer.from('m_EditorVersion: 6000.6.5f1\n')],
+    ['Assets/Tests/EditMode/BootstrapEditMode.asmdef', Buffer.from('{"name":"BootstrapEditMode"}')],
+    ['Assets/Tests/EditMode/Aegis/Feature.asmdef', Buffer.from('{"name":"Feature"}')],
+    ['Assets/Tests/EditMode/Aegis/Feature.cs', Buffer.from('public class FeatureTests {}')],
+  ]);
+  const allowed = new Set([
+    'Assets/Tests/EditMode/Feature.asmdef',
+    'Assets/Tests/EditMode/Feature.cs',
+    'Assets/Tests/EditMode/Aegis/Feature.asmdef',
+    'Assets/Tests/EditMode/Aegis/Feature.cs',
+  ]);
+  const changes = collectChanges(before, after, rel => allowed.has(rel));
+  assert.deepEqual(
+    changes.filter(c => c.deleted).map(c => c.path).sort(),
+    ['Assets/Tests/EditMode/Feature.asmdef', 'Assets/Tests/EditMode/Feature.cs'],
+  );
+  assert.deepEqual(
+    changes.filter(c => !c.deleted).map(c => c.path).sort(),
+    ['Assets/Tests/EditMode/Aegis/Feature.asmdef', 'Assets/Tests/EditMode/Aegis/Feature.cs'],
+  );
+});

@@ -6,6 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { chooseUniversalStrategy } from '../lib/agentic/workflow/strategy.mjs';
 import { recomputeRuntimeTopology, selectInitialTopology } from '../lib/agentic/workflow/topology-router.mjs';
 import { inspectWorkerOutput } from '../lib/agentic/workflow/worker-supervisor.mjs';
+import { verifyExecutorPostRunBoundary } from '../lib/agentic/executors/executor-protocol.mjs';
 import { openProjectMemoryStore } from '../lib/agentic/memory/project-memory-store.mjs';
 
 test('Wave 3: upgraded main router supports brownfield/custom stacks and dynamic topology switching with stop-loss', () => {
@@ -70,6 +71,31 @@ test('Wave 3: worker supervisor deterministically catches empty diffs, stubs, ou
   assert.ok(codes.includes('out_of_scope_write'));
   assert.ok(codes.includes('unverified_submission'));
   assert.equal(bad.recommendedAction, 'quarantine_and_reject');
+
+  const relocated = inspectWorkerOutput({
+    task: { writePaths: ['Assets/Tests/EditMode/Feature.asmdef', 'Assets/Tests/EditMode/FeatureTests.cs'] },
+    touchedPaths: ['Assets/Tests/EditMode/Aegis/Feature.asmdef', 'Assets/Tests/EditMode/Aegis/FeatureTests.cs'],
+    diffText: '+{"name":"Feature"}\n',
+    verificationRun: { executed: true, ok: true },
+  });
+  assert.equal(relocated.ok, true);
+
+  const sneaky = inspectWorkerOutput({
+    task: { writePaths: ['Assets/Tests/EditMode/FeatureTests.cs'] },
+    touchedPaths: ['Assets/Tests/EditMode/Aegis/Unrelated.cs'],
+    diffText: '+class Unrelated {}\n',
+    verificationRun: { executed: true, ok: true },
+  });
+  assert.equal(sneaky.ok, false);
+  assert.ok(sneaky.violations.some(v => v.code === 'out_of_scope_write'));
+
+  const boundaryOk = verifyExecutorPostRunBoundary({
+    beforeHashes: { 'Assets/Tests/EditMode/Aegis/FeatureTests.cs': 'before' },
+    afterHashes: { 'Assets/Tests/EditMode/Aegis/FeatureTests.cs': 'after' },
+    allowedWritePaths: ['Assets/Tests/EditMode/FeatureTests.cs'],
+    readOnly: false,
+  });
+  assert.equal(boundaryOk.ok, true);
 });
 
 test('Wave 3: dual-layer persistent project/role memory survives restarts, model switches, context rot, and hub-and-spoke handoff', async () => {

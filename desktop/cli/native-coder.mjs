@@ -180,7 +180,7 @@ function nativePrompt({ messages, nativeTask }, resumed = false, handoffSummary 
     !resumed && memoryContext ? memoryContext : '',
     ...messages.map(m => m.content),
     'Execution: use your native tools in this directory. The host handles independent verification after you return.',
-    'Do not emit virtual tool calls. Add or edit UTF-8 text files only. Do not delete, rename or create links.',
+    'Do not emit virtual tool calls. Add or edit UTF-8 text files only. Do not create links or delete/rename unrelated files (relocating an owned file into a subfolder of its directory to resolve conflicts such as duplicate Unity .asmdef files is allowed).',
     'If you create or update frontend modules under public/, ensure public/index.html or an entry script loads them.',
     nativeTask.writePaths?.length ? 'Allowed writes ONLY (editing any other path rejects the whole batch): ' + JSON.stringify(nativeTask.writePaths) : '',
   ].filter(Boolean).join('\n\n');
@@ -438,8 +438,18 @@ export function createNativeReader({ launch, model, reasoningEffort, run, role, 
           const session = nativeSessions.open(run, task, model, cwd, adapter.provider);
           meta.session = session.info;
           const runSignal = signal ? AbortSignal.any([signal, session.signal]) : session.signal;
+          const invokeNonEmpty = async args => {
+            const first = await adapter.invoke(args);
+            if (first?.text?.trim()) return first;
+            if (args.resumeConversationId || runSignal?.aborted) {
+              throw Error('原生只读任务没有返回结果。');
+            }
+            const retry = await adapter.invoke({ ...args, resumeConversationId: null });
+            if (retry?.text?.trim()) return retry;
+            throw Error('原生只读任务没有返回结果。');
+          };
           try {
-            const response = await invokeWithSeat(adapter.invoke, seat, resumeConversationId => ({
+            const response = await invokeWithSeat(invokeNonEmpty, seat, resumeConversationId => ({
               launch, cwd, model, reasoningEffort, readOnly: true, outputSchema: opts.outputSchema,
               ...(resumeConversationId ? { resumeConversationId } : {}),
               ...(seat.persistThread ? { persistThread: true } : {}),

@@ -7,6 +7,7 @@ import { agents, createRegistry } from '../desktop/cli/catalog.mjs';
 import { createCliConfig } from '../desktop/cli/model.mjs';
 import { createDesktopWorkflows } from '../desktop/cli/workflow.mjs';
 import { createNativeSessions } from '../desktop/cli/native-coder.mjs';
+import { runAntigravity } from '../desktop/cli/antigravity.mjs';
 
 const item = { ...agents.find(a => a.key === 'agy'), command: process.execPath, prefix: [],
   model: 'gemini-test', reasoningEffort: 'high' };
@@ -125,4 +126,30 @@ test('Antigravity runs coding and read-only steps natively, imports scoped chang
   assert.equal(await readFile(path.join(workspace,'app.js'),'utf8'),'original');
   assert.deepEqual(sessions.list('p','r'),[]);
   await assert.rejects(coder.chat({...opts,nativeTask:{...opts.nativeTask,canWrite:()=>false}}),/范围/);
+});
+
+test('runAntigravity skips --resume in ephemeral tf-native/tf-read snapshots and mismatched cwds', async () => {
+  const seenArgs = [];
+  const fakeRun = async (_cmd, args) => {
+    seenArgs.push(args);
+    const stdout = [
+      JSON.stringify({ event: 'init', conversation_id: 'conv-sticky', init: { permission_mode: 'proceed-in-sandbox' } }),
+      JSON.stringify({ event: 'result', conversation_id: 'conv-sticky', result: { status: 'SUCCESS', response: 'ok', usage: { input_tokens: 1, output_tokens: 1 } } }),
+    ].join('\n');
+    return { terminationConfirmed: true, exitCode: 0, stdout };
+  };
+  const base = { launch: item, env: process.env, model: item.model, reasoningEffort: 'low', prompt: 'hi', native: true, run: fakeRun };
+  const persistentA = path.join(tmpdir(), 'persisted-wt-a');
+  const persistentB = path.join(tmpdir(), 'persisted-wt-b');
+  const ephemeral = path.join(tmpdir(), 'tf-native-xyz123');
+
+  await runAntigravity({ ...base, cwd: persistentA, resumeConversationId: null });
+  await runAntigravity({ ...base, cwd: persistentA, resumeConversationId: 'conv-sticky' });
+  await runAntigravity({ ...base, cwd: persistentB, resumeConversationId: 'conv-sticky' });
+  await runAntigravity({ ...base, cwd: ephemeral, resumeConversationId: 'conv-sticky' });
+
+  assert.equal(seenArgs[0].includes('--resume'), false);
+  assert.equal(seenArgs[1].includes('--resume'), true);
+  assert.equal(seenArgs[2].includes('--resume'), false);
+  assert.equal(seenArgs[3].includes('--resume'), false);
 });

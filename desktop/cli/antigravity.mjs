@@ -60,7 +60,7 @@ function validInitRow(row, native) {
 function eventStream({ native, readOnly = false, onChunk, onEvent }) {
   const decoder = new StringDecoder('utf8');
   const seen = new Set();
-  let pending = '', streamed = false, received = false, result, invalid = false;
+  let pending = '', streamed = false, streamedText = '', received = false, result, invalid = false;
   let nativeViolation = false, conversationId = null;
   function consumeStep(step) {
     if (step?.step_type === 'tool' || step?.tool_name || step?.tool_info) {
@@ -68,6 +68,7 @@ function eventStream({ native, readOnly = false, onChunk, onEvent }) {
       else reportTool(step, seen, onEvent, readOnly);
     } else if (step?.step_type === 'agent_response' && typeof step.text_delta === 'string' && step.text_delta) {
       streamed = true;
+      streamedText += step.text_delta;
       onChunk?.(step.text_delta);
     }
   }
@@ -93,8 +94,9 @@ function eventStream({ native, readOnly = false, onChunk, onEvent }) {
     if (nativeViolation) throw new ManagedReplyError('cli_native_forbidden');
     if (invalid) throw Error('Antigravity 回执无效，无法确认执行情况。');
     validateOutput(output, result, native);
-    if (!streamed) onChunk?.(result.response);
-    return { result, conversationId: conversationId || result.conversation_id || null };
+    const finalText = result.response.trim() ? result.response : streamedText;
+    if (!streamed && finalText) onChunk?.(finalText);
+    return { result: { ...result, response: finalText }, conversationId: conversationId || result.conversation_id || null };
   }
   return { onStdout, finish };
 }
@@ -121,6 +123,25 @@ function formatAntigravityUsage(result) {
   };
 }
 
+const EPHEMERAL_SNAPSHOT_RE = /^tf-(?:native|read)-/u;
+const conversationCwds = new Map();
+
+function resolveResumeConversationId(resumeConversationId, cwd, native) {
+  if (!resumeConversationId) return null;
+  if (!native) return resumeConversationId;
+  const resolvedCwd = path.resolve(cwd || process.cwd());
+  if (EPHEMERAL_SNAPSHOT_RE.test(path.basename(resolvedCwd))) return null;
+  const recorded = conversationCwds.get(resumeConversationId);
+  if (recorded && recorded !== resolvedCwd) return null;
+  return resumeConversationId;
+}
+
+function recordConversationCwd(conversationId, cwd, native) {
+  if (!native || !conversationId) return;
+  if (conversationCwds.size >= 256) conversationCwds.delete(conversationCwds.keys().next().value);
+  conversationCwds.set(conversationId, path.resolve(cwd || process.cwd()));
+}
+
 // One stdin message per isolated process. Only a successful terminal receipt
 // authorizes the host to consume a reply or inspect the candidate changes.
 export async function runAntigravity({
@@ -131,7 +152,8 @@ export async function runAntigravity({
 }) {
   signal?.throwIfAborted();
   if (Buffer.byteLength(prompt) > 4 * 1024 * 1024) throw Error('当前请求超过本机 CLI 的输入范围。');
-  const args = argumentsFor(model, normalizeEffort(reasoningEffort), native, readOnly, resumeConversationId);
+  const effectiveResumeId = resolveResumeConversationId(resumeConversationId, cwd, native);
+  const args = argumentsFor(model, normalizeEffort(reasoningEffort), native, readOnly, effectiveResumeId);
   const { onStdout, finish } = eventStream({ native, readOnly, onChunk, onEvent });
   const input = JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n';
   const runEnv = native ? nativeProcessEnv(cwd, env) : env;
@@ -141,6 +163,7 @@ export async function runAntigravity({
   });
   signal?.throwIfAborted();
   const { result, conversationId } = finish(output);
+  recordConversationCwd(conversationId, cwd, native);
   const usage = formatAntigravityUsage(result);
   onUsage?.({ usage });
   return { text: result.response, usage, model, ...(conversationId ? { conversationId } : {}) };

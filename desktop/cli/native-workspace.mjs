@@ -70,17 +70,44 @@ function isIgnorableUnitySidecar(rel, before, after) {
   return false;
 }
 
-export function collectChanges(before, after, canWrite) {
-  const changes = [];
-  const outOfScope = [];
-  const isUnityProject = before.has('ProjectSettings/ProjectVersion.txt');
-  let bytes = 0;
-  for (const key of before.keys()) {
-    if (!after.has(key)) {
-      if (isUnityProject && UNITY_TEMP_ASSET_RE.test(key)) continue;
-      throw Error('原生模式暂不导入删除或重命名，请保留原文件。');
+function isRelocatedIntoOwnedSubfolder(rel, after) {
+  const slash = rel.lastIndexOf('/');
+  if (slash <= 0) return false;
+  const dir = rel.slice(0, slash);
+  const base = rel.slice(slash + 1);
+  const prefix = `${dir}/`;
+  const suffix = `/${base}`;
+  for (const candidate of after.keys()) {
+    if (candidate.startsWith(prefix) && candidate.endsWith(suffix) && candidate.lastIndexOf('/') > slash) {
+      return true;
     }
   }
+  return false;
+}
+
+function collectDeletedEntries(before, after, canWrite, isUnityProject) {
+  const deletions = [];
+  for (const key of before.keys()) {
+    if (after.has(key)) continue;
+    if (isUnityProject && UNITY_TEMP_ASSET_RE.test(key)) continue;
+    if (isUnityProject && key.endsWith('.meta') && isRelocatedIntoOwnedSubfolder(key.slice(0, -5), after)) {
+      deletions.push({ path: key, deleted: true });
+      continue;
+    }
+    if (canWrite(key) && isRelocatedIntoOwnedSubfolder(key, after)) {
+      deletions.push({ path: key, deleted: true });
+      continue;
+    }
+    throw Error('原生模式暂不导入删除或重命名，请保留原文件。');
+  }
+  return deletions;
+}
+
+export function collectChanges(before, after, canWrite) {
+  const isUnityProject = before.has('ProjectSettings/ProjectVersion.txt');
+  const changes = collectDeletedEntries(before, after, canWrite, isUnityProject);
+  const outOfScope = [];
+  let bytes = 0;
   for (const [rel, value] of after) {
     if (before.get(rel)?.equals(value)) continue;
     if (!canWrite(rel)) {

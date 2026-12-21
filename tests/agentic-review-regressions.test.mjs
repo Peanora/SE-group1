@@ -96,6 +96,51 @@ test('B-3 an ungrounded blocking finding is unverified and is not counted as a d
   assert.notEqual(result.routing, 'accepted');
 });
 
+test('partial incomplete panel routes to rework_code when verified blocking code_defect exists while keeping complete=false', async () => {
+  let seatCall = 0;
+  const panelLlm = {
+    async chat() {
+      seatCall += 1;
+      if (seatCall === 1) {
+        return {
+          content: JSON.stringify({
+            verdict: 'fail',
+            summary: '发现已证实代码缺陷',
+            checklist: [{ item: '核心逻辑', status: 'fail', note: '返回常量错误' }],
+            issues: [{
+              key: 'wrong-return', category: 'code_defect', severity: 'blocking',
+              title: '核心逻辑错误', target: 'src/app.mjs:1', detail: '返回值不符合需求',
+              evidence: { path: 'src/app.mjs', startLine: 1, endLine: 1, quote: 'export const value = 1;' },
+            }],
+          }),
+          receipt: { model: 'stub', inputTokens: 10, outputTokens: 10 },
+        };
+      }
+      return {
+        content: JSON.stringify({
+          verdict: 'fail',
+          summary: '引用不匹配导致本席 incomplete',
+          checklist: [{ item: '架构', status: 'fail', note: '行号错位' }],
+          issues: [{
+            key: 'bad-quote', category: 'code_defect', severity: 'blocking',
+            title: '行号偏差', target: 'src/app.mjs:1', detail: '引用不精确',
+            evidence: { path: 'src/app.mjs', startLine: 1, endLine: 1, quote: 'export const ok = 2;' },
+          }],
+        }),
+        receipt: { model: 'stub', inputTokens: 10, outputTokens: 10 },
+      };
+    },
+  };
+  const result = await reviewCandidateAndTests({
+    llm: panelLlm, requirements: '返回数字', candidateFiles, httpTestCode: '', browserTestCode: '',
+    executionResult, parallelSeats: true,
+  });
+  assert.equal(result.complete, false);
+  assert.equal(result.routing, 'rework_code');
+  assert.equal(result.verdict, 'fail');
+  assert.ok(result.blockingCodeDefects.some(i => i.key === 'wrong-return' && i.evidenceStatus === 'verified'));
+});
+
 test('B-8 disappearance without same-candidate passing tests cannot close a bug', () => {
   const old = [{ key: 'empty', status: 'open', openedInAttempt: 1, history: [] }];
   const next = updateBugTracker(old, { attempt: 2, issues: [] });
