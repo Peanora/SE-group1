@@ -219,6 +219,28 @@ export const studioApi = {
       `/api/projects/${encodeURIComponent(projectId)}/roster/${encodeURIComponent(botId)}/handoff`,
       { method: 'POST', body: JSON.stringify(payload) },
     ),
+  syncRosterMarkdown: (
+    projectId: string,
+    payload: { repoRoot?: string; direction?: 'bidirectional' | 'export' | 'import'; botIds?: string[] } = {},
+  ) =>
+    requestJson<{ direction: string; syncedAt: string; results: Array<{ botId: string; fileKind: string; action: string; path: string; message?: string }>; conflicts: Array<{ botId: string; fileKind: string; action: string; message?: string }>; bots: ResidentBotSeat[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/roster/sync`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  getBotMarkdown: (projectId: string, botId: string, repoRoot?: string) =>
+    requestJson<{ botId: string; soulMarkdown: string; memoryMarkdown: string; hasDiskFiles: boolean; paths: { soul: string; memory: string } }>(
+      `/api/projects/${encodeURIComponent(projectId)}/roster/${encodeURIComponent(botId)}/markdown${repoRoot ? `?repoRoot=${encodeURIComponent(repoRoot)}` : ''}`,
+      { cache: 'no-store' },
+    ),
+  saveBotMarkdown: (
+    projectId: string,
+    botId: string,
+    payload: { repoRoot?: string; soulMarkdown?: string; memoryMarkdown?: string },
+  ) =>
+    requestJson<{ bot: ResidentBotSeat; ignoredForbiddenKeys: string[]; bots: ResidentBotSeat[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/roster/${encodeURIComponent(botId)}/markdown`,
+      { method: 'PUT', body: JSON.stringify(payload) },
+    ),
   raiseCollaborationTicket: (
     projectId: string,
     payload: { fromBotId: string; kind?: string; taskId?: string; body: string; runId?: string },

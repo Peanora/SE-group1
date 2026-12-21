@@ -13,6 +13,9 @@ import { createAgenticDeliveryService } from './lib/agentic/delivery.mjs';
 import { createAgenticLlm } from './lib/agentic/llm.mjs';
 import { openProjectMemoryStore } from './lib/agentic/memory/project-memory-store.mjs';
 import { openCommandTrustStore } from './lib/runtime/command-trust.mjs';
+import { openMergeQueueStore } from './lib/agentic/workflow/merge-queue.mjs';
+import { openAutomationHub } from './lib/integrations/automation-hub.mjs';
+import { createMicroIterationService } from './lib/agentic/workflow/micro-iterate.mjs';
 import { createWorkflowEngine } from './lib/agentic/workflow-engine.mjs';
 import { loadEnv as loadEnvFile, respond, responseRedactors, serveStatic } from './lib/server/http-utils.mjs';
 import { createSettingsAndToolsRouter } from './lib/server/routes-settings-tools.mjs';
@@ -21,6 +24,7 @@ import { createRuntimeAndStacksRouter } from './lib/server/routes-runtime.mjs';
 import { createProjectsRouter } from './lib/server/routes-projects.mjs';
 import { createAgenticRouter } from './lib/server/routes-agentic.mjs';
 import { createRosterRouter } from './lib/server/routes-roster.mjs';
+import { createAutomationRouter } from './lib/server/routes-automation.mjs';
 import { createSseBroker } from './lib/server/sse-broker.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -72,6 +76,7 @@ async function routeApiRequest(ctx, routers) {
   }
   if (await routers.projects.handle({ request, response, segments, method })) return;
   if (await routers.roster.handle(reqCtx)) return;
+  if (await routers.automation.handle(reqCtx)) return;
   if (await routers.agentic.handle(reqCtx)) return;
   throw new HttpError(404, '未找到该接口。');
 }
@@ -145,6 +150,11 @@ export async function createApp(options = {}) {
   const { store, agentSettings, mcpStore, teamAccess, sourceChangeService } = await initCoreServices(options);
   const { memoryStore, ownedMemoryStore } = resolveMemoryStore(options, store);
   const commandTrustStore = options.commandTrustStore ?? openCommandTrustStore(path.join(store.directory, 'command-trust.json'));
+  const ownedMergeQueue = options.mergeQueue === undefined ? openMergeQueueStore(path.join(store.directory, 'merge-queue.sqlite')) : null;
+  const mergeQueue = options.mergeQueue ?? ownedMergeQueue;
+  const ownedAutomationHub = options.automationHub === undefined ? openAutomationHub(path.join(store.directory, 'automation.sqlite')) : null;
+  const automationHub = options.automationHub ?? ownedAutomationHub;
+  const microIteration = options.microIteration ?? createMicroIterationService();
   const sseBroker = createSseBroker({ store });
   const desktopModels = options.desktopToken && !teamAccess ? options.desktopWorkflowModels?.(agentSettings) : null;
   const deliveryOptions = buildAgenticServiceOptions(options, store, agentSettings, sseBroker);
@@ -198,6 +208,7 @@ export async function createApp(options = {}) {
     }),
     agentic: createAgenticRouter({ server, store, teamAccess, agenticDelivery, sseBroker, workflowEngine, desktopModels, memoryStore, commandTrustStore }),
     roster: createRosterRouter({ server, store, memoryStore, resolveWorkflowLlm }),
+    automation: createAutomationRouter({ server, store, mergeQueue, automationHub, microIteration, options }),
   };
 
   server.requestTimeout = 60_000;
@@ -218,6 +229,8 @@ export async function createApp(options = {}) {
         }
         teamAccess?.close();
         ownedMemoryStore?.close?.();
+        ownedMergeQueue?.close?.();
+        ownedAutomationHub?.close?.();
         store.close?.();
       })();
     }

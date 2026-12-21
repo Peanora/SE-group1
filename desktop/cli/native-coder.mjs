@@ -2,8 +2,17 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { runAppServer } from './app-server.mjs';
 import { withNativeCopy, withReadOnlyCopy } from './native-workspace.mjs';
+import { withProjectedExecutionWorkspace } from '../../lib/runtime/execution-workspace.mjs';
 import { runAntigravity } from './antigravity.mjs';
 import { runOpenCode } from './opencode.mjs';
+import { runClaude } from './claude.mjs';
+import { runPi } from './pi.mjs';
+import { runGemini } from './gemini.mjs';
+import {
+  evaluateNativeIsolationPolicy,
+  getExecutorDescriptorByKey,
+  ISOLATION_LEVELS,
+} from './executor-registry.mjs';
 import { buildPrompt, cliEnvironment, decodeTools } from './model.mjs';
 import { extractJsonObject } from '../../lib/agentic/llm.mjs';
 
@@ -187,17 +196,22 @@ function nativePrompt({ messages, nativeTask }, resumed = false, handoffSummary 
 }
 
 function makeReceipt(meta, purpose, error = null) {
-  const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
-  const inputTokens = count(meta.usage?.inputTokens);
-  const outputTokens = count(meta.usage?.outputTokens);
+  const count = value => (Number.isSafeInteger(value) && value >= 0 ? value : null);
+  const usage = meta.usage || {};
+  const inputTokens = count(usage.inputTokens);
+  const outputTokens = count(usage.outputTokens);
+  const optional = {
+    ...(meta.isolationLevel ? { isolationLevel: meta.isolationLevel } : {}),
+    ...(meta.commit ? { snapshotCommit: meta.commit } : {}),
+  };
   return {
     role: meta.role || 'coding', purpose, model: meta.model, transport: meta.transport,
+    ...optional,
     commands: meta.session?.commands ?? 0, failedCommands: meta.session?.failedCommands ?? 0,
-    ...(meta.commit ? { snapshotCommit: meta.commit } : {}),
     finishReason: error ? 'error' : 'stop', inputTokens, outputTokens,
-    peakContextTokens: count(meta.peakContextTokens ?? meta.usage?.contextTokens),
+    peakContextTokens: count(meta.peakContextTokens ?? usage.contextTokens),
     modelRequests: count(meta.modelRequests),
-    cachedInputTokens: count(meta.usage?.cachedInputTokens),
+    cachedInputTokens: count(usage.cachedInputTokens),
     usageKnown: inputTokens !== null && outputTokens !== null,
     durationMs: Date.now() - meta.start, transportAttempts: 1, error,
   };
@@ -254,29 +268,40 @@ async function invokeOpenCodeWithFallback(options, readOnly, textOnly) {
   }
 }
 
+const NATIVE_INVOKERS = {
+  agy: (readOnly) => options => runAntigravity({ ...options, env: cliEnvironment('agy'), native: true, readOnly }),
+  opencode: (readOnly, textOnly) => options => invokeOpenCodeWithFallback(options, readOnly, textOnly),
+  claude: (readOnly) => options => runClaude({ ...options, env: cliEnvironment('claude'), native: true, readOnly }),
+  pi: (readOnly) => options => runPi({ ...options, env: cliEnvironment('pi'), native: true, readOnly }),
+  gemini: (readOnly) => options => runGemini({ ...options, env: cliEnvironment('gemini'), native: true, readOnly }),
+  codex: () => runAppServer,
+};
+
 function resolveNativeAdapter(launch, execute, readOnly = false, textOnly = false) {
-  if (launch?.key === 'agy') {
-    return {
-      executor: 'agy',
-      provider: 'Antigravity',
-      transport: 'antigravity-cli',
-      invoke: execute ?? (options => runAntigravity({ ...options, env: cliEnvironment('agy'), native: true, readOnly })),
-    };
-  }
-  if (launch?.key === 'opencode') {
-    return {
-      executor: 'opencode',
-      provider: 'OpenCode',
-      transport: 'opencode-cli',
-      invoke: execute ?? (options => invokeOpenCodeWithFallback(options, readOnly, textOnly)),
-    };
+  const key = launch?.key || (execute ? 'codex' : '');
+  const desc = getExecutorDescriptorByKey(key);
+  const builder = NATIVE_INVOKERS[key];
+  if (!desc?.supportsNative || (!execute && !builder)) {
+    throw Object.assign(
+      new Error(`不支持的原生执行器：${String(key || 'unknown')}（已拒绝静默回退到其他执行器）。`),
+      { code: 'unsupported_native_adapter' },
+    );
   }
   return {
-    executor: 'codex',
-    provider: 'Codex',
-    transport: 'codex-app-server',
-    invoke: execute ?? runAppServer,
+    executor: desc.key,
+    provider: desc.provider,
+    transport: desc.transport,
+    isolationLevel: desc.defaultIsolationLevel,
+    invoke: execute ?? builder(readOnly, textOnly),
   };
+}
+
+function shouldUseStreamingWorkspace(nativeTask) {
+  return Boolean(
+    nativeTask?.useStreamingProjection
+    || nativeTask?.allowDeleteRename
+    || (Array.isArray(nativeTask?.sharedPaths) && nativeTask.sharedPaths.length > 0),
+  );
 }
 
 export function createNativeCoder({ launch, model, reasoningEffort, run, nativeSessions = createNativeSessions(), execute,
@@ -287,12 +312,23 @@ export function createNativeCoder({ launch, model, reasoningEffort, run, nativeS
     async chat(opts) {
       const { nativeTask, signal, purpose } = opts;
       if (!nativeTask) throw Error('原生编码需要工作流提供隔离工作区。');
-      const meta = { start: Date.now(), model, transport: adapter.transport };
+      const isolation = evaluateNativeIsolationPolicy({
+        isolationLevel: adapter.isolationLevel || ISOLATION_LEVELS.PROJECTED_DIR_CLI_POLICY,
+        readOnly: false,
+        unattended: Boolean(nativeTask.unattended),
+        requireOsSandboxForNativeBash: Boolean(nativeTask.requireOsSandboxForNativeBash),
+        hostAccessRiskConfirmed: Boolean(nativeTask.hostAccessRiskConfirmed),
+        requireExplicitHostRiskConsent: Boolean(nativeTask.requireExplicitHostRiskConsent),
+      });
+      const meta = { start: Date.now(), model, transport: adapter.transport, isolationLevel: isolation.isolationLevel };
       const seatKey = 'dev:' + (nativeTask.owner || nativeTask.taskId || 'coding');
       const seat = nativeSessions.acquireSeat?.(run, seatKey, { executor: adapter.executor, model, paths: nativeTask.writePaths })
         ?? { conversationId: null, handoffSummary: '', memoryContext: '', persistThread: false, release() {} };
+      const runInWorkspace = shouldUseStreamingWorkspace(nativeTask)
+        ? withProjectedExecutionWorkspace
+        : withNativeCopy;
       try {
-        const result = await withNativeCopy(nativeTask, signal, async cwd => {
+        const result = await runInWorkspace(nativeTask, signal, async cwd => {
           const session = nativeSessions.open(run, nativeTask, model, cwd, adapter.provider);
           meta.session = session.info;
           const runSignal = signal ? AbortSignal.any([signal, session.signal]) : session.signal;
@@ -304,13 +340,19 @@ export function createNativeCoder({ launch, model, reasoningEffort, run, nativeS
               signal: runSignal,
               onEvent: session.onEvent, onReady: session.onReady, onUsage: update => Object.assign(meta, update),
             }), runSignal, seatContextSoftCap);
-            Object.assign(meta, { model: response.model || model, peakContextTokens: response.peakContextTokens, modelRequests: response.modelRequests, usage: response.usage ?? meta.usage });
+            Object.assign(meta, {
+              model: response.model || model,
+              peakContextTokens: response.peakContextTokens,
+              modelRequests: response.modelRequests,
+              usage: response.usage ?? meta.usage,
+              ...(response.isolationLevel ? { isolationLevel: response.isolationLevel } : {}),
+            });
             session.signal.throwIfAborted();
             return response;
           } finally { session.close(); }
         });
-        seat.recordChanges?.(nativeTask.taskId,result.changes);
-        return { content: result.text, changes: result.changes, toolCalls: [], receipt: makeReceipt(meta, purpose) };
+        seat.recordChanges?.(nativeTask.taskId, result.changes);
+        return { content: result.text, changes: result.changes, changeSet: result.changeSet || null, toolCalls: [], receipt: makeReceipt(meta, purpose) };
       } catch (err) {
         seat.release(null, false);
         const error = err instanceof Error ? err : Error('原生编码未完成。');

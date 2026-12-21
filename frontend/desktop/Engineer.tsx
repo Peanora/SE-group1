@@ -45,6 +45,7 @@ type Tools = {
   onInspectFile?: (path: string) => void;
   onUseForChat?: (selection: ModelSelection) => void;
   onCatalogRefresh?: () => void;
+  onComposeFeedback?: (formattedPrompt: string) => void;
 };
 
 function useRead<T>(key: string, fn: () => Promise<T>) {
@@ -348,7 +349,7 @@ type GitChangesResult = {
   patch?: string;
 };
 
-function Changes({ dir, pick, turns = [], onInspectFile }: Tools) {
+function Changes({ dir, pick, turns = [], onInspectFile, onComposeFeedback }: Tools) {
   const { project, currentRun: run, automatic } = useRunContext();
   const [version, reload] = useState(0);
   const canCompare = Boolean(run?.brownfieldDiff || automatic?.parentRunId);
@@ -449,7 +450,10 @@ function Changes({ dir, pick, turns = [], onInspectFile }: Tools) {
                 </div>
               )}
               {git.value.patch ? (
-                <PatchViewer text={git.value.patch} />
+                <PatchViewer
+                  text={git.value.patch}
+                  onSendAnnotations={onComposeFeedback ? text => onComposeFeedback(text) : undefined}
+                />
               ) : (
                 <div className="emptyCard inset">
                   <p>已跟踪文件无内容变更，上方为新增未跟踪文件。</p>
@@ -467,7 +471,11 @@ function Changes({ dir, pick, turns = [], onInspectFile }: Tools) {
           </div>
         )
       ) : run?.brownfieldDiff ? (
-        <PatchViewer key={run.id} text={run.brownfieldDiff.patch || '没有记录代码补丁'} />
+        <PatchViewer
+          key={run.id}
+          text={run.brownfieldDiff.patch || '没有记录代码补丁'}
+          onSendAnnotations={onComposeFeedback ? text => onComposeFeedback(text) : undefined}
+        />
       ) : run && automatic?.parentRunId ? (
         <ArchiveDiff projectId={run.projectId} runId={run.id} base={automatic.parentRunId} />
       ) : null}
@@ -545,11 +553,12 @@ export function Engineer(props: Tools) {
         turns={props.turns}
         openFilePath={props.openFilePath}
         onClearOpenFile={props.onClearOpenFile}
+        onComposeFeedback={props.onComposeFeedback}
       />
     );
   }
   if (props.pane === 'bots') {
-    return <ResidentBotsPanel />;
+    return <ResidentBotsPanel repoRoot={props.dir} />;
   }
   const View = { flow: Flow, diff: Changes, terminal: Terminal, cli: CliPanel }[props.pane];
   return <View {...props} />;

@@ -3,6 +3,9 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { isUtf8 } from 'node:buffer';
 import { readGitSnapshot, includeSource, privateName, cacheName, unsafeName } from '../../lib/runtime/git-snapshot.mjs';
+import { withProjectedExecutionWorkspace } from '../../lib/runtime/execution-workspace.mjs';
+
+export { withProjectedExecutionWorkspace };
 
 const maxBytes = 64 * 1024 * 1024;
 const maxFiles = 10_000;
@@ -85,27 +88,35 @@ function isRelocatedIntoOwnedSubfolder(rel, after) {
   return false;
 }
 
-function collectDeletedEntries(before, after, canWrite, isUnityProject) {
+function classifyDeletedKey(key, after, canWrite, isUnityProject, allowDeleteRename) {
+  if (isUnityProject && UNITY_TEMP_ASSET_RE.test(key)) return 'ignore';
+  const isRelocatedMeta = isUnityProject && key.endsWith('.meta') && isRelocatedIntoOwnedSubfolder(key.slice(0, -5), after);
+  if (isRelocatedMeta || (canWrite(key) && isRelocatedIntoOwnedSubfolder(key, after))) return 'delete';
+  if (!allowDeleteRename) throw Error('原生模式暂不导入删除或重命名，请保留原文件。');
+  return canWrite(key) ? 'delete' : 'out_of_scope';
+}
+
+function collectDeletedEntries(before, after, canWrite, isUnityProject, allowDeleteRename = false) {
   const deletions = [];
+  const outOfScope = [];
   for (const key of before.keys()) {
     if (after.has(key)) continue;
-    if (isUnityProject && UNITY_TEMP_ASSET_RE.test(key)) continue;
-    if (isUnityProject && key.endsWith('.meta') && isRelocatedIntoOwnedSubfolder(key.slice(0, -5), after)) {
-      deletions.push({ path: key, deleted: true });
-      continue;
-    }
-    if (canWrite(key) && isRelocatedIntoOwnedSubfolder(key, after)) {
-      deletions.push({ path: key, deleted: true });
-      continue;
-    }
-    throw Error('原生模式暂不导入删除或重命名，请保留原文件。');
+    const verdict = classifyDeletedKey(key, after, canWrite, isUnityProject, allowDeleteRename);
+    if (verdict === 'delete') deletions.push({ path: key, deleted: true });
+    else if (verdict === 'out_of_scope') outOfScope.push(key);
+  }
+  if (outOfScope.length) {
+    throw Object.assign(
+      Error('原生 Agent 删除的文件超出任务写入范围，未导入。文件 ' + outOfScope.slice(0, 8).join('、')),
+      { code: 'native_out_of_scope', outOfScopePaths: outOfScope },
+    );
   }
   return deletions;
 }
 
-export function collectChanges(before, after, canWrite) {
+export function collectChanges(before, after, canWrite, options = {}) {
   const isUnityProject = before.has('ProjectSettings/ProjectVersion.txt');
-  const changes = collectDeletedEntries(before, after, canWrite, isUnityProject);
+  const changes = collectDeletedEntries(before, after, canWrite, isUnityProject, options?.allowDeleteRename === true);
   const outOfScope = [];
   let bytes = 0;
   for (const [rel, value] of after) {
