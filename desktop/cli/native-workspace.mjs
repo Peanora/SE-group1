@@ -6,7 +6,7 @@ import { readGitSnapshot, includeSource, privateName, cacheName, unsafeName } fr
 
 const maxBytes = 64 * 1024 * 1024;
 const maxFiles = 10_000;
-const maxChangeBytes = 2 * 1024 * 1024;
+const maxChangeBytes = 8 * 1024 * 1024;
 
 function checkEntry(name, stat) {
   if (stat.isSymbolicLink() || (!stat.isDirectory() && (!stat.isFile() || stat.nlink > 1)) || unsafeName.test(name)) {
@@ -46,22 +46,51 @@ async function snapshot(root, { source = false, signal } = {}) {
   return files;
 }
 
-function collectChanges(before, after, canWrite) {
+const UNITY_IDE_FILE_RE = /^[^/]+\.(?:csproj|unityproj|sln|slnx)$/iu;
+const UNITY_VSCODE_FILE_RE = /^\.vscode\/(?:settings|extensions|launch)\.json$/iu;
+const UNITY_TEMP_ASSET_RE = /^Assets\/(?:InitTestScene[^/]*\.unity(?:\.meta)?|SceneDependencyCache[^/]*)$/iu;
+
+function hasFolderEntry(map, folderPath) {
+  const prefix = `${folderPath}/`;
+  for (const key of map.keys()) {
+    if (key.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+function isIgnorableUnitySidecar(rel, before, after) {
+  if (!before.has('ProjectSettings/ProjectVersion.txt')) return false;
+  if (UNITY_IDE_FILE_RE.test(rel) || UNITY_VSCODE_FILE_RE.test(rel) || UNITY_TEMP_ASSET_RE.test(rel)) {
+    return true;
+  }
+  if (!before.has(rel) && /^Assets\/.+\.meta$/iu.test(rel)) {
+    const target = rel.slice(0, -5);
+    return after.has(target) || hasFolderEntry(after, target);
+  }
+  return false;
+}
+
+export function collectChanges(before, after, canWrite) {
   const changes = [];
   const outOfScope = [];
+  const isUnityProject = before.has('ProjectSettings/ProjectVersion.txt');
   let bytes = 0;
   for (const key of before.keys()) {
-    if (!after.has(key)) throw Error('原生模式暂不导入删除或重命名，请保留原文件。');
+    if (!after.has(key)) {
+      if (isUnityProject && UNITY_TEMP_ASSET_RE.test(key)) continue;
+      throw Error('原生模式暂不导入删除或重命名，请保留原文件。');
+    }
   }
   for (const [rel, value] of after) {
     if (before.get(rel)?.equals(value)) continue;
     if (!canWrite(rel)) {
+      if (isIgnorableUnitySidecar(rel, before, after)) continue;
       if (outOfScope.length < 8) outOfScope.push(rel);
       continue;
     }
     if (!isUtf8(value) || value.includes(0)) throw Error('原生模式只导入 UTF-8 文本。');
     bytes += value.length;
-    if (bytes > maxChangeBytes) throw Error('原生 Agent 变更超过 2 MiB，未导入。');
+    if (bytes > maxChangeBytes) throw Error('原生 Agent 变更超过 8 MiB，未导入。');
     changes.push({ path: rel, content: value.toString('utf8') });
   }
   if (outOfScope.length) {
@@ -91,7 +120,7 @@ export async function withReadOnlyCopy(scope, signal, execute) {
     ? await readGitSnapshot({ ...scope, include: includeSource, maxFiles, maxBytes, signal })
     : candidateSnapshot(scope.files);
   return withSnapshot(before, signal, async cwd => {
-    const response = await execute(cwd);
+    const response = await execute(cwd, before);
     signal?.throwIfAborted();
     const after = await snapshot(cwd, { signal });
     if (before.size !== after.size || [...before].some(([key, data]) => !after.get(key)?.equals(data))) {
@@ -99,6 +128,21 @@ export async function withReadOnlyCopy(scope, signal, execute) {
     }
     return response;
   });
+}
+
+const TRANSIENT_CLEANUP_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY']);
+
+export async function removeSnapshotDir(cwd, rmImpl = rm) {
+  try {
+    await rmImpl(cwd, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
+    return true;
+  } catch (error) {
+    if (TRANSIENT_CLEANUP_CODES.has(error?.code)) {
+      console.warn(`[native-workspace] 临时快照清理延迟（${error.code}）：${cwd}`);
+      return false;
+    }
+    throw error;
+  }
 }
 
 async function withSnapshot(before, signal, execute) {
@@ -113,7 +157,7 @@ async function withSnapshot(before, signal, execute) {
     }
     return await execute(cwd);
   } finally {
-    await rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+    await removeSnapshotDir(cwd);
   }
 }
 
@@ -123,11 +167,20 @@ export async function withNativeCopy({ workspace, canWrite }, signal, execute) {
   if (!workspace || !path.isAbsolute(workspace) || typeof canWrite !== 'function') throw Error('缺少原生编码工作区。');
   const root = await realpath(workspace);
   const before = await snapshot(root, { source: true, signal });
-  return withSnapshot(before, signal, async cwd => {
+  // Only the disposable copy gets a fail-fast runner. The host validates the original.
+  const runner = 'scripts/run-unity-tests.mjs';
+  const guarded = new Map(before);
+  if (before.has('ProjectSettings/ProjectVersion.txt') && before.has(runner)) {
+    guarded.set(runner, Buffer.from("console.error('TASKFLOW_HOST_ONLY: Unity tests run on the Taskflow host.'); process.exit(2);"));
+  }
+  return withSnapshot(guarded, signal, async cwd => {
     const result = await execute(cwd);
     signal?.throwIfAborted();
     const after = await snapshot(cwd, { signal });
-    const changes = collectChanges(before, after, canWrite);
+    if (guarded.get(runner) !== before.get(runner) && !guarded.get(runner).equals(after.get(runner) || Buffer.alloc(0))) {
+      throw Error('不能在原生编码副本中改写宿主 Unity 验证入口。');
+    }
+    const changes = collectChanges(guarded, after, canWrite);
     const current = await snapshot(root, { source: true, signal });
     if (before.size !== current.size || [...before].some(([key, data]) => !current.get(key)?.equals(data))) {
       throw Error('执行期间源文件发生变化，未导入原生变更。');

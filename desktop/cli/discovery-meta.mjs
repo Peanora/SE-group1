@@ -22,6 +22,7 @@ export function normalizeEffort(value) {
 export function supportedEffortsForCli(key) {
   if (key === 'codex') return ['low', 'medium', 'high', 'xhigh'];
   if (key === 'agy') return ['low', 'medium', 'high', 'xhigh', 'max'];
+  if (key === 'opencode') return ['low', 'medium', 'high', 'xhigh', 'max'];
   if (key === 'claude') return ['low', 'medium', 'high', 'max'];
   if (key === 'pi') return ['low', 'medium', 'high'];
   return [];
@@ -398,37 +399,139 @@ export function discoverPiMeta({ homeDir = os.homedir() } = {}) {
   };
 }
 
-function addOpenCodeModel(seen, models, id, label, provider, isUserDefault = false) {
+function safeReadJsonc(filePath) {
+  try {
+    if (!existsSync(filePath)) return null;
+    const raw = readFileSync(filePath, 'utf8');
+    // Strip // and /* */ comments outside string literals for JSONC support.
+    const stripped = raw.replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//gu, (m) => (m.startsWith('"') ? m : ''));
+    return JSON.parse(stripped.replace(/,\s*([}\]])/gu, '$1'));
+  } catch {
+    return null;
+  }
+}
+
+function extractOpenCodeModelEfforts(mod) {
+  const fromVariants = Array.isArray(mod?.variants)
+    ? mod.variants.map((v) => normalizeEffort(typeof v === 'string' ? v : v?.id)).filter(Boolean)
+    : [];
+  if (fromVariants.length) return [...new Set(fromVariants)];
+  const fromCaps = Array.isArray(mod?.capabilities?.reasoning?.effort)
+    ? mod.capabilities.reasoning.effort.map((e) => normalizeEffort(e)).filter(Boolean)
+    : [];
+  if (fromCaps.length) return [...new Set(fromCaps)];
+  return null;
+}
+
+function addOpenCodeModel(seen, models, id, label, provider, opts = {}) {
   if (!isValidModelId(id) || seen.has(id)) return;
   seen.add(id);
-  models.push({ id, label: label || id, provider, isUserDefault, supportedEfforts: [] });
+  const efforts = Array.isArray(opts.supportedEfforts) ? opts.supportedEfforts : supportedEffortsForCli('opencode');
+  models.push({
+    id,
+    label: label || id,
+    provider,
+    ...(opts.contextK ? { contextK: opts.contextK } : {}),
+    reasoning: efforts.length > 0,
+    isUserDefault: Boolean(opts.isUserDefault),
+    supportedEfforts: efforts,
+  });
+}
+
+function parseContextK(limit) {
+  return Number.isFinite(limit?.context) ? Math.round(limit.context / 1000) : undefined;
+}
+
+function addOpenCodeProviderModels(seen, models, providerMap) {
+  for (const [provId, prov] of Object.entries(providerMap || {})) {
+    for (const [modId, mod] of Object.entries(prov?.models || {})) {
+      const efforts = extractOpenCodeModelEfforts(mod);
+      const contextK = parseContextK(mod?.limit);
+      addOpenCodeModel(seen, models, `${provId}/${modId}`, mod?.name || `${modId} (${provId})`, provId, {
+        ...(efforts ? { supportedEfforts: efforts } : {}),
+        ...(contextK ? { contextK } : {}),
+      });
+    }
+  }
 }
 
 function collectOpenCodeConfigModels(cfg) {
   const seen = new Set();
   const models = [];
   if (!cfg || typeof cfg !== 'object') return models;
-  if (typeof cfg.model === 'string') addOpenCodeModel(seen, models, cfg.model, cfg.model, cfg.model.split('/')[0], true);
-  if (typeof cfg.small_model === 'string') addOpenCodeModel(seen, models, cfg.small_model, cfg.small_model, cfg.small_model.split('/')[0]);
-  for (const [provId, prov] of Object.entries(cfg.provider || {})) {
-    for (const [modId, mod] of Object.entries(prov?.models || {})) {
-      addOpenCodeModel(seen, models, `${provId}/${modId}`, mod?.name || `${modId} (${provId})`, provId);
-    }
+  if (typeof cfg.model === 'string') {
+    addOpenCodeModel(seen, models, cfg.model, cfg.model, cfg.model.split('/')[0], { isUserDefault: true });
+  }
+  if (typeof cfg.small_model === 'string') {
+    addOpenCodeModel(seen, models, cfg.small_model, cfg.small_model, cfg.small_model.split('/')[0]);
+  }
+  addOpenCodeProviderModels(seen, models, cfg.providers);
+  addOpenCodeProviderModels(seen, models, cfg.provider);
+  return models;
+}
+
+function parseOpenCodeApiRow(row, userDefault, seen, models) {
+  if (!row || row.enabled === false || (row.type && row.type !== 'chat')) return;
+  const provId = typeof row.providerID === 'string' ? row.providerID.trim() : '';
+  const modId = typeof row.id === 'string' ? row.id.trim() : '';
+  if (!provId || !modId) return;
+  const id = `${provId}/${modId}`;
+  const contextK = parseContextK(row.limit);
+  addOpenCodeModel(seen, models, id, row.name || `${modId} (${provId})`, provId, {
+    isUserDefault: id === userDefault,
+    supportedEfforts: extractOpenCodeModelEfforts(row) ?? [],
+    ...(contextK ? { contextK } : {}),
+  });
+}
+
+export function parseOpenCodeApiModels(out, userDefault = '') {
+  const seen = new Set();
+  const models = [];
+  if (typeof out !== 'string' || !out.trim()) return models;
+  let parsed;
+  try {
+    parsed = JSON.parse(out);
+  } catch {
+    return models;
+  }
+  const rows = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.data) ? parsed.data : [];
+  for (const row of rows) parseOpenCodeApiRow(row, userDefault, seen, models);
+  return models;
+}
+
+export function parseOpenCodeModelsOutput(out, userDefault = '') {
+  const seen = new Set();
+  const models = [];
+  if (typeof out !== 'string') return models;
+  for (const rawLine of out.split(/\r?\n/u)) {
+    const id = rawLine.trim();
+    if (!id || !id.includes('/') || !isValidModelId(id)) continue;
+    const idx = id.indexOf('/');
+    const provider = id.slice(0, idx);
+    const modelName = id.slice(idx + 1);
+    addOpenCodeModel(seen, models, id, `${modelName} (${provider})`, provider, { isUserDefault: id === userDefault });
   }
   return models;
 }
 
+function readOpenCodeConfig(xdgConfig) {
+  const dir = path.join(xdgConfig, 'opencode');
+  return safeReadJson(path.join(dir, 'opencode.json')) ?? safeReadJsonc(path.join(dir, 'opencode.jsonc'));
+}
+
 export function discoverOpenCodeMeta({ homeDir = os.homedir(), env = process.env } = {}) {
   const xdgData = env.XDG_DATA_HOME?.trim() || path.join(homeDir, '.local', 'share');
+  const xdgConfig = env.XDG_CONFIG_HOME?.trim() || path.join(homeDir, '.config');
   const authObj = safeReadJson(path.join(xdgData, 'opencode', 'auth.json'));
   const authReady = Boolean(authObj && typeof authObj === 'object' && Object.keys(authObj).length > 0);
-  const cfg = safeReadJson(path.join(homeDir, '.config', 'opencode', 'opencode.json'));
+  const cfg = readOpenCodeConfig(xdgConfig);
   const models = collectOpenCodeConfigModels(cfg);
+  const cfgModel = typeof cfg?.model === 'string' ? cfg.model : '';
   return {
     authReady,
-    defaultModel: (typeof cfg?.model === 'string' && cfg.model) || models[0]?.id || '',
+    defaultModel: cfgModel || models[0]?.id || '',
     models,
-    authNote: '读取 ~/.config/opencode 与 ~/.local/share/opencode/auth.json',
+    authNote: '读取 ~/.config/opencode、~/.local/share/opencode/auth.json 与 opencode models',
   };
 }
 

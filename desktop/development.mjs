@@ -2,6 +2,7 @@ import { digest, hashJson } from '../lib/agentic/workspace/library.mjs';
 import { storedEvidenceAvailable } from '../lib/agentic/workflow/evidence-policy.mjs';
 import { evaluateReleasePrerequisites } from '../lib/agentic/workflow/node-registry.mjs';
 import { inspectLocalGitRepo } from '../lib/runtime/git-worktree.mjs';
+import { matchesUnityBaseline } from '../lib/runtime/unity-baseline.mjs';
 import { summarizeCoordination } from '../lib/agentic/workflow/stage-summary.mjs';
 
 function failedStep(run, phase) {
@@ -317,5 +318,6 @@ export function createDevelopmentAccess(app, redact = (x) => x) {
       || run.automaticDelivery?.delivery?.sha256 !== archive) throw Error('前置工程版本与交付包不匹配。');
     return app.agenticDelivery.readArchiveFile(null, run, path);
   }
-  return { read, source, find, versions, repository, releaseFile };
+  const unityBaseline = (root, commit) => matchesUnityBaseline(store.directory, root, commit);
+  return { read, source, find, versions, repository, releaseFile, unityBaseline };
 }

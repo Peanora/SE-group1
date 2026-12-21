@@ -277,6 +277,7 @@ export function WorkflowEditorPanel({
       ...prev,
       executionMode: mode,
       nodes: prev.nodes.map(n => {
+        if (n.id === 'meeting' && mode === 'brownfield') return { ...n, requireHumanApproval: false };
         if (n.id === 'e2e_test') return { ...n, enabled: mode === 'greenfield' };
         if (mode === 'greenfield' && isNodeRequiredForMode(n.id, 'greenfield')) return { ...n, enabled: true };
         return n;

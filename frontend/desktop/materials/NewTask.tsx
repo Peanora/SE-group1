@@ -136,7 +136,8 @@ function Team({
         const source = custom ?? selection;
         const native = source.executor === 'native' && (!!custom || step === 'coding');
         const canBeNative =
-          source.targetId === 'codex-local' || (source.targetId === 'cli-agy' && id === 'editor');
+          source.targetId === 'codex-local' ||
+          ((source.targetId === 'cli-agy' || source.targetId === 'cli-opencode') && id === 'editor');
         return (
           <div className="mf-person" key={id}>
             <label>

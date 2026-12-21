@@ -654,10 +654,13 @@ export interface UsageSummary {
     commands?: number; failedCommands?: number; unknownUsageCalls: number;
   }>;
   nativeTurns?: number;
+  modelRequests?: number;
+  peakContextTokens?: number;
   commands?: number;
   failedCommands?: number;
   byStage?: Array<{
     stage: string; label: string; calls: number; inputTokens: number | null; outputTokens: number | null;
+    modelRequests?: number; measuredTurns?: number; peakContextTokens?: number;
     cachedInputTokens?: number | null; durationMs?: number; sharePct: number | null; unknownUsageCalls: number;
   }>;
   calls: number;
@@ -835,6 +838,8 @@ export interface DeliveryGateRow {
 }
 
 export interface ContextTelemetry {
+  requestPeaks?: boolean;
+  matchedReceipts?: number;
   totalCalls?: number;
   totalEstimatedInputTokens?: number;
   totalActualInputTokens?: number;
@@ -937,6 +942,8 @@ export interface PspMetricsReport {
 }
 
 export interface TaskExecutionStatus {
+  owner?: string;
+  reason?: string;
   status: 'pending' | 'running' | 'passed' | 'failed' | string;
   layer: number;
   commitSha?: string | null;

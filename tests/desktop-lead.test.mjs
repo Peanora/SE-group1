@@ -103,3 +103,103 @@ test('native lead and API reviewer keep their actual model and provider identity
   assert.equal(preview.nodes.review.model, bindings.review.model);
   assert.doesNotMatch(JSON.stringify(preview), /fake-secret|fingerprint|example\.invalid/);
 });
+
+test('non-Codex native-capable CLIs (OpenCode / Antigravity) stay managed in lead and never route to Codex app-server', async () => {
+  const registry = {
+    view: () => [
+      { id: 'codex-local', key: 'codex', model: 'gpt-5.4', configured: true, role: true, supportedEfforts: ['medium', 'high'] },
+      {
+        id: 'cli-opencode',
+        key: 'opencode',
+        model: 'google-ai-plan/gemini-4-neon',
+        defaultModel: 'google-ai-plan/gemini-4-neon',
+        configured: true,
+        role: true,
+        supportedEfforts: ['low', 'medium', 'high'],
+      },
+      {
+        id: 'cli-agy',
+        key: 'agy',
+        model: 'gemini-4-neon-medium',
+        defaultModel: 'gemini-4-neon-medium',
+        configured: true,
+        role: true,
+        supportedEfforts: ['medium', 'high'],
+      },
+    ],
+    requireLaunch: (key) => {
+      throw new Error('unexpected native launch: ' + key);
+    },
+    resolve: (id, { model, reasoningEffort } = {}) => ({
+      model,
+      baseUrl: 'https://local.invalid/' + id,
+      reasoningEffort,
+      cliFetch: async () =>
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: `managed:${id}:${model}:${reasoningEffort || ''}` } }],
+            usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  };
+  let openThreadCalls = 0;
+  const lead = createLeadModels({
+    workflows: createDesktopWorkflows(registry, {}),
+    registry,
+    openThread: async () => {
+      openThreadCalls++;
+      throw new Error('openThread should never be called for non-Codex CLI');
+    },
+  });
+
+  // Omitted executor (e.g. from HarnessToolPicker / sanitized prefs) must stay managed, never auto-upgrade to Codex native
+  for (const selection of [
+    { targetId: 'cli-opencode', model: 'google-ai-plan/gemini-4-neon', reasoningEffort: 'medium' },
+    { targetId: 'cli-agy', model: 'gemini-4-neon-medium', reasoningEffort: 'medium' },
+  ]) {
+    const bindings = lead.bind(selection, true);
+    assert.equal(bindings.lead.targetId, selection.targetId);
+    assert.equal(bindings.lead.executor, 'managed');
+    assert.equal(bindings.spec.executor, 'managed');
+    assert.equal(bindings.planning.executor, 'managed');
+    assert.equal(bindings.review.executor, 'managed');
+
+    const preview = lead.preview(selection);
+    assert.equal(preview.nodes.lead.executor, 'managed');
+
+    const reply = await lead.invoke({
+      turn: { id: 't1', owner: 'p1' },
+      agent: { role: 'lead', key: 'lead', depth: 0 },
+      binding: bindings.lead,
+      messages: [{ role: 'user', content: 'hello' }],
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(reply.content, `managed:${selection.targetId}:${selection.model}:medium`);
+  }
+
+  // Explicit managed executor on codex-local must stay managed
+  const managedCodex = lead.bind({ targetId: 'codex-local', executor: 'managed', model: 'gpt-5.4' }, false);
+  assert.equal(managedCodex.lead.executor, 'managed');
+
+  // Explicit native executor on non-Codex CLI is rejected at bind time
+  assert.throws(
+    () => lead.bind({ targetId: 'cli-opencode', executor: 'native', model: 'google-ai-plan/gemini-4-neon' }, false),
+    /需要 Codex/,
+  );
+
+  // Defense-in-depth: forged native binding for non-Codex CLI must never launch Codex app-server
+  await assert.rejects(
+    () =>
+      lead.invoke({
+        turn: { id: 't2', owner: 'p1' },
+        agent: { role: 'lead', key: 'lead', depth: 0 },
+        binding: { targetId: 'cli-opencode', executor: 'native', model: 'google-ai-plan/gemini-4-neon' },
+        messages: [{ role: 'user', content: 'hello' }],
+        signal: AbortSignal.timeout(5000),
+      }),
+    /需要 Codex/,
+  );
+  assert.equal(openThreadCalls, 0);
+});

@@ -27,6 +27,7 @@ export interface StagePolicy {
   startWhen: StageRule | 'custom';
   maxDevelopers: number;
   allowMvpOverlap?: boolean;
+  activeSupervision?: boolean;
   failFast: boolean;
   stages: StageGoal[];
   origin?: { runId: string; changeId: string; commit: string; digest: string };
@@ -149,6 +150,8 @@ export interface SseEventFrame {
   level?: LogLevel;
   kind?: string;
   message?: string;
+  summary?: string;
+  title?: string;
   detail?: string | null;
   artifactName?: string;
   checkpointId?: string;
@@ -262,6 +265,7 @@ export interface WorkflowGraphDraft {
   targetRepoPath?: string | null;
   sourceCommit?: string | null;
   maxReworkRounds: number;
+  continuousRework?: boolean;
   nodes: WorkflowNodeConfig[];
 }
 

@@ -134,6 +134,9 @@ test('Final Integration E2E (Real Microsoft Edge Desktop + 390px Mobile): Workfl
 
   // Switch to brownfield mode, inspect local Git repo, validate, and lock v1.0
   await page.getByTestId('wf-execution-mode').selectOption('brownfield');
+  const continuous = page.getByRole('checkbox',{name:'主管持续返工'});
+  await continuous.check();
+  await expect(page.getByText('同一故障轮次',{exact:true})).toBeVisible();
   await page.getByTestId('wf-repo-path-input').fill(repoDir);
   await page.getByTestId('wf-inspect-repo-btn').click();
   await page.waitForSelector('.wf-repo-meta');
@@ -148,10 +151,18 @@ test('Final Integration E2E (Real Microsoft Edge Desktop + 390px Mobile): Workfl
   await page.getByTestId('wf-lock-btn').click();
   await page.getByTestId('wf-launch-v1.0').waitFor({ state: 'visible' });
 
+  assert.equal(app.store.listWorkflowVersions(project.id)[0].graph.continuousRework,true);
+
   // Verify StartDeliveryModal loads locked version v1.0 in dropdown
   await page.locator('#start-automatic').click();
   const versionSelect = page.getByTestId('start-modal-workflow-version');
   await expect(versionSelect).toBeVisible();
+  await page.locator('#automatic-execution-mode').selectOption('brownfield');
+  const gate = page.locator('#automatic-require-prd-approval');
+  await expect(gate).not.toBeChecked();
+  await expect(page.getByTestId('prd-gate-disabled-warning')).toContainText('按项目原始需求');
+  await gate.check();
+  await expect(gate).toBeChecked();
   await expect(versionSelect).toContainText(/v1\.0/u, { useInnerText: true });
   await page.getByRole('button', { name: '取消' }).click();
 

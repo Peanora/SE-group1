@@ -49,7 +49,7 @@ test('Wave 3: worker supervisor deterministically catches empty diffs, stubs, ou
   const clean = inspectWorkerOutput({
     task: { writePaths: ['src/auth.mjs'] },
     touchedPaths: ['src/auth.mjs'],
-    diffText: '+export function verifyToken(t) { return Boolean(t); }\n',
+    diffText: "+export const columns = ['todo', 'doing', 'done'];\n+export function verifyToken(t) { return Boolean(t); }\n",
     verificationRun: { executed: true, ok: true },
     frozenTestPaths: ['tests/frozen.test.mjs'],
   });

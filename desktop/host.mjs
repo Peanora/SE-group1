@@ -234,6 +234,11 @@ async function stop() {
   memoryStore?.close?.();
   process.exit(0);
 }
+function historyBusy(owner) {
+  const activeRun=owner!=='_new' && app.store.get(owner).runs?.some(run=>run.status==='running');
+  return Boolean(activeRun || assistant.running(owner));
+}
+
 process.on('disconnect', stop);
 process.on('message', async (message) => {
   const { seq, input } = message;
@@ -279,7 +284,7 @@ process.on('message', async (message) => {
       return send({ seq, result: app.url });
     }
     if(message.lifecycle)return send({seq,result:assistant.running()||sessions.running()});
-    if(message.agentRunning)return send({seq,result:assistant.running(message.agentRunning)});
+    if(message.historyBusy)return send({seq,result:historyBusy(message.historyBusy)});
     if(message.assistant){
       const {root,action}=message.assistant;
       if (action.verb !== 'brief' || action.projectId !== '_new') app.store.get(action.projectId);

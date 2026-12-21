@@ -5,13 +5,10 @@ import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
 type Props = { value?: StagePolicy; change: (policy?: StagePolicy) => void; previous?: RunRecord | null };
 export const supportsStages = (profile?: AppProfile) => {
   if (!profile) return true;
-  const supportedArchetypes = new Set([
-    'web-fullstack', 'api-service', 'frontend-spa', 'cli-tool',
-    'worker-etl', 'sdk-library', 'bot-mcp', 'web-game', 'browser-extension',
-  ]);
-  return !profile.archetypeId || supportedArchetypes.has(profile.archetypeId);
+  return profile.archetypeId === 'web-fullstack' && profile.stackId === 'node-zero-dep-web'
+    && (profile.effectiveRuntimeMode ?? profile.runtimeMode) !== 'docker';
 };
-const defaultPolicy: StagePolicy = { enabled: true, version: 1, maxDevelopers: 2, startWhen: 'quick', stages: [], failFast: false };
+export const defaultPolicy: StagePolicy = { enabled: true, activeSupervision: true, version: 1, maxDevelopers: 2, startWhen: 'quick', stages: [], failFast: false };
 export const rules = { contract: '依赖已锁定约定', quick: '上一版快检通过', verified: '上一版独立验收通过', custom: '按任务分别指定' };
 const priorities = ['优先', '常规', '稍后'];
 
@@ -81,10 +78,10 @@ export function StageEditor({ value, change, previous }: Props) {
   return <section className="ms ms-editor" aria-label="主管调度设置">
     <label className="ms-toggle">
       <input type="checkbox" checked={!!value} onChange={e => change(e.target.checked ? { ...defaultPolicy } : undefined)}/>
-      <strong>分阶段交付</strong><span className="ms-chip">实验功能</span>
+      <strong>主管动态调度</strong><span className="ms-chip">分阶段验收</span>
     </label>
     {value && <>
-      <p>先建立可运行的 MVP。开发最多领先验收一版。各阶段独立测试和自动修复会使用本次研发额度。</p>
+      <p>主管拆分任务、分配开发人员、处理阻塞和返工。每个阶段独立验收，复盘与修复会使用本次研发额度。</p>
       {origin && revision && <div className="ms-card">
         <label className="ms-toggle"><input type="checkbox" checked={!!value.origin}
           onChange={e => update({ origin: e.target.checked ? origin : undefined })}/>
@@ -110,6 +107,10 @@ export function StageEditor({ value, change, previous }: Props) {
       </label>
       <small>{value.allowMvpOverlap ? '仅提前派发符合启动条件的任务。高风险任务和下一版晋级仍需等待独立验收。' :
         '默认等 V0 独立验收通过后启动 V1。'}</small>
+      <label className="ms-toggle"><input type="checkbox" disabled={value.failFast} checked={!value.failFast && !!value.activeSupervision}
+        onChange={e => update({ activeSupervision: e.target.checked })}/>
+        允许主管在人员空闲时调配任务，并在阶段交接时复盘
+      </label>
       <label className="ms-toggle"><input type="checkbox" checked={value.failFast} onChange={e => update({ failFast: e.target.checked })}/>
         首错即停，保留现场并停止自动修复
       </label>

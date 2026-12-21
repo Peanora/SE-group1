@@ -16,7 +16,14 @@ import { studioApi, formatDuration } from '../studio/api';
 import type { ArchiveManifest, NodeTrace } from '../studio/types';
 import { desktop, labels, reason, stages, stageLabel, stageState, type ModelSelection } from './bridge';
 import { PatchViewer } from './PatchViewer';
-import { StageCards, TaskGraph } from './TaskGraph';
+import {
+  LiveProgressBanner,
+  StageCards,
+  TaskGraph,
+  pickLatestActiveTurn,
+  resolvePreferredSource,
+  type LiveGraphSource,
+} from './TaskGraph';
 import { FileWorkbench } from './FileWorkbench';
 import { ResidentBotsPanel } from './ResidentBotsPanel';
 import type { AgentTurn } from './assistant/session';
@@ -60,8 +67,30 @@ function useRead<T>(key: string, fn: () => Promise<T>) {
 }
 
 function Flow({ dir, focus, setFocus, template, studio, turns = [], onInspectFile }: Tools) {
-  const { currentRun: run, automatic, project, sseEvents, activeRunStatus } = useRunContext();
+  const {
+    currentRun: run,
+    automatic,
+    project,
+    sseEvents,
+    sseConnected,
+    activeRunStatus,
+    isRunActive,
+    awaiting,
+    refreshCurrentRun,
+  } = useRunContext();
   const [viewMode, setViewMode] = useState<'graph' | 'list'>('graph');
+  const [manualSource, setManualSource] = useState<LiveGraphSource | null>(null);
+  const latestTurn = useMemo(() => pickLatestActiveTurn(turns), [turns]);
+  const preferredSource = useMemo(
+    () => resolvePreferredSource({ run, isRunActive, awaiting, latestTurn }),
+    [run, isRunActive, awaiting, latestTurn],
+  );
+  // Reset manual override whenever a brand new run or turn starts executing so live auto-follow kicks in.
+  useEffect(() => {
+    setManualSource(null);
+  }, [run?.id, latestTurn?.id, isRunActive, latestTurn?.status === 'running']);
+  const effectiveSource = manualSource ?? preferredSource;
+
   const graph = run?.workflowGraph?.nodes;
   const repository = run ? run.executionMode === 'brownfield' : Boolean(dir);
   const short = !repository && (run?.workflowTemplate ?? automatic?.workflowTemplate ?? template) === 'fast';
@@ -71,7 +100,7 @@ function Flow({ dir, focus, setFocus, template, studio, turns = [], onInspectFil
     : repository
       ? stages.filter(([id]) => id !== 'e2e_test').map(([id, title]) => [id, names[id] ?? title] as const)
       : stages.filter(([id]) => !short || !['meeting', 'planning', 'design_review'].includes(id)).map(([id, title]) => [id, title] as const);
-  const traces = run?.nodeTraces ?? automatic?.nodeTraces;
+  const traces = automatic?.nodeTraces ?? run?.nodeTraces;
   const active = run?.pendingHumanNodeId ?? automatic?.phase ?? run?.currentNodeId ?? '';
   const status = (id: string) =>
     stageState(
@@ -87,7 +116,7 @@ function Flow({ dir, focus, setFocus, template, studio, turns = [], onInspectFil
   );
   const node = detail.value ?? traces?.[focus];
   const taskState = (id: string) => {
-    const state = run?.taskStatuses?.[id]?.status ?? automatic?.taskStatuses?.[id]?.status;
+    const state = automatic?.taskStatuses?.[id]?.status ?? run?.taskStatuses?.[id]?.status;
     if (state) return labels[state] ?? state;
     return repository && status('coding') === 'passed' ? '编码通过' : '未单列状态';
   };
@@ -143,8 +172,8 @@ function Flow({ dir, focus, setFocus, template, studio, turns = [], onInspectFil
   }
 
   return (
-    <div className={`flowPane${viewMode === 'graph' ? ' isGraphMode' : ' scroll padded'}`}>
-      <div className={`subhead flowHead${viewMode === 'graph' ? ' isGraphBar' : ''}`}>
+    <div className={`flowPane${viewMode === 'graph' ? ' isGraphMode' : ' isListMode'}`}>
+      <div className="subhead flowHead isGraphBar">
         <div className="flowSegment" role="tablist" aria-label="流程视图切换">
           <button
             type="button"
@@ -164,20 +193,45 @@ function Flow({ dir, focus, setFocus, template, studio, turns = [], onInspectFil
             onClick={() => setViewMode('list')}
           >
             <ListChecks />
-            阶段清单
+            任务进度
           </button>
         </div>
+        <div className="grow" />
+        {run && (
+          <button
+            type="button"
+            className="flowIconBtn"
+            title="立即同步最新进度"
+            onClick={() => void refreshCurrentRun()}
+          >
+            <RotateCw />
+          </button>
+        )}
         <button type="button" className="minor flowStudioBtn" onClick={studio}>
-          工作台视图
+          工作台
           <ArrowUpRight />
         </button>
       </div>
+
+      <LiveProgressBanner
+        source={effectiveSource}
+        run={run}
+        automatic={automatic}
+        activeRunStatus={activeRunStatus}
+        isRunActive={isRunActive}
+        sseConnected={sseConnected}
+        sseEvents={sseEvents}
+        latestTurn={latestTurn}
+      />
 
       {viewMode === 'graph' ? (
         <TaskGraph
           run={run}
           automatic={automatic}
           turns={turns}
+          sseEvents={sseEvents}
+          sourceOverride={effectiveSource}
+          onSourceChange={setManualSource}
           repository={repository}
           short={short}
           onSelectStage={(stageId) => {
@@ -186,17 +240,21 @@ function Flow({ dir, focus, setFocus, template, studio, turns = [], onInspectFil
           onOpenFile={onInspectFile}
         />
       ) : (
-        <StageCards
-          list={list}
-          statusOf={status}
-          traces={traces ?? undefined}
-          run={run}
-          automatic={automatic}
-          turns={turns}
-          hasProject={Boolean(project)}
-          onSelectStage={(id) => setFocus(id)}
-          onOpenFile={onInspectFile}
-        />
+        <div className="scroll padded flowListScroll">
+          <StageCards
+            list={list}
+            statusOf={status}
+            traces={traces ?? undefined}
+            run={run}
+            automatic={automatic}
+            turns={turns}
+            sseEvents={sseEvents}
+            source={effectiveSource}
+            hasProject={Boolean(project)}
+            onSelectStage={(id) => setFocus(id)}
+            onOpenFile={onInspectFile}
+          />
+        </div>
       )}
     </div>
   );

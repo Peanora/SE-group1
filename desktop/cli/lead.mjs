@@ -83,7 +83,11 @@ export function createLeadModels({ workflows, registry, openThread = openAgentTh
           throw Error(
             '原生主会话和只读协作者需要 Codex。其他 CLI 可选 Taskflow 托管，原生编码仍可在软件流程使用。',
           );
-        const options = selected.executor === 'native' ? { overrides: { [node]: selected } } : selected;
+        const normalized =
+          selected.executor !== 'native' && selected.targetId && selected.targetId !== 'spec' && selected.targetId !== 'codex-local'
+            ? { ...selected, executor: 'managed' }
+            : selected;
+        const options = normalized.executor === 'native' ? { overrides: { [node]: normalized } } : normalized;
         const binding = workflows.selectSteps(options, [node])[node];
         return [role, binding];
       }),
@@ -104,6 +108,11 @@ export function createLeadModels({ workflows, registry, openThread = openAgentTh
     }
   }
   async function open(turn, binding, signal, worker) {
+    if (binding.targetId !== 'codex-local') {
+      throw Error(
+        '原生主会话和只读协作者需要 Codex。其他 CLI 可选 Taskflow 托管，原生编码仍可在软件流程使用。',
+      );
+    }
     const launch = registry.requireLaunch('codex');
     const key = hashJson([
       turn.scope,

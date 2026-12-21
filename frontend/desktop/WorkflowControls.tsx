@@ -69,7 +69,9 @@ export function PlanDetail({ plan, error, repository, catalog }: {
       {plan.executor === 'native'
         ? plan.targetId === 'cli-agy'
           ? '各阶段使用 Antigravity。原生编码在独立副本中编辑，命令请求使用沙箱。Taskflow 导入范围内的 UTF-8 文本并独立验收。'
-          : '各阶段使用所选 Codex 模型。编码时由 App Server 在独立副本运行命令，仅导入新增和修改的 UTF-8 文本，再由 Taskflow 验收。'
+          : plan.targetId === 'cli-opencode'
+            ? '各阶段使用 OpenCode。原生编码在独立副本中编辑，禁用外部项目配置与插件。Taskflow 导入范围内的 UTF-8 文本并独立验收。'
+            : '各阶段使用所选 Codex 模型。编码时由 App Server 在独立副本运行命令，仅导入新增和修改的 UTF-8 文本，再由 Taskflow 验收。'
         : '需求、设计、编码、测试和评审均使用所选模型。文件修改和测试由 Taskflow 执行。'}
     </p>
   );
@@ -87,6 +89,7 @@ function ExecutorMenu({ catalog, selection, onSelect, onRefresh, busy, repositor
   const providers = [
     { id: 'codex-local', name: 'Codex', login: '请安装 Codex 并用 ChatGPT 登录。' },
     { id: 'cli-agy', name: 'Antigravity', login: '请安装 agy 并登录 Google 账号。' },
+    { id: 'cli-opencode', name: 'OpenCode', login: '请安装 OpenCode CLI 并完成模型登录或配置。' },
   ].filter(p => !assistant || p.id === 'codex-local').map(p => ({ ...p, cli: catalog?.localClis.find(cli => cli.id === p.id) }));
   const close = () => setAnchor(undefined);
   const closeConfig = () => {

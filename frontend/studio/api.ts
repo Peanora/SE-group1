@@ -156,15 +156,25 @@ export const studioApi = {
       method: 'POST',
       body: JSON.stringify({ label }),
     }),
-  inspectGitRepo: (repoPath: string, expectedCommit?: string | null) =>
-    requestJson<{
-      repo: GitRepoInspection;
+  inspectGitRepo: (
+    repoPath: string,
+    expectedCommitOrOptions?: string | null | { expectedCommit?: string | null; autoInit?: boolean; dryRun?: boolean; bootstrapRequest?: string },
+  ) => {
+    const opts =
+      typeof expectedCommitOrOptions === 'object' && expectedCommitOrOptions !== null
+        ? expectedCommitOrOptions
+        : expectedCommitOrOptions !== undefined
+          ? { expectedCommit: expectedCommitOrOptions }
+          : {};
+    return requestJson<{
+      repo: GitRepoInspection & { initialized?: boolean };
       onboarding?: { manifest: ProjectManifestSummary } | null;
       commandTrust?: CommandTrustStatus | null;
     }>('/api/git-repos/inspect', {
       method: 'POST',
-      body: JSON.stringify({ repoPath, ...(expectedCommit !== undefined ? { expectedCommit } : {}) }),
-    }),
+      body: JSON.stringify({ repoPath, ...opts }),
+    });
+  },
   approveRepoCommands: (repoPath: string, fingerprint: string) =>
     requestJson<{ approved: boolean; approval: CommandTrustStatus['approval'] }>('/api/git-repos/approve-commands', {
       method: 'POST',

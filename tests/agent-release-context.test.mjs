@@ -167,3 +167,18 @@ test('missing NFR evidence returns only the unfinished scenario in both gates', 
   const report = buildIntegrationTestReport({ ...data, rtm });
   assert.deepEqual(report.missingMatrixItems.map(m => m.id), ['TM-003']);
 });
+
+test('Node module dependency compatibility stays local unless a browser obligation exists',()=>{
+  const row = {viewport:'api',dimension:'零新增依赖',scenario:'核查 main.mjs 的依赖引用及项目清单',expectedResult:'函数可直接运行'};
+  const nfr = {category:'compatibility',requirement:'仅使用 Node.js 内置功能，不引入依赖。',metric:'新增外部依赖数量为0。'};
+  assert.equal(requiresBrowserChannel(nfr),false);
+  const cli = {category:'compatibility',requirement:'保持现有模块接口及导入行为兼容。',testableClause:'从 main.mjs 导入后不处理命令行参数，不写入标准输出。'};
+  assert.equal(requiresBrowserChannel(cli,[row]),false);
+  assert.equal(requiresBrowserChannel({...cli,metric:'浏览器显示'},[row]),true);
+  assert.equal(requiresBrowserChannel(nfr,[row]),false);
+  assert.equal(requiresBrowserChannel({...nfr,requiredChannel:'browser'},[row]),true);
+  assert.equal(requiresBrowserChannel(nfr,[{...row,viewport:'desktop'}]),true);
+  assert.equal(requiresBrowserChannel({...nfr,metric:'在 Chrome 运行'},[row]),true);
+  assert.equal(requiresBrowserChannel(nfr,[{...row,scenario:'点击界面按钮'}]),true);
+  assert.equal(requiresBrowserChannel({...nfr,requirement:'不引入依赖'},[row]),true);
+});

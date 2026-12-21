@@ -106,7 +106,7 @@ function NativeTask({ session, onSteer }: { session: NativeSession; onSteer: Ste
       <div className="taskHeader">
         <Bot /><b title={session.taskId}>{session.readOnly ? stageLabel(session.nodeId ?? '') : session.provider || 'Codex'}</b>
         <span>{session.readOnly ? '只读快照' : '工作区副本'}</span>
-        {session.provider !== 'Antigravity' && <button disabled={!session.canSteer || busy} onClick={() => setExpanded(!expanded)}>
+        {session.provider !== 'Antigravity' && session.provider !== 'OpenCode' && <button disabled={!session.canSteer || busy} onClick={() => setExpanded(!expanded)}>
           {expanded ? <X /> : <ChevronRight />}{expanded ? '收起' : session.canSteer ? '追加指令' : '正在连接'}
         </button>}
       </div>

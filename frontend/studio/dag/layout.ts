@@ -289,9 +289,9 @@ export function buildFullLifecycleGraph({
     return {
       id: t.id,
       title: t.workflowModule?.name || t.title,
-      description: t.description,
+      description: liveTask?.reason || t.description,
       phase: t.phase || t.workflowModule?.group || '工程任务',
-      owner: t.owner || '全栈',
+      owner: liveTask?.owner || t.owner || '全栈',
       dependsOn: [...(t.dependsOn ?? [])],
       requirementIds: [...(t.requirementIds ?? [])],
       acceptance: t.acceptance,

@@ -10,6 +10,8 @@ import {
   isValidModelId,
   normalizeEffort,
   parseAgyModelsOutput,
+  parseOpenCodeApiModels,
+  parseOpenCodeModelsOutput,
   parsePiListModelsOutput,
   supportedEffortsForCli,
   unwrapWindowsCmdShim,
@@ -204,33 +206,47 @@ async function probeCliVersion(item) {
     return null;
   }
 }
+async function runModelProbe(item, args, opts, parse) {
+  try {
+    const run = await runProcess(item.command, [...item.prefix, ...args], {
+      cwd: os.tmpdir(),
+      env: cliEnvironment(item.key),
+      ...opts,
+    });
+    if (run.exitCode === 0 && run.terminationConfirmed && !run.truncated) return parse(run.stdout);
+  } catch {
+    return [];
+  }
+  return [];
+}
+
 async function probeLiveModels(item, userDefault) {
   if (process.env.NODE_TEST_CONTEXT || item.shim) return [];
   if (item.key === 'pi') {
-    try {
-      const run = await runProcess(item.command, [...item.prefix, '--no-extensions', '--list-models'], {
-        cwd: os.tmpdir(),
-        env: cliEnvironment('pi'),
-        timeoutMs: 6000,
-        maxOutputBytes: 256 * 1024,
-      });
-      if (run.exitCode === 0 && run.terminationConfirmed) return parsePiListModelsOutput(run.stdout, userDefault);
-    } catch {
-      return [];
-    }
+    return runModelProbe(
+      item,
+      ['--no-extensions', '--list-models'],
+      { timeoutMs: 6000, maxOutputBytes: 256 * 1024 },
+      (out) => parsePiListModelsOutput(out, userDefault),
+    );
   }
   if (item.key === 'agy') {
-    try {
-      const run = await runProcess(item.command, [...item.prefix, 'models'], {
-        cwd: os.tmpdir(),
-        env: cliEnvironment('agy'),
-        timeoutMs: 12000,
-        maxOutputBytes: 65536,
-      });
-      if (run.exitCode === 0 && run.terminationConfirmed && !run.truncated) return parseAgyModelsOutput(run.stdout);
-    } catch {
-      return [];
-    }
+    return runModelProbe(item, ['models'], { timeoutMs: 12000, maxOutputBytes: 65536 }, parseAgyModelsOutput);
+  }
+  if (item.key === 'opencode') {
+    const fromApi = await runModelProbe(
+      item,
+      ['api', 'get', '/api/model'],
+      { timeoutMs: 12000, maxOutputBytes: 2 * 1024 * 1024 },
+      (out) => parseOpenCodeApiModels(out, userDefault),
+    );
+    if (fromApi.length) return fromApi;
+    return runModelProbe(
+      item,
+      ['models'],
+      { timeoutMs: 12000, maxOutputBytes: 256 * 1024 },
+      (out) => parseOpenCodeModelsOutput(out, userDefault),
+    );
   }
   return [];
 }
@@ -238,8 +254,18 @@ function mergeDiscoveredModels(primary, secondary) {
   const byId = new Map();
   for (const m of primary) byId.set(m.id, m);
   for (const m of secondary) {
-    if (!byId.has(m.id)) byId.set(m.id, m);
-    else if (m.isUserDefault) byId.set(m.id, { ...byId.get(m.id), isUserDefault: true });
+    if (!byId.has(m.id)) {
+      byId.set(m.id, m);
+    } else {
+      const prev = byId.get(m.id);
+      byId.set(m.id, {
+        ...prev,
+        ...(m.label && (!prev.label || prev.label === prev.id) ? { label: m.label } : {}),
+        ...(m.contextK && !prev.contextK ? { contextK: m.contextK } : {}),
+        ...(Array.isArray(m.supportedEfforts) ? { supportedEfforts: m.supportedEfforts } : {}),
+        ...(m.isUserDefault ? { isUserDefault: true } : {}),
+      });
+    }
   }
   return [...byId.values()]
     .sort((a, b) => Number(Boolean(b.isUserDefault)) - Number(Boolean(a.isUserDefault)))
@@ -267,6 +293,7 @@ async function prepare(item) {
     resolveCliStatus(item, meta),
   ]);
   const models = mergeDiscoveredModels(meta.models ?? [], liveModels);
+  const resolvedStatus = item.key === 'opencode' && status === 'unknown' && liveModels.length > 0 ? 'ready' : status;
   const defaultModel = item.modelPinned ? item.model : meta.defaultModel || models[0]?.id || item.model;
   return {
     ...item,
@@ -276,7 +303,7 @@ async function prepare(item) {
     defaultEffort: meta.defaultEffort || '',
     supportedEfforts: supportedEffortsForCli(item.key),
     authNote: meta.authNote || '',
-    status,
+    status: resolvedStatus,
   };
 }
 function projectCatalogRow({ id, key, name, commands }, item) {
@@ -332,7 +359,7 @@ export function createRegistry({ scan = discover, check = prepare } = {}) {
       const resolvedModel =
         requestedModel && isValidModelId(requestedModel)
           ? requestedModel
-          : launch.key === 'agy' ? selected.defaultModel : launch.model;
+          : launch.key === 'agy' || launch.key === 'opencode' ? selected.defaultModel : launch.model;
       const reasoningEffort = normalizeEffort(options.reasoningEffort);
       return createCliConfig({
         ...launch,

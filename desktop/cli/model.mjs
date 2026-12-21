@@ -160,11 +160,16 @@ export function cliEnvironment(key, interactive = false) {
   return env;
 }
 
-function modelArgsFor(item) {
+function modelArgsFor(item, requestedEffort = '') {
   if (!item.model || item.model === item.key + '-default') return [];
   if (item.key === 'pi') {
     const { provider, modelId } = splitProviderAndModel(item.model);
     return provider ? ['--provider', provider, '--model', modelId] : ['--model', modelId];
+  }
+  if (item.key === 'opencode') {
+    const effort = normalizeEffort(requestedEffort || item.reasoningEffort);
+    const ref = effort && !item.model.includes('#') ? `${item.model}#${effort}` : item.model;
+    return ['--model', ref];
   }
   return ['--model', item.model];
 }
@@ -178,7 +183,7 @@ function effortArgsFor(item, requestedEffort) {
 }
 
 async function argumentsFor(item, cwd, { streaming = false, reasoningEffort = '' } = {}) {
-  const model = modelArgsFor(item);
+  const model = modelArgsFor(item, reasoningEffort);
   const effort = effortArgsFor(item, reasoningEffort);
   switch (item.key) {
     case 'claude':

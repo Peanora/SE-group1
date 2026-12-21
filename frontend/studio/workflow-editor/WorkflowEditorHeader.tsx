@@ -122,8 +122,15 @@ export function WorkflowEditorToolbar({
           <span>三席交叉质疑</span>
         </label>
 
-        <label className="wf-tb-num" title="全局返工轮次上限">
-          <span>返工上限</span>
+        {draft.executionMode === 'brownfield' && (
+          <label className="wf-tb-check" title="验收发现新问题时继续派工。同一故障反复出现或预算不足时停止。">
+            <input type="checkbox" checked={!!draft.continuousRework}
+              onChange={e => onPatchDraft({ continuousRework: e.target.checked })} />
+            <span>主管持续返工</span>
+          </label>
+        )}
+        <label className="wf-tb-num" title="含首次执行，设为 1 时首错停止">
+          <span>{draft.continuousRework ? '同一故障轮次' : '返工上限'}</span>
           <input
             type="number"
             min={1}

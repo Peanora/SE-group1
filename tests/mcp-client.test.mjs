@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { callMcpTool, probeMcpServer } from '../lib/integrations/mcp-client.mjs';
+import { callMcpTool, extractMcpReceiptError, probeMcpServer } from '../lib/integrations/mcp-client.mjs';
+import { runMcpVerifiers } from '../lib/runtime/mcp-verifier.mjs';
+import { buildDeliverySummary } from '../lib/agentic/reports.mjs';
 
 const http = { transport: 'http', url: 'https://example.invalid/mcp', bearerToken: 'fixture-token' };
 const stdio = { transport: 'stdio', command: 'mock-mcp', args: ['serve'] };
@@ -85,4 +87,112 @@ test('E8 MCP stdio rejects early process exit and cleans up once', async t => {
   child.emit('exit', 7);
   await assert.rejects(pending, /exit 7/u);
   assert.equal(child.kill.mock.callCount(), 1);
+});
+
+test('probeMcpServer rejects empty Unity MCP tool lists with real editor.status diagnostics', async t => {
+  const unityCfg = { id: 'unity-mcp', name: 'Unity 6 Live Editor MCP', presetId: 'unity-mcp', transport: 'stdio', command: 'unity.exe', args: ['mcp'] };
+  let spawnCount = 0;
+  const spawnImpl = () => {
+    spawnCount += 1;
+    const child = fakeChild(t);
+    child.stdin.on('data', chunk => {
+      const { id, method } = JSON.parse(chunk.toString());
+      if (id === undefined) return;
+      let result = {};
+      if (method === 'initialize') result = { serverInfo: { name: 'unity-mcp', version: '1.0.0-beta.12' } };
+      else if (method === 'tools/list') result = { tools: [] };
+      else if (method === 'tools/call') {
+        result = {
+          isError: true,
+          content: [{ type: 'text', text: 'Error: No Unity Editor instances found with reachable Pipeline servers.' }],
+        };
+      }
+      child.stdout.write(`${JSON.stringify({ id, result })}\n`);
+    });
+    return child;
+  };
+  await assert.rejects(
+    probeMcpServer(unityCfg, { spawnImpl }),
+    err => err.code === 'mcp_host_unavailable'
+      && /0 个工具/u.test(err.message)
+      && /No Unity Editor instances found/u.test(err.message),
+  );
+  assert.equal(spawnCount, 2);
+});
+
+test('runMcpVerifiers preserves receipt error text, classifies host vs test failure, and deliverySummary reports failed api_test gate', async () => {
+  assert.equal(
+    extractMcpReceiptError({ content: [{ type: 'text', text: '\x1b[31mError:\x1b[0m   No Unity\nEditor' }] }),
+    'Error: No Unity Editor',
+  );
+  const res = await runMcpVerifiers({
+    verifiers: [
+      { id: 'unity-editor-ready', serverId: 'unity-mcp', tool: 'editor.status', level: 'L2_ENGINEERING' },
+      { id: 'unity-editmode', serverId: 'unity-mcp', tool: 'run_editmode_tests', level: 'L2_ENGINEERING' },
+    ],
+    resolveServer: () => ({ id: 'unity-mcp', enabled: true }),
+    callTool: async (_server, call) => (call.name === 'editor.status'
+      ? { ok: false, isError: true, content: [{ type: 'text', text: 'Error: No Unity Editor instances found with reachable Pipeline servers.' }] }
+      : { ok: true, isError: false, content: [{ type: 'text', text: JSON.stringify({ ok: false, failed: 2, passed: 5 }) }] }),
+  });
+  assert.equal(res.ok, false);
+  assert.match(res.results[0].summary, /No Unity Editor instances found/u);
+  assert.equal(res.results[0].failureKind, 'host_unavailable');
+  assert.equal(res.results[1].failureKind, 'test_failure');
+
+  const summary = buildDeliverySummary({
+    status: 'failed',
+    phase: 'api_test',
+    executionMode: 'brownfield',
+    error: 'MCP 外部宿主验收失败',
+    nodeTraces: {
+      coding: { status: 'passed', summary: 'ok' },
+      api_test: { status: 'failed', summary: 'MCP 外部宿主验收失败：unity-editor-ready' },
+    },
+    brownfieldState: {
+      brownfield: { testResult: { ok: true, command: 'npm test', exitCode: 0 } },
+    },
+  });
+  const apiGate = summary.gates.find(g => g.id === 'api_test');
+  assert.equal(apiGate?.status, 'failed');
+  assert.match(apiGate?.detail || '', /npm test \(exit 0\).*外部验收失败/u);
+});
+
+test('runMcpVerifiers accepts verified Unity Pipeline 1.2.0 status payloads and fails closed on errors/compiling', async () => {
+  const passPayloads = {
+    'editor.status': { status: 'ready', compiling: false, domainReloadInProgress: false, unityVersion: '6000.6.5f1' },
+    'script.recompile_status': { status: 'idle', failed: false, errors: [], compilationFailed: false },
+    'console.status': { counts: { error: 0, warn: 0, log: 0 }, groundTruth: { compilationFailed: false, consoleErrors: 0 } },
+  };
+  const okRes = await runMcpVerifiers({
+    verifiers: [
+      { id: 'unity-editor-ready', serverId: 'unity-mcp', tool: 'editor.status', level: 'L2_ENGINEERING' },
+      { id: 'unity-compile-clean', serverId: 'unity-mcp', tool: 'script.recompile_status', level: 'L2_ENGINEERING' },
+      { id: 'unity-console-clean', serverId: 'unity-mcp', tool: 'console.status', level: 'L2_ENGINEERING' },
+    ],
+    resolveServer: () => ({ id: 'unity-mcp', enabled: true }),
+    callTool: async (_server, call) => ({ ok: true, isError: false, content: [{ type: 'text', text: JSON.stringify(passPayloads[call.name]) }] }),
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.passedCount, 3);
+  assert.equal(okRes.highestLevel, 'L2_ENGINEERING');
+
+  const failPayloads = {
+    'editor.status': { status: 'ready', compiling: true, domainReloadInProgress: false },
+    'script.recompile_status': { status: 'idle', failed: true, errors: ['CS1002'], compilationFailed: true },
+    'console.status': { counts: { error: 0 }, groundTruth: { compilationFailed: false, consoleErrors: 2 } },
+    'unknown.tool': { status: 'ready' },
+  };
+  const failRes = await runMcpVerifiers({
+    verifiers: [
+      { id: 'ed', serverId: 'unity-mcp', tool: 'editor.status', level: 'L2_ENGINEERING' },
+      { id: 'comp', serverId: 'unity-mcp', tool: 'script.recompile_status', level: 'L2_ENGINEERING' },
+      { id: 'con', serverId: 'unity-mcp', tool: 'console.status', level: 'L2_ENGINEERING' },
+      { id: 'unk', serverId: 'unity-mcp', tool: 'unknown.tool', level: 'L2_ENGINEERING' },
+    ],
+    resolveServer: () => ({ id: 'unity-mcp', enabled: true }),
+    callTool: async (_server, call) => ({ ok: true, isError: false, content: [{ type: 'text', text: JSON.stringify(failPayloads[call.name]) }] }),
+  });
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.failedCount, 4);
 });

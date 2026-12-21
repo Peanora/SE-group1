@@ -13,7 +13,7 @@ export const workflowRoles = Object.freeze({
 const defaultNodes = { spec: 'spec', engineering: 'planning', coding: 'coding', verification: 'api_test', review: 'review' };
 const titles = { meeting: '需求会议', spec: '设计规格', planning: '任务规划', design_review: '设计评审',
   coding: '编码', api_test: '接口或仓库测试', e2e_test: '浏览器验收', review: '独立审查' };
-const nativeKeys = new Map([['codex-local', 'codex'], ['cli-agy', 'agy']]);
+const nativeKeys = new Map([['codex-local', 'codex'], ['cli-agy', 'agy'], ['cli-opencode', 'opencode']]);
 const fingerprint = config => createHash('sha256').update(JSON.stringify([config.baseUrl, config.model])).digest('hex');
 
 function checkFields(raw) {
@@ -30,7 +30,7 @@ function request(raw) {
   if (!/^[a-zA-Z0-9_-]{1,80}$/u.test(targetId) || (model && !isValidModelId(model))
     || (reasoningEffort && normalizeEffort(reasoningEffort) !== reasoningEffort)
     || !['managed', 'native'].includes(executor)) throw new HttpError(400, '模型、推理强度或执行模式无效。');
-  if (executor === 'native' && !nativeKeys.has(targetId)) throw new HttpError(400, '原生 Agent 模式需要本机 Codex 或 Antigravity。');
+  if (executor === 'native' && !nativeKeys.has(targetId)) throw new HttpError(400, '原生 Agent 模式需要本机 Codex、Antigravity 或 OpenCode。');
   return { targetId, executor, ...(reasoningEffort ? { reasoningEffort } : {}) };
 }
 
@@ -118,7 +118,7 @@ export function createDesktopWorkflows(registry, settings, nativeSessions) {
     if (config.model !== model) throw new HttpError(409, '本机 CLI 返回的模型与步骤配置不一致。');
     if (binding.executor === 'native') {
       const key = nativeKeys.get(targetId);
-      if (!key) throw new HttpError(409, '需要本机 Codex 或 Antigravity。');
+      if (!key) throw new HttpError(409, '需要本机 Codex、Antigravity 或 OpenCode。');
       const options = { launch: registry.requireLaunch(key), model, reasoningEffort, run, nativeSessions };
       if (role === 'coding') return createNativeCoder(options);
       return createNativeReader({ ...options, role, scope });

@@ -333,7 +333,7 @@ test('P1-1: Codex app-server supports persistent thread/start, thread/resume, an
   let mem = null;
   try {
     mem = openProjectMemoryStore(path.join(dir, 'memory.sqlite'));
-    const sessions = createNativeSessions({ memoryStore: mem });
+    const sessions = createNativeSessions({ memoryStore: mem, persistCodex: true });
     const s1 = sessions.acquireSeat({ projectId: 'p-codex', id: 'r1' }, 'dev:backend', { executor: 'codex', model: 'gpt-6.3-astra' });
     assert.equal(s1.persistThread, true);
     s1.release('thr-persist-1', false, '', { inputTokens: 8000 });
