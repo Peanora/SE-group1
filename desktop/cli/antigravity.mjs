@@ -1,5 +1,6 @@
 import { StringDecoder } from 'node:string_decoder';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { runProcess } from '../../lib/runtime/managed-process.mjs';
 import { normalizeEffort } from './discovery-meta.mjs';
 import { ManagedReplyError } from '../../lib/core/managed-reply.mjs';
@@ -43,13 +44,25 @@ function reportTool(step, seen, onEvent, readOnly = false) {
   seen.add(step.step_index);
 }
 
+const TRANSIENT_STARTUP_ERROR_RE = /Eligibility check failed|EOF|ECONNRESET|ETIMEDOUT|connection reset|TLS handshake|502|503|504|temporarily unavailable/iu;
+
+function isRetryableStartupFailure(output, result) {
+  if (!output || output.stopReason === 'timeout' || output.truncated) return false;
+  const zeroWork = !result || (Number(result.num_turns || 0) === 0 && Number(result.usage?.input_tokens || 0) === 0 && Number(result.usage?.output_tokens || 0) === 0);
+  if (!zeroWork) return false;
+  const detail = [result?.error, output.stderr].filter(Boolean).join(' ');
+  return TRANSIENT_STARTUP_ERROR_RE.test(detail);
+}
+
 function validateOutput(output, result, native) {
   if (output.stopReason === 'timeout') throw Object.assign(Error('Antigravity CLI 执行超时。'), { code: 'native_timeout' });
   if (output.truncated) throw Error('Antigravity CLI 输出过长，已停止。');
   if (!output.terminationConfirmed || output.stopReason || output.exitCode !== 0 ||
       result?.status !== 'SUCCESS' || result.error || typeof result.response !== 'string' ||
       (!native && !result.response.trim())) {
-    throw Error('Antigravity 未成功完成。请先启动 agy 登录，检查所选模型、额度与 CLI 版本。');
+    const err = Error('Antigravity 未成功完成。请先启动 agy 登录，检查所选模型、额度与 CLI 版本。');
+    if (isRetryableStartupFailure(output, result)) err.retryableStartup = true;
+    throw err;
   }
 }
 
@@ -144,6 +157,26 @@ function recordConversationCwd(conversationId, cwd, native) {
 
 // One stdin message per isolated process. Only a successful terminal receipt
 // authorizes the host to consume a reply or inspect the candidate changes.
+async function executeAntigravityWithStartupRetry({ launch, args, cwd, runEnv, input, signal, timeoutMs, native, readOnly, onChunk, onEvent, onUsage, run }) {
+  const maxBytes = (native ? 32 : 4) * 1024 * 1024;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    signal?.throwIfAborted();
+    const { onStdout, finish } = eventStream({ native, readOnly, onChunk, onEvent });
+    if (attempt === 1) onUsage?.({ sent: true });
+    const output = await run(launch.command, [...launch.prefix, ...args], {
+      cwd, env: runEnv, input, signal, onStdout, timeoutMs, maxOutputBytes: maxBytes,
+    });
+    signal?.throwIfAborted();
+    try {
+      return finish(output);
+    } catch (err) {
+      if (!err?.retryableStartup || attempt >= 3) throw err;
+      await delay(attempt * 1500, undefined, { signal });
+    }
+  }
+  throw Error('Antigravity 未成功完成。请先启动 agy 登录，检查所选模型、额度与 CLI 版本。');
+}
+
 export async function runAntigravity({
   launch, cwd, env, model, reasoningEffort, prompt, signal, native = false, readOnly = false,
   resumeConversationId = null,
@@ -154,15 +187,11 @@ export async function runAntigravity({
   if (Buffer.byteLength(prompt) > 4 * 1024 * 1024) throw Error('当前请求超过本机 CLI 的输入范围。');
   const effectiveResumeId = resolveResumeConversationId(resumeConversationId, cwd, native);
   const args = argumentsFor(model, normalizeEffort(reasoningEffort), native, readOnly, effectiveResumeId);
-  const { onStdout, finish } = eventStream({ native, readOnly, onChunk, onEvent });
   const input = JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n';
   const runEnv = native ? nativeProcessEnv(cwd, env) : env;
-  onUsage?.({ sent: true });
-  const output = await run(launch.command, [...launch.prefix, ...args], {
-    cwd, env: runEnv, input, signal, onStdout, timeoutMs, maxOutputBytes: (native ? 32 : 4) * 1024 * 1024,
+  const { result, conversationId } = await executeAntigravityWithStartupRetry({
+    launch, args, cwd, runEnv, input, signal, timeoutMs, native, readOnly, onChunk, onEvent, onUsage, run,
   });
-  signal?.throwIfAborted();
-  const { result, conversationId } = finish(output);
   recordConversationCwd(conversationId, cwd, native);
   const usage = formatAntigravityUsage(result);
   onUsage?.({ usage });

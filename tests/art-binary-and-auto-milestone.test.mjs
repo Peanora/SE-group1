@@ -255,3 +255,34 @@ test('supervisor diagnose retries once when an assignment includes an out-of-car
     /返工写入范围必须来自原卡/u,
   );
 });
+
+test('runAntigravity retries transient zero-turn startup EOF errors and succeeds on recovery', async () => {
+  const { runAntigravity } = await import('../desktop/cli/antigravity.mjs');
+  let attempts = 0;
+  const out = await runAntigravity({
+    launch: { command: 'agy', prefix: [] },
+    cwd: process.cwd(),
+    env: process.env,
+    model: 'gemini-4-neon-medium',
+    prompt: 'hello',
+    native: true,
+    readOnly: true,
+    run: async (_cmd, _args, { onStdout }) => {
+      attempts += 1;
+      if (attempts === 1) {
+        const line = JSON.stringify({
+          event: 'result',
+          result: { status: 'ERROR', response: '', error: 'Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF', num_turns: 0, usage: { input_tokens: 0, output_tokens: 0 } },
+        }) + '\n';
+        onStdout(Buffer.from(line));
+        return { exitCode: 1, terminationConfirmed: true, stopReason: null, truncated: false, stdout: line, stderr: 'EOF' };
+      }
+      const ok = JSON.stringify({ event: 'init', init: { permission_mode: 'proceed-in-sandbox' } }) + '\n'
+        + JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'OK', num_turns: 1, usage: { input_tokens: 10, output_tokens: 2 } } }) + '\n';
+      onStdout(Buffer.from(ok));
+      return { exitCode: 0, terminationConfirmed: true, stopReason: null, truncated: false, stdout: ok, stderr: '' };
+    },
+  });
+  assert.equal(attempts, 2);
+  assert.equal(out.text, 'OK');
+});
