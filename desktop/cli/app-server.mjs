@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,11 +10,16 @@ import { codexErrorDetail as errorDetail } from '../../lib/core/codex-provider.m
 const limits = { handshake: 45_000, request: 30_000, turn: 900_000 };
 const setting = (key, value) => ['-c', key + '=' + value];
 
+export function isWindowsUnitySandbox(cwd, platform = process.platform) {
+  return platform === 'win32' && Boolean(cwd) && existsSync(path.join(cwd, 'ProjectSettings', 'ProjectVersion.txt'));
+}
+
 function serverProcess(launch, cwd, readOnly, bridged = false) {
   const env = cliEnvironment('codex');
   env.CODEX_HOME = path.join(os.homedir(), '.codex');
   // No inherited provider credentials, desktop IPC handles, MCP servers or project hooks.
   env.TEMP = env.TMP = env.TMPDIR = path.join(cwd, '.taskflow-tmp');
+  if (!readOnly && isWindowsUnitySandbox(cwd)) env.TASKFLOW_SANDBOX_NO_UNITY_IPC = '1';
   if (process.platform === 'win32') {
     env.PATH += ';' + [path.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0'),
       path.join(env.ProgramFiles, 'PowerShell', '7'), path.join(env.ProgramFiles, 'Git', 'cmd')].join(';');
@@ -174,17 +180,31 @@ async function checkTools(rpc, threadId) {
   }
 }
 
-async function startThread(rpc, { cwd, model, readOnly, bridge }) {
+async function startThread(rpc, { cwd, model, readOnly, bridge, resumeConversationId, resumeThreadId, forkFromThreadId, persistThread = false }) {
   await rpc.request('initialize', { clientInfo: { name: 'taskflow_desktop', title: 'Taskflow', version: '0.3.0' },
     ...(bridge ? {capabilities:{experimentalApi:true}} : {}) }, limits.handshake);
   rpc.send({ method: 'initialized', params: {} });
   const config = await threadConfig(rpc, cwd);
   const requested = model === 'codex-default' ? undefined : model;
-  const result = await rpc.request('thread/start', {
-    cwd, approvalPolicy: 'never', sandbox: readOnly ? 'read-only' : 'workspace-write', ephemeral: true, modelProvider: 'openai',
-    config, model: requested, developerInstructions: bridge?.instructions ?? (readOnly ? readerInstructions : devInstructions),
+  const baseInstructions = readOnly ? readerInstructions : devInstructions;
+  const unitySandboxNote = !readOnly && isWindowsUnitySandbox(cwd)
+    ? '\nIMPORTANT (Unity on Windows sandbox): Do NOT run Unity.exe or scripts/run-unity-tests.mjs inside this sandbox — Unity Licensing Client IPC is unreachable here and hangs 60s+ per retry. Directly edit the target C# source/test files, double-check syntax/types by reading the files, and finish immediately; the Taskflow host runs scripts/run-unity-tests.mjs outside the sandbox (~30s) right after you return.'
+    : '';
+  const developerInstructions = bridge?.instructions ?? (baseInstructions + unitySandboxNote);
+  const baseParams = {
+    cwd, approvalPolicy: 'never', sandbox: readOnly ? 'read-only' : 'workspace-write', modelProvider: 'openai',
+    config, model: requested, developerInstructions,
     ...(bridge ? {dynamicTools:[bridge.tool]} : {}),
-  }, limits.handshake);
+  };
+  const resumeId = resumeThreadId || resumeConversationId || null;
+  let result;
+  if (forkFromThreadId) {
+    result = await rpc.request('thread/fork', { ...baseParams, threadId: forkFromThreadId }, limits.handshake);
+  } else if (resumeId) {
+    result = await rpc.request('thread/resume', { ...baseParams, threadId: resumeId }, limits.handshake);
+  } else {
+    result = await rpc.request('thread/start', { ...baseParams, ephemeral: !persistThread }, limits.handshake);
+  }
   checkThread(result, cwd, requested, readOnly);
   await checkTools(rpc, result.thread.id);
   return result;
@@ -213,9 +233,27 @@ function streamMessage(state, params) {
     state.onDelta?.(params.itemId, params.delta);
 }
 
+const tokenFields = ['inputTokens','outputTokens','cachedInputTokens'];
+function usageDelta(total, baseline) {
+  return Object.fromEntries(tokenFields.map(key=>{
+    const value=total?.[key], prior=baseline?.[key];
+    return [key,Number.isSafeInteger(value) && Number.isSafeInteger(prior) && prior>=0 && value>=prior ? value-prior : null];
+  }));
+}
+
 function applyTokenUsage(state, tokenUsage) {
   const { total, last, modelContextWindow } = tokenUsage ?? {};
-  state.usage = total;
+  if (!total) return;
+  // On resume the first update includes earlier turns. Derive the pre-turn
+  // baseline once, not on every tool step. Missing counters remain unknown.
+  if (state.resumed && !state.baseline) state.baseline=usageDelta(total,last);
+  if (Number.isSafeInteger(last?.inputTokens) && last.inputTokens > 0 &&
+      (!state.total || tokenFields.some(key=>total[key]!==state.total[key]))) {
+    state.peakContextTokens=Math.max(state.peakContextTokens || 0,last.inputTokens);
+    state.modelRequests=(state.modelRequests || 0)+1;
+  }
+  state.total=total;
+  state.usage = state.baseline ? usageDelta(total,state.baseline) : total;
   state.lastUsage = last;
   if (Number.isSafeInteger(modelContextWindow) && modelContextWindow > 0) state.contextWindow = modelContextWindow;
 }
@@ -282,6 +320,10 @@ async function executeTurn(rpc, state, wait, ready, options) {
   return {
     text: state.text ?? '',
     model: ready.model,
+    threadId: state.threadId,
+    conversationId: state.threadId,
+    peakContextTokens: state.peakContextTokens,
+    modelRequests: state.modelRequests,
     usage: state.usage
       ? {
           ...state.usage,
@@ -295,7 +337,8 @@ async function executeTurn(rpc, state, wait, ready, options) {
 export async function runAppServer(options) {
   const { launch, cwd, signal, onEvent = () => {}, boot = serverProcess, timeoutMs = limits.turn } = options;
   signal?.throwIfAborted();
-  const state = { done: Promise.withResolvers(), completed: false };
+  const state = { done: Promise.withResolvers(), completed: false,
+    resumed: Boolean(options.resumeConversationId || options.resumeThreadId || options.forkFromThreadId) };
   const rpc = connect(boot(launch, cwd, options.readOnly), (method, params) => consume(state, method, params, onEvent));
   const deadline = executionDeadline(signal, timeoutMs);
   const wait = promise => Promise.race([promise, rpc.failed, deadline.promise]);
@@ -308,13 +351,13 @@ export async function runAppServer(options) {
       await rpc.request('turn/interrupt', { threadId: state.threadId, turnId: state.turnId }, 1100).catch(() => {});
     }
     await rpc.close();
-    if (state.usage) options.onUsage?.({ usage: state.usage });
+    if (state.usage) options.onUsage?.({ usage: state.usage, peakContextTokens: state.peakContextTokens, modelRequests: state.modelRequests });
   }
 }
 
 // A resident lead thread is scoped to one Taskflow conversation, directory, model and grant policy.
 // Only the active turn may invoke its bridge; ordinary software seats remain one-shot and isolated.
-export async function openAgentThread({launch,cwd,model,bridge,signal,boot=serverProcess}) {
+export async function openAgentThread({launch,cwd,model,bridge,signal,boot=serverProcess,resumeThreadId=null,forkFromThreadId=null,persistThread=false}) {
   let current=null,closed=false,previous=null;
   const seen=new Set(),finished=new Set();
   function notify(method,params) {
@@ -335,7 +378,7 @@ export async function openAgentThread({launch,cwd,model,bridge,signal,boot=serve
   const readyDeadline=executionDeadline(signal,limits.handshake);
   let ready;
   try {
-    ready=await Promise.race([startThread(rpc,{cwd,model,readOnly:true,bridge}),rpc.failed,readyDeadline.promise]);
+    ready=await Promise.race([startThread(rpc,{cwd,model,readOnly:true,bridge,resumeThreadId,forkFromThreadId,persistThread}),rpc.failed,readyDeadline.promise]);
   } catch(err){
     await rpc.close();
     throw err;
@@ -348,22 +391,15 @@ export async function openAgentThread({launch,cwd,model,bridge,signal,boot=serve
   async function turn({prompt,reasoningEffort,signal,invoke,onReady,onEvent=()=>{},onDelta,onUsage,timeoutMs=limits.turn}){
     if(closed||current)throw failure('原生会话已关闭或正在工作。');
     signal.throwIfAborted();
-    const state={done:Promise.withResolvers(),completed:false,onDelta};
+    const state={done:Promise.withResolvers(),completed:false,onDelta,baseline:previous,
+      resumed:Boolean(resumeThreadId || forkFromThreadId || finished.size)};
     const deadline=executionDeadline(signal,timeoutMs);
     const wait=promise=>Promise.race([promise,rpc.failed,deadline.promise]);
     current={state,invoke,signal,onEvent};
     try{
       const response=await executeTurn(rpc,state,wait,ready,{cwd,prompt,reasoningEffort,readOnly:true,signal,onReady,onUsage});
-      const total=state.usage;
-      const usage=total?{
-        ...Object.fromEntries(['inputTokens','outputTokens','cachedInputTokens'].map(k=>[
-          k,Number.isSafeInteger(total[k])&&total[k]>=(previous?.[k]??0)?total[k]-(previous?.[k]??0):null,
-        ])),
-        ...(Number.isSafeInteger(state.lastUsage?.inputTokens)?{contextTokens:state.lastUsage.inputTokens}:{}),
-        ...(Number.isSafeInteger(state.contextWindow)?{modelContextWindow:state.contextWindow}:{}),
-      }:null;
-      previous=total;
-      return {...response,usage,threadId:ready.thread.id,turnId:state.turnId};
+      previous=state.total;
+      return {...response,threadId:ready.thread.id,turnId:state.turnId};
     }catch(err){
       if(state.turnId&&!state.completed)await rpc.request('turn/interrupt',{threadId:state.threadId,turnId:state.turnId},1100).catch(()=>{});
       await close();

@@ -151,7 +151,17 @@ export const DagTaskNode = memo(function DagTaskNode({ data }: NodeProps<DagNode
             </div>
           ) : (
             <div className="dag-cpm-row">
-              <span>{item.durationMs != null ? `耗时 ${formatDuration(item.durationMs)}` : '待执行'}</span>
+              <span>
+                {item.durationMs != null
+                  ? `耗时 ${formatDuration(item.durationMs)}`
+                  : item.status === 'passed'
+                    ? '已完成'
+                    : item.status === 'running'
+                      ? '执行中'
+                      : item.status === 'failed'
+                        ? '已失败'
+                        : '待执行'}
+              </span>
               <span>
                 {item.changedLoc != null
                   ? `改动 ${item.changedLoc} 行`

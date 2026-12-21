@@ -255,7 +255,9 @@ test('Wave 6: server workflowEngine runs single_dev_mvp brownfield end-to-end wi
     assert.equal(run.nodeTraces.release.status, 'passed');
     assert.equal(run.topologyDecision?.mode, 'single_agent');
     assert.ok(run.projectManifest, 'onboarding manifest should be attached even when planning is skipped');
-    assert.equal(run.verificationLevel?.level, 'L3_DOMAIN_ACCEPTANCE');
+    assert.equal(run.verificationLevel?.level, 'L2_ENGINEERING');
+    assert.equal(run.verificationLevel?.browserHealthProbeExecuted, true);
+    assert.equal(run.verificationLevel?.realBrowserExecuted, false);
 
     const firstUserMsg = JSON.stringify(capturedPrompts[0] || []);
     assert.match(firstUserMsg, /Mini MVP 前缀/u, 'prior project memory must be injected into single-dev coding prompt');

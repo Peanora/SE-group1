@@ -248,7 +248,8 @@ test('e2e flow verifies multiply(6, 7)', () => assert.equal(multiply(6, 7), 42))
     assert.equal(run.nodeTraces.api_test.status, 'passed');
     assert.equal(run.nodeTraces.e2e_test.status, 'passed');
     assert.equal(run.brownfieldState.browserE2e.runner, 'repo-e2e-command');
-    assert.equal(run.verificationLevel.level, 'L3_DOMAIN_ACCEPTANCE');
+    assert.equal(run.brownfieldState.browserE2e.realBrowserExecuted, false);
+    assert.equal(run.verificationLevel.level, 'L2_ENGINEERING');
   } finally {
     if (app) await app.close();
     await rm(repoDir, { recursive: true, force: true });

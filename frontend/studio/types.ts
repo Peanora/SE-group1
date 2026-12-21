@@ -654,10 +654,13 @@ export interface UsageSummary {
     commands?: number; failedCommands?: number; unknownUsageCalls: number;
   }>;
   nativeTurns?: number;
+  modelRequests?: number;
+  peakContextTokens?: number;
   commands?: number;
   failedCommands?: number;
   byStage?: Array<{
     stage: string; label: string; calls: number; inputTokens: number | null; outputTokens: number | null;
+    modelRequests?: number; measuredTurns?: number; peakContextTokens?: number;
     cachedInputTokens?: number | null; durationMs?: number; sharePct: number | null; unknownUsageCalls: number;
   }>;
   calls: number;
@@ -835,6 +838,8 @@ export interface DeliveryGateRow {
 }
 
 export interface ContextTelemetry {
+  requestPeaks?: boolean;
+  matchedReceipts?: number;
   totalCalls?: number;
   totalEstimatedInputTokens?: number;
   totalActualInputTokens?: number;
@@ -937,6 +942,8 @@ export interface PspMetricsReport {
 }
 
 export interface TaskExecutionStatus {
+  owner?: string;
+  reason?: string;
   status: 'pending' | 'running' | 'passed' | 'failed' | string;
   layer: number;
   commitSha?: string | null;
@@ -1093,6 +1100,69 @@ export interface McpVerificationSummary {
   failedCount: number;
   highestLevel?: string | null;
   results: Array<{ id: string; serverId: string; tool: string; level: string; ok: boolean; summary: string }>;
+}
+
+export interface ResidentBotSessionHealth {
+  state: 'fresh' | 'warm' | 'rot_guard';
+  sessionId?: string;
+  executor?: string;
+  model?: string;
+  turnCount: number;
+  contextTokens: number;
+  needsHandoff: boolean;
+  updatedAt?: string;
+}
+
+export interface ResidentBotSeat {
+  projectId: string;
+  botId: string;
+  role: string;
+  displayName: string;
+  specialty: string;
+  modulePaths: string[];
+  executor: string;
+  model: string;
+  systemPersona: string;
+  status: string;
+  handoffCount: number;
+  lastSummary: string;
+  updatedAt: string;
+  sessionHealth: ResidentBotSessionHealth;
+  memoryCount: number;
+  openTicketCount: number;
+}
+
+export interface ResidentBotMessage {
+  id: string;
+  projectId: string;
+  botId: string;
+  sender: string;
+  content: string;
+  sessionId: string;
+  usage: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface CollaborationTicket {
+  id: string;
+  projectId: string;
+  runId: string;
+  kind: string;
+  fromRole: string;
+  toRole: string;
+  taskId: string;
+  body: string;
+  replyBody: string | null;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CollaborationBoard {
+  openTickets: CollaborationTicket[];
+  answeredTickets: CollaborationTicket[];
+  notifications: CollaborationTicket[];
+  blockedBots: ResidentBotSeat[];
 }
 
 export interface RunRecord {

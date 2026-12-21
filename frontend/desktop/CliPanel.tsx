@@ -123,7 +123,7 @@ function Row({
   const models = agent.models ?? [];
   const defaultM = agent.defaultModel || agent.model;
   const effectiveModel = chosenModel || models.find(m => m.id === defaultM)?.id || models[0]?.id || '';
-  const useNative = agent.id === 'codex-local' || agent.id === 'cli-agy';
+  const useNative = agent.id === 'codex-local' || agent.id === 'cli-agy' || agent.id === 'cli-opencode';
   return (
     <div className="cliAgentCard">
       <div className="cliAgentTop">
@@ -386,7 +386,7 @@ export function CliPanel({
       </div>
       {!installed.length && <p className="cliHint">安装 CLI 后点击「重新检测」。也可在启动 Taskflow 前指定工具的绝对路径。</p>}
       <p className="cliHint">
-        选用本机模型后，主管对话和新工作流会使用所选模型。Codex 和 Antigravity 支持原生编码，可在输入框切换到 Taskflow 托管。「启动」会在选定目录打开交互终端。
+        选用本机模型后，主管对话和新工作流会使用所选模型。Codex、Antigravity 和 OpenCode 支持原生编码，可在输入框切换到 Taskflow 托管。「启动」会在选定目录打开交互终端。
       </p>
       <details className="cliMore">
         <summary>未检测到的工具 · {missing.length}</summary>

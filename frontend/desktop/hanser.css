@@ -2438,6 +2438,13 @@ body,
   text-align: left;
 }
 
+.scSubCard .scReason {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
 .scSubCard:hover {
   border-color: var(--blue);
 }
@@ -2616,4 +2623,571 @@ body,
   .scSubGrid {
     grid-template-columns: 1fr;
   }
+}
+
+/* ==========================================================================
+ * CLEAN HARNESS CHAT & LIVE ORCHESTRATION TELEMETRY (ORCA-INSPIRED)
+ * ========================================================================== */
+
+@keyframes tg-live-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+/* Sidebar workspace session label + repo tag */
+.sessionLabelStack {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 1px;
+}
+
+.sessionNameText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.sessionFolderTag {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Compact docked live run bar above composer */
+.harnessRunDock {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 7px 11px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--faint);
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+.harnessRunDock.state-running {
+  border-color: var(--blue-line);
+  background: color-mix(in srgb, var(--blue-soft) 55%, var(--surface));
+}
+
+.harnessRunDock.state-awaiting_human,
+.harnessRunDock.state-awaiting_prd_approval {
+  border-color: var(--amber-line);
+  background: var(--amber-soft);
+}
+
+.harnessRunDock.state-failed {
+  border-color: color-mix(in srgb, var(--warn) 38%, var(--line));
+  background: var(--warn-soft);
+}
+
+.harnessRunDock.state-completed {
+  border-color: color-mix(in srgb, var(--green) 32%, var(--line));
+  background: color-mix(in srgb, var(--green-soft) 55%, var(--surface));
+}
+
+.dockMain {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.dockMain strong {
+  color: var(--ink);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.dockMain small {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.dockTime {
+  font-size: 11.5px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.dockActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.dockActions button,
+.dockLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.dockActions button:hover,
+.dockLink:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+  background: var(--surface);
+}
+
+.dockActions .dockPrimary {
+  background: var(--action);
+  border-color: var(--action);
+  color: var(--on-action);
+}
+
+.dockActions .dockPrimary:hover {
+  background: var(--action-hover);
+  color: var(--on-action);
+}
+
+.underLivePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px !important;
+  border-radius: 99px !important;
+  background: var(--blue-soft) !important;
+  color: var(--blue-ink) !important;
+  font-size: 11.5px !important;
+  font-weight: 550;
+}
+
+/* Streamlined natural-language turn presentation */
+.agentLive {
+  margin: 4px 0 8px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  background: var(--faint);
+  border: 1px solid var(--line-soft);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.agentLive > svg:first-child {
+  width: 14px;
+  height: 14px;
+  color: var(--blue);
+  flex-shrink: 0;
+}
+
+.agentLiveLink {
+  color: var(--blue-ink) !important;
+  background: var(--blue-soft) !important;
+  font-size: 11.5px !important;
+  padding: 2px 8px !important;
+  height: 24px;
+}
+
+.chatPreview.isMarkdownStream {
+  white-space: normal;
+  margin: 6px 0 4px;
+  color: var(--ink);
+}
+
+.chatPreview.isMarkdownStream::after {
+  display: none;
+}
+
+.agentTrace.isCompact {
+  margin: 10px 0 6px;
+  padding: 3px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line-soft);
+  background: var(--faint);
+  width: fit-content;
+  max-width: 100%;
+}
+
+.agentTrace.isCompact[open] {
+  width: 100%;
+  padding-bottom: 10px;
+  border-color: var(--line);
+}
+
+.agentTrace.isCompact > summary {
+  min-height: 26px;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.traceGraphLink {
+  margin-left: 6px;
+  padding: 2px 8px !important;
+  height: 22px;
+  border-radius: 99px !important;
+  font-size: 11px !important;
+  color: var(--blue-ink) !important;
+  background: var(--blue-soft) !important;
+}
+
+.traceGraphLink svg {
+  width: 11.5px !important;
+  height: 11.5px !important;
+}
+
+.traceDrawerBody {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Compact 1-line engineering status card inside chat */
+.devCompactCard {
+  margin: 10px 0 4px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--faint);
+}
+
+.devCompactMain {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.devCompactIcon {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  background: var(--elevated);
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.devCompactIcon.isRunning {
+  background: var(--blue-soft);
+  color: var(--blue-ink);
+}
+
+.devCompactIcon.isDone {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.devCompactIcon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.devCompactMeta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.devCompactMeta strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.devCompactMeta small {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.devCompactActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.devCompactRefresh {
+  padding: 5px !important;
+  color: var(--muted);
+}
+
+/* Real-Time Orchestration Progress Banner & Empty State */
+.flowPane.isListMode {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  gap: 0;
+  overflow: hidden;
+  padding: 0;
+}
+
+.flowListScroll {
+  flex: 1;
+  min-height: 0;
+}
+
+.flowIconBtn {
+  width: 26px;
+  height: 26px;
+  padding: 0 !important;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+}
+
+.flowIconBtn:hover {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+.flowIconBtn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.tgLiveBanner {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.tgLiveTop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tgLivePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--elevated);
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.tgLivePill svg {
+  width: 11.5px;
+  height: 11.5px;
+}
+
+.tgLivePill.tone-running {
+  background: var(--blue-soft);
+  color: var(--blue-ink);
+}
+
+.tgLivePill.tone-passed {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.tgLivePill.tone-waiting {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.tgLivePill.tone-failed {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.tgPulseIcon {
+  animation: tg-live-pulse 1.5s ease-in-out infinite;
+}
+
+.tgLiveActive {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.tgLiveCount,
+.tgLiveElapsed {
+  font-size: 11.5px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.tgProgressTrack {
+  width: 100%;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--elevated);
+  overflow: hidden;
+}
+
+.tgProgressFill {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--blue);
+  transition: width 240ms ease;
+}
+
+.tgProgressFill.tone-passed {
+  background: var(--green);
+}
+
+.tgProgressFill.tone-waiting {
+  background: var(--amber);
+}
+
+.tgProgressFill.tone-failed {
+  background: var(--warn);
+}
+
+.tgLiveTicker {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tgEmptyState {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 36px 24px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.tgEmptyState svg {
+  width: 24px;
+  height: 24px;
+  color: var(--blue);
+  opacity: 0.75;
+}
+
+.tgEmptyState strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.tgEmptyState p {
+  font-size: 12.5px;
+  line-height: 1.6;
+  max-width: 290px;
+}
+
+.tgInspectorLogs {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--faint);
+  border: 1px solid var(--line-soft);
+}
+
+.tgInspectorLogLine {
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tgPulseIcon {
+    animation: none;
+  }
+}
+
+/* Unity / MCP Preflight Guard & Context Meter Notes */
+.chatMcpCard.isGuard {
+  border-color: var(--amber-line);
+  background: color-mix(in srgb, var(--amber-soft) 55%, var(--surface));
+}
+
+.chatMcpCard.isGuard .chatMcpTitle svg {
+  color: var(--amber);
+}
+
+.chatMcpReason {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink);
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
+}
+
+.chatMcpContinueBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: var(--action);
+  color: var(--on-action);
+  font-size: 12px;
+  font-weight: 550;
+  flex-shrink: 0;
+}
+
+.chatMcpContinueBtn:hover {
+  background: var(--action-hover);
+  color: var(--on-action);
+}
+
+.ccHintNote {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
 }

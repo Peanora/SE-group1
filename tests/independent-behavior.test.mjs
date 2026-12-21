@@ -148,3 +148,192 @@ test('an immediate retry waits for the prior terminal save and excludes duplicat
   activeRuns.set('r', { projectId: 'p', settling: false });
   await assert.rejects(retry(), /正在执行/);
 });
+
+test('supplemental verification freezes argument preservation and binds gap details to the QA task',async()=>{
+  const {runIndependentTest,independentTestMatches}=await qa();
+  const state={verificationRequest:{detail:'verify unchanged array',preserveArguments:true},
+    brownfield:{diff:{changedFiles:['calc.mjs']},baseCommitSha:'old',headCommitSha:'new'}};
+  const ctx={state,run:{id:'r',projectId:'p'},ac:new AbortController(),requirements:'triple',receipts:[],
+    tracer:{registerArtifact(){}},resolveLlm:()=>({chat:async opts=>{
+      assert.match(JSON.stringify(opts.messages),/verify unchanged array/);
+      return {content:testPlan};
+    }})};
+  await runIndependentTest(ctx,async ({commit,cases})=>{
+    assert.equal(cases[0].preserveArguments,true);
+    return cases.map(()=>({passed:commit==='new'}));
+  });
+  assert.ok(independentTestMatches(state));
+  delete state.behaviorPlan.cases[0].preserveArguments;
+  assert.equal(independentTestMatches(state),false);
+});
+
+test('independent QA forwards only unique allowed changed and observed paths', async () => {
+  const { runIndependentTest } = await qa();
+  const state = {
+    brownfield: { worktreePath: 'repo', baseCommitSha: 'old', headCommitSha: 'fixed',
+      diff: { changedFiles: ['calc.mjs', '.env'] } },
+    supervisorMemory: { sources: [{ file: 'RULES.md', content: 'ignored' }, { file: 'calc.mjs' },
+      { file: '.env.local' }, { file: '../secret' }, null] },
+  };
+  const ctx = { state, run: { id: 'r', projectId: 'p' }, ac: new AbortController(), requirements: 'triple',
+    receipts: [], tracer: { registerArtifact() {} },
+    resolveLlm(role, paths) {
+      assert.equal(role, 'verification');
+      assert.deepEqual(paths, ['calc.mjs', 'RULES.md']);
+      return { chat: async () => ({ content: testPlan }) };
+    },
+  };
+  await runIndependentTest(ctx, async ({ cases, commit }) => cases.map(() => ({ passed: commit === 'fixed' })));
+});
+
+test('verification receives requirement documents without observations', async () => {
+  const { runIndependentTest } = await qa();
+  const state = { brownfield:{ worktreePath:'repo', baseCommitSha:'old', headCommitSha:'fixed', diff:{changedFiles:['calc.mjs']} } };
+  const ctx = { state, run:{id:'r',projectId:'p'}, ac:new AbortController(), receipts:[], tracer:{registerArtifact(){}},
+    requirements:'Follow docs/SPEC.md and docs/CONSTRAINTS.md, ignore .env and dist/main.js',
+    resolveLlm(role, paths) {
+      assert.equal(role,'verification');
+      assert.deepEqual(paths,['calc.mjs','docs/SPEC.md','docs/CONSTRAINTS.md']);
+      return {chat:async () => ({content:testPlan})};
+    } };
+  await runIndependentTest(ctx, async ({cases,commit}) => cases.map(() => ({passed:commit === 'fixed'})));
+});
+
+test('automatic probing requires an untouched test suite and a supported supervisor library', async () => {
+  const { shouldAutoProbeBrownfield: eligible } = await qa();
+  const diff = changedFiles => ({ diff: { changedFiles } });
+  const input = { run: { dispatchPolicy: 'supervisor-v1' }, bf: diff(['lib/a.mjs', 'b.js', 'c.cjs']),
+    state: {}, sandboxAvailable: true, hasRuntimeDependencies: false };
+  assert.equal(eligible(input), true);
+  for (const override of [{ run: {} }, { sandboxAvailable: false }, { hasRuntimeDependencies: true },
+    { hasRuntimeDependencies: undefined }, ...['unityBootstrap', 'mcpVerification', 'browserRequest', 'behaviorPlan']
+      .map(key => ({ state: { [key]: {} } }))]) {
+    assert.equal(eligible({ ...input, ...override }), false);
+  }
+  for (const files of [[], ['a.js', 'tests/a.js'], ['a.test.cjs'], ['lib/a.spec.mjs'], ['a.js', 'a.ts']]) {
+    assert.equal(eligible({ ...input, bf: diff(files) }), false);
+  }
+});
+
+function optionalContext(content) {
+  const brownfield = { baseCommitSha: 'old', headCommitSha: 'new', diff: { changedFiles: ['lib/calc.mjs'] },
+    inspection: { existingPaths: ['index.mjs'], entryPoints: ['main.js'] } };
+  return { state: { brownfield }, run: { id: 'r' }, ac: new AbortController(), requirements: '不修改输入',
+    tracer: { registerArtifact() {} }, resolveLlm(role, paths) {
+      return { chat: async ({ messages }) => {
+        for (const file of ['lib/calc.mjs', 'index.mjs', 'main.js']) {
+          assert.ok(paths.includes(file));
+          assert.ok(JSON.parse(messages[1].content).files.includes(file));
+        }
+        return { content };
+      } };
+    } };
+}
+
+test('only optional QA can decline unsupported libraries with empty cases', async () => {
+  const { runIndependentTest } = await qa();
+  const ctx = optionalContext('{"cases":[]}');
+  assert.equal(await runIndependentTest(ctx, assert.fail, { optional: true }), null);
+  assert.equal(ctx.state.brownfield.independentTestRequired, undefined);
+  assert.equal(ctx.state.behaviorPlan, undefined);
+  await assert.rejects(runIndependentTest(ctx, assert.fail), /1 至 64/u);
+});
+
+test('optional cases require baseline reproduction and candidate success with immutable inputs', async () => {
+  const { runIndependentTest, independentTestMatches } = await qa();
+  for (const [old, fixed, failure] of [[true, true, /基线/u], [false, false, /返工/u], [false, true, null]]) {
+    const ctx = optionalContext(testPlan);
+    const result = runIndependentTest(ctx, async ({ cases, commit }) => cases.map(item => {
+      assert.equal(item.preserveArguments, true);
+      return { passed: commit === 'old' ? old : fixed };
+    }), { optional: true });
+    if (failure) await assert.rejects(result, failure);
+    else assert.equal((await result).ok, true);
+    assert.equal(ctx.state.brownfield.independentTestRequired, true);
+    assert.equal(ctx.state.brownfield.independentTest.ok, !failure);
+    assert.equal(independentTestMatches(ctx.state), !failure);
+  }
+});
+
+test('observed requirement documents can require immutable arguments', async () => {
+  const { runIndependentTest } = await qa();
+  const ctx = optionalContext(testPlan);
+  ctx.requirements = 'Follow RULES.md';
+  ctx.state.brownfield.inspection.existingPaths.push('RULES.md');
+  ctx.state.supervisorMemory = { sources: [{ file: 'RULES.md', content: 'Never mutate inputs.' }] };
+  await runIndependentTest(ctx, async ({ cases, commit }) =>
+    cases.map(() => ({ passed: commit === 'new' })), { optional: true });
+  assert.ok(ctx.state.behaviorPlan.cases.every(item => item.preserveArguments === true));
+});
+test('API rework pairs failed candidates with original case indexes',async()=>{
+  const {formatApiTestDetail}=await import('../lib/agentic/workflow/brownfield-runner.mjs');
+  const candidate=[{passed:true},{passed:false,actual:0},{passed:false,reason:'missing_export'}];
+  const cases=[{name:'ignored'},{file:'math.js',name:'sum',args:[1,2],expected:3},{name:'sub'}];
+  const detail=formatApiTestDetail({state:{behaviorPlan:{cases},brownfield:{independentTest:{candidate}}}});
+  assert.match(detail,/math\.js.*sum.*\[1,2\].*expected.*3.*actual.*0/u);
+  assert.match(detail,/sub.*missing_export/u);
+  assert.doesNotMatch(detail,/ignored/u);
+});
+
+test('audit keeps immutable arguments and excludes implementation',async()=>{
+  const {auditBehaviorPlan,parseBehaviorCases}=await qa();
+  const cases=parseBehaviorCases(testPlan);
+  cases[0].expected=8;
+  cases[0].preserveArguments=true;
+  const state={brownfield:{inspection:{existingPaths:['rules.md','calc.mjs']},diff:{code:'private code'}},
+    behaviorPlan:{key:'k',cases}};
+  const ctx={state,requirements:'rules.md calc.mjs',tracer:{registerArtifact(){}},resolveLlm:(role,paths)=>({
+    chat:async request=>{
+      assert.equal(role,'verification');
+      assert.deepEqual(paths,['rules.md']);
+      assert.doesNotMatch(JSON.stringify(request.messages),/private code/u);
+      return {content:testPlan};
+    },
+  })};
+  await auditBehaviorPlan(ctx,'math');
+  assert.equal(state.behaviorPlan.cases[0].expected,9);
+  assert.ok(state.behaviorPlan.cases.every(c=>c.preserveArguments));
+  assert.equal(state.brownfield.independentTest,null);
+  await assert.rejects(auditBehaviorPlan(ctx,'again'),/已审计/);
+});
+
+test('review pins build manifests from head',async t=>{
+  const {reviewTestSources}=await import('../lib/agentic/workflow/brownfield-nodes.mjs');
+  const {snapshotRepo}=await import('./helpers/supplement-snapshot.mjs');
+  const {worktreePath,revision}=await snapshotRepo(t);
+  const existingPaths=['RiskEngine.csproj','pyproject.toml'];
+  const headCommitSha=revision(Object.fromEntries(existingPaths.map(file=>[file,'pinned'])));
+  const bf={worktreePath,headCommitSha,inspection:{existingPaths}};
+  await writeFile(path.join(worktreePath,existingPaths[0]),'dirty');
+  const rows=await reviewTestSources(bf,[]);
+  assert.deepEqual(rows.map(r=>r.path).sort(),existingPaths);
+  assert.ok(rows.every(r=>r.content==='pinned'));
+});
+
+test('expandBehaviorPlan appends new cases once preserving prior cases and immutability', async () => {
+  const { expandBehaviorPlan, parseBehaviorCases } = await qa();
+  const cases = parseBehaviorCases(testPlan);
+  cases[0].preserveArguments = true;
+  const state = {
+    brownfield: { inspection: { existingPaths: ['rules.md', 'calc.mjs'], entryPoints: ['calc.mjs'] }, diff: { changedFiles: ['calc.mjs'] }, independentTest: { ok: true } },
+    behaviorPlan: { key: 'k', cases },
+  };
+  const extraPlan = JSON.stringify({ cases: [{ file: 'calc.mjs', name: 'triple', argsJson: '[0]', expectedJson: '0', error: '' }] });
+  const ctx = {
+    state, requirements: 'Follow rules.md', receipts: [], tracer: { registerArtifact() {} },
+    resolveLlm: (role, paths) => ({
+      chat: async () => {
+        assert.equal(role, 'verification');
+        assert.deepEqual(paths, ['rules.md']);
+        return { content: extraPlan };
+      },
+    }),
+  };
+  await expandBehaviorPlan(ctx, 'cover zero');
+  assert.equal(state.behaviorPlan.cases.length, 3);
+  assert.equal(state.behaviorPlan.cases[0].expected, 9);
+  assert.equal(state.behaviorPlan.cases[2].expected, 0);
+  assert.equal(state.behaviorPlan.cases[2].preserveArguments, true);
+  assert.equal(state.brownfield.independentTest, null);
+  await assert.rejects(expandBehaviorPlan(ctx, 'again'), /无法追加/);
+});

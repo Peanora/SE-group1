@@ -1,5 +1,77 @@
 # Taskflow 状态与交接
 
+## 2026-12-21 Unity 批处理键盘输入
+
+- 在空目录生成使用 Input System 的工程时，PlayMode 测试程序集引用 Unity.InputSystem 并包含 TaskflowBatchInput.cs。仅编辑器批处理、启用新输入系统时，在场景加载前设置 IgnoreFocus 和 AllDeviceInputAlwaysGoesToGameView。保持输入更新阶段、测试断言和交互运行的焦点设置不变。既有项目不自动改动。
+- Unity 6000.6.5f1 与 Input System 1.19.0 下，投篮任务的按键事件曾进入 Editor 而非 Dynamic。仅设置设备目标时仍复现，加上忽略窗口焦点后通过两次投篮及复位同帧用例。模板回归见 tests/unity-bootstrap.test.mjs。
+
+## 2026-12-20 主管增援和拆卡
+
+- 默认目录模式的主管可以用 specialists 提出本轮所需的开发岗位。岗位使用原有隔离 Worker 和同一模型配置，不增加工具或目录权限。独立诊断席提供意见，开发仍须通过独立测试与审查。
+- 初次派工可用 delegate 把原任务中的独立文件分给其他岗位。保留原规划，执行卡记录在 brownfieldState.directorCards，后续任务依赖所有拆出的卡。禁止重复路径、跨卡取文件和更换锁定负责人。需要先后顺序时应重新规划。
+- 原提交有明确验证缺口且可补证时，从已有的静态页面和 Node 函数验证能力中选择，不能只重复审查。针对同类重复失败，主管可让新岗位在原有文件范围内接手，交接包含独立诊断意见。
+- tests/director.test.mjs 覆盖限制与选择，tests/company-supervisor.test.mjs 用临时 Git 工作区核对拆分、并发执行及合并顺序。
+
+## 2026-12-20 桌面默认目录主管调度
+
+- 在桌面选择目录和模型，使用默认持续返工配置，无人工门、已保存工作流草稿、锁定版本或预设时，新运行写入 dispatchPolicy=supervisor-v1。旧运行、显式工作流和无目录的应用生成仍走原调度。
+- 每次从满足依赖的动作中选择下一步。主管可决定是否开会、写规格和做设计评审，可打回计划、决定并行人数和按故障派工。仅有一个合法动作时由控制器执行，不调用模型。已提出的设计阻塞不能跳过。跳过记录、测试、独立审查和发布证据由控制器核验。
+- 在运行 JSON 查看 brownfieldState.directorLog 的 choices、action、reason、head 和 recoveryLog 中的实际指派。director-decision-N.json 记录单次选择。遇到已核实的验证缺口，可给无依赖 Node 导出函数补独立断言，或给根目录 index.html 静态页补浏览器验证。补证后仍须复审。
+- 回归入口为 tests/director.test.mjs、tests/brownfield-auto-rework-all-stages.test.mjs 和 tests/independent-behavior.test.mjs。模型选择、交付成功率须单独实测。
+
+## 2026-12-20 桌面会话回收站与最近目录
+
+- 鼠标移到左侧会话，点击垃圾桶，确认后移入回收站。可在会话标题旁的回收站恢复。运行中的任务需先暂停。回收站从桌面侧栏、搜索和默认启动选择中排除会话，仍保留工作台项目、关联目录、运行记录及交付物。
+- 输入框下方的“最近目录”保留最近选择的 20 个目录，首次从已有目录关联补录。选择记录可重新关联，移除记录不改变任何现有绑定，也不会删除磁盘文件。目录不可访问时保留原关联。
+- 运行 `node --test tests/desktop-history.test.mjs` 核对持久化与异常路径。运行 `npm run ui:build` 后执行 `node desktop/session-history-smoke.mjs`，在临时配置中验证删除、取消、重启、恢复、目录复用和移除。
+
+## 2026-12-20 上下文与阶段消耗
+
+- 桌面 Codex 的一次工单调用可能产生多次模型请求。面板分别展示工单轮次、已观测请求数、单次输入峰值、累计输入和未缓存输入。峰值使用逐步用量事件，重复事件不累加。缺少分步记录时，原生累计输入不参与项目峰值，预算仍按本轮总量结算。
+- 对有原始分步记录的已完成运行，可在本地存储的 usage-history 目录提供按运行 ID 命名的 JSON 校正记录。回执摘要和数量必须匹配。校正只用于读取，不改原始回执、预算、发布证据或历史报告。未匹配项保留原值。
+- 并行开发按工单路径提取记忆和相关文件清单。长需求压缩优先保留本卡关联条款。开发席做定点自检，集成后由主机执行全套验收。复审继续通过同一运行的已完成快照计算差异。首次送审时，新增文件补丁仅在内容与随附源码完全一致时折叠为路径引用。
+
+## 2026-12-20 桌面后台执行与交付
+
+- Taskflow 默认以临时 Codex 会话执行后台任务，不恢复旧 Codex 席位。项目记忆由本机 SQLite 提供，开发席额外取同一项目、同一运行、同一席位上次工单与本次授权重叠的文件名。独立评审不继承这份交接。旧会话不会由程序自动删除。用量优先按本轮增量登记，无法确定的部分保留未知。
+- 返工时主管可一次召回多张原卡，也能提前调度尚未开始的负责人。调度前检查依赖环，保留每张卡的文件范围。工作台按本次实际依赖展示。
+- 从空文件夹初始化的 Unity 工程明确要求交付 Windows 程序时，验收阶段从候选提交单独构建，启动游戏并检查窗口画面。游戏窗口会短暂显示。Unity 6 可能重写六类已列明的渲染与项目设置文件，前后哈希保存在 windows-player.json。其他已跟踪的构建输入如发生变化则中止。源码工作区不接收构建时的改写。
+- 评审和发布复核提交、运行包、主程序与截图哈希。交付总览提供 Windows.zip 位置。窗口画面只证明启动和渲染，玩法、物理和导出仍按独立验收项验证。
+
+## 2026-12-20 从空文件夹启动 Unity
+
+- 桌面端选空文件夹后输入“用 Unity 做一个三维海上吊装仿真，载重可以调节”，按正常入口开始开发。完整工作台可选择本地文件夹，填写绝对路径后直接启动。“检测仓库”只检查已有 Git 仓库。新建 Web 流程不触发 Unity 初始化。
+- 明确写 Unity 或 2D、3D 游戏与仿真可自动识别。二维或横版使用 2D 模板，其他默认 3D URP。只在空目录创建，不重建已有项目，既有仓库仍在独立工作树中开发。使用新的空文件夹时可避免之前的 Git 文件、IDE 配置或其他隐藏文件影响判断。
+- Windows 需要 Git、Unity 6 正式版、对应官方模板、本机 Unity CLI 和可用许可证。默认选择 Hub 中匹配模板的最高正式版本，也可通过 UNITY_EDITOR_PATH 和 UNITY_CLI_PATH 指定。首次导入会从 Unity 包管理器解析依赖。请等初始化完成后再使用该文件夹，期间无需开启原工程。
+- 首次导入在临时工程完成，锁定包和渲染设置后生成本地 main 基线。注册工程内的测试和只读状态检查，不改全局 MCP 配置。场景入构建列表与运行加载仅为基础回归。主管按原需求补充实际功能测试，验收通过后按现有发布流程查看独立候选分支。启动目录的首个提交仅是起始工程。
+- 入口位于 lib/runtime/unity-bootstrap.mjs，测试模板位于 lib/runtime/templates/run-unity-tests.mjs。运行 node --test tests/unity-bootstrap.test.mjs 验证意图、已有目录保护和初始化。具备本机编辑器与 CLI 时该测试会在临时目录实际导入工程。
+
+## 2026-12-20 本地仓库无人值守启动
+
+- 桌面和工作台启动本地仓库时默认不等待需求确认。会议存在反对票、缺票或依据存疑时，保存 meeting-dispute.json 和会议纪要，按项目需求原文重建规格基线并继续。原文覆盖检查、独立验收、模型用量授权和其他人工节点仍生效。勾选人工确认或使用已锁定的人工确认版本时保留等待。
+- 本机 Unity 自动启动独立于持续返工设置。兼容配置只预检 CLI 和编辑器安装，执行仓库测试后才按候选版本启动隔离编辑器进行 MCP 验收。不要求先打开原工程。自定义或远程宿主维持原有连接检查。
+
+## 2026-12-20 存量项目主管持续返工
+
+- 没有已保存草稿、直接启动本地仓库交付时，默认启用持续返工。工作流编辑器切换到“存量改造”后可勾选“主管持续返工”，校验并锁定新版本。旧版本保留其原设置。首错停止、关闭自动返工、调用方指定的总返工上限和令牌预算优先。
+- 启用后，验收发现不同故障可继续派工。同一故障轮次包含首次执行，默认 3 轮。相同故障交替出现也累计，重复时主管按受测提交读取任务范围内的源码，必要时请求更多文件片段。配置允许第 4 轮时，主管先征求独立诊断席意见。若只有临时锁或超时，原提交额外复验一次。无进展、候选变化、权限缺失、执行状态不明时保留现场并停止。
+- 主管可在原团队内重新指定人员、拆卡、召回已完成的关联任务。既有审批、固定负责人、写入范围、受控测试与发布门禁保持有效。任务明细查看 company-dispatch.json，诊断与派工查看 supervisor-recovery.json。诊断依据来自失败输出和源码，复核线索本身不计通过证据。
+- Windows 本地 Unity 项目可用已配置的绝对路径 unity.exe、stdio 的 unity-mcp 和只读状态工具。首项为 editor.status，另支持 script.recompile_status 和 console.status。按 ProjectVersion.txt 选择本地 Hub 编辑器，也可用 UNITY_EDITOR_PATH 指向绝对路径。仅对可信本地工程启用，Unity 导入会运行工程编辑器代码。使用临时目录导出受测提交的 Assets、Packages、ProjectSettings，随即检查版本、路径及快照字节，退出后清理。沿用 Git 快照大小与文件数上限。其他宿主沿用原预检流程。
+- 回归入口为 `node --test tests/supervisor-recovery.test.mjs tests/company-supervisor.test.mjs tests/brownfield-auto-rework-all-stages.test.mjs tests/final-integration-e2e.test.mjs`。模拟模型只验证调度逻辑。实际项目交付仍以该次同版测试、独立审查和发布回执为准。
+
+## 2026-12-18 P0 验收可信度修复、Codex 会话恢复与常驻 Bot 班底
+
+- **P0 可信度止血与主链路接通**：[playwright-universal.mjs](../lib/agentic/acceptance/playwright-universal.mjs) 白屏/报错健康探针降级为 `L2_ENGINEERING`（`probeOnly: true`），新增真实交互式跨栈 E2E 执行器 `runUniversalInteractiveE2e`（执行点击/填表/持久化后才获 `L3_DOMAIN_ACCEPTANCE`）；[brownfield-nodes.mjs](../lib/agentic/workflow/brownfield-nodes.mjs) 取消 `commands.e2e` 无条件标记真实浏览器，并接入公共契约冻结闸门（[contract-freeze.mjs](../lib/agentic/workflow/contract-freeze.mjs)）、监督器违规拦截（[worker-supervisor.mjs](../lib/agentic/workflow/worker-supervisor.mjs)）与事后边界核验（[executor-protocol.mjs](../lib/agentic/executors/executor-protocol.mjs)）；[mcp-verifier.mjs](../lib/runtime/mcp-verifier.mjs) 改为 fail-closed，拒收纯文本/零用例假通过；[brownfield-runner.mjs](../lib/agentic/workflow/brownfield-runner.mjs) 修正 [topology-router.mjs](../lib/agentic/workflow/topology-router.mjs) 入参与动作契约；基准套件将 Python `http.server` 轻量题更名为 `bench-a0-python-stdlib-web`，与真实 `bench-a-react-fastapi` 区分。
+- **P1/P2 原生会话恢复与常驻 Bot 班底**：[app-server.mjs](../desktop/cli/app-server.mjs) 补齐 Codex `thread/resume` / `thread/fork` 与持久化线程选项，[native-coder.mjs](../desktop/cli/native-coder.mjs) 为 Codex 与 Antigravity 统一启用 `role_sessions`；[project-memory-store.mjs](../lib/agentic/memory/project-memory-store.mjs)、[resident-bots.mjs](../lib/agentic/roster/resident-bots.mjs) 与 [routes-roster.mjs](../lib/server/routes-roster.mjs) 实现 5 席项目常驻 Bot（主管/架构/后端/前端/独立测试）、换班蒸馏防上下文腐化及主管中转 Hub-and-Spoke 协作台，桌面端工作台新增「班底」面板（[ResidentBotsPanel.tsx](../frontend/desktop/ResidentBotsPanel.tsx)）。
+- **本轮验证范围**：全部 P0–P2 改动使用离线回归、真实 SQLite、本地 HTTP、本地 Edge Playwright 交互测试与 Codex JSON-RPC 桩验证，并在冻结平台代码后使用已授权本机 `cli-agy`（`gemini-4-neon-medium`）完成 **P3 真实模型实测**（[run-p3-benchmark.mjs](../scripts/run-p3-benchmark.mjs)，总计 12 次原生回合、未知用量 0 次，注：原生回合内部子调用数不可见）：
+  - **Track 1（真实 React 19 + Vite 8 + FastAPI + SQLite，走完整 `workflowEngine` 正式工作流，连续 3 次重复实测）**：运行 `52f322e6` / `63886e6b` / `350fae27` **3/3 一次通过（Pass@1 = 100%、L3 达成率 100%、零人工干预 100%、假通过率 0%）**；3 次均触发契约冻结（`b74f2698…`）、真实 Edge 交互验收（8 次交互动作 + 重启持久化）与独立隐藏验收通过；每次 2 次原生回合，输入 `68.6K–69.7K` / 输出 `18.7K–19.2K` tokens，平均耗时 `202.3s`。
+  - **Track 2（连续三轮增量演进 V1→V2→V3 + 常驻班底 + 主管中转裁决 + 换班蒸馏）**：运行 `ae699acc`（V1，`460d37a3`）→ `51ba1807`（V2，`86e2d43c`）→ `dafa6894`（V3，`4856e22b`）**3/3 通过且 V1+V2+V3 联合隐藏防回归通过**（6 次原生回合，累计 `263.5s`，协作裁决 1 项、沉淀记忆 6 条）；实测暴露出 V1→V3 输入 token 递增（`43.4K → 103.0K → 178.5K`），已于实测后在 `project-memory-store.mjs` 补齐 `clearRoleSessionsByPrefix` 按角色族轮换（如 `dev:*`）并新增回归用例验证。
+  - Wave 0–7 历史实测与边界见[通用工程架构说明](UNIVERSAL_DELIVERY_ARCHITECTURE.md)。尚未完成 Codex 实机长程对比、Docker 多服务及 Unity 实机 PlayMode 评测。
+
+## 2026-12-20 主管动态派工
+
+桌面和工作台新建标准原生 Node Web 项目时默认启用[主管调度](STAGE_COORDINATION.md)，可关闭。已有仓库由规划给出任务与写入范围，开发过程中按提交补位、拆卡和定点返工。原有审批、测试和审查继续约束交付。下文默认关闭的记录仅指当时版本。
+
 ## 2026-12-17 主管调度与分阶段交付，本地离线验证
 
 - 本轮针对受控 CLI 工具拒收、任务停滞、分期重排和测试计划漏项增加自动纠正。主管保存草稿并定向改派，依赖旧版本的工作须等修复版复验。看板显示已发生的开发峰值与跨期验收。V0 快检后提前开发 V1 需要显式勾选。

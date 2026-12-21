@@ -164,3 +164,43 @@ test('Bug lifecycle tracker requires verified linked regression on a new commit 
   assert.equal(tracker[0].status, 'reopened');
   assert.equal(tracker[0].history.at(-1).status, 'reopened');
 });
+
+test('brownfield audit separates root tests and ignores generated files',()=>{
+  const paths=['main.mjs','acceptance.test.mjs','RULES.md','brownfield-diff.patch','lib/dist/foo.js','node_modules/x.js'];
+  const {metrics}=runStaticAudit(paths.map(path=>({path,content:'export const x=1;'})));
+  assert.deepEqual([metrics.totalFiles,metrics.totalLoc,metrics.totalSloc,metrics.testLoc,metrics.testSloc],[1,1,1,1,1]);
+  assert.equal(metrics.maxFilePath,'main.mjs');
+});
+import * as nodes from '../lib/agentic/workflow/brownfield-nodes.mjs';
+import * as prompts from '../lib/agentic/prompts/review.mjs';
+
+test('review forwards only current MCP evidence and the repository log tail', () => {
+  const result = { id: 'editor', tool: 'editor.status', ok: true, summary: 'ready' };
+  const evidence = { ok: true, executed: 1, passedCount: 1, failedCount: 0,
+    candidateCommit: 'abc', editorVersion: '6000', results: [result] };
+  const state = { brownfield: { headCommitSha: 'abc' },
+    mcpVerification: { ...evidence, results: [{ ...result, raw: 'omit' }] } };
+  const stdout = 'x'.repeat(1400) + '[unity-tests] EditMode total=29 passed=29\nPlayMode total=3 passed=3';
+  const summary = () => prompts.buildExecutionSummary(nodes.buildBrownfieldReviewExecution({ ok: true, stdout }, state));
+  assert.deepEqual(summary().mcpVerification, evidence);
+  assert.equal(summary().repoTest.output, stdout.slice(-1200));
+  state.brownfield.headCommitSha = 'def';
+  assert.equal('mcpVerification' in summary(), false);
+  delete state.mcpVerification.candidateCommit;
+  assert.equal(summary().mcpVerification.ok, true);
+});
+
+test('brownfield audit counts Unity tests and scans runners only when changed', () => {
+  const app = 'Assets/Scripts/App.cs';
+  const runner = 'scripts/run-unity-tests.mjs';
+  const files = [{ path: app, content: 'class App {}' },
+    { path: 'Assets/Tests/EditMode/BootstrapEditMode.cs', content: 'class Check {}' },
+    { path: runner, content: "import cp from 'node:child_process';" }];
+  assert.equal(runStaticAudit(files).metrics.testSloc, 1);
+  const audit = nodes.brownfieldReviewAudit(files, [app]);
+  assert.equal(audit.metrics.totalSloc, 1);
+  assert.equal(audit.metrics.testSloc, 1);
+  const dangerous = finding => finding.ruleId === 'DANGEROUS_CALL';
+  assert.equal(audit.findings.some(dangerous), false);
+  assert.ok(nodes.brownfieldReviewAudit(files, [app, runner]).findings.some(dangerous));
+});

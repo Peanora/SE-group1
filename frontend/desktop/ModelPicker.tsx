@@ -249,7 +249,8 @@ export function ModelPicker({
   const efforts = resolved.isRoleDefault ? [] : resolved.supportedEfforts;
 
   const choose = (next: ModelSelection | null) => {
-    const supportsNative = next?.targetId === 'codex-local' || (!chat && next?.targetId === 'cli-agy');
+    const supportsNative =
+      next?.targetId === 'codex-local' || (!chat && (next?.targetId === 'cli-agy' || next?.targetId === 'cli-opencode'));
     const keepManaged = selection?.executor === 'managed' && selection?.targetId === next?.targetId;
     const native = supportsNative && !keepManaged;
     const keepEffort = next && resolveSelectionInfo(catalog, next).supportedEfforts.includes(activeEffort);

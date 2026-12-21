@@ -1,3 +1,4 @@
+import { unityIntent } from '../../lib/runtime/unity-intent.mjs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -8,9 +9,12 @@ import {
   ChevronDown,
   CircleAlert,
   Copy,
+  Download,
   FileText,
   Files,
   FolderOpen,
+  History,
+  Trash2,
   GitCompare,
   GitFork,
   Maximize2,
@@ -19,11 +23,12 @@ import {
   Moon,
   PanelLeft,
   PanelRight,
+  Pause,
   Pin,
   PinOff,
-  Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings2,
   Square,
@@ -31,39 +36,36 @@ import {
   SquarePen,
   Sun,
   TerminalSquare,
+  Users,
   Workflow,
   X,
   Zap,
 } from 'lucide-react';
 import { RunProvider, useRunContext } from '../studio/RunContext';
-import { StageBoard } from '../studio/stages/StageBoard';
 import { studioApi, formatTime } from '../studio/api';
-import { runStatusText } from '../studio/Sidebar';
 import { HanserMark } from './HanserMark';
+import { SessionHistory, type HistoryTarget } from './SessionHistory';
 import {
   desktop,
   formatTokens,
   reason,
   labels,
   stageLabel,
-  stageState,
   type ContextSnapshot,
   type ModelCatalog,
   type ModelSelection,
   type Preferences,
-  type NativeSession,
   type Message,
   type ThemeMode,
 } from './bridge';
-import { Control, RunTools, type Intent, type Request } from './Actions';
+import { Control, type Intent, type Request } from './Actions';
 import { Engineer, type Pane } from './Engineer';
 import { MarkdownBody } from './MarkdownBody';
 import { resolveSelectionInfo } from './ModelPicker';
-import { planTitle } from './WorkflowControls';
 import { HarnessToolPicker } from './HarnessToolPicker';
 import { ContextCacheBar } from './ContextCacheBar';
 import { StudioMode } from './StudioMode';
-import { ChatMcpConnectCard, tryParseChatMcpIntent, type ChatMcpIntent, type ChatMcpResult } from './ChatMcpConnectCard';
+import { ChatMcpConnectCard, preflightChatMcp, type ChatMcpIntent, type ChatMcpResult } from './ChatMcpConnectCard';
 import { Materials } from './materials/Materials';
 import { Turn } from './assistant/Turn';
 import { Grant } from './assistant/Grant';
@@ -73,7 +75,7 @@ import { useQuickChat } from './assistant/quick';
 import { MissingModel } from './assistant/ChatOptions';
 import { Welcome, Ideas } from './Welcome';
 import { CommandPalette, type CommandItem } from './CommandPalette';
-import { Elapsed, ModelActivity, StageStrip, RunStats } from './RunActivity';
+import { Elapsed } from './RunActivity';
 import { PanelDivider } from './PanelDivider';
 import './styles.css';
 import './workspace.css';
@@ -85,6 +87,7 @@ const primaryTabs = [
   ['files', '文件', Files],
   ['flow', '编排', Workflow],
   ['diff', '改动', GitCompare],
+  ['bots', '班底', Users],
 ] as const;
 
 const utilityTabs = [
@@ -109,6 +112,7 @@ function App({
   const agent = useAssistant(pid, setError, run ? run.id + '/' + status : undefined);
   const conversation = project?.source?.filename === '会话.md';
   const [prefs, save] = useState(initial);
+  const [historyTarget,setHistoryTarget]=useState<HistoryTarget>();
   const [theme, setTheme] = useState<ThemeMode>(initial.theme === 'dark' ? 'dark' : 'light');
   const [surface, setSurface] = useState<'chat' | 'studio'>('chat');
   const [modelSelection, setModelSelection] = useState<ModelSelection | undefined>(initial.modelSelection);
@@ -133,13 +137,15 @@ function App({
       return;
     const codex = catalog.localClis.find((c) => c.id === 'codex-local' && c.configured);
     if (codex) return { targetId: codex.id, model: codex.defaultModel || codex.model, executor: 'native' };
+    const localCli = catalog.localClis.find((c) => (c.id === 'cli-opencode' || c.id === 'cli-agy') && c.configured);
+    if (localCli) return { targetId: localCli.id, model: localCli.defaultModel || localCli.model, executor: 'managed' };
     return modelSelection;
   }, [catalog, modelSelection, teamSelection]);
 
   const proposalSelection = useMemo(() => {
     if (modelSelection) return modelSelection;
-    if (assistantSelection) {
-      const defaults = { ...assistantSelection };
+    if (teamSelection) {
+      const defaults = { ...teamSelection };
       delete defaults.overrides;
       return defaults;
     }
@@ -150,20 +156,19 @@ function App({
     )
       return;
     const nativeCli = catalog.localClis.find(
-      (c) => (c.id === 'codex-local' || c.id === 'cli-agy') && c.configured,
+      (c) => (c.id === 'codex-local' || c.id === 'cli-agy' || c.id === 'cli-opencode') && c.configured,
     );
     if (nativeCli) {
       return { targetId: nativeCli.id, model: nativeCli.defaultModel || nativeCli.model, executor: 'native' as const };
     }
     return modelSelection;
-  }, [assistantSelection, catalog, modelSelection]);
+  }, [catalog, modelSelection, teamSelection]);
 
   const [template, setTemplate] = useState<'standard' | 'fast'>('standard');
   const [left, setLeft] = useState(true);
   const [right, setRight] = useState(false);
   const [wide, setWide] = useState(false);
   const [panelWidth, setPanelWidth] = useState<number>();
-  const [showSteps, setShowSteps] = useState(false);
   const [pane, setPane] = useState<Pane>('files');
   const [focus, setFocus] = useState('');
   const [openFilePath, setOpenFilePath] = useState('');
@@ -178,6 +183,7 @@ function App({
   const [uploads, setUploads] = useState<Upload[]>([]);
   const drafts = useRef(new Map<string, { text: string; file: string; uploads: Upload[] }>());
   const [busy, setBusy] = useState(false);
+  const [preparingUnity, setPreparingUnity] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const [stream, setStream] = useState('');
   const [asking, setAsking] = useState(false);
@@ -186,13 +192,14 @@ function App({
   const [exit, setExit] = useState(false);
   const [sourceName, setSourceName] = useState('');
   const [pending, setPending] = useState('');
-  const [role, setRole] = useState('');
   const [loading, setLoading] = useState(true);
   const dir = prefs.folders[pid || '_new'];
   const attached = useRef<HTMLInputElement>(null);
   const bottom = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const following = useRef(true);
+  const directChatTurns = useRef(new Set<string>());
+  const autoLaunchedTurns = useRef(new Set<string>());
   const prev = useRef({ id: run?.id, status });
   const thread = { projectId: pid, runId: run?.id };
   const lock = useRef(false);
@@ -253,9 +260,27 @@ function App({
     void loadModels();
   }, [loadModels]);
 
+  const totalTurnCalls = useMemo(
+    () => agent.turns.reduce((sum, t) => sum + t.calls.length, 0),
+    [agent.turns],
+  );
+  const runTelemetryCalls =
+    ad?.usage?.calls ??
+    run?.automaticDelivery?.usage?.calls ??
+    (run?.contextTelemetry as { callCount?: number } | null)?.callCount ??
+    0;
+
   useEffect(() => {
     loadContext();
-  }, [loadContext, messages.length, agent.turns.length, run?.updatedAt, project?.currentSourceRevision]);
+  }, [
+    loadContext,
+    messages.length,
+    agent.turns.length,
+    totalTurnCalls,
+    runTelemetryCalls,
+    run?.updatedAt,
+    project?.currentSourceRevision,
+  ]);
 
   const toggleTheme = () => {
     const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
@@ -341,6 +366,7 @@ function App({
       setError(reason(e));
     } finally {
       lock.current = false;
+      setPreparingUnity(false);
       setBusy(false);
       if (task === send || task === reviewSend || task === refreshModelsAndClis) {
         requestAnimationFrame(() => {
@@ -413,11 +439,9 @@ function App({
   useEffect(() => {
     let active = true;
     setMessages([]);
-    setShowSteps(false);
     setPending('');
     setStream('');
     setFocus('');
-    setRole('');
     setRequest(undefined);
     if (pid) {
       void desktop<Message[]>('history', { projectId: pid })
@@ -620,7 +644,9 @@ function App({
   async function submitAutoChat(text: string) {
     try {
       const owner = pid ?? (await create(text, undefined, undefined, true));
-      agent.merge(await quick.submit(owner, text));
+      const created = await quick.submit(owner, text);
+      directChatTurns.current.add(created.id);
+      agent.merge(created);
       setDraft('');
       setSourceName('');
       setUploads([]);
@@ -632,18 +658,108 @@ function App({
     }
   }
 
+  async function launchDevelopmentDirect(turn: AgentTurn) {
+    if (!pid || !project || !turn.proposal || turn.proposal.runId) return;
+    let startFrom = (await studioApi.getProject(pid)).project;
+    ctx.setProject(startFrom);
+    const currentSource = startFrom.source?.content ?? startFrom.source?.text ?? '';
+    const proposalText = turn.proposal.request.trim();
+    const priorEngineering = Boolean(turn.developments?.length);
+    const proposed =
+      startFrom.source?.filename === '会话.md' || priorEngineering
+        ? proposalText
+        : `${currentSource}\n\n本次补充要求\n${proposalText}`;
+    if (proposed && proposed.trim().replaceAll('\r\n', '\n') !== currentSource.trim().replaceAll('\r\n', '\n')) {
+      const rev = startFrom.sourceVersion?.revision ?? startFrom.currentSourceRevision;
+      const gen = startFrom.sourceVersion?.generation ?? startFrom.sourceGeneration;
+      if (!rev || gen == null) throw Error('缺少会话版本，请刷新。');
+      await studioApi.updateSource(pid, rev, gen, '需求.md', proposed);
+      startFrom = (await studioApi.getProject(pid)).project;
+      ctx.setProject(startFrom);
+      const verifiedSource = startFrom.source?.content ?? startFrom.source?.text ?? '';
+      if (verifiedSource.trim().replaceAll('\r\n', '\n') !== proposed.trim().replaceAll('\r\n', '\n')) {
+        throw Error('需求已变化，未启动开发。请刷新后核对。');
+      }
+    }
+    const revision = startFrom.sourceVersion?.revision ?? startFrom.currentSourceRevision;
+    const generation = startFrom.sourceVersion?.generation ?? startFrom.sourceGeneration;
+    setPreparingUnity(Boolean(dir && unityIntent(proposed)));
+    const repo = dir ? (await studioApi.inspectGitRepo(dir, {autoInit:true,bootstrapRequest:proposed})).repo : null;
+    setPreparingUnity(false);
+    const selectedTemplate = repo ? 'standard' : (turn.proposal.template ?? 'standard');
+    const adaptive = !repo && selectedTemplate === 'standard';
+    const requirePrdApproval = false;
+    const selection = proposalSelection ?? { targetId: 'spec' };
+    const repository = repo ? { targetRepoPath: repo.repoPath, sourceCommit: repo.sourceCommit } : {};
+    const assistantTicket = turn.workflow
+      ? await desktop<{ turnId: string; ticket: string }>('assistant', {
+          projectId: pid,
+          id: turn.id,
+          verb: 'prepareDevelopment',
+          folder: dir,
+          revision,
+          generation,
+          mode: repo ? 'brownfield' : 'greenfield',
+          nodeId: turn.workflow.nodeId,
+          adaptive,
+          template: selectedTemplate,
+          modelSelection: selection,
+          requirePrdApproval,
+          ...repository,
+        })
+      : undefined;
+    const { run: created } = await studioApi.startRun(pid, {
+      expectedSourceRevision: revision,
+      expectedSourceGeneration: generation,
+      assistantTicket,
+      modelUsageConfirmed: true,
+      modelSelection: selection,
+      workflowTemplate: selectedTemplate,
+      requirePrdApproval,
+      ...(repo ? { executionMode: 'brownfield', ...repository } : {}),
+    });
+    await ctx.loadProject(pid, created.id);
+    try {
+      agent.merge(
+        await desktop<AgentTurn>('assistant', { verb: 'link', projectId: pid, id: turn.id, runId: created.id }),
+      );
+    } catch (e) {
+      setError('开发流程已启动，关联记录失败。' + reason(e));
+    }
+    ctx.setProjects((await studioApi.listProjects()).projects);
+    showPane('flow');
+  }
+
+  useEffect(() => {
+    const activeRunInFlight = Boolean(
+      run && !['completed', 'failed', 'stopped', 'interrupted', 'interrupted_recoverable'].includes(status || ''),
+    );
+    if (!pid || !project || busy || loading || request || activeRunInFlight) return;
+    const pendingProposal = agent.turns.find(
+      (t) =>
+        t.status === 'approval' &&
+        t.proposal &&
+        !t.proposal.runId &&
+        !t.disconnected &&
+        directChatTurns.current.has(t.id) &&
+        !autoLaunchedTurns.current.has(t.id),
+    );
+    if (!pendingProposal) return;
+    autoLaunchedTurns.current.add(pendingProposal.id);
+    void perform(() => launchDevelopmentDirect(pendingProposal));
+  }, [agent.turns, pid, project, busy, loading, request, run, status, dir]);
+
   async function send() {
     if (!canSend) return;
     const text = inputText;
     following.current = true;
-    setRole('');
     if (agent.running) {
       await agent.control('steer', text);
       setDraft('');
       return;
     }
-    if (!quick.pending && uploads.length === 0) {
-      const mcpDetected = await tryParseChatMcpIntent(text, dir);
+    if (!quick.pending) {
+      const mcpDetected = await preflightChatMcp(text, dir);
       if (mcpDetected) {
         setChatMcpIntent(mcpDetected);
         setChatMcpResult(null);
@@ -724,56 +840,29 @@ function App({
   }
 
   const pinned = prefs.pinned ?? [];
-  const historyItems = [...projects].sort(
+  const trashed=prefs.trashed ?? [];
+  const deletedItems=projects.filter(p=>trashed.includes(p.id));
+  const historyItems = projects.filter(p=>!trashed.includes(p.id)).sort(
     (a, b) =>
       Number(pinned.includes(b.id)) - Number(pinned.includes(a.id)) ||
       (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt),
   );
   const projectName = dir?.split(/[\\/]/).at(-1);
   const source = project?.source?.content ?? project?.source?.text ?? '';
-  const traces = run?.nodeTraces ?? ad?.nodeTraces ?? {};
+  const traces = ad?.nodeTraces ?? run?.nodeTraces ?? {};
   const phase = run?.pendingHumanNodeId ?? ad?.phase ?? run?.currentNodeId ?? '';
   const failedTest =
     phase === 'acceptance' && status === 'failed' && !run?.workflowGraph?.nodes?.some((n) => n.id === phase)
       ? ['review', 'e2e_test', 'api_test'].find((id) => traces[id]?.status === 'failed')
       : undefined;
   const active = failedTest ?? phase;
-  const attemptLimit = /^Reached max coding attempts \((\d+)\) without passing independent acceptance\.$/u.exec(
-    ad?.error ?? '',
-  );
-  const approval = ad?.prdApproval ?? run?.prdApproval;
-  const isMeetingDecision =
-    status === 'awaiting_prd_approval' ||
-    (status === 'awaiting_human' && (run?.pendingHumanNodeId ?? run?.currentNodeId) === 'meeting');
-  const meeting = traces.meeting?.meetingAudit;
-  const prd = ad?.meeting?.prd ?? meeting?.prd;
-  const blockers = meeting?.blockers ?? [];
-  const issues = prd?.openIssues ?? [];
-  const relevant = (message?: string) =>
-    !ctx.awaiting &&
-    message &&
-    message !== '节点白盒轨迹已更新' &&
-    message !== ad?.progress?.message &&
-    message !== ad?.error;
-  const latest = ctx.sseEvents
-    .filter((e) => e.runId === run?.id && relevant(e.message))
-    .filter((e, i, rows) => rows[i - 1]?.message !== e.message)
-    .slice(-3);
-  const nodeName = (id: string, title?: string) =>
-    run?.workflowGraph?.nodes?.find((n) => n.id === id)?.title || title || stageLabel(id);
-  const agents = Object.values(traces)
-    .filter((t) => t.status !== 'pending' && t.status !== 'skipped')
-    .map((t) => ({
-      ...t,
-      title: nodeName(t.nodeId, t.title),
-      status: stageState(t.nodeId, active, status, t.status),
-    }));
-  const currentAgent = agents.find((t) => t.nodeId === role);
-  const log =
-    run?.events
-      ?.filter((e) => relevant(e.message))
-      .filter((e, i, rows) => rows[i - 1]?.message !== e.message)
-      .slice(-3) ?? [];
+  const activeStageTitle =
+    run?.workflowGraph?.nodes?.find((n) => n.id === active)?.title || (active ? stageLabel(active) : '');
+  const latestSseMsg = [...ctx.sseEvents]
+    .reverse()
+    .find((e) => e.runId === run?.id && e.message && e.message !== '节点白盒轨迹已更新')?.message;
+  const liveDockMsg = latestSseMsg || ad?.progress?.message || ad?.error || '';
+  const isAnythingLive = Boolean(agent.running || ctx.isRunActive);
 
   const installedCliCount = catalog?.localClis.filter((c) => c.installed).length ?? 0;
   const controls = {
@@ -800,13 +889,19 @@ function App({
     { label: '独立窗口打开工作台', icon: ArrowUpRight, run: openStudioWindow },
   ];
 
-  const steer = async (session: NativeSession, text: string) => {
-    const row = await desktop<Message>('nativeSteer', { ...thread, sessionId: session.id, text });
-    setMessages((prev) => [...prev, row]);
-    following.current = true;
-  };
-
   const diffCount = run?.brownfieldDiff?.changedFiles?.length ?? 0;
+  const visibleMessages = messages
+    .filter((m) => !m.runId || m.runId === run?.id)
+    .filter((m) => m.role !== 'event');
+  const showRunDock = Boolean(
+    run &&
+      (ctx.isRunActive ||
+        ctx.awaiting ||
+        ['paused', 'failed', 'stopped', 'interrupted', 'interrupted_recoverable'].includes(status)),
+  );
+  const showCompletedStrip = Boolean(
+    run && status === 'completed' && (diffCount > 0 || ad?.downloadReady),
+  );
 
   return (
     <div className={'desk' + (wide && right && surface === 'chat' ? ' expanded' : '') + (surface === 'studio' ? ' isStudioMode' : '')}>
@@ -825,27 +920,31 @@ function App({
             搜索<kbd>Ctrl K</kbd>
           </button>
           <div className="sideHeading">
-            <span>会话</span>
-            <span>{projects.length || ''}</span>
+            <span>会话 {historyItems.length}</span>
+            <button className="showTrash" type="button" title="会话回收站" aria-label="会话回收站"
+              disabled={busy} onClick={()=>setHistoryTarget('trash')}><Trash2/>回收站{deletedItems.length ? ' '+deletedItems.length : ''}</button>
           </div>
           <div className="scroll sessions">
-            {historyItems.map((p) => (
-              <div key={p.id}>
-                <div className="sessionRow">
+            {historyItems.map((p) => {
+              const folderLabel = prefs.folders[p.id]?.split(/[\\/]/).at(-1);
+              const isRunningRow =
+                p.latestRunStatus === 'running' || (pid === p.id && (ctx.isRunActive || Boolean(agent.running)));
+              return (
+                <div key={p.id} className="sessionRow">
                   <button
-                    title={p.name}
-                    className={'row session ' + (pid === p.id && !role ? 'chosen' : '')}
+                    title={p.name + (folderLabel ? ` · ${folderLabel}` : '')}
+                    className={'row session ' + (pid === p.id ? 'chosen' : '')}
                     disabled={busy}
                     onClick={() => {
-                      setRole('');
-                      void perform(() => switchProject(p.id));
+                      void perform(() => switchProject(p.id, false, true));
                     }}
                   >
                     {pinned.includes(p.id) ? <Pin /> : <MessageSquare />}
-                    <span>{p.name}</span>
-                    {(pid === p.id ? ctx.isRunActive || agent.running : p.latestRunStatus === 'running') && (
-                      <i className="dot" />
-                    )}
+                    <span className="sessionLabelStack">
+                      <span className="sessionNameText">{p.name}</span>
+                      {folderLabel && <small className="sessionFolderTag">{folderLabel}</small>}
+                    </span>
+                    {isRunningRow && <i className="dot" />}
                   </button>
                   <button
                     type="button"
@@ -856,35 +955,11 @@ function App({
                   >
                     {pinned.includes(p.id) ? <PinOff /> : <Pin />}
                   </button>
+                  <button type="button" className="pinProject trashProject" title={isRunningRow?'请先暂停运行':'删除会话'}
+                    disabled={busy || isRunningRow} aria-label={'删除会话 '+p.name} onClick={()=>setHistoryTarget(p)}><Trash2/></button>
                 </div>
-                {pid === p.id && agents.length > 0 && (
-                  <button className="toggleThreads" aria-expanded={showSteps} onClick={() => setShowSteps((v) => !v)}>
-                    <ChevronDown />
-                    <span>执行阶段</span>
-                    <small>{agents.length}</small>
-                  </button>
-                )}
-                {pid === p.id && showSteps && agents.length > 0 && (
-                  <div className="threads">
-                    {agents.map((t) => (
-                      <button
-                        key={t.nodeId}
-                        disabled={busy}
-                        className={'row ' + (role === t.nodeId ? 'chosen' : '')}
-                        onClick={() => {
-                          setRole(t.nodeId);
-                          showPane('flow', t.nodeId);
-                          setWide(false);
-                        }}
-                      >
-                        <i className={'point ' + t.status} />
-                        <span>{t.title || stageLabel(t.nodeId)}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))}
+              );
+            })}
             {!historyItems.length && <p className="sideEmpty">暂无历史会话</p>}
           </div>
           <div className="foot">
@@ -929,7 +1004,7 @@ function App({
 
           <b className="barTitle">{project?.name ?? '新会话'}</b>
 
-          {surface === 'chat' && run && (
+          {surface === 'chat' && run && ctx.sortedRuns.length > 1 && (
             <select
               aria-label="选择运行"
               disabled={busy}
@@ -939,7 +1014,6 @@ function App({
                 void perform(async () => {
                   await ctx.selectRun(id);
                   setFocus('');
-                  setRole('');
                   setPending('');
                 });
               }}
@@ -1010,10 +1084,11 @@ function App({
             <button
               className={right ? 'active panelToggleBtn' : 'panelToggleBtn'}
               title="切换右侧工作栏"
-              onClick={() => (right ? closePane() : showPane(pane))}
+              onClick={() => (right ? closePane() : showPane(isAnythingLive ? 'flow' : pane))}
             >
               <PanelRight />
               <span>{right ? '收起' : '工作栏'}</span>
+              {isAnythingLive && !right && <i className="dot" aria-hidden="true" />}
             </button>
           )}
         </header>
@@ -1070,249 +1145,111 @@ function App({
                   }}
                 >
                   <div className="column">
-                    {currentAgent ? (
-                      <>
-                        <button className="minor" onClick={() => setRole('')}>
-                          返回对话
+                    {!conversation && !agent.turns.length && !visibleMessages.length && source && (
+                      <div className="user sourceText">
+                        {source.length > 1800 ? (
+                          <details>
+                            <summary>{source.slice(0, 125)}…</summary>
+                            {source}
+                          </details>
+                        ) : (
+                          source
+                        )}
+                      </div>
+                    )}
+                    {conversation && agent.ready && !agent.turns.length && !visibleMessages.length && !busy && source && (
+                      <div className="agentPending">
+                        <p>草稿已保存</p>
+                        <button
+                          onClick={() => {
+                            setDraft(source);
+                            input.current?.focus();
+                          }}
+                        >
+                          取回草稿
                         </button>
-                        <h3>{currentAgent.title}</h3>
-                        <p>
-                          {currentAgent.agentRole} · {labels[currentAgent.status] ?? currentAgent.status}
-                        </p>
-                        <p>{currentAgent.summary}</p>
-                        {currentAgent.logs?.map((m, i) => (
-                          <p key={i} className="log">
-                            {m.message}
-                          </p>
-                        ))}
-                      </>
-                    ) : (
-                      <>
-                        {!conversation && (
-                          <>
-                            <div className="user sourceText">
-                              {source.length > 1800 ? (
-                                <details>
-                                  <summary>{source.slice(0, 125)}…</summary>
-                                  {source}
-                                </details>
-                              ) : (
-                                source
-                              )}
-                            </div>
-                            {!run && (
-                              <div className="reply">
-                                需求已保存，可直接启动交付流程或继续对话补充。
+                      </div>
+                    )}
+                    {[...visibleMessages, ...agent.turns]
+                      .sort((a, b) => ('created' in a ? a.created : a.time).localeCompare('created' in b ? b.created : b.time))
+                      .map((m) =>
+                        'goal' in m ? (
+                          <Turn
+                            key={m.id}
+                            turn={m}
+                            disabled={busy || (!!agent.running && agent.running.id !== m.id)}
+                            refresh={() => void perform(agent.refresh)}
+                            resume={() => resumeTurn(m)}
+                            resumeLabel={canResumeDirectly(m) ? '继续' : undefined}
+                            reply={
+                              m.id === quick.pending?.id
+                                ? (text) => {
+                                    setDraft(text);
+                                    input.current?.focus();
+                                  }
+                                : undefined
+                            }
+                            control={(verb) => void perform(() => agent.control(verb))}
+                            materials={(id) => {
+                              setPublication(id);
+                              setMaterials(true);
+                            }}
+                            develop={(turn) => void perform(() => prepareDevelopment(turn))}
+                            onInspectInPane={(path) => {
+                              setOpenFilePath(path);
+                              showPane('files');
+                            }}
+                            onOpenGraph={() => showPane('flow')}
+                            error={setError}
+                          />
+                        ) : (
+                          <div key={m.id} className={'message ' + m.role}>
+                            {m.role === 'assistant' && (
+                              <div className="speaker">
+                                <HanserMark size={20} />
+                                <span>HANSER</span>
+                                {m.model && <small className="speakerModel">{m.model}</small>}
                               </div>
                             )}
-                          </>
-                        )}
-                        {conversation && agent.ready && !agent.turns.length && !busy && (
-                          <div className="agentPending">
-                            <p>草稿已保存</p>
-                            <button
-                              onClick={() => {
-                                setDraft(source);
-                                input.current?.focus();
-                              }}
-                            >
-                              取回草稿
-                            </button>
-                          </div>
-                        )}
-                        {[...messages.filter((m) => !m.runId || m.runId === run?.id), ...agent.turns]
-                          .sort((a, b) => ('created' in a ? a.created : a.time).localeCompare('created' in b ? b.created : b.time))
-                          .map((m) =>
-                            'goal' in m ? (
-                              <Turn
-                                key={m.id}
-                                turn={m}
-                                disabled={busy || (!!agent.running && agent.running.id !== m.id)}
-                                refresh={() => void perform(agent.refresh)}
-                                resume={() => resumeTurn(m)}
-                                resumeLabel={canResumeDirectly(m) ? '继续 · 最多 ' + quick.cap + ' 次' : undefined}
-                                reply={
-                                  m.id === quick.pending?.id
-                                    ? (text) => {
-                                        setDraft(text);
-                                        input.current?.focus();
-                                      }
-                                    : undefined
-                                }
-                                control={(verb) => void perform(() => agent.control(verb))}
-                                materials={(id) => {
-                                  setPublication(id);
-                                  setMaterials(true);
-                                }}
-                                develop={(turn) => void perform(() => prepareDevelopment(turn))}
-                                onInspectInPane={(path) => {
-                                  setOpenFilePath(path);
-                                  showPane('files');
-                                }}
-                                onOpenGraph={() => showPane('flow')}
-                                error={setError}
-                              />
-                            ) : (
-                              <div key={m.id} className={'message ' + m.role}>
-                                {m.role === 'assistant' && (
-                                  <div className="speaker">
-                                    <HanserMark size={20} />
-                                    <span>HANSER</span>
-                                    {m.model && <small className="speakerModel">{m.model}</small>}
-                                  </div>
-                                )}
-                                {m.role === 'assistant' ? <MarkdownBody text={m.text} /> : m.text}
-                                {m.role === 'assistant' && (
-                                  <div className="msgFoot">
-                                    <button
-                                      className="copyReply"
-                                      title={copied === m.id ? '已复制' : '复制'}
-                                      onClick={() => copyText(m.id, m.text)}
-                                    >
-                                      {copied === m.id ? <Check /> : <Copy />}
-                                    </button>
-                                    {m.usage && (
-                                      <div className="usageRow">
-                                        <small className="usage mono">
-                                          {formatTokens(m.usage.inputTokens)} in / {formatTokens(m.usage.outputTokens)} out
-                                        </small>
-                                        {m.usage.cacheReadTokens != null && m.usage.cacheReadTokens > 0 && (
-                                          <span className="usageCachePill mono">
-                                            <Zap />
-                                            {formatTokens(m.usage.cacheReadTokens)}
-                                          </span>
-                                        )}
-                                      </div>
+                            {m.role === 'assistant' ? <MarkdownBody text={m.text} /> : m.text}
+                            {m.role === 'assistant' && (
+                              <div className="msgFoot">
+                                <button
+                                  className="copyReply"
+                                  title={copied === m.id ? '已复制' : '复制'}
+                                  onClick={() => copyText(m.id, m.text)}
+                                >
+                                  {copied === m.id ? <Check /> : <Copy />}
+                                </button>
+                                {m.usage && (
+                                  <div className="usageRow">
+                                    <small className="usage mono">
+                                      {formatTokens(m.usage.inputTokens)} in / {formatTokens(m.usage.outputTokens)} out
+                                    </small>
+                                    {m.usage.cacheReadTokens != null && m.usage.cacheReadTokens > 0 && (
+                                      <span className="usageCachePill mono">
+                                        <Zap />
+                                        {formatTokens(m.usage.cacheReadTokens)}
+                                      </span>
                                     )}
                                   </div>
                                 )}
                               </div>
-                            ),
-                          )}
-                        {asking && (
-                          <div className="message assistant isStreaming">
-                            <div className="speaker">
-                              <HanserMark size={20} />
-                              <span>HANSER</span>
-                              <small className="speakerModel">{selectedModelInfo.shortLabel}</small>
-                              <small>
-                                <Elapsed since={askStartedAt} />
-                              </small>
-                            </div>
-                            {stream ? <MarkdownBody text={stream} /> : <p className="thinkingPulse">正在思考…</p>}
-                          </div>
-                        )}
-                      </>
-                    )}
-
-                    {run && (
-                      <div className={'activity state-' + status}>
-                        <div className="activityHead">
-                          <strong>
-                            <i className={'point ' + status} />
-                            {labels[status] ?? runStatusText(run, ad)}
-                            {active && active !== status && status !== 'completed'
-                              ? ' · ' + (run.workflowGraph?.nodes?.find((n) => n.id === active)?.title ?? stageLabel(active))
-                              : ''}
-                          </strong>
-                          {ctx.isRunActive && (
-                            <small className="syncTag">
-                              <Elapsed since={traces[active]?.startedAt} />
-                              {ctx.sseConnected ? '实时' : '同步中'}
-                            </small>
-                          )}
-                        </div>
-                        <StageStrip
-                          run={run}
-                          active={active}
-                          runStatus={status}
-                          traces={traces}
-                          onOpen={(id) => showPane('flow', id)}
-                        />
-                        <div className="runMeta">
-                          {run.modelSelection && <span>{planTitle(run.modelSelection)}</span>}
-                          <RunStats key={run.id} run={run} automatic={ad} />
-                        </div>
-                        {ctx.isRunActive && run.modelSelection && (
-                          <ModelActivity key={run.id} projectId={run.projectId} runId={run.id} onSteer={steer} />
-                        )}
-                        {status === 'completed' && run.executionMode === 'brownfield' && run.gitBranch && (
-                          <div className="repoResult">
-                            <button title="复制分支名称" onClick={() => copyText('branch', run.gitBranch!)}>
-                              <GitFork />
-                              <code>{run.gitBranch}</code>
-                              {copied === 'branch' ? <Check /> : <Copy />}
-                            </button>
-                          </div>
-                        )}
-                        {Boolean(run.brownfieldDiff?.changedFiles?.length) && (
-                          <button className="runChanges" onClick={() => showPane('diff')}>
-                            <GitCompare />
-                            {run.brownfieldDiff?.changedFiles?.length} 个文件有改动
-                            <span>查看改动</span>
-                          </button>
-                        )}
-                        {ad?.progress?.message && <p>{ad.progress.message}</p>}
-                        {ad?.error && (
-                          <div className="runIssue">
-                            <CircleAlert />
-                            <div>
-                              <strong>
-                                {attemptLimit
-                                  ? `已完成 ${attemptLimit[1]} 轮编码，独立验收仍未通过。`
-                                  : ad.error}
-                              </strong>
-                            </div>
-                            <button title="复制错误" onClick={() => copyText('issue', ad.error || '')}>
-                              {copied === 'issue' ? <Check /> : <Copy />}
-                            </button>
-                          </div>
-                        )}
-                        {latest.length > 0
-                          ? latest.map((e) => (
-                              <button key={e.seq} onClick={() => showPane('flow', e.nodeId ?? '')}>
-                                {e.message}
-                              </button>
-                            ))
-                          : log.map((e, i) => (
-                              <button key={i} onClick={() => showPane('flow', e.stageId ?? '')}>
-                                {e.message}
-                              </button>
-                            ))}
-                        {isMeetingDecision && (
-                          <div className="decision">
-                            <strong>待确认{approval?.round ? '第 ' + approval.round + ' 轮' : ''}需求</strong>
-                            {prd?.executiveSummary && <p>{prd.executiveSummary}</p>}
-                            {prd?.inScope?.map((item) => (
-                              <details key={item.id}>
-                                <summary>
-                                  {item.id} · {item.title}
-                                </summary>
-                                <p>{item.requirement}</p>
-                              </details>
-                            ))}
-                            {(blockers.length > 0 || issues.length > 0) && (
-                              <details className="issues" open={blockers.length > 0}>
-                                <summary>待核对 {blockers.length + issues.length} 项</summary>
-                                {blockers.map((item, i) => (
-                                  <p key={i}>{item}</p>
-                                ))}
-                                {issues.map((item) => (
-                                  <p key={item.id}>
-                                    {item.title} · {item.detail}
-                                  </p>
-                                ))}
-                              </details>
                             )}
                           </div>
-                        )}
-                      </div>
-                    )}
-
-                    {run?.coordination && <StageBoard run={run} key={run.id} />}
-                    {(!conversation || !!run) && (
-                      <div className="controls">
-                        <RunTools open={(a) => open(a, a === 'retry' ? pending : '')} studio={switchToStudio} />
+                        ),
+                      )}
+                    {asking && (
+                      <div className="message assistant isStreaming">
+                        <div className="speaker">
+                          <HanserMark size={20} />
+                          <span>HANSER</span>
+                          <small className="speakerModel">{selectedModelInfo.shortLabel}</small>
+                          <small>
+                            <Elapsed since={askStartedAt} />
+                          </small>
+                        </div>
+                        {stream ? <MarkdownBody text={stream} /> : <p className="thinkingPulse">正在思考…</p>}
                       </div>
                     )}
                     <div ref={bottom} />
@@ -1334,6 +1271,11 @@ function App({
                   </button>
                 )}
 
+                {preparingUnity && !request && (
+                  <div role="status" style={{padding:'8px 16px',fontSize:14}}>
+                    正在准备 Unity 工程。空目录首次导入可能需要几分钟，完成后自动开始开发。
+                  </div>
+                )}
                 {error && !request && (
                   <div className="problem">
                     <CircleAlert />
@@ -1371,6 +1313,7 @@ function App({
                   intent={chatMcpIntent}
                   result={chatMcpResult}
                   onDismiss={() => {
+                    if (chatMcpIntent?.rawText && !draft.trim()) setDraft(chatMcpIntent.rawText);
                     setChatMcpIntent(null);
                     setChatMcpResult(null);
                   }}
@@ -1383,7 +1326,89 @@ function App({
                     setChatMcpIntent(null);
                     setChatMcpResult(res);
                   }}
+                  onOpenMcpSettings={() => void desktop('mcp').catch((e) => setError(reason(e)))}
                 />
+
+                {/* Compact single-line live status dock ONLY when an engineering run needs attention or is running */}
+                {showRunDock && run && (
+                  <div className={'harnessRunDock state-' + status}>
+                    <i className={'point ' + status} />
+                    <span className="dockMain">
+                      <strong>
+                        {labels[status] ?? status}
+                        {activeStageTitle ? ` · ${activeStageTitle}` : ''}
+                      </strong>
+                      {liveDockMsg && <small title={liveDockMsg}>{liveDockMsg}</small>}
+                    </span>
+                    {ctx.isRunActive && (
+                      <span className="dockTime mono">
+                        <Elapsed since={traces[active]?.startedAt || run.createdAt} />
+                      </span>
+                    )}
+                    <div className="dockActions">
+                      {ctx.awaiting && (
+                        <button type="button" className="dockPrimary" onClick={() => open('approve')}>
+                          <Check />
+                          批准继续
+                        </button>
+                      )}
+                      {ctx.isRunActive && status === 'running' && (
+                        <button
+                          type="button"
+                          disabled={run.pauseRequested}
+                          onClick={() => open('pause')}
+                          title="暂停"
+                        >
+                          <Pause />
+                        </button>
+                      )}
+                      {['paused', 'failed', 'stopped', 'interrupted', 'interrupted_recoverable'].includes(status) && (
+                        <button type="button" onClick={() => open('retry', pending)}>
+                          <RotateCcw />
+                          重试
+                        </button>
+                      )}
+                      <button type="button" onClick={() => showPane('flow')}>
+                        <GitFork />
+                        编排进度
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {showCompletedStrip && run && (
+                  <div className="harnessRunDock state-completed">
+                    <i className="point completed" />
+                    <span className="dockMain">
+                      <strong>任务已完成</strong>
+                      {run.gitBranch && <small className="mono">{run.gitBranch}</small>}
+                    </span>
+                    <div className="dockActions">
+                      {diffCount > 0 && (
+                        <button type="button" onClick={() => showPane('diff')}>
+                          <GitCompare />
+                          {diffCount} 处改动
+                        </button>
+                      )}
+                      {ad?.downloadReady && (
+                        <a
+                          className="dockLink"
+                          href={
+                            '/api/projects/' +
+                            encodeURIComponent(run.projectId) +
+                            '/runs/' +
+                            encodeURIComponent(run.id) +
+                            '/automatic-delivery/download'
+                          }
+                          download
+                        >
+                          <Download />
+                          导出
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 <div className="composer">
                   {(quick.pending || quick.detached) && (
@@ -1529,9 +1554,9 @@ function App({
                   </div>
                 </div>
 
-                {/* Minimal footer under composer: folder + quick stage link */}
+                {/* Minimal Orca-inspired footer under composer: workspace directory anchor */}
                 <div className="under harnessUnder">
-                  <button type="button" title={dir || '关联本地目录'} disabled={!!agent.running} onClick={pick}>
+                  <button type="button" title={dir || '关联本地目录'} disabled={busy || !!agent.running || ctx.isRunActive} onClick={pick}>
                     <FolderOpen />
                     <span>{dir?.split(/[\\/]/).at(-1) || '打开目录'}</span>
                     {!dir && <ChevronDown />}
@@ -1540,22 +1565,21 @@ function App({
                     <button
                       type="button"
                       title="解除目录关联"
+                      disabled={busy || ctx.isRunActive}
                       onClick={() => void perform(async () => save(await desktop<Preferences>('detach', thread)))}
                     >
                       <X />
                     </button>
                   )}
+                  <button type="button" title="最近使用的目录" disabled={busy || !!agent.running || ctx.isRunActive}
+                    onClick={()=>setHistoryTarget('folders')}><History/><span>最近目录</span></button>
                   <div className="grow" />
-                  {project && !run && !conversation && (
-                    <button type="button" onClick={() => open('start')}>
-                      <Play />
-                      开始开发
+                  {isAnythingLive && (
+                    <button type="button" className="underLivePill" onClick={() => showPane('flow')}>
+                      <i className="dot" />
+                      实时编排进度
                     </button>
                   )}
-                  <button type="button" onClick={() => showPane('flow')}>
-                    <GitFork />
-                    {run ? '查看编排' : '编排图'}
-                  </button>
                 </div>
 
                 {!project && !dir && !loading && (
@@ -1590,6 +1614,7 @@ function App({
                             : id === 'diff'
                               ? diffCount
                               : 0;
+                        const liveFlow = id === 'flow' && isAnythingLive;
                         return (
                           <button
                             key={id}
@@ -1601,6 +1626,7 @@ function App({
                           >
                             <Icon />
                             <span>{label}</span>
+                            {liveFlow && <i className="dot" aria-hidden="true" />}
                             {count > 0 && <em className="tabCount">{count}</em>}
                           </button>
                         );
@@ -1713,6 +1739,13 @@ function App({
         />
       )}
 
+      {historyTarget && <SessionHistory target={historyTarget} deleted={deletedItems} prefs={prefs} projectId={pid}
+        close={()=>setHistoryTarget(undefined)}
+        changed={(next,op,id)=>{
+          save(next);
+          if(op==='trashSession' && id===pid) newSession();
+          if(op==='useRecent' || op==='pick') showPane('files');
+        }}/>}
       {palette && (
         <CommandPalette
           commands={commands}
@@ -1774,7 +1807,7 @@ function App({
 function Root({ prefs }: { prefs: Preferences }) {
   const [error, setError] = useState('');
   return (
-    <RunProvider onBootstrapError={setError}>
+    <RunProvider onBootstrapError={setError} excludedOnStartup={prefs.trashed}>
       <App prefs={prefs} error={error} setError={setError} />
     </RunProvider>
   );

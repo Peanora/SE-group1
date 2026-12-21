@@ -1,5 +1,6 @@
+import { unityIntent } from '../../lib/runtime/unity-intent.mjs';
 import { useState, useEffect } from 'react';
-import { StageEditor, stageWarning, supportsStages } from '../studio/stages/StageEditor';
+import { StageEditor, stageWarning, supportsStages, defaultPolicy } from '../studio/stages/StageEditor';
 import type { StagePolicy } from '../studio/contracts';
 import { Check, CirclePause, Play, RotateCcw, Square, X, ListChecks } from 'lucide-react';
 import { useRunContext } from '../studio/RunContext';
@@ -64,8 +65,9 @@ type Props = {
 };
 
 export function Control({ req, dir, template, modelSummary, controls, busy, dismiss, perform, ask, done }: Props) {
-  const { project, currentRun: run, automatic: ad, activeRunStatus } = useRunContext();
-  const [approval, setApproval] = useState(true);
+  const { project, setProject, currentRun: run, automatic: ad, activeRunStatus } = useRunContext();
+  const [webApproval, setWebApproval] = useState(!req.proposalId);
+  const [repoApproval, setRepoApproval] = useState(false);
   const editablePlan = ['start', 'iterate', 'retry'].includes(req.action);
   const modelSelection = controls.selection ?? { targetId: 'spec' };
   const selection = useModelPlan(editablePlan, controls.selection, controls.catalog);
@@ -82,9 +84,9 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
       })
       .catch((e) => ready(reason(e)));
   }, [req.action]);
-  const [useRepo, setUseRepo] = useState(Boolean(dir)&&!req.proposalId);
+  const [useRepo, setUseRepo] = useState(Boolean(dir) && (!req.proposalId || !!unityIntent(req.text)));
   const [adaptive, setAdaptive] = useState(true);
-  const [policy, setPolicy] = useState<StagePolicy>();
+  const [policy, setPolicy] = useState<StagePolicy | undefined>(defaultPolicy);
   const [selectedIds, selectIndependent] = useState<string[]>([]);
   const [choice, choose] = useState<string>(template);
   const [versions, setVersions] = useState<WorkflowVersionRecord[]>([]);
@@ -101,6 +103,8 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
     );
     return () => { live = false; };
   }, [workflowStart, req.projectId]);
+  const approval = useRepo ? repoApproval : webApproval;
+  const setApproval = useRepo ? setRepoApproval : setWebApproval;
   const version = !useRepo && workflowStart ? versions.find(v => v.id === choice) : undefined;
   const selectedTemplate = useRepo || version ? 'standard' : workflowStart ? (choice === 'fast' ? 'fast' : 'standard') : template;
   const canAdapt = workflowStart && !useRepo && !version && selectedTemplate === 'standard';
@@ -171,9 +175,6 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
   const canEdit = ['revise', 'decision', 'iterate', 'retry', 'approve'].includes(action);
   const text = edited.trim();
   const source = project?.source?.content ?? project?.source?.text ?? '';
-  const proposed=req.proposalId&&action==='start'
-    ? project?.source?.filename==='会话.md'||req.priorEngineering?text:source+'\n\n本次补充要求\n'+text
-    : source;
   const dispatch = async () => {
     if (!project || stale) return;
     const pid = project.id;
@@ -184,18 +185,33 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
     }
     let resultId = run?.id;
     if (action === 'start') {
-      const repo = useRepo && dir ? (await studioApi.inspectGitRepo(dir)).repo : null;
-      let startFrom=project;
-      if(req.proposalId&&proposed!==source){
-        const revision=project.sourceVersion?.revision??project.currentSourceRevision;
-        const generation=project.sourceVersion?.generation??project.sourceGeneration;
-        if(!revision||generation==null)throw Error('缺少会话版本，请刷新。');
-        await studioApi.updateSource(pid,revision,generation,'需求.md',proposed);
-        startFrom=(await studioApi.getProject(pid)).project;
-        const current=startFrom.source?.content??startFrom.source?.text??'';
-        if(current.trim().replaceAll('\r\n','\n')!==proposed.trim().replaceAll('\r\n','\n'))
+      let startFrom = (await studioApi.getProject(pid)).project;
+      setProject(startFrom);
+      const latestSource = startFrom.source?.content ?? startFrom.source?.text ?? '';
+      const targetProposed =
+        req.proposalId && action === 'start'
+          ? startFrom.source?.filename === '会话.md' || req.priorEngineering
+            ? text
+            : `${latestSource}\n\n本次补充要求\n${text}`
+          : latestSource;
+      if (
+        req.proposalId &&
+        targetProposed &&
+        targetProposed.trim().replaceAll('\r\n', '\n') !== latestSource.trim().replaceAll('\r\n', '\n')
+      ) {
+        const revision = startFrom.sourceVersion?.revision ?? startFrom.currentSourceRevision;
+        const generation = startFrom.sourceVersion?.generation ?? startFrom.sourceGeneration;
+        if (!revision || generation == null) throw Error('缺少会话版本，请刷新。');
+        await studioApi.updateSource(pid, revision, generation, '需求.md', targetProposed);
+        startFrom = (await studioApi.getProject(pid)).project;
+        setProject(startFrom);
+        const current = startFrom.source?.content ?? startFrom.source?.text ?? '';
+        if (current.trim().replaceAll('\r\n', '\n') !== targetProposed.trim().replaceAll('\r\n', '\n'))
           throw Error('需求已变化，未启动开发。请刷新后核对。');
       }
+      const repo = useRepo && dir ? (await studioApi.inspectGitRepo(dir, {
+        autoInit: true, bootstrapRequest: targetProposed,
+      })).repo : null;
       const revision = startFrom.sourceVersion?.revision ?? startFrom.currentSourceRevision;
       const generation = startFrom.sourceVersion?.generation ?? startFrom.sourceGeneration;
       const requirePrdApproval = version ? undefined : selectedTemplate === 'standard' && (approval || !!stagePolicy?.origin);
@@ -316,11 +332,13 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
             {dir && (
               <label>
                 <input type="checkbox" checked={useRepo} onChange={(e) => setUseRepo(e.target.checked)} />
-                基于这个 Git 仓库的提交开发，使用独立工作树
+                使用所选文件夹开发，已有仓库使用独立工作树
                 <br />
                 {dir}
               </label>
             )}
+            {busy && useRepo && unityIntent(text) && <p role="status">正在准备 Unity 工程，首次导入可能需要几分钟。</p>}
+            {useRepo && <p>空文件夹会按 Unity 或二维、三维游戏与仿真需求创建工程。主管按依赖、负责人和文件范围实时派工。遇到阻塞时会调用规划模型拆分或改派任务，工作流负责验收和审批。</p>}
             {canAdapt && <>
               <label>
                 <input type="checkbox" checked={adaptive} onChange={e => setAdaptive(e.target.checked)} />

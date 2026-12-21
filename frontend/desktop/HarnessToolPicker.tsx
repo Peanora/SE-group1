@@ -108,10 +108,19 @@ export function HarnessToolPicker({
 
   const resolved = useMemo(() => resolveSelectionInfo(catalog, teamSelection), [catalog, teamSelection]);
   const sources = useMemo(() => available(catalog), [catalog]);
+  const teamSources = useMemo(
+    () => sources.filter((s) => s.executor !== 'native' || s.id === 'codex-local'),
+    [sources],
+  );
   const teamOverrideCount = Object.keys(teamSelection?.overrides ?? {}).length;
   const devOverrideCount = Object.keys(devSelection?.overrides ?? {}).length;
   const totalStageCustom = teamOverrideCount + devOverrideCount;
-  const isNative = teamSelection?.executor === 'native';
+  const isNative =
+    teamSelection?.targetId === 'codex-local'
+      ? teamSelection?.executor === 'native'
+      : devSelection?.targetId === teamSelection?.targetId
+        ? devSelection?.executor === 'native'
+        : false;
   const activeEffort = teamSelection?.reasoningEffort || '';
   const efforts = resolved.isRoleDefault ? [] : resolved.supportedEfforts;
   const popWidth = tab === 'stages' ? 488 : 376;
@@ -176,7 +185,8 @@ export function HarnessToolPicker({
   );
 
   const chooseMainTool = (next: ModelSelection | null, explicitExecutor?: 'native' | 'managed') => {
-    const supportsNative = next?.targetId === 'codex-local' || next?.targetId === 'cli-agy';
+    const supportsNative =
+      next?.targetId === 'codex-local' || next?.targetId === 'cli-agy' || next?.targetId === 'cli-opencode';
     const executor = explicitExecutor
       ? explicitExecutor
       : supportsNative
@@ -188,7 +198,11 @@ export function HarnessToolPicker({
           ...next,
           ...(teamSelection?.overrides ? { overrides: teamSelection.overrides } : {}),
           ...(keepEffort ? { reasoningEffort: activeEffort } : {}),
-          ...(executor === 'native' && next.targetId === 'codex-local' ? { executor: 'native' } : {}),
+          ...(executor === 'native' && next.targetId === 'codex-local'
+            ? { executor: 'native' }
+            : supportsNative
+              ? { executor: 'managed' }
+              : {}),
         }
       : teamSelection?.overrides
         ? { targetId: 'spec', overrides: teamSelection.overrides }
@@ -198,7 +212,11 @@ export function HarnessToolPicker({
           ...next,
           ...(devSelection?.overrides ? { overrides: devSelection.overrides } : {}),
           ...(keepEffort ? { reasoningEffort: activeEffort } : {}),
-          ...(executor === 'native' && supportsNative ? { executor: 'native' } : {}),
+          ...(executor === 'native' && supportsNative
+            ? { executor: 'native' }
+            : supportsNative
+              ? { executor: 'managed' }
+              : {}),
         }
       : devSelection?.overrides
         ? { targetId: 'spec', overrides: devSelection.overrides }
@@ -220,7 +238,8 @@ export function HarnessToolPicker({
 
   const toggleExecutor = (exec: 'native' | 'managed') => {
     if (!teamSelection?.targetId) return;
-    onSelectTeam({ ...teamSelection, executor: exec });
+    const teamExec = exec === 'native' && teamSelection.targetId !== 'codex-local' ? 'managed' : exec;
+    onSelectTeam({ ...teamSelection, executor: teamExec });
     if (devSelection?.targetId === teamSelection.targetId) {
       onSelectDev({ ...devSelection, executor: exec });
     }
@@ -275,7 +294,11 @@ export function HarnessToolPicker({
     }
     if (preset === 'full-native' && native) {
       const node: WorkflowNodeModel = { targetId: native.id, executor: 'native', model: native.model };
-      onSelectTeam(node);
+      onSelectTeam(
+        native.id === 'codex-local'
+          ? node
+          : { targetId: native.id, executor: 'managed', model: native.model },
+      );
       onSelectDev({
         ...node,
         overrides: Object.fromEntries(DEV_STAGE_IDS.map((id) => [id, node])),
@@ -309,6 +332,7 @@ export function HarnessToolPicker({
     item: WorkflowNodeModel | undefined,
     fallback: string,
     onChange: (value?: WorkflowNodeModel) => void,
+    rowSources = sources,
   ) => {
     const cli = catalog?.localClis.find((c) => c.id === item?.targetId);
     const models = [
@@ -325,14 +349,14 @@ export function HarnessToolPicker({
           onChange={(e) => {
             const val = e.target.value;
             if (!val) return onChange(undefined);
-            const found = sources.find((s) => keyOf({ targetId: s.id, executor: s.executor }) === val);
+            const found = rowSources.find((s) => keyOf({ targetId: s.id, executor: s.executor }) === val);
             if (found) {
               onChange({ targetId: found.id, executor: found.executor, ...(found.model ? { model: found.model } : {}) });
             }
           }}
         >
           <option value="">{fallback}</option>
-          {sources.map((s) => (
+          {rowSources.map((s) => (
             <option key={s.executor + ':' + s.id} value={s.executor + '/' + s.id}>
               {s.label}
             </option>
@@ -379,7 +403,10 @@ export function HarnessToolPicker({
   };
 
   const canSwitchNative =
-    !resolved.isRoleDefault && (teamSelection?.targetId === 'codex-local' || teamSelection?.targetId === 'cli-agy');
+    !resolved.isRoleDefault &&
+    (teamSelection?.targetId === 'codex-local' ||
+      teamSelection?.targetId === 'cli-agy' ||
+      teamSelection?.targetId === 'cli-opencode');
 
   const nativeSource = sources.find((s) => s.executor === 'native');
   const apiSource = sources.find((s) => !s.model);
@@ -764,6 +791,7 @@ export function HarnessToolPicker({
                           item,
                           r.id === 'lead' ? '默认角色' : '跟随主控',
                           (val) => updateTeamStage(r.id, val),
+                          teamSources,
                         );
                       })
                     : DEV_STAGE_IDS.filter((id) => !repository || id !== 'e2e_test').map((id) =>

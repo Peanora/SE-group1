@@ -175,3 +175,158 @@ test('DAG initial focus selects failed/active node + neighbors and workflow live
   });
   assert.ok(issues.some(i => i.level === 'error'), 'Cycle in workflow draft must be flagged as an error');
 });
+
+test('SSE live node.status updates phase, summary, stages, and progress in real time', async () => {
+  const { applySseFrameToRun, applySseFrameToAutomatic } = await loadFrontendModule('frontend/studio/RunContext.tsx');
+  const baseRun = {
+    id: 'run-live',
+    projectId: 'p-live',
+    status: 'running',
+    createdAt: '2026-01-01T00:00:00Z',
+    currentNodeId: 'planning',
+    stages: [
+      { id: 'planning', title: '任务规划', status: 'passed' },
+      { id: 'coding', title: '增量开发', status: 'pending' },
+    ],
+    nodeTraces: {},
+    automaticDelivery: { status: 'running', phase: 'planning', nodeTraces: {} },
+  };
+  const startFrame = {
+    seq: 10,
+    projectId: 'p-live',
+    runId: 'run-live',
+    nodeId: 'coding',
+    eventType: 'node.status',
+    timestamp: '2026-01-01T00:00:05Z',
+    status: 'running',
+    title: '增量开发',
+    summary: '正在编码 TASK-001',
+  };
+  const nextRun = applySseFrameToRun(baseRun, startFrame);
+  assert.equal(nextRun.currentNodeId, 'coding');
+  assert.equal(nextRun.stages.find(s => s.id === 'coding').status, 'running');
+  assert.equal(nextRun.nodeTraces.coding.summary, '正在编码 TASK-001');
+  assert.equal(nextRun.nodeTraces.coding.startedAt, '2026-01-01T00:00:05Z');
+  assert.equal(nextRun.automaticDelivery.phase, 'coding');
+  assert.equal(nextRun.automaticDelivery.progress.message, '正在编码 TASK-001');
+
+  const logFrame = {
+    seq: 11,
+    projectId: 'p-live',
+    runId: 'run-live',
+    nodeId: 'coding',
+    eventType: 'node.log',
+    timestamp: '2026-01-01T00:00:08Z',
+    level: 'info',
+    message: '已写入 src/server.mjs',
+  };
+  const nextAuto = applySseFrameToAutomatic(nextRun.automaticDelivery, logFrame);
+  assert.equal(nextAuto.progress.message, '已写入 src/server.mjs');
+});
+
+test('TaskGraph live source auto-follow tracks active runs, single-step chat turns, and empty idle state', async () => {
+  const { pickLatestActiveTurn, resolvePreferredSource } = await loadFrontendModule('frontend/desktop/TaskGraph.tsx');
+  assert.equal(pickLatestActiveTurn([]), null);
+  assert.equal(resolvePreferredSource({ run: null, latestTurn: null }), null);
+
+  const singleStepTurn = {
+    id: 'turn-1',
+    status: 'running',
+    created: '2026-01-01T00:01:00Z',
+    updated: '2026-01-01T00:01:05Z',
+    steps: [{ id: 's1', title: '读取文件', status: 'running', detail: 'src/app.ts' }],
+    routes: [],
+    workersLog: [],
+    files: [],
+  };
+  const picked = pickLatestActiveTurn([singleStepTurn]);
+  assert.equal(picked?.id, 'turn-1');
+  assert.equal(resolvePreferredSource({ run: null, latestTurn: picked }), 'chat');
+
+  const completedRun = { id: 'r1', status: 'completed', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:30Z' };
+  assert.equal(resolvePreferredSource({ run: completedRun, isRunActive: false, latestTurn: picked }), 'chat');
+  assert.equal(resolvePreferredSource({ run: completedRun, isRunActive: true, latestTurn: picked }), 'studio');
+});
+
+test('ContextCacheBar telemetry reflects real workflow peak context and native turn usage instead of static 1% fallback', async () => {
+  const { computeContextTelemetry } = await loadFrontendModule('frontend/desktop/ContextCacheBar.tsx');
+  const snapshot = {
+    modelId: 'gpt-5.4',
+    providerName: 'Codex',
+    contextWindow: 200_000,
+    totalEstimatedTokens: 1600,
+    sections: {
+      system: { tokens: 200, chars: 300 },
+      source: { tokens: 600, chars: 900, originalChars: 900, truncated: false },
+      runSummary: { tokens: 500, chars: 800, requirements: 4, tasks: 6, tests: 12 },
+      history: { tokens: 300, chars: 450, includedTurns: 2, totalTurns: 2 },
+    },
+    lastUsage: null,
+    sessionTotals: { calls: 0, inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, cacheHitRate: null },
+    previewItems: [],
+  };
+  const run = {
+    id: 'run-big',
+    projectId: 'p1',
+    status: 'completed',
+    createdAt: '2026-01-01T00:00:00Z',
+    contextTelemetry: {
+      callCount: 24,
+      totalActualInputTokens: 680_000,
+      totalCachedInputTokens: 394_400,
+      cacheHitRatio: 0.58,
+      peakCallTokens: 68_000,
+    },
+  };
+  const automatic = {
+    status: 'completed',
+    usage: { calls: 24, inputTokens: 680_000, outputTokens: 28_000, cachedInputTokens: 394_400 },
+  };
+  const res = computeContextTelemetry({ snapshot, turns: [], run, automatic });
+  assert.equal(res.activeContext, 68_000);
+  assert.equal(res.ctxPct, 34);
+  assert.equal(res.totalInput, 680_000);
+  assert.equal(res.totalCalls, 24);
+  assert.equal(res.cacheHitPct, 58);
+
+  const nativeTurn = {
+    id: 't-native',
+    calls: [{ model: 'gemini-4', agent: '主控', status: 'completed', executor: 'native', inputTokens: 43_400, outputTokens: 8_200, cachedInputTokens: 21_700, unknown: false }],
+  };
+  const nativeRes = computeContextTelemetry({ snapshot, turns: [nativeTurn], run: null, automatic: null });
+  assert.equal(nativeRes.activeContext, 43_400);
+  assert.equal(nativeRes.ctxPct, 22);
+  assert.equal(nativeRes.isNativeCumulativeFallback, true);
+  assert.equal(nativeRes.cacheHitPct, 50);
+});
+
+test('Unity MCP preflight detects Unity prompts without requiring literal mcp keyword and matches configured Unity servers', async () => {
+  const { isUnityTaskPrompt, findUnityMcpServer } = await loadFrontendModule('frontend/desktop/ChatMcpConnectCard.tsx');
+  assert.equal(isUnityTaskPrompt('帮我跑一下这个 Unity 工程，检查有没有报错'), true);
+  assert.equal(isUnityTaskPrompt('在 PlayMode 下测一下角色移动脚本'), true);
+  assert.equal(isUnityTaskPrompt('帮我做一个 React 待办事项页面'), false);
+
+  assert.equal(findUnityMcpServer([{ id: 'github-http', name: 'GitHub MCP', transport: 'http', enabled: true }]), null);
+  const found = findUnityMcpServer([
+    { id: 'github-http', name: 'GitHub MCP', transport: 'http', enabled: true },
+    { id: 'unity-mcp', name: 'Unity 6 Live Editor MCP', presetId: 'unity-mcp', transport: 'stdio', enabled: true },
+  ]);
+  assert.equal(found?.id, 'unity-mcp');
+});
+
+test('context panel separates steps, ignores stale summaries and never turns legacy native totals into occupancy',async()=>{
+  const {computeContextTelemetry}=await loadFrontendModule('frontend/desktop/ContextCacheBar.tsx');
+  const usage={calls:23,nativeTurns:23,inputTokens:4321175,cachedInputTokens:4123149,outputTokens:32999,
+    byStage:[{stage:'coding',calls:23,inputTokens:4321175,cachedInputTokens:4123149,peakContextTokens:92571,modelRequests:110,measuredTurns:23}]};
+  const stale={id:'run',deliverySummary:{governance:{inputTokens:16074148,peakCallTokens:2851022}}};
+  const snapshot={contextWindow:258400,totalEstimatedTokens:130,sessionTotals:{calls:0}};
+  const contextTelemetry={requestPeaks:true,matchedReceipts:23,peakCallTokens:92571};
+  const view=computeContextTelemetry({snapshot,turns:[],run:stale,automatic:{usage,contextTelemetry}});
+  assert.equal(view.activeContext,92571);
+  assert.equal(view.ctxPct,36);
+  assert.equal(view.totalInput,4321175);
+  assert.match(view.bars[0].detail,/110 次请求/);
+  const old=computeContextTelemetry({snapshot,turns:[],run:stale,automatic:{usage:{nativeTurns:23,inputTokens:16074148,calls:23}}});
+  assert.equal(old.activeContext,130);
+  assert.notEqual(old.ctxPct,100);
+});

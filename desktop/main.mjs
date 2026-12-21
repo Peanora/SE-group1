@@ -1,3 +1,4 @@
+import {initHistory,changeHistory,historyOps} from './session-history.mjs';
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, Notification, session } from 'electron';
 import { fork, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -276,7 +277,11 @@ function sanitizeModelSelection(raw, nested = false) {
   return {
     ...(Object.keys(overrides).length ? { overrides } : {}),
     ...(targetId ? { targetId } : {}),
-    ...(raw.executor === 'native' && ['codex-local', 'cli-agy'].includes(targetId) ? { executor: 'native' } : {}),
+    ...(raw.executor === 'managed'
+      ? { executor: 'managed' }
+      : raw.executor === 'native' && ['codex-local', 'cli-agy', 'cli-opencode'].includes(targetId)
+        ? { executor: 'native' }
+        : {}),
     ...(model ? { model } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),
   };
@@ -354,26 +359,20 @@ async function dispatch(id, op, p) {
     await savePrefs();
     return preferences;
   }
-  if (op === 'pick' || op === 'detach') return folderAction(id,op);
+  if (historyOps.has(op)) return historyAction(id,op,p);
   if (op === 'cli') return cliAction(id, dir, p);
   if (Object.hasOwn(fsOps, op)) return fsOps[op](dir, p);
   return windowAction(op, p);
 }
-async function folderAction(id,op) {
-  if (await callHost({agentRunning:id})) throw Error('请先暂停当前任务，再切换或解除目录。');
+async function historyAction(id,op,p) {
   if (op === 'pick') {
-    const result = await dialog.showOpenDialog(main, { title: '选择项目目录', properties: ['openDirectory'] });
-    if (!result.canceled) {
-      preferences.folders[id] = result.filePaths[0];
-      await savePrefs();
-    }
-    return preferences;
+    const result=await dialog.showOpenDialog(main,{title:'选择项目目录',properties:['openDirectory']});
+    if(result.canceled || !result.filePaths.length) return preferences;
+    p={path:result.filePaths[0]};
   }
-  if (op === 'detach') {
-    delete preferences.folders[id];
-    await savePrefs();
-    return preferences;
-  }
+  await changeHistory(preferences,id,op,p,owner=>callHost({historyBusy:owner}));
+  await savePrefs();
+  return preferences;
 }
 async function cliAction(owner, dir, p) {
   const { op: verb, key, id, text, cols, rows, model } = p;
@@ -442,6 +441,7 @@ async function boot() {
   } catch (e) {
     if (e.code !== 'ENOENT') throw e;
   }
+  initHistory(preferences);
   origin = await startController();
   const ses = session.defaultSession;
   ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));

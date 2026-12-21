@@ -22,7 +22,8 @@ const roleFor: Record<string, string> = {
   api_test: 'verification', e2e_test: 'verification', review: 'review',
 };
 const isNativeCli = (item?: WorkflowNodeModel) =>
-  (item?.targetId === 'codex-local' || item?.targetId === 'cli-agy') && item.executor === 'native';
+  (item?.targetId === 'codex-local' || item?.targetId === 'cli-agy' || item?.targetId === 'cli-opencode') &&
+  item.executor === 'native';
 const keyOf = (item: WorkflowNodeModel) => (item.executor || 'managed') + '/' + item.targetId;
 const stepName = (id: string, repo?: boolean) => id === 'api_test' && repo ? '仓库测试' : stageLabel(id);
 
@@ -31,7 +32,7 @@ export function available(catalog: ModelCatalog | null): Source[] {
   const result: Source[] = [];
   for (const cli of catalog.localClis.filter(c => c.role && c.configured)) {
     const model = cli.defaultModel || cli.model;
-    if (['codex-local', 'cli-agy'].includes(cli.id)) {
+    if (['codex-local', 'cli-agy', 'cli-opencode'].includes(cli.id)) {
       result.push({ id: cli.id, model, label: cli.name + ' · 原生', executor: 'native' });
     }
     result.push({ id: cli.id, model, label: cli.name + ' · 托管', executor: 'managed' });

@@ -25,7 +25,7 @@ export function TeamModels({ selection, catalog, onClose, onSelect, usePlan }: P
     el.showModal();
     return () => el.close();
   }, []);
-  const sources = available(catalog);
+  const sources = available(catalog).filter((s) => s.executor !== 'native' || s.id === 'codex-local');
   const native = sources.find((s) => s.id === 'codex-local' && s.executor === 'native');
   const { overrides, ...defaults } = draft;
   const useRoles = !defaults.targetId || defaults.targetId === 'spec';

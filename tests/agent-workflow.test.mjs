@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createAgentDesk } from '../lib/agentic/assistant/hub.mjs';
+import { inspectLocalGitRepo } from '../lib/runtime/git-worktree.mjs';
+import { matchesUnityBaseline, recordUnityBaseline } from '../lib/runtime/unity-baseline.mjs';
 import { digest } from '../lib/agentic/workspace/library.mjs';
 
 const answer = (...actions) => ({ actions, answer: '已核对' });
@@ -159,7 +161,7 @@ test('saved workflow reports follow actual progress, list blockers and distingui
   assert.ok(report.warnings.some((w) => w.includes('浏览器')));
 });
 const options = { ...rev, mode: 'greenfield', template: 'fast' };
-async function fixture(t, reply) {
+async function fixture(t, reply, access = {}) {
   const home = await mkdtemp(path.join(tmpdir(), 'tf-merge-'));
   const root = path.join(home, 'original');
   await mkdir(root);
@@ -171,6 +173,7 @@ async function fixture(t, reply) {
     development: {
       source: () => rev,
       repository: (repoPath) => ({ repoPath, sourceCommit: 'a'.repeat(40) }),
+      ...access,
       versions: () => [{ id: 'v-1', tag: 'v1', label: '协作验收', digest: digest('locked') }],
       find: (owner, ticket) =>
         report?.link.ticket === ticket && report.owner === owner ? report.id : undefined,
@@ -246,12 +249,36 @@ async function fixture(t, reply) {
     claim,
     calls,
     root,
+    home,
     async restart() {
       await desk.close();
       desk = createAgentDesk(config);
     },
   };
 }
+
+test('only a verified Unity seed can replace the empty directory inventory across restart', async t => {
+  const sourceCommit = 'b'.repeat(40);
+  const f = await fixture(t, () => answer({ ...direct, request: 'Unity 3D 港口' }), {
+    repository: repoPath => ({ repoPath, sourceCommit, techStack: 'unity' }),
+    unityBaseline: (root, commit) => matchesUnityBaseline(f.home, root, commit),
+  });
+  const { id } = await f.run({ limit: 1 });
+  const options = { ...rev, mode: 'brownfield', template: 'standard', targetRepoPath: f.root, sourceCommit };
+  const prepare = () => f.send('prepareDevelopment', { id, ...options });
+  const file = path.join(f.root, 'scene');
+  await writeFile(file, 'seed');
+  await assert.rejects(prepare(), /目录清单已变化/u);
+  await recordUnityBaseline(f.home, f.root, sourceCommit, f.root);
+  assert.equal(await matchesUnityBaseline(f.home, f.root, 'a'.repeat(40)), false);
+  await writeFile(file, 'edit');
+  await assert.rejects(prepare(), /目录清单已变化/u);
+  await writeFile(file, 'seed');
+  await f.restart();
+  assert.equal(f.claim(await prepare(), options).turnId, id);
+  await writeFile(file, 'edit');
+  await assert.rejects(prepare(), /初始工程已变化/u);
+});
 
 test('development node preserves prior artifacts, waits for approved release, then resumes dependent work on a fresh grant', async (t) => {
   const f = await fixture(t, ({ agent, messages }, n) => {
@@ -623,4 +650,22 @@ test('the automatic handoff distinguishes skipped and omitted suites from passes
   assert.match(text, /接口.{0,8}未/u);
   assert.doesNotMatch(text, /3 项通过|malformed instruction/u);
   assert.equal(f.calls.length, 1);
+});
+
+test('auto-initializing Git in the workspace folder after a develop proposal does not cause inventory drift', async (t) => {
+  const f = await fixture(t, () => answer(direct));
+  const { id } = await f.run({ limit: 1 });
+  const repo = await inspectLocalGitRepo({ repoPath: f.root, autoInit: true });
+  assert.equal(repo.initialized, true);
+  const ticket = await f.send('prepareDevelopment', {
+    id,
+    ...rev,
+    mode: 'brownfield',
+    template: 'standard',
+    modelSelection: { targetId: 'spec' },
+    requirePrdApproval: false,
+    targetRepoPath: f.root,
+    sourceCommit: 'a'.repeat(40),
+  });
+  assert.ok(ticket.ticket);
 });

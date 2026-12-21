@@ -634,7 +634,7 @@ export function applyPresetToDraft(
       return {
         ...n,
         enabled: draft.executionMode === 'brownfield' && n.id === 'e2e_test' ? false : true,
-        requireHumanApproval: n.id === 'meeting',
+        requireHumanApproval: n.id === 'meeting' && draft.executionMode !== 'brownfield',
       };
     }
     if (preset === 'fast') {

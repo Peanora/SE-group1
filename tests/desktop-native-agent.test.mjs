@@ -90,7 +90,8 @@ function boot(script, { account = 'chatgpt', server = 'disabled', writableRoots 
     "if(method==='initialize')reply({});",
     `if(method==='account/read')reply({account:{type:${JSON.stringify(account)}}});`,
     "if(method==='config/read')reply({config:{mcp_servers:{localTool:{enabled:true}}}});",
-    "if(method==='thread/start'){if(params.config?.mcp_servers?.localTool?.enabled!==false)process.exit(8);",
+    "if(method==='thread/start'&&params.ephemeral!==true)process.exit(9);",
+    "if(method==='thread/start'||method==='thread/resume'){if(params.config?.mcp_servers?.localTool?.enabled!==false)process.exit(8);",
     `reply({model:'m',modelProvider:${JSON.stringify(provider)},cwd:params.cwd,approvalPolicy:'never',thread:{id:'th'},sandbox:{type:'workspaceWrite',networkAccess:false,writableRoots:${JSON.stringify(writableRoots)}}});}`,
     `if(method==='mcpServerStatus/list'&&params.threadId==='th')reply({data:[{runtimeStatus:${JSON.stringify(server)},tools:{}}]});`,
     "if(method==='turn/start')startId=id;",
@@ -98,6 +99,31 @@ function boot(script, { account = 'chatgpt', server = 'disabled', writableRoots 
     "});",
   ].join('\n')],{ windowsHide:true, stdio:['pipe','pipe','pipe'] });
 }
+test('resumed Codex turns account for new work only, including multiple tool steps',async()=>{
+  let reported;
+  const out=await runAppServer({cwd:process.cwd(),prompt:'test',resumeConversationId:'th',timeoutMs:5000,
+    onUsage:meta=>{if(meta.usage)reported=meta.usage;},
+    boot:boot("if(method==='turn/start'){reply({turn:{id:'tr'}});"+
+      "event('thread/tokenUsage/updated',{tokenUsage:{total:{inputTokens:120,outputTokens:12,cachedInputTokens:90},last:{inputTokens:20,outputTokens:2,cachedInputTokens:10}}});"+
+      "event('thread/tokenUsage/updated',{tokenUsage:{total:{inputTokens:150,outputTokens:15,cachedInputTokens:110},last:{inputTokens:30,outputTokens:3,cachedInputTokens:20}}});"+
+      "event('turn/completed',{turn:{id:'tr',status:'completed'}});}")});
+  assert.deepEqual(reported,{inputTokens:50,outputTokens:5,cachedInputTokens:30});
+  assert.deepEqual(out.usage,{...reported,contextTokens:30});
+  assert.equal(out.peakContextTokens,30);
+  assert.equal(out.modelRequests,2);
+});
+
+test('peak precedes the final step and duplicated notifications do not count as model requests',async()=>{
+  const event=n=>"event('thread/tokenUsage/updated',{tokenUsage:{total:{inputTokens:"+n+"},last:{inputTokens:"+(n===90000?90000:8000)+"}}});";
+  const result=await runAppServer({cwd:process.cwd(),prompt:'test',timeoutMs:5000,
+    boot:boot("if(method==='turn/start'){reply({turn:{id:'tr'}});"+event(90000)+event(90000)+event(98000)+
+      "event('turn/completed',{turn:{id:'tr',status:'completed'}});}")});
+  assert.equal(result.usage.inputTokens,98000);
+  assert.equal(result.usage.contextTokens,8000);
+  assert.equal(result.peakContextTokens,90000);
+  assert.equal(result.modelRequests,2);
+});
+
 test('app-server handles early notifications and declined server requests without trusting other threads', async () => {
   const out = await runAppServer({cwd:process.cwd(),prompt:'test',timeoutMs:5000,boot:boot(
     "if(method==='turn/start'){if(params.sandboxPolicy.networkAccess !== false)process.exit(1);send({id:88,method:'item/commandExecution/requestApproval'});}" +

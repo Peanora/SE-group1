@@ -21,6 +21,8 @@ export type NativeSession = {
 
 export type Preferences = {
   folders: Record<string, string>;
+  recentFolders?: string[];
+  trashed?: string[];
   materialsDir?: string;
   selected?: string;
   pinned?: string[];

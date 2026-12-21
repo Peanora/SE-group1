@@ -363,6 +363,34 @@ aside {
 
 .sessionRow { position: relative; }
 .sessionRow .session { padding-right: 28px; }
+.sessionRow:is(:hover,:focus-within) .session { padding-right: 54px; }
+.sessionRow .pinProject:not(.trashProject) { right: 29px; }
+.sessionRow:focus-within .pinProject { opacity: 1; }
+.sessionRow .trashProject:hover { color: var(--warn); background: var(--warn-soft); }
+.sideHeading { align-items: center; }
+.showTrash { display: inline-flex; gap: 4px; align-items: center; padding: 3px 5px; color: var(--muted); }
+.showTrash svg { width: 14px; height: 14px; }
+.showTrash:hover { color: var(--ink); background: var(--hover); }
+.sessionHistory {
+  margin: auto; width: min(460px, 92vw); max-height: 82vh;
+  padding: 20px; border: 1px solid var(--line); border-radius: 16px;
+  color: var(--ink); background: var(--surface); box-shadow: 0 12px 50px rgb(0 0 0 / 16%);
+}
+.sessionHistory::backdrop { background: rgb(15 23 42 / 30%); }
+.sessionHistory .historyTitle, .historyList > div { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.sessionHistory .historyTitle strong { font-size: 16px; }
+.sessionHistory p { margin: 10px 0 16px; font-size: 13px; color: var(--ink-soft); overflow-wrap: anywhere; }
+.sessionHistory p[role=alert] { color: var(--warn); }
+.sessionHistory button { display:inline-flex; align-items:center; gap:6px; padding:7px 9px; flex-shrink:0; border-radius:8px; }
+.sessionHistory button:not(.primary):hover { background: var(--hover); }
+.sessionHistory svg { flex-shrink:0; width:16px; height:16px; }
+.historyList { overflow:auto; max-height:45vh; margin-bottom:12px; }
+.historyList > div { border-top:1px solid var(--line-soft); padding:5px 0; }
+.historyList .historyEntry { flex:1; min-width:0; justify-content:flex-start; text-align:left; }
+.historyList span { min-width:0; overflow-wrap:anywhere; white-space:normal; }
+.historyList small { display:block; color:var(--muted); font-size:12px; }
+.sessionHistory .historyDelete { background:var(--warn-soft); color:var(--warn); }
+.sessionHistory .end { display:flex; justify-content:flex-end; gap:8px; }
 .pinProject {
   position: absolute;
   top: 50%;

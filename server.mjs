@@ -20,6 +20,7 @@ import { createMcpNlRouter } from './lib/server/routes-mcp-nl.mjs';
 import { createRuntimeAndStacksRouter } from './lib/server/routes-runtime.mjs';
 import { createProjectsRouter } from './lib/server/routes-projects.mjs';
 import { createAgenticRouter } from './lib/server/routes-agentic.mjs';
+import { createRosterRouter } from './lib/server/routes-roster.mjs';
 import { createSseBroker } from './lib/server/sse-broker.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -70,6 +71,7 @@ async function routeApiRequest(ctx, routers) {
     if (await routers.settingsTools.handleFactory({ ...reqCtx, projectId: segments[2] })) return;
   }
   if (await routers.projects.handle({ request, response, segments, method })) return;
+  if (await routers.roster.handle(reqCtx)) return;
   if (await routers.agentic.handle(reqCtx)) return;
   throw new HttpError(404, '未找到该接口。');
 }
@@ -195,6 +197,7 @@ export async function createApp(options = {}) {
       store, sourceChangeService, factoryWorkbench, factoryDeletionLocks, projectSourceVersion,
     }),
     agentic: createAgenticRouter({ server, store, teamAccess, agenticDelivery, sseBroker, workflowEngine, desktopModels, memoryStore, commandTrustStore }),
+    roster: createRosterRouter({ server, store, memoryStore, resolveWorkflowLlm }),
   };
 
   server.requestTimeout = 60_000;

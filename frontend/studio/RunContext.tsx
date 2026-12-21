@@ -34,16 +34,36 @@ function patchNodeTrace(traces: Record<string, NodeTrace> | null | undefined, fr
   const current = traces?.[frame.nodeId];
   const base: NodeTrace = current ?? {
     nodeId: frame.nodeId,
-    title: frame.nodeId,
+    title: frame.title || frame.nodeId,
     agentRole: '',
     mode: '',
     attempt: 1,
     status: 'running',
+    startedAt: frame.timestamp,
   };
   if (frame.eventType === 'node.status') {
     const nextStatus = typeof frame.status === 'string' ? frame.status : base.status;
-    const nextSummary = typeof frame.message === 'string' ? frame.message : base.summary;
-    return { ...(traces || {}), [frame.nodeId]: { ...base, status: nextStatus, summary: nextSummary } };
+    const rawSummary = typeof frame.summary === 'string' && frame.summary
+      ? frame.summary
+      : typeof frame.message === 'string' && frame.message
+        ? frame.message
+        : base.summary;
+    const nextTitle = typeof frame.title === 'string' && frame.title ? frame.title : base.title;
+    const startedAt = nextStatus === 'running' ? (base.startedAt || frame.timestamp) : base.startedAt;
+    const finishedAt = ['passed', 'failed', 'stopped', 'skipped'].includes(nextStatus)
+      ? (frame.timestamp || base.finishedAt)
+      : base.finishedAt;
+    return {
+      ...(traces || {}),
+      [frame.nodeId]: {
+        ...base,
+        title: nextTitle,
+        status: nextStatus,
+        summary: rawSummary,
+        ...(startedAt ? { startedAt } : {}),
+        ...(finishedAt ? { finishedAt } : {}),
+      },
+    };
   }
   if (frame.eventType === 'node.log' && typeof frame.message === 'string') {
     const logs = [...(base.logs || []), {
@@ -58,6 +78,19 @@ function patchNodeTrace(traces: Record<string, NodeTrace> | null | undefined, fr
   return traces ?? null;
 }
 
+function patchRunStages(stages: RunRecord['stages'], frame: SseEventFrame): RunRecord['stages'] {
+  if (!stages?.length || !frame.nodeId || frame.eventType !== 'node.status' || typeof frame.status !== 'string') {
+    return stages;
+  }
+  let changed = false;
+  const next = stages.map(stage => {
+    if (stage.id !== frame.nodeId || stage.status === frame.status) return stage;
+    changed = true;
+    return { ...stage, status: frame.status! };
+  });
+  return changed ? next : stages;
+}
+
 // Gate events omit the new challenge and revision. The forced refresh in
 // useRunLiveStream applies the decision and its approval data together.
 function requiresGateSnapshot(frame: SseEventFrame) {
@@ -68,9 +101,10 @@ function requiresGateSnapshot(frame: SseEventFrame) {
 export function applySseFrameToRun(run: RunRecord, frame: SseEventFrame): RunRecord {
   if (requiresGateSnapshot(frame)) return run;
   const nextTraces = patchNodeTrace(run.nodeTraces, frame);
+  const nextStages = patchRunStages(run.stages, frame);
+  const nextAuto = run.automaticDelivery ? applySseFrameToAutomatic(run.automaticDelivery, frame) : run.automaticDelivery;
   if (frame.eventType === 'run.status') {
     const nextStatus = typeof frame.status === 'string' ? frame.status : run.status;
-    const nextMsg = typeof frame.message === 'string' ? frame.message : run.automaticDelivery?.message;
     const nextPauseRequested = typeof frame.pauseRequested === 'boolean'
       ? frame.pauseRequested
       : nextStatus === 'paused' || nextStatus === 'completed' || nextStatus === 'failed' || nextStatus === 'stopped'
@@ -87,14 +121,21 @@ export function applySseFrameToRun(run: RunRecord, frame: SseEventFrame): RunRec
             : run.status,
       pauseRequested: nextPauseRequested,
       currentNodeId: frame.nodeId || run.currentNodeId,
+      stages: nextStages,
       nodeTraces: nextTraces,
-      automaticDelivery: run.automaticDelivery
-        ? { ...run.automaticDelivery, status: nextStatus, message: nextMsg }
-        : run.automaticDelivery,
+      automaticDelivery: nextAuto,
     };
   }
-  if (nextTraces !== run.nodeTraces) {
-    return { ...run, currentNodeId: frame.nodeId || run.currentNodeId, nodeTraces: nextTraces };
+  if (nextTraces !== run.nodeTraces || nextStages !== run.stages || nextAuto !== run.automaticDelivery) {
+    return {
+      ...run,
+      currentNodeId: (frame.eventType === 'node.status' && frame.status === 'running' && frame.nodeId)
+        ? frame.nodeId
+        : (frame.nodeId || run.currentNodeId),
+      stages: nextStages,
+      nodeTraces: nextTraces,
+      automaticDelivery: nextAuto,
+    };
   }
   return run;
 }
@@ -104,10 +145,34 @@ export function applySseFrameToAutomatic(ad: AutomaticDeliveryStatus | null, fra
   if (requiresGateSnapshot(frame)) return ad;
   const nextTraces = patchNodeTrace(ad.nodeTraces, frame);
   if (frame.eventType === 'run.status') {
+    const nextMsg = typeof frame.message === 'string' ? frame.message : ad.message;
     return {
       ...ad,
       status: typeof frame.status === 'string' ? frame.status : ad.status,
-      message: typeof frame.message === 'string' ? frame.message : ad.message,
+      message: nextMsg,
+      ...(frame.nodeId ? { phase: frame.nodeId } : {}),
+      ...(nextMsg ? { progress: { ...(ad.progress ?? {}), ...(frame.nodeId ? { phase: frame.nodeId } : {}), message: nextMsg } } : {}),
+      nodeTraces: nextTraces,
+    };
+  }
+  if (frame.eventType === 'node.status' && frame.nodeId) {
+    const nextPhase = frame.status === 'running' ? frame.nodeId : ad.phase;
+    const statusMsg = typeof frame.summary === 'string' && frame.summary
+      ? frame.summary
+      : typeof frame.message === 'string' && frame.message
+        ? frame.message
+        : undefined;
+    return {
+      ...ad,
+      ...(nextPhase ? { phase: nextPhase } : {}),
+      ...(statusMsg ? { progress: { ...(ad.progress ?? {}), ...(nextPhase ? { phase: nextPhase } : {}), message: statusMsg } } : {}),
+      nodeTraces: nextTraces,
+    };
+  }
+  if (frame.eventType === 'node.log' && typeof frame.message === 'string' && frame.message !== '节点白盒轨迹已更新') {
+    return {
+      ...ad,
+      progress: { ...(ad.progress ?? {}), ...(frame.nodeId ? { phase: frame.nodeId } : {}), message: frame.message },
       nodeTraces: nextTraces,
     };
   }
@@ -164,6 +229,7 @@ function useRunSync(params: {
   const inFlightRef = useRef(false);
   const pendingForceRef = useRef(false);
   const lastUpdateRef = useRef<string | undefined>(undefined);
+  const lastAutoSigRef = useRef<string>('');
   const activeStatusRef = useRef(activeRunStatus);
   activeStatusRef.current = activeRunStatus;
 
@@ -178,13 +244,36 @@ function useRunSync(params: {
     try {
       let auto = hasAuto ? await studioApi.getAutomaticStatus(projectId, runId).catch(() => null) : null;
       if (snapshot !== selectionRef.current) return;
-      if (!force && auto?.updatedAt && auto.updatedAt === lastUpdateRef.current && auto.status === activeStatusRef.current) return;
+      const autoSig = auto
+        ? [
+            auto.updatedAt ?? '',
+            auto.status ?? '',
+            auto.phase ?? '',
+            auto.progress?.message ?? '',
+            Object.entries(auto.taskStatuses ?? {}).map(([k, v]) => `${k}:${v.status}`).join(','),
+            Object.entries(auto.nodeTraces ?? {}).map(([k, v]) => `${k}:${v.status}`).join(','),
+            auto.usage?.calls ?? 0,
+          ].join('|')
+        : '';
+      if (auto && autoSig !== lastAutoSigRef.current) {
+        setAutomatic(prev => (prev && prev.status === auto!.status ? { ...prev, ...auto! } : auto!));
+      }
+      if (
+        !force
+        && auto?.updatedAt
+        && auto.updatedAt === lastUpdateRef.current
+        && auto.status === activeStatusRef.current
+        && autoSig === lastAutoSigRef.current
+      ) {
+        return;
+      }
       const { run } = await studioApi.getRun(projectId, runId);
       if (run.automaticDelivery && run.automaticDelivery.status !== auto?.status) {
         auto = await studioApi.getAutomaticStatus(projectId, runId).catch(() => null);
       }
       if (snapshot !== selectionRef.current) return;
       lastUpdateRef.current = run.updatedAt;
+      if (autoSig) lastAutoSigRef.current = autoSig;
       setProject(prev => prev?.id === projectId ? { ...prev, runs: prev.runs.map(r => (r.id === run.id ? run : r)) } : prev);
       setAutomatic(mergeDelivery(run, auto));
     } catch {
@@ -324,11 +413,14 @@ function useRunLiveStream(params: {
     }
 
     const watch = isRunActive || awaiting;
-    const onVisible = () => { if (!document.hidden) void syncRun(); };
+    const onVisible = () => { if (!document.hidden) void syncRun(true); };
     if (watch) document.addEventListener('visibilitychange', onVisible);
+    // Keep sub-tasks, layer commits, progress messages, and usage in sync even while SSE streams logs.
     const fallbackTimer = watch ? window.setInterval(() => {
-      if (!sseConnectedRef.current || Date.now() - lastFrameAtRef.current > 15_000 || awaiting) void syncRun();
-    }, awaiting ? 8000 : 3000) : null;
+      if (isRunActive || !sseConnectedRef.current || Date.now() - lastFrameAtRef.current > 10_000 || awaiting) {
+        void syncRun();
+      }
+    }, awaiting ? 6000 : 2500) : null;
 
     return () => {
       cancelled = true;
@@ -351,10 +443,12 @@ function useRunLiveStream(params: {
 
 export function RunProvider({
   children,
+  excludedOnStartup,
   onBootstrapError,
   onRunAutoLoaded,
 }: {
   children: ReactNode;
+  excludedOnStartup?: string[];
   onBootstrapError: (msg: string) => void;
   onRunAutoLoaded?: (run: RunRecord | null) => void;
 }) {
@@ -428,13 +522,14 @@ export function RunProvider({
       setHealth(h);
       setProjects(list);
       const paramProj = new URLSearchParams(window.location.search).get('project');
-      const target = list.find(p => p.id === paramProj) ?? list[0];
+      const visible = list.filter(p => !excludedOnStartup?.includes(p.id));
+      const target = visible.find(p => p.id === paramProj) ?? visible[0];
       if (target) await loadProject(target.id);
       else { setProject(null); setSelectedRunId(''); setAutomatic(null); }
     } catch (err) {
       onBootstrapError(err instanceof Error ? err.message : '无法连接本地服务');
     }
-  }, [loadProject, onBootstrapError]);
+  }, [loadProject, onBootstrapError, excludedOnStartup]);
 
   const selectRun = useCallback(async (runId: string) => {
     if (!project) return null;

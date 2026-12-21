@@ -285,7 +285,7 @@ export function NewProjectModal({
   );
 }
 
-import { StageEditor, stageWarning, supportsStages } from './stages/StageEditor';
+import { StageEditor, stageWarning, supportsStages, defaultPolicy } from './stages/StageEditor';
 import type { StagePolicy } from './contracts';
 
 export function StartDeliveryModal({
@@ -341,7 +341,7 @@ export function StartDeliveryModal({
   const [workflowPreset, setWorkflowPreset] = useState<WorkflowPreset>('standard');
   const [enableRepoE2e, setEnableRepoE2e] = useState(true);
   const [requirePrdApproval, setRequirePrdApproval] = useState(true);
-  const [stagePolicy, setStagePolicy] = useState<StagePolicy>();
+  const [stagePolicy, setStagePolicy] = useState<StagePolicy | undefined>(defaultPolicy);
   const [lockedVersions, setLockedVersions] = useState<WorkflowVersionRecord[]>([]);
   const [selectedVersionId, setSelectedVersionId] = useState('');
   const [consented, setConsented] = useState(false);
@@ -371,7 +371,7 @@ export function StartDeliveryModal({
     if (!open) return;
     let active = true;
     setUseAgenticOverride(launchVersion ? true : null);
-    setStagePolicy(undefined);
+    setStagePolicy(defaultPolicy);
     selectVersion(launchVersion);
     setLockedVersions(launchVersion ? [launchVersion] : []);
     setVersionError('');
@@ -514,17 +514,18 @@ export function StartDeliveryModal({
                       resetRepo();
                       setExecutionMode(next);
                       setTemplate('standard');
-                      setRequirePrdApproval(true);
+                      setRequirePrdApproval(next !== 'brownfield');
                     }}
                   >
                     <option value="greenfield">新建 Web 应用</option>
-                    <option value="brownfield">修改本地 Git 仓库</option>
+                    <option value="brownfield">本地文件夹或 Git 仓库</option>
                   </select>
                 </div>
 
                 {executionMode === 'brownfield' && (
                   <div className="st-field">
-                    <label htmlFor="automatic-target-repo-path">本地 Git 仓库路径</label>
+                    <label htmlFor="automatic-target-repo-path">本地工程路径</label>
+                    {!locked && <small>可填写空文件夹，直接点“确认并启动”。Unity 工程首次导入可能需要几分钟。“检测仓库”只用于已有仓库。</small>}
                     <div style={{ display: 'flex', gap: 8 }}>
                       <input
                         id="automatic-target-repo-path"
@@ -595,7 +596,7 @@ export function StartDeliveryModal({
                       setWorkflowPreset('standard');
                       const next = val === 'fast' ? 'fast' : 'standard';
                       setTemplate(next);
-                      setRequirePrdApproval(next === 'standard');
+                      setRequirePrdApproval(next === 'standard' && executionMode !== 'brownfield');
                     }}
                   >
                     <option value="standard">{locked ? '按锁定版本执行' : executionMode === 'brownfield' ? '使用流程设计器中的草稿' : '标准流程 · 先讨论需求，再分步开发'}</option>
@@ -641,7 +642,9 @@ export function StartDeliveryModal({
                     role="alert"
                     style={{ borderColor: '#f59e0b', background: 'rgba(245, 158, 11, 0.12)', color: '#b45309' }}
                   >
-                    警告　会议无阻塞时自动进入设计，有反对票或需求缺失时仍会暂停。
+                    {executionMode === 'brownfield'
+                      ? '会议后自动继续。存在争议时保留会议意见，按项目原始需求进入设计。'
+                      : '警告　会议无阻塞时自动进入设计，有反对票或需求缺失时仍会暂停。'}
                   </div>
                 )}
               </>
