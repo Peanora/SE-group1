@@ -189,7 +189,9 @@ function nativePrompt({ messages, nativeTask }, resumed = false, handoffSummary 
     !resumed && memoryContext ? memoryContext : '',
     ...messages.map(m => m.content),
     'Execution: use your native tools in this directory. The host handles independent verification after you return.',
-    'Do not emit virtual tool calls. Add or edit UTF-8 text files only. Do not create links or delete/rename unrelated files (relocating an owned file into a subfolder of its directory to resolve conflicts such as duplicate Unity .asmdef files is allowed).',
+    nativeTask.allowBinaryAssets
+      ? 'Do not emit virtual tool calls. Add or edit UTF-8 text files and approved media assets (.png/.jpg/.webp/.wav/.ogg/.glb) within allowed writePaths. Do not create links or delete/rename unrelated files (relocating an owned file into a subfolder of its directory to resolve conflicts such as duplicate Unity .asmdef files is allowed).'
+      : 'Do not emit virtual tool calls. Add or edit UTF-8 text files only. Do not create links or delete/rename unrelated files (relocating an owned file into a subfolder of its directory to resolve conflicts such as duplicate Unity .asmdef files is allowed).',
     'If you create or update frontend modules under public/, ensure public/index.html or an entry script loads them.',
     nativeTask.writePaths?.length ? 'Allowed writes ONLY (editing any other path rejects the whole batch): ' + JSON.stringify(nativeTask.writePaths) : '',
   ].filter(Boolean).join('\n\n');

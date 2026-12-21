@@ -1,0 +1,217 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  isAllowedBinaryAssetPath,
+  matchesBinaryAssetMagic,
+  synthesizeProceduralPng,
+  validateBinaryAssetBuffer,
+} from '../lib/runtime/binary-assets.mjs';
+import {
+  applyChangeSetAtomically,
+  buildWorkspaceChangeSet,
+  sha256Buffer,
+} from '../lib/runtime/workspace-change-set.mjs';
+import { collectChanges } from '../desktop/cli/native-workspace.mjs';
+import {
+  deriveVisualAssetManifest,
+  formatGeneratedAssetsPromptBlock,
+  runArtAssetPipeline,
+  shouldGenerateVisualAssets,
+} from '../lib/agentic/workflow/art-asset-pipeline.mjs';
+import {
+  assessAutoMilestonePolicy,
+  buildAutoMilestonePlanningPromptNote,
+  partitionTasksIntoMilestones,
+} from '../lib/agentic/workflow/auto-milestone.mjs';
+import {
+  inspectUnityExperienceSignals,
+  unityReviewRisks,
+} from '../lib/agentic/workflow/unity-diagnostics.mjs';
+
+test('binary-assets validates real PNG magic bytes and blocks spoofed or executable payloads', () => {
+  const realPng = synthesizeProceduralPng('road_asphalt', 64, 64, 'test-road');
+  assert.equal(isAllowedBinaryAssetPath('Assets/Art/Generated/road.png'), true);
+  assert.equal(isAllowedBinaryAssetPath('Assets/Art/Generated/payload.exe'), false);
+  assert.equal(matchesBinaryAssetMagic('Assets/Art/Generated/road.png', realPng), true);
+  assert.equal(validateBinaryAssetBuffer('Assets/Art/Generated/road.png', realPng), true);
+
+  assert.throws(
+    () => validateBinaryAssetBuffer('Assets/Art/Generated/fake.png', Buffer.from('MZ\x90\x00not-a-png')),
+    err => err?.code === 'invalid_binary_asset_magic',
+  );
+  assert.throws(
+    () => validateBinaryAssetBuffer('Assets/Art/Generated/evil.exe', Buffer.from('MZ\x90\x00\x03\x00')),
+    err => err?.code === 'non_utf8_change',
+  );
+  assert.throws(
+    () => validateBinaryAssetBuffer('Assets/Art/Generated/big.png', realPng, 16),
+    err => err?.code === 'binary_asset_too_large',
+  );
+});
+
+test('workspace-change-set and native-workspace allow controlled binary media only when explicitly enabled', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'tf-bin-asset-'));
+  try {
+    const png = synthesizeProceduralPng('neon_billboard', 64, 64, 'neon-1');
+    const rel = 'Assets/Art/Generated/neon.png';
+    const abs = path.join(tmp, 'exec', rel);
+    await mkdir(path.dirname(abs), { recursive: true });
+    await writeFile(abs, png);
+
+    const beforeIndex = new Map();
+    const afterIndex = new Map([[rel, { hash: sha256Buffer(png), size: png.length, absolutePath: abs }]]);
+    const canWrite = p => p === rel;
+
+    // Default remains fail-closed UTF-8 only
+    await assert.rejects(
+      () => buildWorkspaceChangeSet({ baselineIndex: beforeIndex, afterIndex, canWrite }),
+      err => err?.code === 'non_utf8_change',
+    );
+    assert.throws(
+      () => collectChanges(new Map(), new Map([[rel, png]]), canWrite),
+      /只导入 UTF-8 文本/u,
+    );
+
+    // Explicit binary asset opt-in succeeds and applies byte-exact PNG atomically
+    const changeSet = await buildWorkspaceChangeSet({
+      baselineIndex: beforeIndex,
+      afterIndex,
+      canWrite,
+      allowBinaryAssets: true,
+    });
+    assert.equal(changeSet.operations.length, 1);
+    assert.equal(changeSet.operations[0].encoding, 'base64');
+
+    const wtDir = path.join(tmp, 'wt');
+    await mkdir(wtDir, { recursive: true });
+    await applyChangeSetAtomically(wtDir, changeSet.operations, { canWrite });
+    const written = await readFile(path.join(wtDir, rel));
+    assert.equal(written.equals(png), true);
+
+    const legacyChanges = collectChanges(new Map(), new Map([[rel, png]]), canWrite, { allowBinaryAssets: true });
+    assert.equal(legacyChanges.length, 1);
+    assert.equal(legacyChanges[0].encoding, 'base64');
+    assert.equal(Buffer.from(legacyChanges[0].contentBase64, 'base64').equals(png), true);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('art-asset-pipeline uses native image-gen output when available and falls back cleanly on partial 503', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'tf-art-pipe-'));
+  try {
+    const profile = { engine: 'unity', productKind: 'interactive_game' };
+    const reqs = '做一个类似 GTA 的小型 3D 开放世界城市沙盒，包含霓虹街道、载具与警匪通缉。';
+    assert.equal(shouldGenerateVisualAssets({ requirements: reqs, repositoryProfile: profile }), true);
+
+    const manifest = deriveVisualAssetManifest({ requirements: reqs, repositoryProfile: profile });
+    assert.ok(manifest.length >= 6);
+
+    const nativePng = synthesizeProceduralPng('road_asphalt', 128, 128, 'native-hit');
+    const mockLlm = {
+      nativeAgent: true,
+      async chat(opts) {
+        assert.equal(opts.nativeTask.allowBinaryAssets, true);
+        return {
+          content: 'Generated 1 asset; remaining hit HTTP 503 UNAVAILABLE',
+          changes: [{ path: manifest[0].path, encoding: 'base64', contentBase64: nativePng.toString('base64') }],
+          receipt: { role: 'coding', purpose: 'art_asset_generation', inputTokens: 1200, outputTokens: 200 },
+        };
+      },
+    };
+
+    const receipts = [];
+    const result = await runArtAssetPipeline({
+      llm: mockLlm,
+      worktreePath: tmp,
+      requirements: reqs,
+      repositoryProfile: profile,
+      spec: null,
+      receipts,
+    });
+
+    assert.equal(result.nativeCount, 1);
+    assert.equal(result.fallbackCount, manifest.length - 1);
+    assert.equal(receipts.length, 1);
+    for (const item of manifest) {
+      const buf = await readFile(path.join(tmp, item.path));
+      assert.equal(matchesBinaryAssetMagic(item.path, buf), true);
+    }
+    const promptBlock = formatGeneratedAssetsPromptBlock(result, profile);
+    assert.match(promptBlock, /road_asphalt_neon\.png/u);
+    assert.match(promptBlock, /Texture2D\.LoadImage/u);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('unity-diagnostics flags Unity 6 DisableSceneReload bootstrap missing AfterSceneLoad', () => {
+  const brokenBootstrap = {
+    path: 'Assets/Scripts/Runtime/GameBootstrap.cs',
+    content: `
+      using UnityEngine;
+      using UnityEngine.SceneManagement;
+      public static class GameBootstrap {
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+        private static void Register() { SceneManager.sceneLoaded += OnLoaded; }
+        private static void OnLoaded(Scene s, LoadSceneMode m) {}
+      }
+    `,
+  };
+  const risks = inspectUnityExperienceSignals([brokenBootstrap], null);
+  assert.ok(risks.some(r => r.code === 'missing_after_scene_load_bootstrap'));
+  assert.match(unityReviewRisks([brokenBootstrap]), /DisableSceneReload/u);
+
+  const fixedBootstrap = {
+    ...brokenBootstrap,
+    content: brokenBootstrap.content + '\n[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)] private static void Ensure() {}',
+  };
+  const fixedRisks = inspectUnityExperienceSignals([fixedBootstrap], null);
+  assert.equal(fixedRisks.some(r => r.code === 'missing_after_scene_load_bootstrap'), false);
+  assert.doesNotMatch(unityReviewRisks([fixedBootstrap]), /DisableSceneReload/u);
+});
+
+test('auto-milestone detects large open-world projects and partitions explicit or balanced milestones safely', () => {
+  const smallPolicy = assessAutoMilestonePolicy({ requirements: '修复登录按钮样式偏移', repositoryProfile: { productKind: 'web_app' } });
+  assert.equal(smallPolicy.enabled, false);
+
+  const gtaPolicy = assessAutoMilestonePolicy({
+    requirements: '一次性跑完一个类似 GTA 的小型开放世界游戏，包含街区、载具、行人、警匪通缉与昼夜任务系统。',
+    repositoryProfile: { engine: 'unity', productKind: 'interactive_game' },
+  });
+  assert.equal(gtaPolicy.enabled, true);
+  assert.equal(gtaPolicy.maxMilestones, 3);
+  assert.equal(gtaPolicy.maxWritePathsPerTask, 8);
+  assert.match(buildAutoMilestonePlanningPromptNote(gtaPolicy), /AUTO-MILESTONE MODE/u);
+
+  const explicitTasks = [
+    { id: 'TASK-001', milestone: 'M1', dependsOn: [] },
+    { id: 'TASK-002', milestone: 'M1', dependsOn: ['TASK-001'] },
+    { id: 'TASK-003', milestone: 'M2', dependsOn: ['TASK-001'] },
+    { id: 'TASK-004', milestone: 'M2', dependsOn: ['TASK-002', 'TASK-003'] },
+    { id: 'TASK-005', milestone: 'M3', dependsOn: ['TASK-004'] },
+  ];
+  const groups = partitionTasksIntoMilestones(explicitTasks, gtaPolicy);
+  assert.deepEqual(groups.map(g => g.id), ['M1', 'M2', 'M3']);
+  assert.deepEqual(groups.map(g => g.tasks.map(t => t.id)), [['TASK-001', 'TASK-002'], ['TASK-003', 'TASK-004'], ['TASK-005']]);
+
+  // Balanced fallback when untagged large DAG (>= 7 tasks across 4 layers)
+  const untagged = [
+    { id: 'TASK-001', dependsOn: [] },
+    { id: 'TASK-002', dependsOn: ['TASK-001'] },
+    { id: 'TASK-003', dependsOn: ['TASK-001'] },
+    { id: 'TASK-004', dependsOn: ['TASK-002'] },
+    { id: 'TASK-005', dependsOn: ['TASK-003'] },
+    { id: 'TASK-006', dependsOn: ['TASK-004', 'TASK-005'] },
+    { id: 'TASK-007', dependsOn: ['TASK-004'] },
+    { id: 'TASK-008', dependsOn: ['TASK-006', 'TASK-007'] },
+    { id: 'TASK-009', dependsOn: ['TASK-008'] },
+    { id: 'TASK-010', dependsOn: ['TASK-009'] },
+  ];
+  const balanced = partitionTasksIntoMilestones(untagged, gtaPolicy);
+  assert.ok(balanced.length >= 2 && balanced.length <= 3);
+  assert.equal(balanced.reduce((acc, m) => acc + m.tasks.length, 0), 10);
+});
