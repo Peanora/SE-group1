@@ -68,10 +68,16 @@ export function PlanDetail({ plan, error, repository, catalog }: {
     <p className="planHint">
       {plan.executor === 'native'
         ? plan.targetId === 'cli-agy'
-          ? '各阶段使用 Antigravity。原生编码在独立副本中编辑，命令请求使用沙箱。Taskflow 导入范围内的 UTF-8 文本并独立验收。'
+          ? '各阶段使用 Antigravity。原生编码在独立投影目录中编辑，Taskflow 导入范围内的 UTF-8 文本并独立验收。'
           : plan.targetId === 'cli-opencode'
-            ? '各阶段使用 OpenCode。原生编码在独立副本中编辑，禁用外部项目配置与插件。Taskflow 导入范围内的 UTF-8 文本并独立验收。'
-            : '各阶段使用所选 Codex 模型。编码时由 App Server 在独立副本运行命令，仅导入新增和修改的 UTF-8 文本，再由 Taskflow 验收。'
+            ? '各阶段使用 OpenCode。原生编码在独立投影目录中编辑，禁用外部项目配置与插件。Taskflow 导入范围内的 UTF-8 文本并独立验收。'
+            : plan.targetId === 'cli-claude'
+              ? '各阶段使用 Claude Code 原生工具（--tools 硬白名单，禁用 Hooks 与外部 MCP），产出由 Taskflow 独立验收。'
+              : plan.targetId === 'cli-pi'
+                ? '各阶段使用 Pi 原生工具（禁用项目上下文与扩展，独立外部会话存储），产出由 Taskflow 独立验收。'
+                : plan.targetId === 'cli-gemini'
+                  ? '各阶段使用 Gemini CLI 原生工具（外部 admin-policy 强约束），产出由 Taskflow 独立验收。'
+                  : '各阶段使用所选 Codex 模型。编码时由 App Server 在独立副本运行命令，仅导入新增和修改的 UTF-8 文本，再由 Taskflow 验收。'
         : '需求、设计、编码、测试和评审均使用所选模型。文件修改和测试由 Taskflow 执行。'}
     </p>
   );
@@ -90,6 +96,9 @@ function ExecutorMenu({ catalog, selection, onSelect, onRefresh, busy, repositor
     { id: 'codex-local', name: 'Codex', login: '请安装 Codex 并用 ChatGPT 登录。' },
     { id: 'cli-agy', name: 'Antigravity', login: '请安装 agy 并登录 Google 账号。' },
     { id: 'cli-opencode', name: 'OpenCode', login: '请安装 OpenCode CLI 并完成模型登录或配置。' },
+    { id: 'cli-claude', name: 'Claude Code', login: '请安装 Claude Code CLI 并完成登录。' },
+    { id: 'cli-pi', name: 'Pi', login: '请安装 Pi CLI 并完成模型配置。' },
+    { id: 'cli-gemini', name: 'Gemini CLI', login: '请安装 Gemini CLI 并完成 Google 账号登录。' },
   ].filter(p => !assistant || p.id === 'codex-local').map(p => ({ ...p, cli: catalog?.localClis.find(cli => cli.id === p.id) }));
   const close = () => setAnchor(undefined);
   const closeConfig = () => {

@@ -21,9 +21,10 @@ const roleFor: Record<string, string> = {
   meeting: 'spec', spec: 'spec', planning: 'engineering', design_review: 'review', coding: 'coding',
   api_test: 'verification', e2e_test: 'verification', review: 'review',
 };
+const NATIVE_CLI_IDS = new Set(['codex-local', 'cli-agy', 'cli-opencode', 'cli-claude', 'cli-pi', 'cli-gemini']);
 const isNativeCli = (item?: WorkflowNodeModel) =>
-  (item?.targetId === 'codex-local' || item?.targetId === 'cli-agy' || item?.targetId === 'cli-opencode') &&
-  item.executor === 'native';
+  Boolean(item?.targetId && NATIVE_CLI_IDS.has(item.targetId)) &&
+  item?.executor === 'native';
 const keyOf = (item: WorkflowNodeModel) => (item.executor || 'managed') + '/' + item.targetId;
 const stepName = (id: string, repo?: boolean) => id === 'api_test' && repo ? '仓库测试' : stageLabel(id);
 
@@ -32,7 +33,7 @@ export function available(catalog: ModelCatalog | null): Source[] {
   const result: Source[] = [];
   for (const cli of catalog.localClis.filter(c => c.role && c.configured)) {
     const model = cli.defaultModel || cli.model;
-    if (['codex-local', 'cli-agy', 'cli-opencode'].includes(cli.id)) {
+    if (NATIVE_CLI_IDS.has(cli.id)) {
       result.push({ id: cli.id, model, label: cli.name + ' · 原生', executor: 'native' });
     }
     result.push({ id: cli.id, model, label: cli.name + ' · 托管', executor: 'managed' });

@@ -2,6 +2,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { lstat, readFile } from 'node:fs/promises';
+import { injectDesignInspectorHtml } from './preview-inspector.mjs';
 
 const MAX_ENTRIES = 12;
 const MAX_SINGLE_BYTES = 16 * 1024 * 1024;
@@ -156,14 +157,22 @@ export function createHtmlPreviewServer() {
       sendStatus(res, 405, 'Method Not Allowed');
       return;
     }
-    const pathname = (req.url || '').split('?')[0];
+    const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    const pathname = parsedUrl.pathname;
+    const inspectNonce = parsedUrl.searchParams.get('__tf_inspect') || '';
+    const wantsInspector = /^[a-f0-9]{16,64}$/u.test(inspectNonce);
     const resolved = resolveRoute(entries, pathname);
     if (!resolved) {
       sendStatus(res, 404, 'Not Found');
       return;
     }
+    const maybeInject = (contentType, body) => (
+      wantsInspector && contentType.startsWith('text/html')
+        ? injectDesignInspectorHtml(body, inspectNonce)
+        : body
+    );
     if (resolved.kind === 'mem') {
-      sendBytes(res, req.method, resolved.contentType, resolved.body);
+      sendBytes(res, req.method, resolved.contentType, maybeInject(resolved.contentType, resolved.body));
       return;
     }
     try {
@@ -172,7 +181,7 @@ export function createHtmlPreviewServer() {
         sendStatus(res, 404, 'Not Found');
         return;
       }
-      sendBytes(res, req.method, asset.contentType, asset.body);
+      sendBytes(res, req.method, asset.contentType, maybeInject(asset.contentType, asset.body));
     } catch {
       sendStatus(res, 404, 'Not Found');
     }

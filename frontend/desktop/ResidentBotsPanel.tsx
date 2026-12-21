@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { RefreshCw, RotateCcw, Send, ShieldCheck, Users } from 'lucide-react';
+import { FileText, RefreshCw, RotateCcw, Save, Send, ShieldCheck, Users } from 'lucide-react';
 import { useRunContext } from '../studio/RunContext';
 import { studioApi } from '../studio/api';
 import type {
@@ -26,10 +26,11 @@ function sessionBadge(bot: ResidentBotSeat): { text: string; tone: string } {
   return { text: `可续接 · ${health.turnCount}轮`, tone: 'is-warm' };
 }
 
-export function ResidentBotsPanel() {
-  const { project } = useRunContext();
+export function ResidentBotsPanel({ repoRoot }: { repoRoot?: string } = {}) {
+  const { project, currentRun } = useRunContext();
   const projectId = project?.id || '';
-  const [subtab, setSubtab] = useState<'roster' | 'hub'>('roster');
+  const effectiveRepoRoot = repoRoot || currentRun?.targetRepoPath || '';
+  const [subtab, setSubtab] = useState<'roster' | 'markdown' | 'hub'>('roster');
   const [bots, setBots] = useState<ResidentBotSeat[]>([]);
   const [board, setBoard] = useState<CollaborationBoard>({
     openTickets: [],
@@ -40,6 +41,9 @@ export function ResidentBotsPanel() {
   const [selectedBotId, setSelectedBotId] = useState('backend');
   const [messages, setMessages] = useState<ResidentBotMessage[]>([]);
   const [memories, setMemories] = useState<ProjectMemoryEntry[]>([]);
+  const [soulMd, setSoulMd] = useState('');
+  const [memoryMd, setMemoryMd] = useState('');
+  const [syncNotice, setSyncNotice] = useState('');
   const [prompt, setPrompt] = useState('');
   const [callModel, setCallModel] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -72,6 +76,17 @@ export function ResidentBotsPanel() {
     }
   }, [projectId, selectedBotId]);
 
+  const loadMarkdown = useCallback(async () => {
+    if (!projectId || !selectedBotId) return;
+    try {
+      const data = await studioApi.getBotMarkdown(projectId, selectedBotId, effectiveRepoRoot || undefined);
+      setSoulMd(data.soulMarkdown || '');
+      setMemoryMd(data.memoryMarkdown || '');
+    } catch (err) {
+      setError(reason(err));
+    }
+  }, [projectId, selectedBotId, effectiveRepoRoot]);
+
   useEffect(() => {
     void loadRoster();
   }, [loadRoster]);
@@ -79,6 +94,10 @@ export function ResidentBotsPanel() {
   useEffect(() => {
     void loadMessages();
   }, [loadMessages]);
+
+  useEffect(() => {
+    if (subtab === 'markdown') void loadMarkdown();
+  }, [subtab, loadMarkdown]);
 
   if (!projectId) {
     return (
@@ -143,6 +162,55 @@ export function ResidentBotsPanel() {
     }
   }
 
+  async function handleSyncMarkdown() {
+    if (!projectId || !effectiveRepoRoot || busy) return;
+    setBusy(true);
+    setError('');
+    setSyncNotice('');
+    try {
+      const res = await studioApi.syncRosterMarkdown(projectId, {
+        repoRoot: effectiveRepoRoot,
+        direction: 'bidirectional',
+      });
+      setBots(res.bots || bots);
+      setSyncNotice(
+        res.conflicts.length
+          ? `同步发现 ${res.conflicts.length} 处冲突，已保留双方内容，请检查后显式保存。`
+          : `已双向同步 ${res.results.length} 份 .taskflow/bots/*.md 记忆文件。`,
+      );
+      await Promise.all([loadMessages(), loadMarkdown()]);
+    } catch (err) {
+      setError(reason(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveMarkdown() {
+    if (!projectId || !activeBot || busy) return;
+    setBusy(true);
+    setError('');
+    setSyncNotice('');
+    try {
+      const res = await studioApi.saveBotMarkdown(projectId, activeBot.botId, {
+        ...(effectiveRepoRoot ? { repoRoot: effectiveRepoRoot } : {}),
+        soulMarkdown: soulMd,
+        memoryMarkdown: memoryMd,
+      });
+      setBots(res.bots || bots);
+      setSyncNotice(
+        res.ignoredForbiddenKeys?.length
+          ? `已保存（安全策略已忽略受限字段：${res.ignoredForbiddenKeys.join(', ')}）。`
+          : `已保存 ${activeBot.botId}.SOUL.md 与 ${activeBot.botId}.MEMORY.md。`,
+      );
+      await loadMessages();
+    } catch (err) {
+      setError(reason(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="rb-panel" data-testid="resident-bots-panel">
       <div className="rb-head">
@@ -153,10 +221,24 @@ export function ResidentBotsPanel() {
             <span className="rb-chip is-blocked">待裁决 {board.openTickets.length}</span>
           )}
         </div>
-        <button type="button" className="minor" onClick={() => void loadRoster()} disabled={busy}>
-          <RefreshCw size={13} />
-          刷新
-        </button>
+        <div style={{ display: 'flex', gap: 6 }}>
+          {effectiveRepoRoot && (
+            <button
+              type="button"
+              className="minor"
+              onClick={() => void handleSyncMarkdown()}
+              disabled={busy}
+              title="与仓库 .taskflow/bots/*.md 执行三方双向同步"
+            >
+              <FileText size={13} />
+              同步 MD
+            </button>
+          )}
+          <button type="button" className="minor" onClick={() => void loadRoster()} disabled={busy}>
+            <RefreshCw size={13} />
+            刷新
+          </button>
+        </div>
       </div>
 
       <div className="rb-subtabs">
@@ -169,6 +251,13 @@ export function ResidentBotsPanel() {
         </button>
         <button
           type="button"
+          className={`rb-subtab ${subtab === 'markdown' ? 'is-active' : ''}`}
+          onClick={() => setSubtab('markdown')}
+        >
+          SOUL / MEMORY
+        </button>
+        <button
+          type="button"
           className={`rb-subtab ${subtab === 'hub' ? 'is-active' : ''}`}
           onClick={() => setSubtab('hub')}
         >
@@ -177,8 +266,55 @@ export function ResidentBotsPanel() {
       </div>
 
       {error && <div className="rb-error">{error}</div>}
+      {syncNotice && <div className="rb-seat-meta" style={{ padding: '4px 10px' }}>{syncNotice}</div>}
 
-      {subtab === 'roster' ? (
+      {subtab === 'markdown' ? (
+        <div className="rb-md-box">
+          <div className="rb-roster-grid">
+            {bots.map(bot => (
+              <button
+                key={bot.botId}
+                type="button"
+                className={`rb-seat-card ${activeBot?.botId === bot.botId ? 'is-selected' : ''}`}
+                onClick={() => setSelectedBotId(bot.botId)}
+              >
+                <span className="rb-seat-name">{bot.displayName}</span>
+                <span className="rb-seat-meta">.taskflow/bots/{bot.botId}.*.md</span>
+              </button>
+            ))}
+          </div>
+          {activeBot && (
+            <div className="rb-md-editor">
+              <label className="rb-seat-meta">
+                {activeBot.botId}.SOUL.md（人格与专长；不可修改执行器权限或预算）
+                <textarea
+                  aria-label="SOUL.md 内容"
+                  value={soulMd}
+                  onChange={e => setSoulMd(e.target.value)}
+                  rows={6}
+                  disabled={busy}
+                />
+              </label>
+              <label className="rb-seat-meta">
+                {activeBot.botId}.MEMORY.md（长期决策、契约与踩坑条目）
+                <textarea
+                  aria-label="MEMORY.md 内容"
+                  value={memoryMd}
+                  onChange={e => setMemoryMd(e.target.value)}
+                  rows={8}
+                  disabled={busy}
+                />
+              </label>
+              <div className="rb-composer-actions">
+                <button type="button" className="minor" onClick={() => void handleSaveMarkdown()} disabled={busy}>
+                  <Save size={12} />
+                  保存并同步
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : subtab === 'roster' ? (
         <>
           <div className="rb-roster-grid">
             {bots.map(bot => {

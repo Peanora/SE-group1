@@ -3,6 +3,15 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { isUtf8 } from 'node:buffer';
 import { readGitSnapshot, includeSource, privateName, cacheName, unsafeName } from '../../lib/runtime/git-snapshot.mjs';
+import { withProjectedExecutionWorkspace } from '../../lib/runtime/execution-workspace.mjs';
+import {
+  DEFAULT_BINARY_CHANGE_BUDGET_BYTES,
+  DEFAULT_MAX_BINARY_ASSET_BYTES,
+  isAllowedBinaryAssetPath,
+  validateBinaryAssetBuffer,
+} from '../../lib/runtime/binary-assets.mjs';
+
+export { withProjectedExecutionWorkspace };
 
 const maxBytes = 64 * 1024 * 1024;
 const maxFiles = 10_000;
@@ -85,40 +94,67 @@ function isRelocatedIntoOwnedSubfolder(rel, after) {
   return false;
 }
 
-function collectDeletedEntries(before, after, canWrite, isUnityProject) {
+function classifyDeletedKey(key, after, canWrite, isUnityProject, allowDeleteRename) {
+  if (isUnityProject && UNITY_TEMP_ASSET_RE.test(key)) return 'ignore';
+  const isRelocatedMeta = isUnityProject && key.endsWith('.meta') && isRelocatedIntoOwnedSubfolder(key.slice(0, -5), after);
+  if (isRelocatedMeta || (canWrite(key) && isRelocatedIntoOwnedSubfolder(key, after))) return 'delete';
+  if (!allowDeleteRename) throw Error('原生模式暂不导入删除或重命名，请保留原文件。');
+  return canWrite(key) ? 'delete' : 'out_of_scope';
+}
+
+function collectDeletedEntries(before, after, canWrite, isUnityProject, allowDeleteRename = false) {
   const deletions = [];
+  const outOfScope = [];
   for (const key of before.keys()) {
     if (after.has(key)) continue;
-    if (isUnityProject && UNITY_TEMP_ASSET_RE.test(key)) continue;
-    if (isUnityProject && key.endsWith('.meta') && isRelocatedIntoOwnedSubfolder(key.slice(0, -5), after)) {
-      deletions.push({ path: key, deleted: true });
-      continue;
-    }
-    if (canWrite(key) && isRelocatedIntoOwnedSubfolder(key, after)) {
-      deletions.push({ path: key, deleted: true });
-      continue;
-    }
-    throw Error('原生模式暂不导入删除或重命名，请保留原文件。');
+    const verdict = classifyDeletedKey(key, after, canWrite, isUnityProject, allowDeleteRename);
+    if (verdict === 'delete') deletions.push({ path: key, deleted: true });
+    else if (verdict === 'out_of_scope') outOfScope.push(key);
+  }
+  if (outOfScope.length) {
+    throw Object.assign(
+      Error('原生 Agent 删除的文件超出任务写入范围，未导入。文件 ' + outOfScope.slice(0, 8).join('、')),
+      { code: 'native_out_of_scope', outOfScopePaths: outOfScope },
+    );
   }
   return deletions;
 }
 
-export function collectChanges(before, after, canWrite) {
+function resolveNativeChangeConfig(options) {
+  const allowBinaryAssets = options?.allowBinaryAssets === true;
+  return {
+    allowBinaryAssets,
+    maxBinaryAssetBytes: Number(options?.maxBinaryAssetBytes || DEFAULT_MAX_BINARY_ASSET_BYTES),
+    changeBudget: allowBinaryAssets ? DEFAULT_BINARY_CHANGE_BUDGET_BYTES : maxChangeBytes,
+  };
+}
+
+function encodeNativeChangedFile(rel, value, cfg) {
+  const isText = isUtf8(value) && !value.includes(0);
+  if (isText) return { path: rel, content: value.toString('utf8') };
+  if (!cfg.allowBinaryAssets || !isAllowedBinaryAssetPath(rel)) throw Error('原生模式只导入 UTF-8 文本。');
+  validateBinaryAssetBuffer(rel, value, cfg.maxBinaryAssetBytes);
+  return { path: rel, encoding: 'base64', contentBase64: value.toString('base64') };
+}
+
+export function collectChanges(before, after, canWrite, options = {}) {
   const isUnityProject = before.has('ProjectSettings/ProjectVersion.txt');
-  const changes = collectDeletedEntries(before, after, canWrite, isUnityProject);
+  const changes = collectDeletedEntries(before, after, canWrite, isUnityProject, options?.allowDeleteRename === true);
   const outOfScope = [];
+  const cfg = resolveNativeChangeConfig(options);
   let bytes = 0;
   for (const [rel, value] of after) {
     if (before.get(rel)?.equals(value)) continue;
     if (!canWrite(rel)) {
-      if (isIgnorableUnitySidecar(rel, before, after)) continue;
-      if (outOfScope.length < 8) outOfScope.push(rel);
+      if (!isIgnorableUnitySidecar(rel, before, after) && outOfScope.length < 8) outOfScope.push(rel);
       continue;
     }
-    if (!isUtf8(value) || value.includes(0)) throw Error('原生模式只导入 UTF-8 文本。');
+    const encoded = encodeNativeChangedFile(rel, value, cfg);
     bytes += value.length;
-    if (bytes > maxChangeBytes) throw Error('原生 Agent 变更超过 8 MiB，未导入。');
-    changes.push({ path: rel, content: value.toString('utf8') });
+    if (bytes > cfg.changeBudget) {
+      throw Error(`原生 Agent 变更超过 ${Math.round(cfg.changeBudget / (1024 * 1024))} MiB，未导入。`);
+    }
+    changes.push(encoded);
   }
   if (outOfScope.length) {
     throw Object.assign(
@@ -190,7 +226,7 @@ async function withSnapshot(before, signal, execute) {
 
 // The CLI has exited before the second walk. Reject the entire change set
 // on a policy violation or a concurrent edit, before passing data to Taskflow.
-export async function withNativeCopy({ workspace, canWrite }, signal, execute) {
+export async function withNativeCopy({ workspace, canWrite, allowBinaryAssets = false, maxBinaryAssetBytes }, signal, execute) {
   if (!workspace || !path.isAbsolute(workspace) || typeof canWrite !== 'function') throw Error('缺少原生编码工作区。');
   const root = await realpath(workspace);
   const before = await snapshot(root, { source: true, signal });
@@ -207,7 +243,7 @@ export async function withNativeCopy({ workspace, canWrite }, signal, execute) {
     if (guarded.get(runner) !== before.get(runner) && !guarded.get(runner).equals(after.get(runner) || Buffer.alloc(0))) {
       throw Error('不能在原生编码副本中改写宿主 Unity 验证入口。');
     }
-    const changes = collectChanges(guarded, after, canWrite);
+    const changes = collectChanges(guarded, after, canWrite, { allowBinaryAssets, maxBinaryAssetBytes });
     const current = await snapshot(root, { source: true, signal });
     if (before.size !== current.size || [...before].some(([key, data]) => !current.get(key)?.equals(data))) {
       throw Error('执行期间源文件发生变化，未导入原生变更。');

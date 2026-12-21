@@ -1681,6 +1681,10 @@ function App({
                       closePane();
                       input.current?.focus();
                     }}
+                    onComposeFeedback={(text) => {
+                      setDraft((prev) => (prev.trim() ? `${prev.trim()}\n\n${text}` : text));
+                      input.current?.focus();
+                    }}
                     onCatalogRefresh={() => void loadModels()}
                   />
                 </section>

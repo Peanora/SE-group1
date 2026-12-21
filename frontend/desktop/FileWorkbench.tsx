@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Check,
@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Code2,
   Copy,
+  Crosshair,
   Download,
   Eye,
   FileCode2,
@@ -23,10 +24,12 @@ import {
   Play,
   RotateCw,
   Search,
+  Send,
   Smartphone,
   Sparkles,
   Square,
   WrapText,
+  X,
 } from 'lucide-react';
 import { useRunContext } from '../studio/RunContext';
 import { studioApi } from '../studio/api';
@@ -205,21 +208,43 @@ function SheetPreview({ sheets }: { sheets: Sheet[] }) {
   );
 }
 
+type DesignSelectionPayload = {
+  selector: string;
+  tagName: string;
+  text: string;
+  outerHtml: string;
+  styles: Record<string, string>;
+  sanitizedUrl: string;
+  viewport?: { width: number; height: number };
+};
+
+function makeInspectNonce(): string {
+  const arr = new Uint8Array(16);
+  crypto.getRandomValues(arr);
+  return Array.from(arr, b => b.toString(16).padStart(2, '0')).join('');
+}
+
 function HtmlPreviewFrame({
   file,
   projectId,
   html,
   title,
   reloadKey,
+  designMode = false,
+  onElementSelect,
 }: {
   file: OpenedFile;
   projectId?: string;
   html: string;
   title: string;
   reloadKey: number;
+  designMode?: boolean;
+  onElementSelect?: (el: DesignSelectionPayload) => void;
 }) {
   const [url, setUrl] = useState('');
   const [err, setErr] = useState('');
+  const nonce = useMemo(() => makeInspectNonce(), [file.path, reloadKey]);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
 
   useEffect(() => {
     let live = true;
@@ -244,16 +269,67 @@ function HtmlPreviewFrame({
     };
   }, [file.type, file.owner, file.turnId, file.path, projectId, html, reloadKey]);
 
+  const frameUrl = useMemo(() => {
+    if (!url) return '';
+    const sep = url.includes('?') ? '&' : '?';
+    return `${url}${sep}__tf_inspect=${nonce}`;
+  }, [url, nonce]);
+
+  useEffect(() => {
+    if (!frameUrl || !iframeRef.current?.contentWindow) return;
+    try {
+      const targetOrigin = new URL(frameUrl).origin;
+      iframeRef.current.contentWindow.postMessage({ type: 'tf-inspect-toggle', nonce, enabled: designMode }, targetOrigin);
+    } catch {
+      /* ignore before frame ready */
+    }
+  }, [frameUrl, nonce, designMode]);
+
+  useEffect(() => {
+    if (!frameUrl || !onElementSelect) return;
+    const expectedOrigin = new URL(frameUrl).origin;
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== iframeRef.current?.contentWindow) return;
+      if (event.origin !== expectedOrigin) return;
+      const data = event.data;
+      if (!data || typeof data !== 'object' || data.type !== 'tf-design-select' || data.nonce !== nonce) return;
+      if (!data.element || typeof data.element !== 'object') return;
+      onElementSelect({
+        selector: String(data.element.selector || '').slice(0, 400),
+        tagName: String(data.element.tagName || '').slice(0, 40),
+        text: String(data.element.text || '').slice(0, 300),
+        outerHtml: String(data.element.outerHtml || '').slice(0, 1400),
+        styles: data.element.styles && typeof data.element.styles === 'object' ? data.element.styles : {},
+        sanitizedUrl: String(data.element.sanitizedUrl || '').split('?')[0].slice(0, 300),
+        viewport: data.element.viewport,
+      });
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [frameUrl, nonce, onElementSelect]);
+
   if (err) return <p className="inset alert">{err}</p>;
-  if (!url) return <div className="fwLoading">正在渲染完整网页…</div>;
+  if (!frameUrl) return <div className="fwLoading">正在渲染完整网页…</div>;
   return (
     <iframe
-      key={`${reloadKey}:${url}`}
+      ref={iframeRef}
+      key={`${reloadKey}:${frameUrl}`}
       className="fwWebFrame"
       sandbox="allow-scripts allow-forms allow-modals allow-same-origin"
       referrerPolicy="no-referrer"
       title={title}
-      src={url}
+      src={frameUrl}
+      onLoad={() => {
+        if (!designMode || !iframeRef.current?.contentWindow) return;
+        try {
+          iframeRef.current.contentWindow.postMessage(
+            { type: 'tf-inspect-toggle', nonce, enabled: true },
+            new URL(frameUrl).origin,
+          );
+        } catch {
+          /* ignore */
+        }
+      }}
     />
   );
 }
@@ -336,12 +412,14 @@ export function FileWorkbench({
   turns = [],
   openFilePath,
   onClearOpenFile,
+  onComposeFeedback,
 }: {
   dir?: string;
   pick: () => void;
   turns?: AgentTurn[];
   openFilePath?: string;
   onClearOpenFile?: () => void;
+  onComposeFeedback?: (formattedPrompt: string) => void;
 }) {
   const { project, currentRun: run, automatic, refreshCurrentRun } = useRunContext();
   const [file, setFile] = useState<OpenedFile>();
@@ -350,11 +428,40 @@ export function FileWorkbench({
   const [category, setCategory] = useState<'all' | 'outputs' | 'disk' | 'web' | 'docs'>('all');
   const [renderMode, setRenderMode] = useState<'preview' | 'source'>('preview');
   const [viewport, setViewport] = useState<'desktop' | 'mobile'>('desktop');
+  const [designMode, setDesignMode] = useState(false);
+  const [selectedEl, setSelectedEl] = useState<DesignSelectionPayload | null>(null);
+  const [designNote, setDesignNote] = useState('');
   const [wrap, setWrap] = useState(false);
   const [copied, setCopied] = useState(false);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewError, setPreviewError] = useState('');
   const [customUrl, setCustomUrl] = useState('');
+
+  useEffect(() => {
+    setSelectedEl(null);
+    setDesignNote('');
+  }, [file?.path, version]);
+
+  const sendDesignSelection = () => {
+    if (!selectedEl || !onComposeFeedback) return;
+    const styleLines = Object.entries(selectedEl.styles)
+      .filter(([, v]) => v && v !== 'none' && v !== 'normal' && v !== '0px')
+      .slice(0, 8)
+      .map(([k, v]) => `${k}: ${v}`)
+      .join('; ');
+    const parts = [
+      `请针对预览页面 \`${file?.path || selectedEl.sanitizedUrl}\` 中的选中元素做局部界面微调：`,
+      `- 选择器：\`${selectedEl.selector || selectedEl.tagName}\``,
+      selectedEl.text ? `- 文本内容：${selectedEl.text}` : '',
+      styleLines ? `- 当前样式：\`${styleLines}\`` : '',
+      selectedEl.outerHtml ? `- HTML 片段：\`${selectedEl.outerHtml.slice(0, 500)}\`` : '',
+      `- 修改要求：${designNote.trim() || '请优化此元素的布局、配色与视觉层次'}`,
+    ].filter(Boolean);
+    onComposeFeedback(parts.join('\n'));
+    setDesignMode(false);
+    setSelectedEl(null);
+    setDesignNote('');
+  };
 
   const livePreviewUrl = automatic?.preview?.url ?? null;
 
@@ -574,24 +681,38 @@ export function FileWorkbench({
           )}
 
           {(isHtmlFile || asset?.kind === 'html') && renderMode === 'preview' && (
-            <div className="fwSeg">
+            <>
               <button
                 type="button"
-                className={viewport === 'desktop' ? 'isActive' : ''}
-                title="桌面宽度"
-                onClick={() => setViewport('desktop')}
+                className={designMode ? 'isActive' : ''}
+                title="Design Mode：点选页面元素并回传上下文微调"
+                aria-pressed={designMode}
+                onClick={() => {
+                  setDesignMode(v => !v);
+                  if (designMode) setSelectedEl(null);
+                }}
               >
-                <Monitor />
+                <Crosshair />
               </button>
-              <button
-                type="button"
-                className={viewport === 'mobile' ? 'isActive' : ''}
-                title="手机宽度 (390px)"
-                onClick={() => setViewport('mobile')}
-              >
-                <Smartphone />
-              </button>
-            </div>
+              <div className="fwSeg">
+                <button
+                  type="button"
+                  className={viewport === 'desktop' ? 'isActive' : ''}
+                  title="桌面宽度"
+                  onClick={() => setViewport('desktop')}
+                >
+                  <Monitor />
+                </button>
+                <button
+                  type="button"
+                  className={viewport === 'mobile' ? 'isActive' : ''}
+                  title="手机宽度 (390px)"
+                  onClick={() => setViewport('mobile')}
+                >
+                  <Smartphone />
+                </button>
+              </div>
+            </>
           )}
 
           {copyable && (!isPreviewable || renderMode === 'source') && (
@@ -651,6 +772,41 @@ export function FileWorkbench({
 
         {previewError && <p className="inset alert">{previewError}</p>}
 
+        {selectedEl && (
+          <div className="fwDesignDrawer" data-testid="design-mode-drawer">
+            <div className="fwDesignHead">
+              <Crosshair size={13} />
+              <code className="mono">{selectedEl.selector || selectedEl.tagName}</code>
+              <div className="grow" />
+              <button type="button" title="取消选择" onClick={() => setSelectedEl(null)}>
+                <X size={13} />
+              </button>
+            </div>
+            {selectedEl.text && <div className="fwDesignMeta">文本：{selectedEl.text}</div>}
+            <div className="fwDesignActions">
+              <input
+                type="text"
+                aria-label="对选中元素的修改要求"
+                value={designNote}
+                onChange={e => setDesignNote(e.target.value)}
+                placeholder="输入对这个元素的修改意见，回车回传给 Agent…"
+                onKeyDown={e => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    sendDesignSelection();
+                  }
+                }}
+              />
+              {onComposeFeedback && (
+                <button type="button" className="minor isPrimary" onClick={sendDesignSelection}>
+                  <Send size={12} />
+                  带上下文微调
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {isHtmlFile && renderMode === 'preview' && (file.type === 'chat' || file.type === 'disk') ? (
           <div className={`fwWebStage${viewport === 'mobile' ? ' isMobile' : ''}`}>
             <HtmlPreviewFrame
@@ -659,6 +815,8 @@ export function FileWorkbench({
               html={asset?.text ?? ''}
               title={file.path}
               reloadKey={version}
+              designMode={designMode}
+              onElementSelect={setSelectedEl}
             />
           </div>
         ) : rawAsset.error ? (
@@ -673,6 +831,8 @@ export function FileWorkbench({
               html={asset.text ?? ''}
               title={file.path}
               reloadKey={version}
+              designMode={designMode}
+              onElementSelect={setSelectedEl}
             />
           </div>
         ) : asset.kind === 'image' && renderMode === 'preview' && asset.dataUrl ? (
