@@ -124,6 +124,7 @@ test('art-asset-pipeline uses native image-gen output when available and falls b
     };
 
     const receipts = [];
+    const fakeGlb = Buffer.concat([Buffer.from('glTF'), Buffer.alloc(32, 1)]);
     const result = await runArtAssetPipeline({
       llm: mockLlm,
       worktreePath: tmp,
@@ -131,6 +132,8 @@ test('art-asset-pipeline uses native image-gen output when available and falls b
       repositoryProfile: profile,
       spec: null,
       receipts,
+      modelCacheDir: path.join(tmp, 'cache-3d'),
+      modelFetchImpl: async () => new Response(fakeGlb, { status: 200 }),
     });
 
     assert.equal(result.nativeCount, 1);
@@ -285,4 +288,32 @@ test('runAntigravity retries transient zero-turn startup EOF errors and succeeds
   });
   assert.equal(attempts, 2);
   assert.equal(out.text, 'OK');
+});
+
+test('asset-catalog-3d stages valid CC0 .glb models into Unity Resources and injects glTFast into Packages/manifest.json', async () => {
+  const { assembleCc03dModels, format3dModelsPromptBlock, UNITY_GLTFAST_PACKAGE } = await import('../lib/agentic/workflow/asset-catalog-3d.mjs');
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'tf-cc0-3d-'));
+  try {
+    const wt = path.join(tmp, 'wt');
+    const cache = path.join(tmp, 'cache');
+    await mkdir(path.join(wt, 'Packages'), { recursive: true });
+    await writeFile(path.join(wt, 'Packages', 'manifest.json'), JSON.stringify({ dependencies: { 'com.unity.test-framework': '1.4.5' } }, null, 2));
+    const fakeGlb = Buffer.concat([Buffer.from('glTF'), Buffer.alloc(32, 1)]);
+    const out = await assembleCc03dModels({
+      worktreePath: wt,
+      requirements: '做一个类似 GTA 的 3D 开放世界城市沙盒游戏',
+      repositoryProfile: { engine: 'unity', productKind: 'interactive_game' },
+      cacheDir: cache,
+      fetchImpl: async () => new Response(fakeGlb, { status: 200 }),
+    });
+    assert.ok(out && out.report.stagedCount >= 20);
+    assert.equal(out.manifestUpdated, true);
+    const pkg = JSON.parse(await readFile(path.join(wt, 'Packages', 'manifest.json'), 'utf8'));
+    assert.ok(pkg.dependencies[UNITY_GLTFAST_PACKAGE]);
+    const prompt = format3dModelsPromptBlock(out, { engine: 'unity' });
+    assert.match(prompt, /Art\/Models\/car_police/u);
+    assert.match(prompt, /Resources\.Load<GameObject>/u);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
 });
