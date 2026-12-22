@@ -47,14 +47,19 @@ test('same-run native A B A, switching model, soft cap, restart and ephemeral de
   }
   await step('agy','a');
   await step('codex','b');
-  await step('codex','c');
+  await step('codex','b');
   await step('agy','a');
-  nativeSessions=createNativeSessions({memoryStore});
+  assert.deepEqual(seen,[null,null,null,'agya']);
+  seen.length=0;
+  nativeSessions=createNativeSessions({memoryStore,persistCodex:true});
+  await step('codex','b');
+  await step('codex','c');
+  nativeSessions=createNativeSessions({memoryStore,persistCodex:true});
   await step('codex','b',true);
   await step('codex','b');
   await step('codex','b',false,{...run,id:'other'});
   await step('codex','b',false,run,false);
-  assert.deepEqual(seen,[null,null,null,'agya','codexb',null,null,null]);
+  assert.deepEqual(seen,[null,null,'codexb',null,null,null]);
 });
 test('mixed native interrupted writes cannot be silently retried',async()=>{
   const current={...run,status:'interrupted_recoverable',currentNodeId:'coding',executionMode:'brownfield',

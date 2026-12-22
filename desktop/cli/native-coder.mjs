@@ -96,7 +96,7 @@ function resumableEntry(seats,key,persisted){
 function createRoleMemory(memoryStore = null, persistCodex = false) {
   const seats = new Map();
   const busy = new Set();
-  const quiet = meta => !persistCodex && !meta?.reuseSession && meta?.executor === 'codex';
+  const quiet = meta => !persistCodex && meta?.executor === 'codex';
   const makeKey = (run, seatKey, meta) => run?.projectId && run?.id && seatKey
     ? JSON.stringify([run.projectId,run.id,seatKey,meta?.executor,meta?.model]) : null;
   return {
