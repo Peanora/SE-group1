@@ -1,9 +1,11 @@
-import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { isUtf8 } from 'node:buffer';
 import { readGitSnapshot, includeSource, privateName, cacheName, unsafeName } from '../../lib/runtime/git-snapshot.mjs';
 import { withProjectedExecutionWorkspace } from '../../lib/runtime/execution-workspace.mjs';
+import { readProjectManifest } from '../../lib/runtime/project-manifest.mjs';
+import { syncExternalAssetJunctions } from '../../lib/runtime/external-asset-pool.mjs';
 import {
   DEFAULT_BINARY_CHANGE_BUDGET_BYTES,
   DEFAULT_MAX_BINARY_ASSET_BYTES,
@@ -24,7 +26,25 @@ function checkEntry(name, stat) {
   }
 }
 
-async function snapshot(root, { source = false, signal } = {}) {
+async function isAllowedExternalLink(absolute, stat, allowedLinks) {
+  if (!stat.isSymbolicLink() || !allowedLinks?.size) return false;
+  const expected = allowedLinks.get(path.resolve(absolute));
+  if (!expected) return false;
+  const actual = await realpath(absolute).catch(() => null);
+  return actual === expected;
+}
+
+async function resolveAllowedLinkMap(paths) {
+  const map = new Map();
+  for (const raw of paths || []) {
+    const abs = path.resolve(raw);
+    const target = await realpath(abs).catch(() => null);
+    if (target) map.set(abs, target);
+  }
+  return map;
+}
+
+async function snapshot(root, { source = false, signal, allowedLinks = null } = {}) {
   const files = new Map();
   let count = 0;
   let bytes = 0;
@@ -42,6 +62,7 @@ async function snapshot(root, { source = false, signal } = {}) {
       if (++count > maxFiles) throw Error('原生工作区文件过多，请缩小项目范围。');
       const absolute = path.join(root, rel);
       const stat = await lstat(absolute);
+      if (await isAllowedExternalLink(absolute, stat, allowedLinks)) continue;
       checkEntry(name, stat);
       if (stat.isDirectory()) {
         if (!cacheName.test(name)) await visit(rel, depth + 1);
@@ -250,12 +271,36 @@ async function withSnapshot(before, signal, execute) {
   }
 }
 
+async function mountCopyExternalLinks(root, cwd, externalAssets, allowedSourceLinks) {
+  const copyLinkTargets = new Map();
+  if (!allowedSourceLinks.size) return copyLinkTargets;
+  const copyLinks = await syncExternalAssetJunctions(root, cwd, externalAssets);
+  await copyLinks.remount();
+  for (const [srcAbs, targetReal] of allowedSourceLinks) {
+    const rel = path.relative(root, srcAbs);
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      copyLinkTargets.set(path.resolve(cwd, rel), targetReal);
+    }
+  }
+  return copyLinkTargets;
+}
+
+async function unlinkCopyLinks(copyLinkTargets) {
+  for (const linkAbs of copyLinkTargets.keys()) {
+    const st = await lstat(linkAbs).catch(() => null);
+    if (st?.isSymbolicLink()) await unlink(linkAbs).catch(() => {});
+  }
+}
+
 // The CLI has exited before the second walk. Reject the entire change set
 // on a policy violation or a concurrent edit, before passing data to Taskflow.
 export async function withNativeCopy({ workspace, canWrite, allowBinaryAssets = false, maxBinaryAssetBytes }, signal, execute) {
   if (!workspace || !path.isAbsolute(workspace) || typeof canWrite !== 'function') throw Error('缺少原生编码工作区。');
   const root = await realpath(workspace);
-  const before = await snapshot(root, { source: true, signal });
+  const manifest = await readProjectManifest(root).catch(() => null);
+  const sourceLinks = await syncExternalAssetJunctions(root, root, manifest?.externalAssets);
+  const allowedSourceLinks = await resolveAllowedLinkMap(sourceLinks.skipResolvedPaths);
+  const before = await snapshot(root, { source: true, signal, allowedLinks: allowedSourceLinks });
   // Only the disposable copy gets a fail-fast runner. The host validates the original.
   const runner = 'scripts/run-unity-tests.mjs';
   const guarded = new Map(before);
@@ -263,17 +308,22 @@ export async function withNativeCopy({ workspace, canWrite, allowBinaryAssets = 
     guarded.set(runner, Buffer.from("console.error('TASKFLOW_HOST_ONLY: Unity tests run on the Taskflow host.'); process.exit(2);"));
   }
   return withSnapshot(guarded, signal, async cwd => {
-    const result = await execute(cwd);
-    signal?.throwIfAborted();
-    const after = await snapshot(cwd, { signal });
-    if (guarded.get(runner) !== before.get(runner) && !guarded.get(runner).equals(after.get(runner) || Buffer.alloc(0))) {
-      throw Error('不能在原生编码副本中改写宿主 Unity 验证入口。');
+    const copyLinkTargets = await mountCopyExternalLinks(root, cwd, manifest?.externalAssets, allowedSourceLinks);
+    try {
+      const result = await execute(cwd);
+      signal?.throwIfAborted();
+      const after = await snapshot(cwd, { signal, allowedLinks: copyLinkTargets });
+      if (guarded.get(runner) !== before.get(runner) && !guarded.get(runner).equals(after.get(runner) || Buffer.alloc(0))) {
+        throw Error('不能在原生编码副本中改写宿主 Unity 验证入口。');
+      }
+      const changes = collectChanges(guarded, after, canWrite, { allowBinaryAssets, maxBinaryAssetBytes });
+      const current = await snapshot(root, { source: true, signal, allowedLinks: allowedSourceLinks });
+      if (before.size !== current.size || [...before].some(([key, data]) => !current.get(key)?.equals(data))) {
+        throw Error('执行期间源文件发生变化，未导入原生变更。');
+      }
+      return { ...result, changes };
+    } finally {
+      await unlinkCopyLinks(copyLinkTargets);
     }
-    const changes = collectChanges(guarded, after, canWrite, { allowBinaryAssets, maxBinaryAssetBytes });
-    const current = await snapshot(root, { source: true, signal });
-    if (before.size !== current.size || [...before].some(([key, data]) => !current.get(key)?.equals(data))) {
-      throw Error('执行期间源文件发生变化，未导入原生变更。');
-    }
-    return { ...result, changes };
   });
 }
