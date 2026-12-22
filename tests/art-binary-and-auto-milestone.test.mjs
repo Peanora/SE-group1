@@ -371,3 +371,37 @@ test('gatherEnforcedPaths preserves supervisor-approved writePaths from prior re
   assert.ok(paths.includes('Assets/Scripts/Visuals/Resources/Shaders/StandaloneRetainedShaders.shadervariants'));
   assert.ok(paths.includes('Assets/Scripts/Visuals/Resources/Art/Generated/road_asphalt_neon.png'));
 });
+
+test('validateBrownfieldTestEvidence allows cross-Node-version viewing of already-released receipts on same OS/arch', async () => {
+  const { validateBrownfieldTestEvidence } = await import('../lib/agentic/workflow/brownfield-verification.mjs');
+  const commit = '2b1d88e6f5cc665aa5d15cc1e6287de2b21da79c';
+  const tree = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const testResult = {
+    ok: true,
+    actualExecuted: true,
+    exitCode: 0,
+    command: 'node scripts/run-unity-tests.mjs',
+    commitSha: commit,
+    treeSha: tree,
+    worktreeDirty: false,
+    environment: { platform: process.platform, arch: process.arch, nodeVersion: 'v22.21.0', cwd: '/tmp/wt' },
+  };
+  const released = validateBrownfieldTestEvidence(testResult, {
+    run: {
+      worktreePath: '/tmp/wt',
+      releaseReceipt: { verdict: 'passed', candidateCommit: commit },
+    },
+    bf: { headCommitSha: commit },
+    expectedCommand: 'node scripts/run-unity-tests.mjs',
+    currentEnvironment: { platform: process.platform, arch: process.arch, nodeVersion: 'v24.24.0', cwd: '/tmp/wt' },
+  });
+  assert.equal(released.ok, true, JSON.stringify(released.blockers));
+
+  const unreleased = validateBrownfieldTestEvidence(testResult, {
+    run: { worktreePath: '/tmp/wt' },
+    bf: { headCommitSha: commit },
+    expectedCommand: 'node scripts/run-unity-tests.mjs',
+    currentEnvironment: { platform: process.platform, arch: process.arch, nodeVersion: 'v24.24.0', cwd: '/tmp/wt' },
+  });
+  assert.equal(unreleased.ok, false);
+});
