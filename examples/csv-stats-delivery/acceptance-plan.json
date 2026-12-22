@@ -1,0 +1,421 @@
+{
+  "engine": "cli",
+  "cases": [
+    {
+      "id": "retained-1-CLI-001",
+      "name": "[REQ-001] 读取 CSV 并输出行数、列数和列名概览",
+      "args": [
+        "overview.csv"
+      ],
+      "setupFiles": [
+        {
+          "path": "overview.csv",
+          "content": "name,age,city\nAlice,30,Shanghai\nBob,25,Beijing\n"
+        }
+      ],
+      "expectedExitCode": 0,
+      "stdoutIncludes": [
+        "\"rowCount\": 2",
+        "\"columnCount\": 3",
+        "\"columns\"",
+        "\"name\"",
+        "\"age\"",
+        "\"city\""
+      ],
+      "stderrEmpty": true
+    },
+    {
+      "id": "retained-2-CLI-002",
+      "name": "[REQ-001] 正确解析带 BOM、引号内逗号和换行的 CSV",
+      "args": [
+        "quoted.csv"
+      ],
+      "setupFiles": [
+        {
+          "path": "quoted.csv",
+          "content": "﻿name,note\r\nAlice,\"hello, world\"\r\nBob,\"line one\nline two\"\r\n"
+        }
+      ],
+      "expectedExitCode": 0,
+      "stdoutIncludes": [
+        "\"rowCount\": 2",
+        "\"columnCount\": 2",
+        "\"name\"",
+        "\"note\""
+      ],
+      "stderrEmpty": true
+    },
+    {
+      "id": "retained-3-CLI-003",
+      "name": "[REQ-002] 使用长选项统计指定数字列",
+      "args": [
+        "scores.csv",
+        "--column",
+        "score"
+      ],
+      "setupFiles": [
+        {
+          "path": "scores.csv",
+          "content": "name,score\n甲,10\n乙,2.5\n丙,-3\n"
+        }
+      ],
+      "expectedExitCode": 0,
+      "stdoutIncludes": [
+        "\"rowCount\": 3",
+        "\"columnCount\": 2",
+        "\"statistics\"",
+        "\"column\": \"score\"",
+        "\"max\": 10",
+        "\"min\": -3",
+        "\"sum\": 9.5",
+        "\"average\": 3.1666666666666665"
+      ],
+      "stderrEmpty": true
+    },
+    {
+      "id": "retained-4-CLI-004",
+      "name": "[REQ-002] 使用短选项统计整数数字列",
+      "args": [
+        "amounts.csv",
+        "-c",
+        "amount"
+      ],
+      "setupFiles": [
+        {
+          "path": "amounts.csv",
+          "content": "item,amount\napple,4\npear,6\n"
+        }
+      ],
+      "expectedExitCode": 0,
+      "stdoutIncludes": [
+        "\"column\": \"amount\"",
+        "\"max\": 6",
+        "\"min\": 4",
+        "\"sum\": 10",
+        "\"average\": 5"
+      ],
+      "stderrEmpty": true
+    },
+    {
+      "id": "retained-5-CLI-005",
+      "name": "[REQ-003] help 选项显示命令行用法并成功退出",
+      "args": [
+        "--help"
+      ],
+      "expectedExitCode": 0,
+      "stdoutIncludes": [
+        "CSV 数据统计工具",
+        "用法:",
+        "--column",
+        "--help"
+      ],
+      "stderrEmpty": true
+    },
+    {
+      "id": "retained-6-CLI-006",
+      "name": "[REQ-002] 指定不存在的列时返回明确错误",
+      "args": [
+        "data.csv",
+        "--column",
+        "missing"
+      ],
+      "setupFiles": [
+        {
+          "path": "data.csv",
+          "content": "name,value\nA,1\n"
+        }
+      ],
+      "expectedExitCode": 1,
+      "stderrIncludes": [
+        "\"error\"",
+        "\"code\": \"COLUMN_NOT_FOUND\"",
+        "找不到列: missing"
+      ]
+    },
+    {
+      "id": "retained-7-CLI-007",
+      "name": "[REQ-002] 数字列包含非数字值时返回错误",
+      "args": [
+        "invalid-number.csv",
+        "-c",
+        "amount"
+      ],
+      "setupFiles": [
+        {
+          "path": "invalid-number.csv",
+          "content": "item,amount\napple,4\npear,nope\n"
+        }
+      ],
+      "expectedExitCode": 1,
+      "stderrIncludes": [
+        "\"error\"",
+        "\"code\": \"INVALID_NUMBER\""
+      ]
+    },
+    {
+      "id": "retained-8-CLI-008",
+      "name": "[REQ-001] 数据行列数与表头不一致时拒绝处理",
+      "args": [
+        "mismatch.csv"
+      ],
+      "setupFiles": [
+        {
+          "path": "mismatch.csv",
+          "content": "name,score\nAlice\n"
+        }
+      ],
+      "expectedExitCode": 1,
+      "stderrIncludes": [
+        "\"error\"",
+        "\"code\": \"COLUMN_COUNT_MISMATCH\"",
+        "第 2 行有 1 列，表头有 2 列"
+      ]
+    },
+    {
+      "id": "retained-9-CLI-009",
+      "name": "[REQ-001] CSV 包含未闭合引号时返回格式错误",
+      "args": [
+        "malformed.csv"
+      ],
+      "setupFiles": [
+        {
+          "path": "malformed.csv",
+          "content": "name,note\nAlice,\"broken\n"
+        }
+      ],
+      "expectedExitCode": 1,
+      "stderrIncludes": [
+        "\"error\"",
+        "\"code\": \"INVALID_CSV\"",
+        "未闭合的引号字段"
+      ]
+    },
+    {
+      "id": "retained-10-CLI-010",
+      "name": "[REQ-003] 未提供 CSV 文件参数时返回调用错误",
+      "args": [],
+      "expectedExitCode": 1,
+      "stderrIncludes": [
+        "\"error\"",
+        "\"code\": \"MISSING_FILE\""
+      ]
+    },
+    {
+      "id": "retained-11-CLI-011",
+      "name": "[REQ-002] 仅有表头而无数据时无法计算数字列统计",
+      "args": [
+        "header-only.csv",
+        "--column",
+        "amount"
+      ],
+      "setupFiles": [
+        {
+          "path": "header-only.csv",
+          "content": "item,amount\n"
+        }
+      ],
+      "expectedExitCode": 1,
+      "stderrIncludes": [
+        "\"error\"",
+        "\"code\": \"NO_DATA\""
+      ]
+    },
+    {
+      "id": "retained-12-CLI-012",
+      "name": "[REQ-001] 空 CSV 文件返回缺少表头错误",
+      "args": [
+        "empty.csv"
+      ],
+      "setupFiles": [
+        {
+          "path": "empty.csv",
+          "content": ""
+        }
+      ],
+      "expectedExitCode": 1,
+      "stderrIncludes": [
+        "\"error\"",
+        "\"code\": \"EMPTY_CSV\"",
+        "CSV 文件为空，缺少表头"
+      ]
+    },
+    {
+      "id": "retained-13-CLI-001",
+      "name": "[REQ-001] 读取 CSV 并输出行数、列数和列名概览",
+      "args": [
+        "overview.csv"
+      ],
+      "setupFiles": [
+        {
+          "path": "overview.csv",
+          "content": "name,age,city\nAlice,30,Shanghai\nBob,25,Beijing\n"
+        }
+      ],
+      "expectedExitCode": 0,
+      "stdoutIncludes": [
+        "\"rowCount\": 2",
+        "\"columnCount\": 3",
+        "\"columns\": [",
+        "\"name\"",
+        "\"age\"",
+        "\"city\""
+      ],
+      "stderrEmpty": true
+    },
+    {
+      "id": "retained-14-CLI-002",
+      "name": "[REQ-002] 使用长选项统计指定数字列",
+      "args": [
+        "scores.csv",
+        "--column",
+        "score"
+      ],
+      "setupFiles": [
+        {
+          "path": "scores.csv",
+          "content": "name,score\n甲,10\n乙,2.5\n丙,-3\n"
+        }
+      ],
+      "expectedExitCode": 0,
+      "stdoutIncludes": [
+        "\"rowCount\": 3",
+        "\"columnCount\": 2",
+        "\"column\": \"score\"",
+        "\"max\": 10",
+        "\"min\": -3",
+        "\"sum\": 9.5",
+        "\"average\": 3.1666666666666665"
+      ],
+      "stderrEmpty": true
+    },
+    {
+      "id": "retained-15-CLI-003",
+      "name": "[REQ-002] [REQ-003] 使用短选项统计数字列并以 JSON 输出结果",
+      "args": [
+        "amounts.csv",
+        "-c",
+        "amount"
+      ],
+      "setupFiles": [
+        {
+          "path": "amounts.csv",
+          "content": "item,amount\napple,4\npear,6\n"
+        }
+      ],
+      "expectedExitCode": 0,
+      "stdoutIncludes": [
+        "\"rowCount\": 2",
+        "\"columnCount\": 2",
+        "\"statistics\": {",
+        "\"column\": \"amount\"",
+        "\"max\": 6",
+        "\"min\": 4",
+        "\"sum\": 10",
+        "\"average\": 5"
+      ],
+      "stderrEmpty": true
+    },
+    {
+      "id": "retained-16-CLI-004",
+      "name": "[REQ-001] 正确解析 BOM、带逗号和换行的引号字段",
+      "args": [
+        "quoted.csv"
+      ],
+      "setupFiles": [
+        {
+          "path": "quoted.csv",
+          "content": "﻿name,note\r\nAlice,\"hello, world\"\r\nBob,\"line one\nline two\"\r\n"
+        }
+      ],
+      "expectedExitCode": 0,
+      "stdoutIncludes": [
+        "\"rowCount\": 2",
+        "\"columnCount\": 2",
+        "\"name\"",
+        "\"note\""
+      ],
+      "stderrEmpty": true
+    },
+    {
+      "id": "retained-17-CLI-005",
+      "name": "[REQ-002] 指定不存在的列时返回明确错误",
+      "args": [
+        "scores.csv",
+        "--column",
+        "missing"
+      ],
+      "setupFiles": [
+        {
+          "path": "scores.csv",
+          "content": "name,score\nAlice,10\n"
+        }
+      ],
+      "expectedExitCode": 1,
+      "stderrIncludes": [
+        "\"code\": \"COLUMN_NOT_FOUND\"",
+        "找不到列: missing"
+      ]
+    },
+    {
+      "id": "retained-18-CLI-006",
+      "name": "[REQ-002] 数字列包含非数字值时拒绝统计",
+      "args": [
+        "invalid-number.csv",
+        "-c",
+        "amount"
+      ],
+      "setupFiles": [
+        {
+          "path": "invalid-number.csv",
+          "content": "item,amount\napple,4\npear,nope\n"
+        }
+      ],
+      "expectedExitCode": 1,
+      "stderrIncludes": [
+        "\"code\": \"INVALID_NUMBER\""
+      ]
+    },
+    {
+      "id": "retained-19-CLI-007",
+      "name": "[REQ-001] CSV 数据行列数与表头不一致时返回错误",
+      "args": [
+        "mismatch.csv"
+      ],
+      "setupFiles": [
+        {
+          "path": "mismatch.csv",
+          "content": "name,score\nAlice\n"
+        }
+      ],
+      "expectedExitCode": 1,
+      "stderrIncludes": [
+        "\"code\": \"COLUMN_COUNT_MISMATCH\"",
+        "第 2 行有 1 列，表头有 2 列"
+      ]
+    },
+    {
+      "id": "retained-20-CLI-008",
+      "name": "[REQ-003] 未提供 CSV 文件参数时返回非零退出码和错误 JSON",
+      "args": [],
+      "expectedExitCode": 1,
+      "stderrIncludes": [
+        "\"code\": \"MISSING_FILE\""
+      ]
+    },
+    {
+      "id": "retained-21-CLI-009",
+      "name": "[REQ-003] help 选项显示命令用法并成功退出",
+      "args": [
+        "--help"
+      ],
+      "expectedExitCode": 0,
+      "stdoutIncludes": [
+        "CSV 数据统计工具",
+        "用法:",
+        "--column",
+        "--help"
+      ],
+      "stderrEmpty": true
+    }
+  ]
+}
