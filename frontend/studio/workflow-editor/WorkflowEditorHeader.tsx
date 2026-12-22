@@ -23,7 +23,7 @@ import {
   type LiveCheckIssue,
 } from '../workflow-editor-helpers';
 
-export type WorkflowPresetKind = 'standard' | 'fast' | 'strict_gates';
+export type WorkflowPresetKind = 'standard' | 'staged_mvp' | 'fast' | 'strict_gates';
 export type WorkflowEditorViewMode = 'canvas' | 'table';
 
 export interface WorkflowValidationSummary {
@@ -107,6 +107,7 @@ export function WorkflowEditorToolbar({
         </select>
 
         <div className="wf-tb-presets" role="group" aria-label="预设模板">
+          <button type="button" className="wf-tb-chip is-staged" onClick={() => onApplyPreset('staged_mvp')}>MVP 分阶段</button>
           <button type="button" className="wf-tb-chip" onClick={() => onApplyPreset('standard')}>标准 10 步</button>
           <button type="button" className="wf-tb-chip" onClick={() => onApplyPreset('fast')}>快速交付</button>
           <button type="button" className="wf-tb-chip" onClick={() => onApplyPreset('strict_gates')}>严格门禁</button>

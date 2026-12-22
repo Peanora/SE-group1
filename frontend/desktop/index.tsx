@@ -14,6 +14,7 @@ import {
   Files,
   FolderOpen,
   History,
+  Inbox,
   Trash2,
   GitCompare,
   GitFork,
@@ -75,8 +76,10 @@ import { useQuickChat } from './assistant/quick';
 import { MissingModel } from './assistant/ChatOptions';
 import { Welcome, Ideas } from './Welcome';
 import { CommandPalette, type CommandItem } from './CommandPalette';
+import { TranscriptNavigator } from './TranscriptNavigator';
 import { Elapsed } from './RunActivity';
 import { PanelDivider } from './PanelDivider';
+import type { WorkbenchInboxItem } from '../studio/types';
 import './styles.css';
 import './workspace.css';
 import './assistant/assistant.css';
@@ -91,6 +94,7 @@ const primaryTabs = [
 ] as const;
 
 const utilityTabs = [
+  ['inbox', '收件箱', Inbox],
   ['terminal', '终端', TerminalSquare],
   ['cli', 'CLI', SquareDashedBottomCode],
 ] as const;
@@ -193,6 +197,7 @@ function App({
   const [sourceName, setSourceName] = useState('');
   const [pending, setPending] = useState('');
   const [loading, setLoading] = useState(true);
+  const [inboxCount, setInboxCount] = useState(0);
   const dir = prefs.folders[pid || '_new'];
   const attached = useRef<HTMLInputElement>(null);
   const bottom = useRef<HTMLDivElement>(null);
@@ -259,6 +264,36 @@ function App({
   useEffect(() => {
     void loadModels();
   }, [loadModels]);
+
+  useEffect(() => {
+    let live = true;
+    const pollInbox = () => {
+      void studioApi.getWorkbenchInbox()
+        .then(res => { if (live) setInboxCount(res.counts.total); })
+        .catch(() => {});
+    };
+    pollInbox();
+    const timer = window.setInterval(pollInbox, 20_000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [pid, run?.updatedAt, status]);
+
+  const handleNavigateInbox = (item: WorkbenchInboxItem) => {
+    void perform(async () => {
+      if (item.projectId !== pid) {
+        await switchProject(item.projectId, false, true);
+      }
+      if (item.runId && item.runId !== run?.id) {
+        await ctx.selectRun(item.runId);
+      }
+      if (item.kind === 'ticket') {
+        showPane('bots');
+      } else if (item.kind === 'merge') {
+        setSurface('studio');
+      } else {
+        showPane('flow', item.stageId || '');
+      }
+    });
+  };
 
   const totalTurnCalls = useMemo(
     () => agent.turns.reduce((sum, t) => sum + t.calls.length, 0),
@@ -919,6 +954,20 @@ function App({
             <Search />
             搜索<kbd>Ctrl K</kbd>
           </button>
+          <button
+            className="sideAction"
+            onClick={() => showPane('inbox')}
+            disabled={busy}
+            data-testid="desktop-inbox-trigger"
+          >
+            <Inbox />
+            收件箱
+            {inboxCount > 0 && (
+              <span className="sideCountPill" aria-label={`${inboxCount} 项待处理`}>
+                {inboxCount}
+              </span>
+            )}
+          </button>
           <div className="sideHeading">
             <span>会话 {historyItems.length}</span>
             <button className="showTrash" type="button" title="会话回收站" aria-label="会话回收站"
@@ -1125,6 +1174,15 @@ function App({
               {!project ? (
                 <Welcome loading={loading} repo={projectName} />
               ) : (
+                <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+                <TranscriptNavigator
+                  messages={visibleMessages}
+                  turns={agent.turns}
+                  onInspectFile={(path) => {
+                    setOpenFilePath(path);
+                    showPane('files');
+                  }}
+                />
                 <div
                   className="scroll transcript"
                   onClickCapture={(e) => {
@@ -1200,10 +1258,14 @@ function App({
                               showPane('files');
                             }}
                             onOpenGraph={() => showPane('flow')}
+                            onQuoteReply={(quoted) => {
+                              setDraft((prev) => (prev.trim() ? `${prev.trim()}\n\n${quoted}` : quoted));
+                              input.current?.focus();
+                            }}
                             error={setError}
                           />
                         ) : (
-                          <div key={m.id} className={'message ' + m.role}>
+                          <div key={m.id} id={'msg-' + m.id} className={'message ' + m.role}>
                             {m.role === 'assistant' && (
                               <div className="speaker">
                                 <HanserMark size={20} />
@@ -1254,6 +1316,7 @@ function App({
                     )}
                     <div ref={bottom} />
                   </div>
+                </div>
                 </div>
               )}
 
@@ -1685,6 +1748,7 @@ function App({
                       setDraft((prev) => (prev.trim() ? `${prev.trim()}\n\n${text}` : text));
                       input.current?.focus();
                     }}
+                    onNavigateInbox={handleNavigateInbox}
                     onCatalogRefresh={() => void loadModels()}
                   />
                 </section>

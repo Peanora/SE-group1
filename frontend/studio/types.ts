@@ -1254,5 +1254,177 @@ export interface ProjectDetail extends ProjectSummary {
   runs: RunRecord[];
 }
 
+export interface BotGroupMessage {
+  id: string;
+  projectId: string;
+  roomId: string;
+  senderType: 'user' | 'bot' | 'system' | string;
+  senderId: string;
+  senderName: string;
+  content: string;
+  mentions: string[];
+  replyToId: string | null;
+  usage: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface WorkbenchInboxItem {
+  id: string;
+  kind: 'approval' | 'failed' | 'paused' | 'ticket' | 'merge' | string;
+  priority: 'urgent' | 'high' | 'normal' | 'info' | string;
+  projectId: string;
+  projectName: string;
+  runId: string | null;
+  stageId: string | null;
+  ticketId: string | null;
+  title: string;
+  summary: string;
+  status: string;
+  actionLabel: string;
+  updatedAt: string;
+}
+
+export interface WorkbenchInboxResponse {
+  generatedAt: string;
+  counts: { total: number; urgent: number; approval: number; failed: number; ticket: number; merge: number };
+  items: WorkbenchInboxItem[];
+}
+
+export interface WorkbenchOpsResponse {
+  generatedAt: string;
+  summary: {
+    totalProjects: number;
+    totalRuns: number;
+    activeRuns: number;
+    completedRuns: number;
+    deliveredRuns: number;
+    failedRuns: number;
+    deliveryRatePct: number | null;
+    unattendedDeliveredRuns: number;
+    unattendedRatePct: number | null;
+    reworkedRuns: number;
+    autoReworkRecovered: number;
+    autoReworkSuccessPct: number | null;
+    humanInterventions: number;
+    avgDurationMs: number | null;
+    totalCalls: number;
+    knownInputTokens: number;
+    knownOutputTokens: number;
+    cachedInputTokens: number;
+    cacheHitPct: number | null;
+    unknownUsageCalls: number;
+  };
+  gates: {
+    absolute: { status: 'healthy' | 'warning' | 'below_bar' | 'no_data' | string; targetPct: number; actualPct: number | null };
+    regression: { status: 'stable' | 'regressed' | 'no_baseline' | string; deltaPct: number | null; recentPct: number | null; baselinePct: number | null };
+  };
+  recentRuns: Array<{
+    projectId: string;
+    projectName: string;
+    runId: string;
+    status: string;
+    delivered: boolean;
+    unattended: boolean;
+    reworkRounds: number;
+    durationMs: number | null;
+    calls: number | null;
+    createdAt: string;
+  }>;
+}
+
+export interface VisualQaScreenshot {
+  path: string;
+  bytes: number;
+  sha256: string;
+  valid: boolean;
+  width: number;
+  height: number;
+  meanLuma: number;
+  lumaStdDev: number;
+  isBlankOrUniform: boolean;
+  dataUrl: string | null;
+}
+
+export interface VisualQaResponse {
+  available: boolean;
+  ok?: boolean;
+  reason?: string;
+  blankCount: number;
+  blockingIssues: string[];
+  screenshots: VisualQaScreenshot[];
+}
+
+export interface MergeQueueItem {
+  id: string;
+  projectId: string;
+  runId: string;
+  candidateRevisionId: string;
+  candidateCommitSha: string;
+  branchName: string;
+  targetBranch: string;
+  status: string;
+  fencingToken?: string;
+  lastError?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AutomationPolicy {
+  projectId?: string;
+  enabled: boolean;
+  killSwitch: boolean;
+  allowedEvents?: string[];
+  maxDailyRuns?: number;
+  requireHumanBeforeMerge?: boolean;
+}
+
+export interface AutomationSchedule {
+  id: string;
+  projectId: string;
+  name: string;
+  intervalSec: number;
+  requestedAction: string;
+  estimatedTokens?: number;
+  enabled: boolean;
+  lastRunAt?: string | null;
+  createdAt?: string;
+}
+
+export interface AutomationIntent {
+  id: string;
+  projectId: string;
+  source: string;
+  status: string;
+  summary?: string;
+  createdAt: string;
+}
+
+export interface AutomationHubResponse {
+  policy: AutomationPolicy;
+  schedules: AutomationSchedule[];
+  intents: AutomationIntent[];
+}
+
+export interface MicroIterateScopeResponse {
+  confirmedScopeId: string;
+  allowedWritePaths: string[];
+  expiresAt?: string;
+  invalidatesDownstream?: string[];
+}
+
 export type WorkspaceId = 'design' | 'orchestration' | 'verification' | 'delivery';
-export type StudioViewId = 'overview' | 'requirements' | 'meeting' | 'prd' | 'spec' | 'tasks' | 'workflow' | 'execution' | 'testing' | 'delivery' | 'trace';
+export type StudioViewId =
+  | 'overview'
+  | 'requirements'
+  | 'meeting'
+  | 'prd'
+  | 'spec'
+  | 'tasks'
+  | 'matrix'
+  | 'automation'
+  | 'workflow'
+  | 'execution'
+  | 'testing'
+  | 'delivery'
+  | 'trace'
+  | 'ops';

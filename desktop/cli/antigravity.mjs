@@ -2,6 +2,7 @@ import { StringDecoder } from 'node:string_decoder';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runProcess } from '../../lib/runtime/managed-process.mjs';
+import { detectLocalBlender } from '../../lib/runtime/blender-asset-pipeline.mjs';
 import { normalizeEffort } from './discovery-meta.mjs';
 import { ManagedReplyError } from '../../lib/core/managed-reply.mjs';
 
@@ -162,6 +163,11 @@ function nativeProcessEnv(cwd, env) {
   if (process.platform === 'win32') {
     next.PATH += ';' + [path.join(next.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0'),
       path.join(next.ProgramFiles, 'PowerShell', '7'), path.join(next.ProgramFiles, 'Git', 'cmd')].join(';');
+  }
+  const blender = detectLocalBlender();
+  if (blender.found && blender.path) {
+    next.BLENDER_PATH = blender.path;
+    next.PATH = `${next.PATH || ''}${path.delimiter}${path.dirname(blender.path)}`;
   }
   return next;
 }

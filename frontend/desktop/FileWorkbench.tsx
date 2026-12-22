@@ -18,24 +18,30 @@ import {
   FolderOpen,
   Globe,
   Image as ImageIcon,
+  MessageSquarePlus,
   Monitor,
   MonitorPlay,
   Music,
   Play,
+  Quote,
   RotateCw,
   Search,
   Send,
+  ShieldCheck,
   Smartphone,
   Sparkles,
   Square,
+  Trash2,
   WrapText,
   X,
 } from 'lucide-react';
 import { useRunContext } from '../studio/RunContext';
 import { studioApi } from '../studio/api';
+import type { MicroIterateScopeResponse } from '../studio/types';
 import { desktop, reason } from './bridge';
 import { MarkdownBody } from './MarkdownBody';
 import { agentCall, type AgentTurn, type FileItem } from './assistant/session';
+import './file-workbench-enhancements.css';
 
 type Entry = { name: string; folder: boolean };
 type Sheet = { name: string; rows: string[][]; count: number };
@@ -148,19 +154,134 @@ function useRead<T>(key: string, fn: () => Promise<T>) {
   return data?.key === key ? data : { key };
 }
 
-function CodeBlock({ text, wrap }: { text: string; wrap: boolean }) {
+export interface FileLineComment {
+  id: string;
+  path: string;
+  startLine: number;
+  endLine: number;
+  snippet: string;
+  comment: string;
+}
+
+function fileTabKey(f: OpenedFile): string {
+  return `${f.type}:${f.path}:${f.fileId || f.url || ''}`;
+}
+
+function CodeBlock({
+  text,
+  wrap,
+  filePath,
+  comments,
+  canComment,
+  onAddComment,
+  onDeleteComment,
+}: {
+  text: string;
+  wrap: boolean;
+  filePath: string;
+  comments: FileLineComment[];
+  canComment: boolean;
+  onAddComment: (item: Omit<FileLineComment, 'id'>) => void;
+  onDeleteComment: (id: string) => void;
+}) {
+  const [rangeStart, setRangeStart] = useState<number | null>(null);
+  const [rangeEnd, setRangeEnd] = useState<number | null>(null);
+  const [draft, setDraft] = useState('');
+
   if (text.length > 180000) {
     return <pre className={`source${wrap ? ' isWrap' : ''}`}>{text}</pre>;
   }
+  const lines = text.split('\n');
+  const fileComments = comments.filter(c => c.path === filePath);
+  const minSel = rangeStart != null && rangeEnd != null ? Math.min(rangeStart, rangeEnd) : null;
+  const maxSel = rangeStart != null && rangeEnd != null ? Math.max(rangeStart, rangeEnd) : null;
+
+  const handleLineClick = (lineNum: number, shiftKey: boolean) => {
+    if (!canComment) return;
+    if (shiftKey && rangeStart != null) {
+      setRangeEnd(lineNum);
+    } else if (rangeStart === lineNum && rangeEnd === lineNum) {
+      setRangeStart(null);
+      setRangeEnd(null);
+      setDraft('');
+    } else {
+      setRangeStart(lineNum);
+      setRangeEnd(lineNum);
+    }
+  };
+
+  const saveComment = () => {
+    const trimmed = draft.trim();
+    if (!trimmed || minSel == null || maxSel == null) return;
+    const snippet = lines.slice(minSel - 1, Math.min(maxSel, minSel + 3)).join('\n').slice(0, 240);
+    onAddComment({ path: filePath, startLine: minSel, endLine: maxSel, snippet, comment: trimmed });
+    setRangeStart(null);
+    setRangeEnd(null);
+    setDraft('');
+  };
+
   return (
-    <pre className={`source${wrap ? ' isWrap' : ''}`}>
-      {text.split('\n').map((line, i) => (
-        <span key={i}>
-          <em>{i + 1}</em>
-          {line || ' '}
-        </span>
-      ))}
-    </pre>
+    <div className={`source${wrap ? ' isWrap' : ''}`}>
+      {lines.map((line, idx) => {
+        const lineNum = idx + 1;
+        const selected = minSel != null && maxSel != null && lineNum >= minSel && lineNum <= maxSel;
+        const lineNotes = fileComments.filter(c => c.endLine === lineNum);
+        const hasComment = fileComments.some(c => lineNum >= c.startLine && lineNum <= c.endLine);
+        return (
+          <div key={idx}>
+            <div className={`fwCodeRow${selected ? ' isSelected' : ''}${hasComment ? ' hasComment' : ''}`}>
+              <button
+                type="button"
+                className="fwLineBtn"
+                title={canComment ? `点击评注第 ${lineNum} 行（按住 Shift 点击可选区间）` : `第 ${lineNum} 行`}
+                onClick={e => handleLineClick(lineNum, e.shiftKey)}
+              >
+                {lineNum}
+              </button>
+              <code className="fwCodeText">{line || ' '}</code>
+            </div>
+            {lineNotes.map(note => (
+              <div key={note.id} className="fwInlineCommentCard">
+                <span>
+                  <strong>
+                    L{note.startLine}{note.endLine > note.startLine ? `–L${note.endLine}` : ''}
+                  </strong>{' '}
+                  {note.comment}
+                </span>
+                <button type="button" className="fwTabClose" title="删除评论" onClick={() => onDeleteComment(note.id)}>
+                  <Trash2 size={12} />
+                </button>
+              </div>
+            ))}
+            {maxSel === lineNum && minSel != null && (
+              <div className="fwInlineCommentBox">
+                <div>
+                  <strong>
+                    评注 {filePath} · L{minSel}{maxSel > minSel ? `–L${maxSel}` : ''}
+                  </strong>
+                  <small style={{ marginLeft: 8, opacity: 0.7 }}>提示：Shift+点击其他行号可扩展区间</small>
+                </div>
+                <textarea
+                  rows={2}
+                  autoFocus
+                  value={draft}
+                  onChange={e => setDraft(e.target.value)}
+                  placeholder="输入针对这段代码的修改建议或疑问…"
+                />
+                <div className="fwInlineCommentActions">
+                  <button type="button" className="minor" onClick={() => { setRangeStart(null); setRangeEnd(null); setDraft(''); }}>
+                    取消
+                  </button>
+                  <button type="button" className="minor isPrimary" disabled={!draft.trim()} onClick={saveComment}>
+                    <MessageSquarePlus size={12} /> 保存行评
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -422,8 +543,39 @@ export function FileWorkbench({
   onComposeFeedback?: (formattedPrompt: string) => void;
 }) {
   const { project, currentRun: run, automatic, refreshCurrentRun } = useRunContext();
-  const [file, setFile] = useState<OpenedFile>();
+  const [openTabs, setOpenTabs] = useState<OpenedFile[]>([]);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [lineComments, setLineComments] = useState<FileLineComment[]>([]);
+  const [scopePreview, setScopePreview] = useState<MicroIterateScopeResponse | null>(null);
+  const [scopeBusy, setScopeBusy] = useState(false);
   const [version, reload] = useState(0);
+
+  const file = useMemo(
+    () => (activeKey ? openTabs.find(t => fileTabKey(t) === activeKey) : undefined),
+    [openTabs, activeKey],
+  );
+
+  const setFile = (next: OpenedFile | undefined) => {
+    if (!next) {
+      setActiveKey(null);
+      return;
+    }
+    const key = fileTabKey(next);
+    setOpenTabs(prev => (prev.some(t => fileTabKey(t) === key) ? prev : [...prev.slice(-11), next]));
+    setActiveKey(key);
+  };
+
+  const closeTab = (key: string) => {
+    setOpenTabs(prev => {
+      const idx = prev.findIndex(t => fileTabKey(t) === key);
+      const nextList = prev.filter(t => fileTabKey(t) !== key);
+      if (activeKey === key) {
+        const fallback = nextList[Math.max(0, idx - 1)] ?? nextList[0];
+        setActiveKey(fallback ? fileTabKey(fallback) : null);
+      }
+      return nextList;
+    });
+  };
   const [filter, setFilter] = useState('');
   const [category, setCategory] = useState<'all' | 'outputs' | 'disk' | 'web' | 'docs'>('all');
   const [renderMode, setRenderMode] = useState<'preview' | 'source'>('preview');
@@ -461,6 +613,43 @@ export function FileWorkbench({
     setDesignMode(false);
     setSelectedEl(null);
     setDesignNote('');
+  };
+
+  const handleDispatchLineComments = async (withScope: boolean) => {
+    if (!lineComments.length || !onComposeFeedback) return;
+    let scopeHeader = '';
+    if (withScope && project && run) {
+      setScopeBusy(true);
+      setPreviewError('');
+      try {
+        const res = await studioApi.proposeMicroIterateScope(project.id, run.id, {
+          candidatePaths: [...new Set(lineComments.map(c => c.path))],
+          annotations: lineComments.map(c => ({
+            path: c.path,
+            line: c.startLine,
+            endLine: c.endLine,
+            comment: c.comment,
+          })),
+        });
+        setScopePreview(res);
+        scopeHeader = `[micro-iterate confirmedScopeId=${res.confirmedScopeId} allowedPaths=${res.allowedWritePaths.join(', ')}]\n`;
+      } catch (e) {
+        setPreviewError('微调作用域预检失败（已改用普通反馈格式）：' + reason(e));
+      } finally {
+        setScopeBusy(false);
+      }
+    }
+    const lines = [
+      `${scopeHeader}请针对以下 ${lineComments.length} 处源码行级评论进行定向微调：`,
+      '',
+      ...lineComments.flatMap((c, i) => [
+        `${i + 1}. \`${c.path}\`:L${c.startLine}${c.endLine > c.startLine ? `-L${c.endLine}` : ''}`,
+        c.snippet ? `   代码参考：\`${c.snippet.split('\n')[0].trim().slice(0, 140)}\`` : '',
+        `   修改意见：${c.comment}`,
+      ].filter(Boolean)),
+    ];
+    onComposeFeedback(lines.join('\n'));
+    setLineComments([]);
   };
 
   const livePreviewUrl = automatic?.preview?.url ?? null;
@@ -647,6 +836,38 @@ export function FileWorkbench({
 
     return (
       <div className="fwViewer">
+        {openTabs.length > 0 && (
+          <div className="fwTabBar" role="tablist" aria-label="已打开文件标签">
+            {openTabs.map(t => {
+              const key = fileTabKey(t);
+              const isAct = key === activeKey;
+              const shortName = t.path.split(/[\\/]/).at(-1) || t.path;
+              return (
+                <div key={key} className={`fwTabItem${isAct ? ' isActive' : ''}`}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isAct}
+                    className="fwTabLabel"
+                    style={{ border: 0, background: 'transparent', color: 'inherit', padding: 0, cursor: 'pointer' }}
+                    title={t.path}
+                    onClick={() => setActiveKey(key)}
+                  >
+                    {shortName}
+                  </button>
+                  <button
+                    type="button"
+                    className="fwTabClose"
+                    aria-label={`关闭 ${shortName}`}
+                    onClick={() => closeTab(key)}
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
         <div className="fwBar">
           <button type="button" onClick={() => setFile(undefined)} title="返回文件列表">
             <ChevronLeft />
@@ -654,6 +875,15 @@ export function FileWorkbench({
           <Icon className="fwBarIcon" />
           <span className="fwBarPath" title={file.path}>{file.path}</span>
           {asset?.size != null && <small className="fwBarSize mono">{fmtSize(asset.size)}</small>}
+          {onComposeFeedback && (
+            <button
+              type="button"
+              title="将此文件路径引用到主对话"
+              onClick={() => onComposeFeedback(`请结合文件 \`${file.path}\` 协助处理：`)}
+            >
+              <Quote size={13} />
+            </button>
+          )}
 
           {isPreviewable && (
             <div className="fwSeg" role="tablist" aria-label="显示模式">
@@ -770,6 +1000,54 @@ export function FileWorkbench({
           </button>
         </div>
 
+        {file.path.includes('/') && (
+          <div className="fwBreadcrumbs" aria-label="文件路径面包屑">
+            {file.path.split('/').map((seg, idx, arr) => (
+              <span key={idx}>
+                {idx > 0 && ' / '}
+                {idx === arr.length - 1 ? <strong>{seg}</strong> : seg}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {lineComments.length > 0 && onComposeFeedback && (
+          <div className="fwCommentBar" data-testid="file-line-comments-bar">
+            <span>已累积 {lineComments.length} 条源码行评</span>
+            <div className="grow" />
+            <button type="button" className="minor" onClick={() => setLineComments([])}>清空</button>
+            {run && (
+              <button
+                type="button"
+                className="minor"
+                disabled={scopeBusy}
+                onClick={() => void handleDispatchLineComments(true)}
+                title="调用后端 /micro-iterate/scope 签发受控微调作用域后回传"
+              >
+                <ShieldCheck size={12} /> {scopeBusy ? '签发中…' : '签发微调作用域并回传'}
+              </button>
+            )}
+            <button type="button" className="minor isPrimary" onClick={() => void handleDispatchLineComments(false)}>
+              <Send size={12} /> 引用回对话
+            </button>
+          </div>
+        )}
+
+        {scopePreview && (
+          <div className="fwScopeBanner" data-testid="micro-iterate-scope-banner">
+            <strong>
+              <ShieldCheck size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />
+              已签发受控微调作用域：{scopePreview.confirmedScopeId}
+            </strong>
+            <small className="mono">
+              授权写入范围：{scopePreview.allowedWritePaths.join('、') || '按评论文件限定'}
+              {scopePreview.invalidatesDownstream?.length
+                ? ` · 修改后将自动作废下游：${scopePreview.invalidatesDownstream.join('、')}`
+                : ''}
+            </small>
+          </div>
+        )}
+
         {previewError && <p className="inset alert">{previewError}</p>}
 
         {selectedEl && (
@@ -863,7 +1141,15 @@ export function FileWorkbench({
             {asset.size != null && <small className="mono">{fmtSize(asset.size)}</small>}
           </div>
         ) : (
-          <CodeBlock text={formattedText ?? ''} wrap={wrap} />
+          <CodeBlock
+            text={formattedText ?? ''}
+            wrap={wrap}
+            filePath={file.path}
+            comments={lineComments}
+            canComment={Boolean(onComposeFeedback)}
+            onAddComment={item => setLineComments(prev => [...prev, { ...item, id: `lc-${Date.now()}-${prev.length}` }])}
+            onDeleteComment={id => setLineComments(prev => prev.filter(c => c.id !== id))}
+          />
         )}
 
         {asset?.truncated && !(asset.kind === 'html' && renderMode === 'preview') && (

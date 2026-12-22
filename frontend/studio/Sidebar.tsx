@@ -25,14 +25,15 @@ import type {
 
 export function BrandMark() {
   return (
-    <svg className="tf-mark" width="30" height="30" viewBox="0 0 36 36" aria-hidden="true">
-      <rect x="1" y="1" width="34" height="34" rx="10" fill="currentColor" />
-      <g stroke="white" strokeWidth="2.6" strokeLinecap="round" fill="none">
-        <path d="M9 10h2c7 0 6 8 13 8h2M9 26h2c5 0 5-4 9-7" />
-        <path d="M9 18h4" opacity=".65" />
-      </g>
-      <circle cx="26" cy="18" r="3" fill="white" />
-    </svg>
+    <img
+      src="/hanser-icon.png"
+      alt=""
+      aria-hidden="true"
+      width={30}
+      height={30}
+      className="tf-mark hanserMark"
+      style={{ borderRadius: '22%', objectFit: 'cover', flexShrink: 0 }}
+    />
   );
 }
 
@@ -114,7 +115,7 @@ export function Sidebar({
       <div className="st-sidebar-brand">
         <a href="/" className="st-brand-link">
           <BrandMark />
-          <strong>Taskflow</strong>
+          <strong>HANSER</strong>
         </a>
         <button type="button" className="st-icon-btn st-mobile-only" onClick={onCloseMobile} aria-label="关闭菜单">
           <X size={16} />

@@ -349,15 +349,28 @@ export function iconForWorkflowNode(node: WorkflowNodeConfig): { icon: typeof Fi
 
 export const WF_NODE_W = 208;
 export const WF_NODE_H = 104;
+export const WF_CODING_STAGED_W = 720;
+export const WF_CODING_STAGED_H = 172;
+
+export function nodeDimensionsFor(
+  nodeId: string,
+  executionMode: ExecutionMode = 'greenfield',
+): { width: number; height: number } {
+  if (nodeId === 'coding' && executionMode === 'greenfield') {
+    return { width: WF_CODING_STAGED_W, height: WF_CODING_STAGED_H };
+  }
+  return { width: WF_NODE_W, height: WF_NODE_H };
+}
 
 /**
  * Compute phase-grouped, readable auto-layout positions so nodes stay grouped in their
- * real workflow zones (Pre-Design -> Dev -> Verify/Release) at ~90-100% zoom without
- * horizontal squishing.
+ * real workflow zones (Pre-Design -> Staged MVP/Branch Dev -> Verify/Release) at ~90-100%
+ * zoom without horizontal squishing.
  */
 export function computeWorkflowPositions(
   nodes: WorkflowNodeConfig[],
   serverLayers?: string[][] | undefined,
+  executionMode: ExecutionMode = 'greenfield',
 ): Record<string, { x: number; y: number }> {
   const byId = new Map(nodes.map(n => [n.id, n]));
   const topo = topologicalLayers(byId);
@@ -397,7 +410,25 @@ export function computeWorkflowPositions(
   };
 
   placeZone(preIds, 3);
-  placeZone(devIds, 3);
+  if (devIds.length) {
+    if (executionMode === 'greenfield' && devIds.includes('coding')) {
+      map.coding = { x: 28, y: cursorY };
+      cursorY += WF_CODING_STAGED_H + 26;
+      const extras = devIds.filter(id => id !== 'coding');
+      if (extras.length) {
+        extras.forEach((id, idx) => {
+          const r = Math.floor(idx / 3);
+          const c = idx % 3;
+          map[id] = { x: 28 + c * colStep, y: cursorY + r * subRowStep };
+        });
+        cursorY += Math.ceil(extras.length / 3) * subRowStep + zoneGap;
+      } else {
+        cursorY += zoneGap - 26;
+      }
+    } else {
+      placeZone(devIds, 3);
+    }
+  }
   placeZone(verifyIds, 3);
 
   return map;
@@ -624,12 +655,20 @@ export function createCustomNodeTemplate(
 
 export function applyPresetToDraft(
   draft: WorkflowGraphDraft,
-  preset: 'standard' | 'fast' | 'strict_gates',
+  preset: 'standard' | 'fast' | 'strict_gates' | 'staged_mvp',
 ): WorkflowGraphDraft {
   const optionalFastSkip = new Set(['meeting', 'planning', 'design_review']);
   const strictGateIds = new Set(['meeting', 'design_review', 'review']);
 
   const nodes = draft.nodes.map(n => {
+    if (preset === 'staged_mvp') {
+      return {
+        ...n,
+        title: n.id === 'coding' ? 'MVP 基线 → 切分支分阶段并行研发' : n.title,
+        enabled: draft.executionMode === 'brownfield' && n.id === 'e2e_test' ? false : true,
+        requireHumanApproval: n.id === 'meeting' && draft.executionMode !== 'brownfield',
+      };
+    }
     if (preset === 'standard') {
       return {
         ...n,
@@ -652,5 +691,5 @@ export function applyPresetToDraft(
       requireHumanApproval: strictGateIds.has(n.id),
     };
   });
-  return { ...draft, nodes };
+  return { ...draft, ...(preset === 'staged_mvp' ? { enableCrossCritique: true } : {}), nodes };
 }

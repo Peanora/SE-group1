@@ -3,13 +3,19 @@ import type {
   AppProfile,
   ArchiveManifest,
   AuditEventRecord,
+  AutomationHubResponse,
+  AutomationPolicy,
+  AutomationSchedule,
   AutomaticDeliveryStatus,
+  BotGroupMessage,
   CheckpointRecord,
   CommandTrustStatus,
   ExecutionMode,
   GitRepoInspection,
   HealthInfo,
   HumanDecisionRequest,
+  MergeQueueItem,
+  MicroIterateScopeResponse,
   NodePromptEntry,
   NodeTrace,
   ProjectDetail,
@@ -26,6 +32,9 @@ import type {
   RunRecord,
   RuntimeEnvironmentInfo,
   StackCatalogSnapshot,
+  VisualQaResponse,
+  WorkbenchInboxResponse,
+  WorkbenchOpsResponse,
   WorkflowDraftResponse,
   WorkflowGraphDraft,
   WorkflowModelSelection,
@@ -261,6 +270,80 @@ export const studioApi = {
   ) =>
     requestJson<{ ticket: CollaborationTicket; notifiedBots: string[]; board: CollaborationBoard }>(
       `/api/projects/${encodeURIComponent(projectId)}/collaboration/tickets/${encodeURIComponent(ticketId)}/adjudicate`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  getBotGroupRoom: (projectId: string, roomId = 'default') =>
+    requestJson<{ roomId: string; bots: ResidentBotSeat[]; messages: BotGroupMessage[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/roster/group?roomId=${encodeURIComponent(roomId)}`,
+      { cache: 'no-store' },
+    ),
+  postBotGroupChat: (
+    projectId: string,
+    payload: { prompt: string; mentions?: string[]; confirmed?: boolean; recordOnly?: boolean; roomId?: string },
+  ) =>
+    requestJson<{ roomId: string; userMessage: BotGroupMessage; replies: BotGroupMessage[]; messages: BotGroupMessage[]; bots: ResidentBotSeat[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/roster/group/chat`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  distillBotGroup: (
+    projectId: string,
+    payload: { roomId?: string; title?: string; category?: string; summary?: string; modulePath?: string } = {},
+  ) =>
+    requestJson<{ memory: ProjectMemoryEntry }>(
+      `/api/projects/${encodeURIComponent(projectId)}/roster/group/distill`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  getWorkbenchInbox: () =>
+    requestJson<WorkbenchInboxResponse>('/api/workbench/inbox', { cache: 'no-store' }),
+  getWorkbenchOps: () =>
+    requestJson<WorkbenchOpsResponse>('/api/workbench/ops', { cache: 'no-store' }),
+  getVisualQa: (projectId: string, runId: string) =>
+    requestJson<VisualQaResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/visual-qa`,
+      { cache: 'no-store' },
+    ),
+  listMergeQueue: (projectId: string) =>
+    requestJson<{ items: MergeQueueItem[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/merge-queue`,
+      { cache: 'no-store' },
+    ),
+  enqueueMergeQueue: (projectId: string, payload: { runId: string; targetBranch?: string }) =>
+    requestJson<{ item: MergeQueueItem }>(
+      `/api/projects/${encodeURIComponent(projectId)}/merge-queue`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  cancelMergeQueueItem: (projectId: string, itemId: string) =>
+    requestJson<{ item: MergeQueueItem }>(
+      `/api/projects/${encodeURIComponent(projectId)}/merge-queue/${encodeURIComponent(itemId)}/cancel`,
+      { method: 'POST', body: '{}' },
+    ),
+  getAutomationHub: (projectId: string) =>
+    requestJson<AutomationHubResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/automation`,
+      { cache: 'no-store' },
+    ),
+  updateAutomationPolicy: (projectId: string, policy: Partial<AutomationPolicy>) =>
+    requestJson<{ policy: AutomationPolicy }>(
+      `/api/projects/${encodeURIComponent(projectId)}/automation/policy`,
+      { method: 'PUT', body: JSON.stringify(policy) },
+    ),
+  setAutomationKillSwitch: (projectId: string, active: boolean) =>
+    requestJson<{ active: boolean; policy?: AutomationPolicy }>(
+      `/api/projects/${encodeURIComponent(projectId)}/automation/kill-switch`,
+      { method: 'POST', body: JSON.stringify({ active }) },
+    ),
+  createAutomationSchedule: (projectId: string, payload: { name: string; intervalSec: number; requestedAction: string; enabled?: boolean }) =>
+    requestJson<{ schedule: AutomationSchedule }>(
+      `/api/projects/${encodeURIComponent(projectId)}/automation/schedules`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  proposeMicroIterateScope: (
+    projectId: string,
+    runId: string,
+    payload: { candidatePaths?: string[]; annotations?: unknown[]; designSelections?: unknown[] },
+  ) =>
+    requestJson<MicroIterateScopeResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/micro-iterate/scope`,
       { method: 'POST', body: JSON.stringify(payload) },
     ),
   listCheckpoints: (projectId: string, runId: string) =>

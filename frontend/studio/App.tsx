@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ChevronRight, Download, Menu, Play, Plus, RefreshCw, Search, Square, X } from 'lucide-react';
+import { ArrowLeft, ChevronRight, Download, Inbox, Menu, Play, Plus, RefreshCw, Search, Square, X } from 'lucide-react';
 import { formatTime, studioApi } from './api';
 import { canDownload } from './delivery';
 import { NewProjectModal, StartDeliveryModal } from './Modals';
@@ -12,11 +12,15 @@ import { useRunMutation } from './useRunMutation';
 import { resolvePrdDraftToken, useStudioActions } from './useStudioActions';
 import { FluidFlowCanvas } from './FluidFlowCanvas';
 import { TaskDagView } from './TaskDagView';
+import { AgentMatrixView } from './AgentMatrixView';
+import { AutomationHubPanel } from './AutomationHubPanel';
+import { OpsDashboardView } from './OpsDashboardView';
+import { UnifiedInboxPanel } from './UnifiedInboxPanel';
 import { WorkflowEditorPanel } from './WorkflowEditorPanel';
 import { ExecutionView, RequirementsSpecView, TraceView } from './Views';
 import { ALL_VIEW_LABELS, WORKSPACES, subTabsForView, viewForStage, workspaceForView } from './workspace-nav';
 import type { ConfirmOptions } from './ConfirmModal';
-import type { RunRecord, StudioViewId, WorkspaceId, WorkflowVersionRecord } from './types';
+import type { RunRecord, StudioViewId, WorkbenchInboxItem, WorkspaceId, WorkflowVersionRecord } from './types';
 
 type InspectorTabId = 'logs' | 'artifacts' | 'context' | 'evidence' | 'discussion';
 
@@ -137,6 +141,36 @@ function WorkspaceMain({
       />
     );
   }
+  if (view === 'matrix') {
+    return (
+      <AgentMatrixView
+        run={ctx.currentRun}
+        automatic={ctx.automatic}
+        sseEvents={ctx.sseEvents}
+        onSelectStage={selectStage}
+        onSelectTask={() => setView('tasks')}
+      />
+    );
+  }
+  if (view === 'automation') {
+    return (
+      <AutomationHubPanel
+        projectId={ctx.project.id}
+        currentRun={ctx.currentRun}
+        onToast={showToast}
+      />
+    );
+  }
+  if (view === 'ops') {
+    return (
+      <OpsDashboardView
+        currentRun={ctx.currentRun}
+        onOpenProjectRun={(projectId, runId) => {
+          void ctx.loadProject(projectId, runId).then(() => setView('delivery'));
+        }}
+      />
+    );
+  }
   if (view === 'trace') return <TraceView run={ctx.currentRun} automatic={ctx.automatic} />;
 
   return (
@@ -203,6 +237,7 @@ function StudioShell({
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
+  const [inboxOpen, setInboxOpen] = useState(false);
   const [focusTaskId, setFocusTaskId] = useState<string | null>(null);
 
   const closeDeliveryModal = useCallback(() => { setDeliveryModalOpen(false); setLaunchVersion(null); }, []);
@@ -293,6 +328,16 @@ function StudioShell({
     return q ? list.filter(c => `${c.group} ${c.label} ${c.hint || ''}`.toLowerCase().includes(q)).slice(0, 14) : list.slice(0, 12);
   }, [ctx, paletteQuery, setView]);
 
+  const handleStudioInboxNavigate = useCallback((item: WorkbenchInboxItem) => {
+    setInboxOpen(false);
+    void ctx.loadProject(item.projectId, item.runId || undefined).then(() => {
+      if (item.kind === 'merge') setView('automation');
+      else if (item.stageId === 'meeting') setView('meeting');
+      else if (item.stageId) selectStage(item.stageId);
+      else setView('execution');
+    });
+  }, [ctx, selectStage, setView]);
+
   const sharedOverlays = (
     <>
       <NewProjectModal
@@ -306,6 +351,13 @@ function StudioShell({
       <StartDeliveryModal previous={ctx.currentRun} appProfile={ctx.project?.appProfile} requirements={ctx.project?.source?.content ?? ctx.project?.source?.text ?? ''} open={deliveryModalOpen} busy={busy} health={ctx.health} projectId={ctx.project?.id} launchVersion={launchVersion} onClose={closeDeliveryModal} onStart={actions.handleStartDelivery} />
       <ConfirmModal options={confirmState} onResolve={settleConfirm} />
       <CommandPalette open={paletteOpen} query={paletteQuery} commands={paletteCommands} onQueryChange={setPaletteQuery} onClose={() => { setPaletteOpen(false); setPaletteQuery(''); }} />
+      {inboxOpen && (
+        <div className="st-modal-backdrop" role="presentation" onClick={() => setInboxOpen(false)}>
+          <div className="st-modal" style={{ width: 'min(620px, 94vw)', maxHeight: '84vh', overflow: 'auto', padding: 16 }} role="dialog" aria-modal="true" aria-label="统一收件箱" onClick={e => e.stopPropagation()}>
+            <UnifiedInboxPanel onNavigate={handleStudioInboxNavigate} onClose={() => setInboxOpen(false)} />
+          </div>
+        </div>
+      )}
       {toastMsg && <div className="st-toast" role="status">{toastMsg}</div>}
     </>
   );
@@ -405,6 +457,9 @@ function StudioShell({
             )}
           </div>
           <div className="st-topbar-right">
+            <button type="button" className="st-btn st-btn-ghost st-btn-sm" onClick={() => setInboxOpen(true)} title="跨项目统一收件箱" data-testid="studio-inbox-trigger">
+              <Inbox size={13} /><span>收件箱</span>
+            </button>
             <button type="button" id="open-command-palette" className="st-btn st-btn-ghost st-btn-sm st-search-trigger" onClick={() => { setPaletteOpen(true); setPaletteQuery(''); }} title="全局检索 (Ctrl+K)">
               <Search size={13} /><span>检索</span><kbd>Ctrl K</kbd>
             </button>

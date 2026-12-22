@@ -38,7 +38,7 @@ export const WORKSPACES: WorkspaceNavDef[] = [
     shortLabel: '执行编排',
     defaultView: 'execution',
     icon: GitBranch,
-    views: ['execution', 'tasks', 'workflow'],
+    views: ['execution', 'tasks', 'matrix', 'automation', 'workflow'],
   },
   {
     id: 'verification',
@@ -54,7 +54,7 @@ export const WORKSPACES: WorkspaceNavDef[] = [
     shortLabel: '交付复盘',
     defaultView: 'delivery',
     icon: PackageCheck,
-    views: ['delivery', 'trace'],
+    views: ['delivery', 'trace', 'ops'],
   },
 ];
 
@@ -68,6 +68,8 @@ export const WORKSPACE_SUBTABS: Record<WorkspaceId, SubTabDef[]> = {
   orchestration: [
     { id: 'execution', label: '执行进度', deliveryStep: 'coding' },
     { id: 'tasks', label: '任务编排图', deliveryStep: 'plan' },
+    { id: 'matrix', label: '多 Agent 监控矩阵', deliveryStep: 'matrix' },
+    { id: 'automation', label: '合并队列与自动化', deliveryStep: 'automation' },
   ],
   verification: [
     { id: 'testing', label: '接口 · E2E · 代码审查', deliveryStep: 'testing' },
@@ -75,6 +77,7 @@ export const WORKSPACE_SUBTABS: Record<WorkspaceId, SubTabDef[]> = {
   delivery: [
     { id: 'delivery', label: '交付总览与产物', deliveryStep: 'delivery' },
     { id: 'trace', label: '需求追踪与度量', deliveryStep: 'trace', workspaceView: 'trace' },
+    { id: 'ops', label: '工程运营仪表盘', deliveryStep: 'ops', workspaceView: 'ops' },
   ],
 };
 
@@ -86,10 +89,13 @@ export const ALL_VIEW_LABELS: Record<StudioViewId, string> = {
   spec: '设计规格',
   execution: '执行进度',
   tasks: '任务编排图',
+  matrix: '多 Agent 监控矩阵',
+  automation: '合并队列与自动化',
   workflow: '工作流配置',
   testing: '测试与审查',
   delivery: '交付与复盘',
   trace: '运行复盘',
+  ops: '工程运营仪表盘',
 };
 
 export function workspaceForView(view: StudioViewId): WorkspaceId {

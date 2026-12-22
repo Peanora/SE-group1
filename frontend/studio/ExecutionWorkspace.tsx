@@ -23,6 +23,7 @@ import { NodeInspector } from './NodeInspector';
 import { deriveDiagnostics, DiagnosticActionCard } from './DiagnosticActionCard';
 import { DeliverySummaryPanel } from './DeliverySummaryPanel';
 import { UniversalDeliveryCard } from './UniversalDeliveryCard';
+import { VisualQaGallery } from './VisualQaGallery';
 import { TestReportPanel, type ReportRetry } from './panels/TestReportPanel';
 import { ArchiveManifestCard, BrownfieldDiffCard, IterateCard, PreviewBanner, RunUsageArchive } from './DeliveryArtifactsCard';
 import { analyzeRunDiagnosis, stagePhrase, type RunDiagnosisModel } from './failure-diagnosis';
@@ -565,6 +566,9 @@ export function ExecutionView({
       {view === 'testing' && run.coordination && <StageBoard run={run} key={run.id}/>}
       {view === 'testing' && (
         <TestReportPanel run={run} automatic={ad} busy={busy} onConfirm={onConfirm} onRetryNode={onRetryNode} />
+      )}
+      {(view === 'testing' || view === 'delivery') && (
+        <VisualQaGallery projectId={project.id} runId={run.id} />
       )}
       {(!detailOnly || previewActive) && (
         <RunCommandHeader

@@ -9,7 +9,9 @@ import { buildBlenderPbrAsset, detectLocalBlender, formatBlenderPromptBlock } fr
 import { generateTripo3dAsset, formatTripoPromptBlock } from '../lib/runtime/tripo-3d-provider.mjs';
 import { withReadOnlyCopy } from '../desktop/cli/native-workspace.mjs';
 import { execFileSync } from 'node:child_process';
-import { bootstrapUnrealProject, buildUnrealVerifyArtifacts, detectUnrealProject, unrealIntent } from '../lib/runtime/unreal-adapter.mjs';
+import { bootstrapUnrealProject, buildUnrealVerifyArtifacts, detectLocalUnreal, detectUnrealProject, localUnrealServer, unrealIntent } from '../lib/runtime/unreal-adapter.mjs';
+import { parseMcpNaturalLanguageIntent } from '../lib/integrations/mcp-nl-installer.mjs';
+import { callMcpTool, probeMcpServer } from '../lib/integrations/mcp-client.mjs';
 import { onboardProject } from '../lib/runtime/project-onboarder.mjs';
 import { collectVisualQaEvidence, formatVisualQaReviewBlock, inspectPngVisualMetrics } from '../lib/agentic/workflow/visual-qa-loop.mjs';
 
@@ -232,5 +234,31 @@ test('tripo-3d-provider runs v3 text-to-model + image-to-model with local cache 
     assert.doesNotMatch(promptBlock, /tsk_secret_test_key_never_leak/u);
   } finally {
     await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('unreal-mcp natural-language installer and live JSON-RPC stdio server probe/status work end-to-end', async () => {
+  const nl = parseMcpNaturalLanguageIntent({ prompt: '帮我接上 UE5 MCP' });
+  assert.equal(nl.ok, true);
+  assert.equal(nl.draft.id, 'unreal-mcp');
+  assert.equal(nl.suggestedManifestVerifiers.length, 3);
+
+  const server = localUnrealServer();
+  const probe = await probeMcpServer(server, { timeoutMs: 12_000 });
+  assert.equal(probe.ok, true);
+  assert.equal(probe.serverName, 'taskflow-unreal-mcp');
+  assert.ok(probe.tools.some(t => t.name === 'unreal.status'));
+  assert.ok(probe.tools.some(t => t.name === 'unreal.inspect_level'));
+  assert.ok(probe.tools.some(t => t.name === 'unreal.capture_views'));
+  assert.ok(probe.tools.some(t => t.name === 'unreal.import_asset'));
+  assert.ok(probe.tools.some(t => t.name === 'unreal.run_python'));
+
+  const ue = detectLocalUnreal();
+  if (ue.found) {
+    const receipt = await callMcpTool(server, { name: 'unreal.status', arguments: {} }, { timeoutMs: 12_000 });
+    assert.equal(receipt.ok, true, JSON.stringify(receipt));
+    const parsed = JSON.parse(receipt.content[0].text);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.engineVersion, ue.version);
   }
 });
