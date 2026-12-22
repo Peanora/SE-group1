@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import readline from 'node:readline';
 import { promisify } from 'node:util';
 import { detectLocalUnreal, detectUnrealProject } from '../lib/runtime/unreal-adapter.mjs';
@@ -121,6 +122,7 @@ async function runUePythonInline({ projectRoot, uprojectPath, scriptSource, rend
       '-nosplash',
     ];
     const { stdout, stderr } = await execFileAsync(ue.editorCmdExe, cliArgs, {
+      env: process.env,
       cwd: projectRoot,
       windowsHide: true,
       timeout: timeoutMs,
@@ -285,6 +287,7 @@ async function runProjectVerifyScriptIfPresent(probeDir, uprojectPath) {
     '-unattended', '-nop4', '-nosplash',
   ];
   await execFileAsync(ue.editorCmdExe, cliArgs, {
+    env: process.env,
     cwd: probeDir,
     windowsHide: true,
     timeout: 420_000,
@@ -314,16 +317,30 @@ async function newestMtimeInDirs(rootDir, relDirs) {
   return newest;
 }
 
-async function readFreshProjectReport(projectRoot, maxAgeMs = 120_000) {
+async function matchesProjectHead(projectRoot, commitSha) {
+  const options = { cwd: projectRoot, windowsHide: true, timeout: 10000 };
+  try {
+    const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], options);
+    return stdout.trim() === commitSha;
+  } catch {
+    // A standalone export has no Git history. Fail closed for unreadable repositories.
+    for (let dir = path.resolve(projectRoot); ; dir = path.dirname(dir)) {
+      if (existsSync(path.join(dir, '.git'))) return false;
+      if (dir === path.dirname(dir)) return true;
+    }
+  }
+}
+
+export async function readFreshProjectReport(projectRoot, maxAgeMs = 600_000) {
   const reportPath = path.join(projectRoot, 'visual-qa', 'ue-verify-report.json');
-  if (!existsSync(reportPath)) return null;
   const st = await stat(reportPath).catch(() => null);
   if (!st || Date.now() - st.mtimeMs > maxAgeMs) return null;
   const srcMtime = await newestMtimeInDirs(projectRoot, ['Scripts', 'Content/Art', 'Config']);
   if (srcMtime > st.mtimeMs) return null;
   try {
     const parsed = JSON.parse(await readFile(reportPath, 'utf8'));
-    if (!parsed || parsed.ok !== true) return null;
+    if (parsed?.ok !== true || parsed.performance?.ok === false || parsed.perf?.ok === false) return null;
+    if (Object.hasOwn(parsed, 'commitSha') && !await matchesProjectHead(projectRoot, parsed.commitSha)) return null;
     const vqa = await collectVisualQaEvidence(projectRoot);
     return vqa.ok ? { report: parsed, vqa } : null;
   } catch {
@@ -419,6 +436,7 @@ async function handleRunPython(args) {
     '-unattended', '-nop4', '-nosplash',
   ];
   const { stdout, stderr } = await execFileAsync(ue.editorCmdExe, cliArgs, {
+    env: process.env,
     cwd: projectRoot,
     windowsHide: true,
     timeout: 420_000,
@@ -480,11 +498,13 @@ async function handleRequest(msg) {
   replyError(id, -32601, `Method not found: ${method}`);
 }
 
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-rl.on('line', line => {
-  const trimmed = line.trim();
-  if (!trimmed) return;
-  let parsed;
-  try { parsed = JSON.parse(trimmed); } catch { return; }
-  void handleRequest(parsed);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', line => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let parsed;
+    try { parsed = JSON.parse(trimmed); } catch { return; }
+    void handleRequest(parsed);
+  });
+}
