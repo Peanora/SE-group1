@@ -337,3 +337,14 @@ test('expandBehaviorPlan appends new cases once preserving prior cases and immut
   assert.equal(state.brownfield.independentTest, null);
   await assert.rejects(expandBehaviorPlan(ctx, 'again'), /无法追加/);
 });
+
+test('requiresIndependentTest skips Node export probe for Unreal/Unity/Python repos unless explicitly enabled', async () => {
+  const { requiresIndependentTest, supportsNodeExportProbe } = await qa();
+  const nativeApiPlan = { nodes: { api_test: { executor: 'native' } } };
+  assert.equal(requiresIndependentTest(nativeApiPlan), true);
+  assert.equal(requiresIndependentTest(nativeApiPlan, { repositoryProfile: { engine: 'unreal' }, brownfield: { diff: { changedFiles: ['Scripts/run-unreal-verify.mjs', 'Scripts/build_metro_city.py'] } } }), false);
+  assert.equal(supportsNodeExportProbe({ repositoryProfile: { engine: 'unity' } }), false);
+  assert.equal(supportsNodeExportProbe({ brownfield: { inspection: { techStack: 'python, pytest' }, diff: { changedFiles: ['app/core.py', 'scripts/check.mjs'] } } }), false);
+  assert.equal(requiresIndependentTest(nativeApiPlan, { brownfield: { inspection: { techStack: 'node' }, diff: { changedFiles: ['lib/calc.mjs', 'tests/calc.test.mjs'] } } }), true);
+  assert.equal(requiresIndependentTest({ independentTest: true, nodes: { api_test: { executor: 'native' } } }, { repositoryProfile: { engine: 'unreal' } }), true);
+});
