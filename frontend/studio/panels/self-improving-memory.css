@@ -1,0 +1,376 @@
+/* Self-Improving Memory & Delivery Workbench Visual Polish */
+
+.tf-gov-card {
+  border-radius: var(--tf-radius-lg, 13px);
+  box-shadow: var(--tf-shadow-xs);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.tf-gov-card:hover {
+  border-color: var(--tf-border-strong);
+  box-shadow: var(--tf-shadow-sm);
+}
+
+.tf-gov-metric {
+  border-radius: var(--tf-radius-md, 9px);
+  font-variant-numeric: tabular-nums;
+  transition: background-color 140ms ease, transform 140ms ease;
+}
+
+.tf-gov-metric strong {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.tf-mem-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--tf-radius-lg, 13px);
+  border: 1px solid var(--tf-border);
+  background: var(--tf-surface);
+  box-shadow: var(--tf-shadow-xs);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.tf-mem-card::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 3px;
+  background: linear-gradient(90deg, var(--tf-accent) 0%, var(--tf-pass) 100%);
+  opacity: 0.85;
+}
+
+.tf-mem-card:hover {
+  border-color: var(--tf-border-strong);
+  box-shadow: var(--tf-shadow-sm);
+}
+
+.tf-mem-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tf-mem-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--tf-ink);
+}
+
+.tf-mem-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--tf-pass-soft);
+  color: var(--tf-pass);
+  border: 1px solid var(--tf-pass-line);
+}
+
+.tf-mem-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.tf-mem-kpi {
+  padding: 10px 12px;
+  border-radius: var(--tf-radius-md, 9px);
+  background: var(--tf-subtle);
+  border: 1px solid var(--tf-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.tf-mem-kpi span {
+  font-size: 11.5px;
+  color: var(--tf-ink-muted);
+}
+
+.tf-mem-kpi strong {
+  font-size: 18px;
+  line-height: 1.2;
+  font-weight: 700;
+  color: var(--tf-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.tf-mem-kpi small {
+  font-size: 11px;
+  color: var(--tf-ink-faint);
+}
+
+.tf-mem-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tf-mem-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--tf-radius-md, 9px);
+  background: var(--tf-subtle);
+  border: 1px solid var(--tf-border-subtle);
+}
+
+.tf-mem-tab {
+  border: 0;
+  background: transparent;
+  color: var(--tf-ink-secondary);
+  font-size: 12px;
+  font-weight: 550;
+  padding: 5px 10px;
+  border-radius: var(--tf-radius-sm, 6px);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.tf-mem-tab:hover {
+  color: var(--tf-ink);
+}
+
+.tf-mem-tab.is-active {
+  background: var(--tf-surface);
+  color: var(--tf-accent);
+  box-shadow: var(--tf-shadow-xs);
+}
+
+.tf-mem-search {
+  min-width: 180px;
+  flex: 1 1 200px;
+  max-width: 280px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--tf-radius-sm, 6px);
+  border: 1px solid var(--tf-border);
+  background: var(--tf-surface);
+  color: var(--tf-ink);
+  font-size: 12px;
+}
+
+.tf-mem-search:focus {
+  outline: none;
+  border-color: var(--tf-accent);
+  box-shadow: 0 0 0 3px var(--tf-focus-ring);
+}
+
+.tf-mem-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 10px;
+}
+
+.tf-mem-item {
+  padding: 11px 13px;
+  border-radius: var(--tf-radius-md, 9px);
+  border: 1px solid var(--tf-border);
+  background: var(--tf-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+}
+
+.tf-mem-item:hover {
+  border-color: var(--tf-border-strong);
+  box-shadow: var(--tf-shadow-xs);
+  transform: translateY(-1px);
+}
+
+.tf-mem-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tf-mem-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.tf-mem-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid var(--tf-border);
+  background: var(--tf-subtle);
+  color: var(--tf-ink-secondary);
+}
+
+.tf-mem-chip.cat-ruling {
+  background: var(--tf-accent-soft);
+  color: var(--tf-accent);
+  border-color: var(--tf-accent-line);
+}
+
+.tf-mem-chip.cat-pitfall {
+  background: var(--tf-warn-soft);
+  color: var(--tf-warn);
+  border-color: var(--tf-warn-line);
+}
+
+.tf-mem-chip.cat-root_cause {
+  background: var(--tf-fail-soft);
+  color: var(--tf-fail);
+  border-color: var(--tf-fail-line);
+}
+
+.tf-mem-chip.cat-adr,
+.tf-mem-chip.cat-contract {
+  background: var(--tf-pass-soft);
+  color: var(--tf-pass);
+  border-color: var(--tf-pass-line);
+}
+
+.tf-mem-chip.scope-platform {
+  background: var(--tf-accent-soft);
+  color: var(--tf-accent);
+  border-color: var(--tf-accent-line);
+}
+
+.tf-mem-item-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--tf-ink);
+  line-height: 1.4;
+}
+
+.tf-mem-item-body {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--tf-ink-secondary);
+  word-break: break-word;
+}
+
+.tf-mem-item-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--tf-ink-faint);
+  font-family: var(--tf-font-mono);
+}
+
+.tf-mem-retire-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--tf-ink-muted);
+  font-size: 11px;
+  font-family: var(--tf-font-sans);
+  padding: 2px 6px;
+  border-radius: var(--tf-radius-xs, 5px);
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+
+.tf-mem-retire-btn:hover:not(:disabled) {
+  color: var(--tf-fail);
+  background: var(--tf-fail-soft);
+  border-color: var(--tf-fail-line);
+}
+
+.tf-mem-retire-btn:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+.tf-mem-sessions {
+  border-top: 1px solid var(--tf-border-subtle);
+  padding-top: 10px;
+}
+
+.tf-mem-sessions summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tf-ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  user-select: none;
+}
+
+.tf-mem-session-grid {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.tf-mem-session-card {
+  padding: 8px 10px;
+  border-radius: var(--tf-radius-sm, 6px);
+  background: var(--tf-subtle);
+  border: 1px solid var(--tf-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+}
+
+.tf-mem-session-card strong {
+  color: var(--tf-ink);
+  font-size: 12px;
+}
+
+.tf-mem-session-card span {
+  color: var(--tf-ink-muted);
+  font-family: var(--tf-font-mono);
+  font-size: 11px;
+}
+
+.tf-mem-empty {
+  padding: 16px;
+  border-radius: var(--tf-radius-md, 9px);
+  border: 1px dashed var(--tf-border-strong);
+  background: var(--tf-subtle);
+  color: var(--tf-ink-muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+@media (max-width: 640px) {
+  .tf-mem-kpis {
+    grid-template-columns: 1fr;
+  }
+
+  .tf-mem-list {
+    grid-template-columns: 1fr;
+  }
+
+  .tf-mem-search {
+    max-width: 100%;
+  }
+}

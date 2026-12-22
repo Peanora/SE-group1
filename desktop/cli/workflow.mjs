@@ -187,5 +187,12 @@ export function createDesktopWorkflows(registry, settings, nativeSessions) {
     }
     return nodes;
   }
-  return { select, selectSteps, resolve, activity };
+  function resolveDefaultNativeCoding(targetId, run, scope = {}) {
+    if (!supportsNativeTarget(targetId)) return null;
+    const cli = registry.view().find(item => item.id === targetId);
+    if (!cli?.configured || !cli?.role) return null;
+    const model = cli.defaultModel || cli.model;
+    return resolve('coding', { targetId, model, executor: 'native' }, run, { ...scope, nodeId: 'coding' });
+  }
+  return { select, selectSteps, resolve, resolveDefaultNativeCoding, activity };
 }

@@ -181,9 +181,14 @@ export const studioApi = {
       body: JSON.stringify({ repoPath, fingerprint }),
     }),
   getProjectMemory: (projectId: string) =>
-    requestJson<{ entries: ProjectMemoryEntry[]; sessions: RoleSessionRecord[] }>(
+    requestJson<{ entries: ProjectMemoryEntry[]; platformEntries?: ProjectMemoryEntry[]; sessions: RoleSessionRecord[] }>(
       `/api/projects/${encodeURIComponent(projectId)}/memory`,
       { cache: 'no-store' },
+    ),
+  retireProjectMemory: (projectId: string, entryId: string) =>
+    requestJson<{ retired: boolean; id: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/memory/${encodeURIComponent(entryId)}/retire`,
+      { method: 'POST', body: JSON.stringify({}) },
     ),
   getProjectRoster: (projectId: string) =>
     requestJson<{ bots: ResidentBotSeat[]; board: CollaborationBoard }>(

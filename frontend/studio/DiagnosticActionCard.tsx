@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import {
   ArrowRight,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
   RefreshCw,
 } from 'lucide-react';
 import { safeTrace } from '../../lib/agentic/diagnostics.mjs';
@@ -75,6 +77,7 @@ export function DiagnosticActionCard({
 }) {
   const [retryOpen, setRetryOpen] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [copied, setCopied] = useState(false);
 
   const ad = automatic ?? run.automaticDelivery ?? null;
   const diagnostics = deriveDiagnostics(run, ad);
@@ -102,6 +105,24 @@ export function DiagnosticActionCard({
     || missingEvidence.length > 0
     || extraDiagnostics.length > 0,
   );
+
+  const handleCopyDiagnosis = async () => {
+    const lines = [
+      `[Taskflow 诊断摘要] Run ${run.id}`,
+      `阶段：${diagnosis.primaryStageLabel}${diagnosis.primaryRound && diagnosis.primaryRound > 1 ? `（第 ${diagnosis.primaryRound} 轮）` : ''}`,
+      `状态：${reason.badge} · ${reason.headline}`,
+      reason.rawError ? `原始报错：${reason.rawError}` : '',
+      primarySnippet ? `日志片段：${primarySnippet}` : '',
+      missingEvidence.length ? `缺失证据：${missingEvidence.join('；')}` : '',
+    ].filter(Boolean).join('\n');
+    try {
+      await navigator.clipboard?.writeText(lines);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setCopied(false);
+    }
+  };
 
   return (
     <section
@@ -162,6 +183,16 @@ export function DiagnosticActionCard({
               定位到「{diagnosis.primaryStageLabel}」 <ArrowRight size={13} aria-hidden="true" />
             </button>
           )}
+          <button
+            type="button"
+            className="st-btn st-btn-sm st-btn-ghost"
+            data-testid="copy-diagnosis-summary"
+            onClick={() => void handleCopyDiagnosis()}
+            title="复制精简故障诊断摘要，便于发群排查或提交 Issue"
+          >
+            {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+            {copied ? '已复制' : '复制诊断'}
+          </button>
         </div>
       </header>
 
