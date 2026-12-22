@@ -21,9 +21,9 @@ function stubReviewLlm() {
   };
 }
 
-test('Wave 0: auditStackCatalog reports 0 contradictions across all 19 registered stacks', () => {
+test('Wave 0: auditStackCatalog reports 0 contradictions across all 20 registered stacks', () => {
   const audit = auditStackCatalog();
-  assert.equal(audit.totalStacks, 19);
+  assert.equal(audit.totalStacks, 20);
   assert.deepEqual(audit.contradictions, [], `Unexpected contradictions: ${JSON.stringify(audit.contradictions)}`);
   assert.equal(audit.ok, true);
   const mcpBot = audit.matrix.find(item => item.stackId === 'node-mcp-bot');

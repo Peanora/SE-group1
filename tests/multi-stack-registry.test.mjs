@@ -15,9 +15,9 @@ import { validateFilePathForTool } from '../lib/agentic/coder/workspace.mjs';
 import { runStaticAudit } from '../lib/agentic/static-audit.mjs';
 import { hasVerifiedArchive } from '../lib/agentic/delivery/release-policy.mjs';
 
-test('registry exposes 9 archetypes, 19 stacks, and 4 verification engines', () => {
+test('registry exposes 9 archetypes, 20 stacks, and 4 verification engines', () => {
   assert.equal(APP_ARCHETYPES.length, 9);
-  assert.equal(STACK_CATALOG.length, 19);
+  assert.equal(STACK_CATALOG.length, 20);
   assert.equal(Object.keys(VERIFICATION_ENGINES).length, 4);
   const snap = getCatalogSnapshot();
   assert.equal(snap.defaultArchetypeId, DEFAULT_ARCHETYPE_ID);
