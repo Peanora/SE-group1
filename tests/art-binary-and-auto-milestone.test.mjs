@@ -317,3 +317,19 @@ test('asset-catalog-3d stages valid CC0 .glb models into Unity Resources and inj
     await rm(tmp, { recursive: true, force: true });
   }
 });
+
+test('shouldAllowBinaryAssetsForStep enables controlled binary assets when allowedWritePaths explicitly lists approved media', async () => {
+  const { shouldAllowBinaryAssetsForStep } = await import('../lib/agentic/brownfield.mjs');
+  assert.equal(shouldAllowBinaryAssetsForStep({ allowedWritePaths: ['Assets/Scripts/Visuals/Editor/UrpShaderPreprocess.cs'] }), false);
+  assert.equal(shouldAllowBinaryAssetsForStep({
+    allowedWritePaths: [
+      'Assets/Scripts/Visuals/Editor/UrpShaderPreprocess.cs',
+      'Assets/Scripts/Visuals/Resources/Art/Generated/road_asphalt_neon.png',
+    ],
+  }), true);
+  assert.equal(shouldAllowBinaryAssetsForStep({
+    allowedWritePaths: ['Assets/Scripts/Visuals/Resources/Art/Generated/road_asphalt_neon.png'],
+    allowBinaryAssets: false,
+  }), false);
+  assert.equal(shouldAllowBinaryAssetsForStep({ allowedWritePaths: ['Assets/Scripts/Evil.exe'] }), false);
+});
