@@ -333,3 +333,13 @@ test('shouldAllowBinaryAssetsForStep enables controlled binary assets when allow
   }), false);
   assert.equal(shouldAllowBinaryAssetsForStep({ allowedWritePaths: ['Assets/Scripts/Evil.exe'] }), false);
 });
+
+test('classifyUnityCandidateError routes candidate file mutation to supervisor rework while keeping host failures non-retryable', async () => {
+  const { classifyUnityCandidateError } = await import('../lib/agentic/workflow/brownfield-nodes.mjs');
+  const mutated = classifyUnityCandidateError(new Error('Unity 验收期间文件已变化，证据无效。ProjectSettings/GraphicsSettings.asset'));
+  assert.equal(mutated.code, undefined);
+  assert.match(mutated.message, /InitializeOnLoad/u);
+
+  const hostErr = classifyUnityCandidateError(new Error('候选 Unity 启动超时。'));
+  assert.equal(hostErr.code, 'mcp_host_unavailable');
+});
