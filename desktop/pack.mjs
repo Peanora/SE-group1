@@ -54,6 +54,7 @@ async function build() {
   await writeFile(path.join(app, 'package.json'), JSON.stringify(meta, null, 2));
   const release = [
     'desktop/main.mjs',
+    'desktop/renderer-recovery.mjs',
     'desktop/session-history.mjs',
     'desktop/materials.mjs',
     'desktop/assistant.mjs',
