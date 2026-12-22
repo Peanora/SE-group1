@@ -19,22 +19,25 @@ import {
   type OnNodesChange,
 } from '@xyflow/react';
 import {
+  ArrowRight,
+  GitBranch,
+  GitMerge,
   GripVertical,
   LayoutGrid,
   Maximize2,
   Minus,
   Plus,
+  Rocket,
   Trash2,
 } from 'lucide-react';
-import type { WorkflowGraphDraft, WorkflowNodeConfig } from '../types';
+import type { RunRecord, WorkflowGraphDraft, WorkflowNodeConfig } from '../types';
 import {
   computeWorkflowPositions,
   describeNodeExecutionSupport,
   iconForWorkflowNode,
   isNodeRequiredForMode,
+  nodeDimensionsFor,
   phaseZoneOf,
-  WF_NODE_H,
-  WF_NODE_W,
   type NodeExecutionSupport,
   type PhaseZoneKey,
 } from '../workflow-editor-helpers';
@@ -46,6 +49,23 @@ export interface FocusNodeRequest {
   tick: number;
 }
 
+export interface StagedBranchLanePreview {
+  id: string;
+  goal: string;
+  branch: string;
+  gate: string;
+  isMvp: boolean;
+  status?: string;
+}
+
+export interface StagedCodingPreview {
+  mvp: StagedBranchLanePreview;
+  branches: StagedBranchLanePreview[];
+  extraCount: number;
+  maxDevelopers: number;
+  fromLiveRun: boolean;
+}
+
 export interface EditorFlowNodeData extends Record<string, unknown> {
   node: WorkflowNodeConfig;
   isCore: boolean;
@@ -53,6 +73,59 @@ export interface EditorFlowNodeData extends Record<string, unknown> {
   isImpacted: boolean;
   hasError: boolean;
   execSupport: NodeExecutionSupport;
+  stagedCoding?: StagedCodingPreview | null;
+}
+
+function gateLabel(startWhen?: string): string {
+  if (startWhen === 'verified') return '验收后切分支';
+  if (startWhen === 'contract') return '契约后并行';
+  return '快检后切分支';
+}
+
+function deriveStagedCodingPreview(
+  draft: WorkflowGraphDraft,
+  currentRun?: RunRecord | null,
+): StagedCodingPreview | null {
+  if (draft.executionMode !== 'greenfield') return null;
+  const rawStages = currentRun?.coordination?.stages ?? [];
+  const maxDevelopers = currentRun?.stagePolicy?.maxDevelopers ?? 2;
+  if (rawStages.length > 0) {
+    const mapped: StagedBranchLanePreview[] = rawStages.map((s, idx) => ({
+      id: s.id || `V${idx}`,
+      goal: s.goal || (idx === 0 ? '最小可用 MVP 基线' : `阶段 V${idx} 迭代`),
+      branch: idx === 0 ? 'main · MVP 基线' : `feat/${(s.id || `v${idx}`).toLowerCase()}`,
+      gate: idx === 0 ? '入口 + 核心页 + 自测' : gateLabel(s.startWhen),
+      isMvp: idx === 0,
+      status: s.status,
+    }));
+    const [mvp, ...rest] = mapped;
+    const branches = rest.length
+      ? rest.slice(0, 2)
+      : [{ id: 'V1', goal: '切出功能分支迭代与联调', branch: 'feat/v1-iteration', gate: '快检后切分支', isMvp: false }];
+    return {
+      mvp,
+      branches,
+      extraCount: Math.max(0, rest.length - 2),
+      maxDevelopers,
+      fromLiveRun: true,
+    };
+  }
+  return {
+    mvp: {
+      id: 'V0',
+      goal: '最小可用骨架 · 入口 + 核心页 + 自测',
+      branch: 'main · MVP 基线',
+      gate: '通过快检后切分支',
+      isMvp: true,
+    },
+    branches: [
+      { id: 'V1', goal: '核心业务模块（独立 Worktree 分支）', branch: 'feat/v1-core', gate: '按阶段切分支', isMvp: false },
+      { id: 'V2', goal: '扩展视图与集成收口（独立 Worktree）', branch: 'feat/v2-ext', gate: '按阶段切分支', isMvp: false },
+    ],
+    extraCount: 0,
+    maxDevelopers,
+    fromLiveRun: false,
+  };
 }
 
 export interface EditorZoneBandData extends Record<string, unknown> {
@@ -77,6 +150,7 @@ export function buildWorkflowFlowNodes({
   draft,
   positions,
   serverLayers,
+  currentRun,
   selectedNodeId,
   affectedSet,
   errorNodeSet,
@@ -84,20 +158,27 @@ export function buildWorkflowFlowNodes({
   draft: WorkflowGraphDraft;
   positions: NodePositionMap;
   serverLayers?: string[][];
+  currentRun?: RunRecord | null;
   selectedNodeId: string;
   affectedSet: ReadonlySet<string>;
   errorNodeSet: ReadonlySet<string>;
 }): EditorAnyNode[] {
-  const fallback = computeWorkflowPositions(draft.nodes, serverLayers);
+  const fallback = computeWorkflowPositions(draft.nodes, serverLayers, draft.executionMode);
   const resolvedPos = new Map<string, { x: number; y: number }>();
   for (const n of draft.nodes) {
     resolvedPos.set(n.id, positions[n.id] || fallback[n.id] || { x: 24, y: 24 });
   }
+  const stagedCoding = deriveStagedCodingPreview(draft, currentRun);
 
   // Build dynamic 3-phase backdrop zones so greenfield ordering rules are visually unmistakable
   const zoneSpecs: { key: PhaseZoneKey; title: string; hint: string; memberIds: string[] }[] = [
     { key: 'pre', title: '需求与设计区', hint: '前置阶段 · 须早于编码', memberIds: [] },
-    { key: 'dev', title: '开发与自定义扩展区', hint: '核心编码与自测', memberIds: [] },
+    {
+      key: 'dev',
+      title: draft.executionMode === 'greenfield' ? '分阶段 MVP 与分支并行研发区' : '开发与自定义扩展区',
+      hint: '先建 V0 MVP 基线 → 切分支逐阶段推进',
+      memberIds: [],
+    },
     { key: 'verify', title: '独立验收与交付区', hint: '须晚于编码', memberIds: [] },
   ];
   for (const n of draft.nodes) {
@@ -116,10 +197,11 @@ export function buildWorkflowFlowNodes({
     let maxY = -Infinity;
     for (const id of spec.memberIds) {
       const p = resolvedPos.get(id)!;
+      const dims = nodeDimensionsFor(id, draft.executionMode);
       minX = Math.min(minX, p.x);
       minY = Math.min(minY, p.y);
-      maxX = Math.max(maxX, p.x + WF_NODE_W);
-      maxY = Math.max(maxY, p.y + WF_NODE_H);
+      maxX = Math.max(maxX, p.x + dims.width);
+      maxY = Math.max(maxY, p.y + dims.height);
     }
     zoneNodes.push({
       id: `wf-zone-${spec.key}`,
@@ -152,6 +234,7 @@ export function buildWorkflowFlowNodes({
       isImpacted: affectedSet.has(n.id),
       hasError: errorNodeSet.has(n.id),
       execSupport: describeNodeExecutionSupport(n, draft.executionMode, draft.nodes),
+      stagedCoding: n.id === 'coding' ? stagedCoding : null,
     },
   }));
 
@@ -217,7 +300,7 @@ const WorkflowZoneBackdrop = memo(function WorkflowZoneBackdrop({ data }: NodePr
 });
 
 const WorkflowFlowNode = memo(function WorkflowFlowNode({ data }: NodeProps<Node<EditorFlowNodeData, 'wfNode'>>) {
-  const { node, isCore, isSelected, isImpacted, hasError, execSupport } = data;
+  const { node, isCore, isSelected, isImpacted, hasError, execSupport, stagedCoding } = data;
   const zone = phaseZoneOf(node.id);
   const iconMeta = iconForWorkflowNode(node);
   const Icon = iconMeta.icon;
@@ -225,11 +308,91 @@ const WorkflowFlowNode = memo(function WorkflowFlowNode({ data }: NodeProps<Node
   const cls = [
     'wf-rf-node',
     `wf-zone-${zone.key}`,
+    stagedCoding ? 'is-staged-coding' : '',
     !node.enabled ? 'is-disabled' : '',
     isSelected ? 'is-selected' : '',
     isImpacted ? 'is-impacted' : '',
     hasError ? 'is-error' : '',
   ].filter(Boolean).join(' ');
+
+  if (stagedCoding) {
+    return (
+      <div className={cls} data-testid={`wf-canvas-node-${node.id}`}>
+        <Handle type="target" position={Position.Left} className="wf-rf-handle wf-rf-handle-in" />
+        <div className="wf-rf-top">
+          <span className="wf-rf-grip"><GripVertical size={12} /></span>
+          <span className={`dag-role-ico wf-role-ico dag-tone-${iconMeta.tone}`}>
+            <Icon size={13} />
+          </span>
+          <div className="wf-rf-id-stack">
+            <code>{node.id} · {node.title || 'MVP 基线 → 切分支分阶段并行研发'}</code>
+            <span>{stagedCoding.fromLiveRun ? '已关联当前运行分阶段计划' : '阶段式研发模板 · 先做 MVP 再切分支推进'}</span>
+          </div>
+          <div className="wf-rf-badges">
+            {isCore && <span className="wf-rf-pill is-core">必选</span>}
+            <span className="wf-rf-pill is-staged-tag">MVP → 切分支</span>
+            <span className="wf-rf-pill">并行 ≤ {stagedCoding.maxDevelopers} 席</span>
+            {node.requireHumanApproval && <span className="wf-rf-pill is-gate">门禁</span>}
+            {isImpacted && <span className="wf-rf-pill is-impact">受影响</span>}
+          </div>
+        </div>
+        <div className="wf-staged-rail" data-testid="wf-coding-staged-rail">
+          <div className="wf-staged-mvp">
+            <div className="wf-staged-chip-head">
+              <Rocket size={12} />
+              <strong>{stagedCoding.mvp.id} · MVP 基线</strong>
+            </div>
+            <div className="wf-staged-goal" title={stagedCoding.mvp.goal}>{stagedCoding.mvp.goal}</div>
+            <div className="wf-staged-foot">
+              <code>{stagedCoding.mvp.branch}</code>
+              <span>{stagedCoding.mvp.gate}</span>
+            </div>
+          </div>
+
+          <div className="wf-staged-connector" aria-hidden="true">
+            <GitBranch size={12} />
+            <span>切分支</span>
+            <ArrowRight size={11} />
+          </div>
+
+          <div className="wf-staged-branches">
+            {stagedCoding.branches.map(br => (
+              <div key={br.id} className="wf-staged-branch-card">
+                <div className="wf-staged-branch-top">
+                  <strong>{br.id}</strong>
+                  <code>{br.branch}</code>
+                  <span>{br.gate}</span>
+                </div>
+                <div className="wf-staged-branch-goal" title={br.goal}>{br.goal}</div>
+              </div>
+            ))}
+            {stagedCoding.extraCount > 0 && (
+              <div className="wf-staged-extra">+{stagedCoding.extraCount} 个后续阶段分支</div>
+            )}
+          </div>
+
+          <div className="wf-staged-connector is-merge" aria-hidden="true">
+            <GitMerge size={12} />
+            <span>合并</span>
+            <ArrowRight size={11} />
+          </div>
+
+          <div className="wf-staged-merge">
+            <strong>阶段收口</strong>
+            <span>增量审查 + 复盘</span>
+            <em>→ 独立验收</em>
+          </div>
+        </div>
+        <div className="wf-rf-meta">
+          <span>{zone.label} · V0 基线后分阶段切独立 Worktree 开发</span>
+          {node.writePaths?.length
+            ? <span className="wf-rf-paths">写: {node.writePaths.join(', ')}</span>
+            : <span>单节点重试 ≤ {node.maxRetries ?? 2}</span>}
+        </div>
+        <Handle type="source" position={Position.Right} className="wf-rf-handle wf-rf-handle-out" />
+      </div>
+    );
+  }
 
   return (
     <div className={cls} data-testid={`wf-canvas-node-${node.id}`}>
@@ -310,6 +473,7 @@ export interface WorkflowEditorCanvasProps {
   draft: WorkflowGraphDraft;
   positions: NodePositionMap;
   serverLayers?: string[][];
+  currentRun?: RunRecord | null;
   selectedNodeId: string;
   selectedEdgeId: string | null;
   affectedSet: ReadonlySet<string>;
@@ -329,6 +493,7 @@ function WorkflowCanvasInner({
   draft,
   positions,
   serverLayers,
+  currentRun,
   selectedNodeId,
   selectedEdgeId,
   affectedSet,
@@ -344,8 +509,8 @@ function WorkflowCanvasInner({
   onAutoLayout,
 }: WorkflowEditorCanvasProps) {
   const flowNodes = useMemo(
-    () => buildWorkflowFlowNodes({ draft, positions, serverLayers, selectedNodeId, affectedSet, errorNodeSet }),
-    [draft, positions, serverLayers, selectedNodeId, affectedSet, errorNodeSet],
+    () => buildWorkflowFlowNodes({ draft, positions, serverLayers, currentRun, selectedNodeId, affectedSet, errorNodeSet }),
+    [draft, positions, serverLayers, currentRun, selectedNodeId, affectedSet, errorNodeSet],
   );
 
   const flowEdges = useMemo(
@@ -374,8 +539,9 @@ function WorkflowCanvasInner({
     if (!focusNodeRequest) return;
     const node = nodesRef.current.find(n => n.id === focusNodeRequest.id);
     if (!node) return;
-    rfRef.current.setCenter(node.position.x + WF_NODE_W / 2, node.position.y + WF_NODE_H / 2, { zoom: 0.96, duration: 240 });
-  }, [focusNodeRequest?.tick, focusNodeRequest?.id]);
+    const dims = nodeDimensionsFor(node.id, draft.executionMode);
+    rfRef.current.setCenter(node.position.x + dims.width / 2, node.position.y + dims.height / 2, { zoom: 0.96, duration: 240 });
+  }, [focusNodeRequest?.tick, focusNodeRequest?.id, draft.executionMode]);
 
   const handleNodesChange = useCallback<OnNodesChange<EditorAnyNode>>(changes => {
     const posUpdates: NodePositionMap = {};

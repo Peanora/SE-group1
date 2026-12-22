@@ -415,6 +415,7 @@
 
 /* Spatial World & Nodes */
 .fl-world { position: absolute; top: 0; left: 0; width: 1960px; height: 800px; transform-origin: 0 0; will-change: transform; z-index: 2; }
+.fl-world.fl-world-staged { width: 2320px; height: 820px; }
 .fl-world.is-smooth { transition: transform 580ms cubic-bezier(0.22, 1, 0.36, 1); }
 .fl-streams { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 
@@ -518,6 +519,136 @@
 .fl-verify-pill em.is-running { color: var(--fl-indigo); }
 
 .fl-node-delivery { left: 1640px; top: 226px; width: 285px; border-radius: 30px; overflow: hidden; border-color: rgba(5, 150, 105, 0.25); }
+.fl-pos-idea { left: 75px; top: 260px; width: 260px; }
+.fl-pos-meeting { left: 460px; top: 196px; width: 300px; height: 336px; }
+.fl-pos-verify { left: 1745px; }
+.fl-pos-delivery { left: 2005px; top: 226px; width: 280px; }
+
+.fl-node-staged {
+  left: 880px;
+  top: 138px;
+  width: 765px;
+  min-height: 492px;
+  border-radius: 34px;
+  padding: 20px 22px;
+  border-color: rgba(79, 70, 229, 0.24);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+}
+.fl-staged-meta-pills { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fl-staged-track {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  flex: 1;
+  min-height: 0;
+}
+.fl-stage-lane-wrap { display: flex; align-items: center; flex: 1; min-width: 0; }
+.fl-stage-connector {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 44px;
+  flex: none;
+  color: var(--fl-indigo);
+}
+.fl-connector-line { width: 22px; height: 2px; border-radius: 2px; background: rgba(79, 70, 229, 0.28); }
+.fl-connector-label { font-size: 10px; font-weight: 600; color: var(--fl-muted); white-space: nowrap; }
+
+.fl-stage-card {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border-radius: 20px;
+  border: 1px solid var(--fl-border);
+  background: rgba(255, 255, 255, 0.88);
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.fl-stage-card.is-mvp {
+  background: linear-gradient(160deg, rgba(238, 242, 255, 0.65), rgba(255, 255, 255, 0.94));
+  border-color: rgba(79, 70, 229, 0.24);
+}
+.fl-stage-card.is-passed { border-color: rgba(5, 150, 105, 0.28); }
+.fl-stage-card.is-running { border-color: rgba(79, 70, 229, 0.42); box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.08); }
+.fl-stage-card.is-fail { border-color: rgba(220, 38, 38, 0.36); }
+.fl-stage-card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.fl-stage-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--fl-indigo);
+}
+.fl-stage-title { font-size: 13.5px; font-weight: 650; color: var(--fl-ink); line-height: 1.35; }
+.fl-stage-sub { margin: 0; font-size: 11.5px; color: var(--fl-muted); line-height: 1.45; }
+.fl-stage-branch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--fl-subtle);
+  border: 1px solid var(--fl-border);
+  font-size: 10.5px;
+  color: var(--fl-ink-2);
+}
+.fl-stage-branch-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-stage-branches { display: flex; flex-direction: column; gap: 5px; margin-top: 4px; }
+.fl-branch-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--fl-border);
+  background: #ffffff;
+  text-align: left;
+  font-size: 11.5px;
+  color: var(--fl-ink);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.fl-branch-chip:hover { border-color: var(--fl-indigo); background: rgba(238, 242, 255, 0.45); }
+.fl-branch-chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--fl-faint); flex: none; }
+.fl-branch-chip.is-passed i { background: var(--fl-pass); }
+.fl-branch-chip.is-running i { background: var(--fl-indigo); animation: fl-pulse 1.6s infinite; }
+.fl-branch-chip.is-fail i { background: var(--fl-fail); }
+.fl-branch-chip.is-warn i { background: var(--fl-warn); }
+.fl-branch-chip-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 540; }
+.fl-branch-chip small { color: var(--fl-muted); font-size: 10.5px; flex: none; }
+.fl-stage-checks {
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px dashed var(--fl-border);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--fl-ink-2);
+}
+.fl-stage-checks span { display: inline-flex; align-items: center; gap: 3px; }
+.fl-overlap-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--fl-indigo-soft);
+  color: var(--fl-indigo);
+  font-size: 11.5px;
+  font-weight: 560;
+  align-self: flex-start;
+}
 .fl-delivery-head { padding: 12px 16px; border-bottom: 1px solid var(--fl-border); background: rgba(5, 150, 105, 0.035); display: flex; align-items: center; justify-content: space-between; font-size: 12px; }
 .fl-delivery-body { padding: 16px; display: flex; flex-direction: column; gap: 8px; }
 .fl-delivery-body strong { font-size: 15px; font-weight: 650; }
@@ -593,13 +724,17 @@
   .fl-alert { position: static; transform: none; max-width: 100%; border-radius: 16px; margin-bottom: 12px; }
   .fl-world { position: static; width: 100%; height: auto; transform: none !important; display: flex; flex-direction: column; gap: 12px; }
   .fl-streams, .fl-pearl { display: none; }
-  .fl-node, .fl-node-idea, .fl-node-roundtable, .fl-node-coding, .fl-verify-pill, .fl-node-delivery {
+  .fl-node, .fl-node-idea, .fl-node-roundtable, .fl-node-coding, .fl-node-staged, .fl-verify-pill, .fl-node-delivery {
     position: static;
     width: 100%;
+    min-height: 0;
     height: auto;
     transform: none !important;
     border-radius: 20px;
   }
+  .fl-staged-track { flex-direction: column; gap: 10px; }
+  .fl-stage-lane-wrap { flex-direction: column; }
+  .fl-stage-connector { width: auto; height: 22px; flex-direction: row; }
   .fl-constellation { min-height: 150px; }
   .fl-bottom-dock { position: fixed; bottom: 10px; left: 10px; right: 10px; transform: none; max-width: none; }
   .fl-dock-ticker, .fl-dock-label { display: none; }

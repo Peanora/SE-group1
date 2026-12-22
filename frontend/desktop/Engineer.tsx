@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   ArrowUpRight,
   ChevronLeft,
   FileCode2,
@@ -13,7 +14,9 @@ import { createTwoFilesPatch } from 'diff';
 import { CliPanel } from './CliPanel';
 import { useRunContext } from '../studio/RunContext';
 import { studioApi, formatDuration } from '../studio/api';
-import type { ArchiveManifest, NodeTrace } from '../studio/types';
+import type { ArchiveManifest, NodeTrace, WorkbenchInboxItem } from '../studio/types';
+import { AgentMatrixView } from '../studio/AgentMatrixView';
+import { UnifiedInboxPanel } from '../studio/UnifiedInboxPanel';
 import { desktop, labels, reason, stages, stageLabel, stageState, type ModelSelection } from './bridge';
 import { PatchViewer } from './PatchViewer';
 import {
@@ -28,7 +31,7 @@ import { FileWorkbench } from './FileWorkbench';
 import { ResidentBotsPanel } from './ResidentBotsPanel';
 import type { AgentTurn } from './assistant/session';
 
-export type Pane = 'flow' | 'files' | 'diff' | 'bots' | 'terminal' | 'cli';
+export type Pane = 'flow' | 'files' | 'diff' | 'bots' | 'inbox' | 'terminal' | 'cli';
 
 type Tools = {
   dir?: string;
@@ -46,6 +49,7 @@ type Tools = {
   onUseForChat?: (selection: ModelSelection) => void;
   onCatalogRefresh?: () => void;
   onComposeFeedback?: (formattedPrompt: string) => void;
+  onNavigateInbox?: (item: WorkbenchInboxItem) => void;
 };
 
 function useRead<T>(key: string, fn: () => Promise<T>) {
@@ -79,7 +83,7 @@ function Flow({ dir, focus, setFocus, template, studio, turns = [], onInspectFil
     awaiting,
     refreshCurrentRun,
   } = useRunContext();
-  const [viewMode, setViewMode] = useState<'graph' | 'list'>('graph');
+  const [viewMode, setViewMode] = useState<'graph' | 'matrix' | 'list'>('graph');
   const [manualSource, setManualSource] = useState<LiveGraphSource | null>(null);
   const latestTurn = useMemo(() => pickLatestActiveTurn(turns), [turns]);
   const preferredSource = useMemo(
@@ -184,7 +188,17 @@ function Flow({ dir, focus, setFocus, template, studio, turns = [], onInspectFil
             onClick={() => setViewMode('graph')}
           >
             <GitBranch />
-            编排任务图
+            编排图
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'matrix'}
+            className={viewMode === 'matrix' ? 'isActive' : ''}
+            onClick={() => setViewMode('matrix')}
+          >
+            <Activity />
+            监控矩阵
           </button>
           <button
             type="button"
@@ -194,7 +208,7 @@ function Flow({ dir, focus, setFocus, template, studio, turns = [], onInspectFil
             onClick={() => setViewMode('list')}
           >
             <ListChecks />
-            任务进度
+            进度
           </button>
         </div>
         <div className="grow" />
@@ -239,6 +253,16 @@ function Flow({ dir, focus, setFocus, template, studio, turns = [], onInspectFil
             if (run || (stageId === 'intake' && project)) setFocus(stageId);
           }}
           onOpenFile={onInspectFile}
+        />
+      ) : viewMode === 'matrix' ? (
+        <AgentMatrixView
+          run={run}
+          automatic={automatic}
+          sseEvents={sseEvents}
+          turns={turns}
+          compact
+          onSelectStage={(stageId) => setFocus(stageId)}
+          onInspectFile={onInspectFile}
         />
       ) : (
         <div className="scroll padded flowListScroll">
@@ -558,7 +582,10 @@ export function Engineer(props: Tools) {
     );
   }
   if (props.pane === 'bots') {
-    return <ResidentBotsPanel repoRoot={props.dir} />;
+    return <ResidentBotsPanel repoRoot={props.dir} onComposeFeedback={props.onComposeFeedback} />;
+  }
+  if (props.pane === 'inbox') {
+    return <UnifiedInboxPanel compact onNavigate={props.onNavigateInbox} />;
   }
   const View = { flow: Flow, diff: Changes, terminal: Terminal, cli: CliPanel }[props.pane];
   return <View {...props} />;

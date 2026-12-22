@@ -4,6 +4,7 @@ import { renderMarkdownHtml } from './api';
 import { useArtifactContent } from './useArtifactContent';
 import { useNodeTrace } from './useNodeTrace';
 import { EvidenceStatusBadge } from './EvidenceComparison';
+import { RequirementImpactRadar } from './RequirementImpactRadar';
 import {
   formatEvidenceSummaryParts,
   mapSegmentsToPrdItems,
@@ -66,6 +67,7 @@ function SourceDiffModal({
   versionNum,
   sourceText,
   draft,
+  run,
   saving,
   onDraftChange,
   onClose,
@@ -75,6 +77,7 @@ function SourceDiffModal({
   versionNum: number;
   sourceText: string;
   draft: string;
+  run: RunRecord | null;
   saving: boolean;
   onDraftChange: (val: string) => void;
   onClose: () => void;
@@ -139,6 +142,7 @@ function SourceDiffModal({
             </div>
           </div>
         </div>
+        <RequirementImpactRadar beforeText={sourceText} afterText={draft} run={run} />
         <div className="st-modal-foot st-diff-foot">
           <span className="st-diff-hint">发布后将生成需求 v{versionNum + 1}；旧运行记录保持只读。</span>
           <div className="st-btn-row">
@@ -456,6 +460,7 @@ export function RequirementsSpecView({
         versionNum={versionNum}
         sourceText={sourceText}
         draft={draft}
+        run={run}
         saving={saving}
         onDraftChange={setDraft}
         onClose={() => setDiffModalOpen(false)}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { FileText, RefreshCw, RotateCcw, Save, Send, ShieldCheck, Users } from 'lucide-react';
+import { FileText, MessagesSquare, RefreshCw, RotateCcw, Save, Send, ShieldCheck, Users } from 'lucide-react';
 import { useRunContext } from '../studio/RunContext';
 import { studioApi } from '../studio/api';
 import type {
@@ -9,6 +9,7 @@ import type {
   ResidentBotSeat,
 } from '../studio/types';
 import { reason } from './bridge';
+import { BotGroupRoom } from './BotGroupRoom';
 import './resident-bots.css';
 
 function seatStatusLabel(status: string): string {
@@ -26,11 +27,17 @@ function sessionBadge(bot: ResidentBotSeat): { text: string; tone: string } {
   return { text: `可续接 · ${health.turnCount}轮`, tone: 'is-warm' };
 }
 
-export function ResidentBotsPanel({ repoRoot }: { repoRoot?: string } = {}) {
+export function ResidentBotsPanel({
+  repoRoot,
+  onComposeFeedback,
+}: {
+  repoRoot?: string;
+  onComposeFeedback?: (formattedPrompt: string) => void;
+} = {}) {
   const { project, currentRun } = useRunContext();
   const projectId = project?.id || '';
   const effectiveRepoRoot = repoRoot || currentRun?.targetRepoPath || '';
-  const [subtab, setSubtab] = useState<'roster' | 'markdown' | 'hub'>('roster');
+  const [subtab, setSubtab] = useState<'group' | 'roster' | 'markdown' | 'hub'>('group');
   const [bots, setBots] = useState<ResidentBotSeat[]>([]);
   const [board, setBoard] = useState<CollaborationBoard>({
     openTickets: [],
@@ -244,10 +251,18 @@ export function ResidentBotsPanel({ repoRoot }: { repoRoot?: string } = {}) {
       <div className="rb-subtabs">
         <button
           type="button"
+          className={`rb-subtab ${subtab === 'group' ? 'is-active' : ''}`}
+          onClick={() => setSubtab('group')}
+        >
+          <MessagesSquare size={12} style={{ verticalAlign: '-2px', marginRight: 3 }} />
+          群聊协作室
+        </button>
+        <button
+          type="button"
           className={`rb-subtab ${subtab === 'roster' ? 'is-active' : ''}`}
           onClick={() => setSubtab('roster')}
         >
-          常驻成员直聊（{bots.length}）
+          单席直聊（{bots.length}）
         </button>
         <button
           type="button"
@@ -261,14 +276,16 @@ export function ResidentBotsPanel({ repoRoot }: { repoRoot?: string } = {}) {
           className={`rb-subtab ${subtab === 'hub' ? 'is-active' : ''}`}
           onClick={() => setSubtab('hub')}
         >
-          主管协作台（{board.openTickets.length}）
+          主管裁决（{board.openTickets.length}）
         </button>
       </div>
 
       {error && <div className="rb-error">{error}</div>}
       {syncNotice && <div className="rb-seat-meta" style={{ padding: '4px 10px' }}>{syncNotice}</div>}
 
-      {subtab === 'markdown' ? (
+      {subtab === 'group' ? (
+        <BotGroupRoom projectId={projectId} bots={bots} onComposeFeedback={onComposeFeedback} />
+      ) : subtab === 'markdown' ? (
         <div className="rb-md-box">
           <div className="rb-roster-grid">
             {bots.map(bot => (

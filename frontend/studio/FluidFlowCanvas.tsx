@@ -25,6 +25,7 @@ import { formatDuration, formatTime } from './api';
 import { canDownload } from './delivery';
 import { currentStage } from './ExecutionFlowChart';
 import { BrandMark, runStatusText } from './Sidebar';
+import { StagedBranchRail } from './StagedBranchFlow';
 import { WORKSPACES } from './workspace-nav';
 import type {
   AutomaticDeliveryStatus,
@@ -157,7 +158,7 @@ function OuterFloatingCorners({
               onClick={() => setMenuOpen(v => !v)}
             >
               <BrandMark />
-              <span className="fl-proj-pill-name">{project?.name || 'Taskflow'}</span>
+              <span className="fl-proj-pill-name">{project?.name || 'HANSER'}</span>
               <ChevronsUpDown size={13} className="fl-muted-icon" />
             </button>
 
@@ -398,10 +399,10 @@ function FluidGenesisEmpty({
         <div className="fl-genesis-center">
           <div className="fl-genesis-badge">
             <i className="fl-pulse-dot" />
-            <span>产品 · 架构 · 编码 · 验收已就位</span>
+            <span>共识规划 · V0 MVP 基线 · 切分支分阶段并行 · 独立验收交付</span>
           </div>
-          <h2 className="fl-genesis-title">写下想法，看它在这里流动成真。</h2>
-          <p className="fl-genesis-sub">输入需求或导入文档。三方共识、沙盒编码、真实浏览器验收将在一块纯白画布上自然展开。</p>
+          <h2 className="fl-genesis-title">先立最小闭环 MVP，再切分支逐阶段演进。</h2>
+          <p className="fl-genesis-sub">输入需求或导入文档。三方共识冻结规格后，主管先建立可运行 V0 MVP 基线，再按阶段切出隔离分支并行开发、快检与独立验收，逐步合并交付。</p>
 
           <div className="fl-composer fl-ceramic">
             {fileBase64 ? (
@@ -539,12 +540,12 @@ export function FluidFlowCanvas({
     const vw = el.clientWidth;
     const vh = el.clientHeight;
     if (vw <= 768) return;
-    const scale = Math.min(Math.max(Math.min((vw - 72) / 1880, (vh - 180) / 560), 0.44), 0.96);
+    const scale = Math.min(Math.max(Math.min((vw - 72) / 2240, (vh - 180) / 620), 0.38), 0.92);
     setSmooth(animate);
     setCam({
       scale,
-      x: (vw - 1960 * scale) / 2,
-      y: (vh - 780 * scale) / 2,
+      x: (vw - 2320 * scale) / 2,
+      y: (vh - 820 * scale) / 2,
     });
   }, []);
 
@@ -592,7 +593,6 @@ export function FluidFlowCanvas({
     return ratio != null && Number.isFinite(ratio) ? `${Math.round(ratio * 100)}%` : null;
   }, [run?.deliverySummary, ad?.deliverySummary, run?.contextTelemetry, ad?.contextTelemetry]);
 
-  const slocCount = run?.psp?.size?.totalSloc ?? null;
   const apiSuite = traces.api_test?.testSuite;
   const e2eSuite = traces.e2e_test?.testSuite;
   const reviewSeats = traces.review?.reviewSeats;
@@ -683,7 +683,8 @@ export function FluidFlowCanvas({
     });
   };
 
-  const subtaskPearls = tasks.slice(0, 6);
+  const hasSubtasks = tasks.length > 0;
+  const completedTasksCount = passedTasks;
 
   return (
     <div className="fl-outer-shell">
@@ -705,8 +706,14 @@ export function FluidFlowCanvas({
           <button type="button" className="fl-tool-pill" onClick={() => fitCanvas(true)} title="居中全景">
             <Maximize2 size={13} /> <span>居中全景</span>
           </button>
+          <button type="button" className="fl-tool-pill" onClick={() => onOpenView('matrix')} title="打开多 Agent 并行监控矩阵">
+            <Sparkles size={13} /> <span>监控矩阵</span>
+          </button>
           <button type="button" className="fl-tool-pill" onClick={() => onOpenTaskDag()} title="打开完整 DAG 任务图">
             <GitBranch size={13} /> <span>DAG 任务图</span>
+          </button>
+          <button type="button" className="fl-tool-pill" onClick={() => onOpenView('ops')} title="查看工程运营仪表盘">
+            <SlidersHorizontal size={13} /> <span>运营仪表盘</span>
           </button>
         </div>
 
@@ -731,10 +738,10 @@ export function FluidFlowCanvas({
         )}
 
         <div
-          className={`fl-world${smooth ? ' is-smooth' : ''}`}
+          className={`fl-world fl-world-staged${smooth ? ' is-smooth' : ''}`}
           style={{ transform: `translate(${cam.x}px, ${cam.y}px) scale(${cam.scale})` }}
         >
-          <svg className="fl-streams" viewBox="0 0 1960 800" fill="none" aria-hidden="true">
+          <svg className="fl-streams" viewBox="0 0 2320 820" fill="none" aria-hidden="true">
             <defs>
               <linearGradient id="flGrad1" x1="0%" y1="0%" x2="100%" y2="0%">
                 <stop offset="0%" stopColor="#6366f1" stopOpacity="0.65" />
@@ -746,43 +753,33 @@ export function FluidFlowCanvas({
               </linearGradient>
             </defs>
 
-            <path d="M 355 385 C 430 385, 435 355, 510 355" stroke="rgba(15,23,42,0.09)" strokeWidth="2" />
-            <path d="M 355 385 C 430 385, 435 355, 510 355" stroke="url(#flGrad1)" strokeWidth="2.2" className="fl-stream-flow" />
+            {/* 01 Idea -> 02 Consensus */}
+            <path d="M 335 390 C 395 390, 405 365, 460 365" stroke="rgba(15,23,42,0.09)" strokeWidth="2" />
+            <path d="M 335 390 C 395 390, 405 365, 460 365" stroke="url(#flGrad1)" strokeWidth="2.2" className="fl-stream-flow" />
 
-            <path d="M 825 355 C 895 355, 900 395, 965 395" stroke="rgba(15,23,42,0.09)" strokeWidth="2" />
-            <path d="M 825 355 C 895 355, 900 395, 965 395" stroke="url(#flGrad1)" strokeWidth="2.2" className="fl-stream-flow" />
+            {/* 02 Consensus -> 03 Staged MVP & Branching Dev */}
+            <path d="M 760 365 C 815 365, 825 395, 880 395" stroke="rgba(15,23,42,0.09)" strokeWidth="2" />
+            <path d="M 760 365 C 815 365, 825 395, 880 395" stroke="url(#flGrad1)" strokeWidth="2.2" className="fl-stream-flow" />
 
-            <path d="M 1270 365 C 1320 365, 1325 255, 1375 255" stroke="rgba(15,23,42,0.08)" strokeWidth="1.8" />
-            <path d="M 1270 365 C 1320 365, 1325 255, 1375 255" stroke="url(#flGrad2)" strokeWidth="2" className="fl-stream-flow" />
+            {/* 03 Staged Branches -> 04 Independent Verification */}
+            <path d="M 1645 360 C 1690 360, 1695 255, 1745 255" stroke="rgba(15,23,42,0.08)" strokeWidth="1.8" />
+            <path d="M 1645 360 C 1690 360, 1695 255, 1745 255" stroke="url(#flGrad2)" strokeWidth="2" className="fl-stream-flow" />
 
-            <path d="M 1270 395 C 1320 395, 1325 395, 1375 395" stroke="rgba(15,23,42,0.08)" strokeWidth="1.8" />
-            <path d="M 1270 395 C 1320 395, 1325 395, 1375 395" stroke="url(#flGrad2)" strokeWidth="2.2" className="fl-stream-flow" />
+            <path d="M 1645 395 C 1690 395, 1695 395, 1745 395" stroke="rgba(15,23,42,0.08)" strokeWidth="1.8" />
+            <path d="M 1645 395 C 1690 395, 1695 395, 1745 395" stroke="url(#flGrad2)" strokeWidth="2.2" className="fl-stream-flow" />
 
-            <path d="M 1270 425 C 1320 425, 1325 535, 1375 535" stroke="rgba(15,23,42,0.08)" strokeWidth="1.8" />
-            <path d="M 1270 425 C 1320 425, 1325 535, 1375 535" stroke="url(#flGrad2)" strokeWidth="2" className="fl-stream-flow" />
+            <path d="M 1645 430 C 1690 430, 1695 535, 1745 535" stroke="rgba(15,23,42,0.08)" strokeWidth="1.8" />
+            <path d="M 1645 430 C 1690 430, 1695 535, 1745 535" stroke="url(#flGrad2)" strokeWidth="2" className="fl-stream-flow" />
 
-            <path d="M 1560 255 C 1605 255, 1600 380, 1640 380" stroke="rgba(15,23,42,0.08)" strokeWidth="1.6" />
-            <path d="M 1560 395 C 1600 395, 1600 395, 1640 395" stroke="rgba(15,23,42,0.08)" strokeWidth="1.8" />
-            <path d="M 1560 395 C 1600 395, 1600 395, 1640 395" stroke="url(#flGrad2)" strokeWidth="2.2" className="fl-stream-flow" />
-            <path d="M 1560 535 C 1605 535, 1600 410, 1640 410" stroke="rgba(15,23,42,0.08)" strokeWidth="1.6" />
-
-            {subtaskPearls.map((t, idx) => {
-              const count = subtaskPearls.length;
-              const spread = Math.min(280, Math.max(120, (count - 1) * 68));
-              const sx = count === 1 ? 1118 : 1118 - spread / 2 + (spread / (count - 1)) * idx;
-              return (
-                <path
-                  key={t.id}
-                  d={`M 1118 450 C 1118 498, ${sx} 488, ${sx} 528`}
-                  stroke="rgba(79,70,229,0.22)"
-                  strokeWidth="1.25"
-                />
-              );
-            })}
+            {/* 04 Verification -> 05 Delivery & Merge */}
+            <path d="M 1930 255 C 1970 255, 1970 380, 2005 380" stroke="rgba(15,23,42,0.08)" strokeWidth="1.6" />
+            <path d="M 1930 395 C 1970 395, 1970 395, 2005 395" stroke="rgba(15,23,42,0.08)" strokeWidth="1.8" />
+            <path d="M 1930 395 C 1970 395, 1970 395, 2005 395" stroke="url(#flGrad2)" strokeWidth="2.2" className="fl-stream-flow" />
+            <path d="M 1930 535 C 1970 535, 1970 410, 2005 410" stroke="rgba(15,23,42,0.08)" strokeWidth="1.6" />
           </svg>
 
           {/* 01 · 灵感种子 */}
-          <article className="fl-node fl-ceramic fl-node-idea" data-testid="fluid-node-idea" onClick={() => onOpenView('requirements')}>
+          <article className="fl-node fl-ceramic fl-node-idea fl-pos-idea" data-testid="fluid-node-idea" onClick={() => onOpenView('requirements')}>
             <div className="fl-node-top">
               <span className="fl-node-kicker is-indigo">01 · 灵感种子</span>
               <span className="fl-mono-tag">v{sourceVersion}</span>
@@ -797,10 +794,10 @@ export function FluidFlowCanvas({
             </div>
           </article>
 
-          {/* 02 · 三方共识与规格 */}
-          <article className={`fl-node fl-ceramic fl-node-roundtable is-${meetingTone}`} data-testid="fluid-node-meeting" onClick={() => onOpenView('meeting')}>
+          {/* 02 · 三方共识与分期规划 */}
+          <article className={`fl-node fl-ceramic fl-node-roundtable fl-pos-meeting is-${meetingTone}`} data-testid="fluid-node-meeting" onClick={() => onOpenView('meeting')}>
             <div className="fl-node-top">
-              <span className="fl-node-kicker is-sky">02 · 三方共识与规格</span>
+              <span className="fl-node-kicker is-sky">02 · 共识规格与分期</span>
               <span className={`fl-status-badge is-${meetingTone}`}>
                 {awaitingPrd ? '等你拍板' : meetingTone === 'passed' ? '已批准 PRD' : meetingTone === 'skipped' ? '快速跳过' : meetingTone === 'running' ? '讨论中' : '待执行'}
               </span>
@@ -808,11 +805,11 @@ export function FluidFlowCanvas({
             <div className="fl-constellation">
               <div className="fl-constellation-core">
                 <strong>{run.spec?.requirements?.length ? `${run.spec.requirements.length} 条` : (traces.meeting?.meetingAudit?.prd?.inScope?.length ? `${traces.meeting.meetingAudit.prd.inScope.length} 条` : 'PRD')}</strong>
-                <small>{hasSpec ? '规格已生成' : '范围共识'}</small>
+                <small>{hasSpec ? (hasSubtasks ? `${completedTasksCount}/${tasks.length} 任务` : '规格已生成') : '范围共识'}</small>
               </div>
-              <span className="fl-seat-bubble is-top">产品 · 范围与优先级</span>
-              <span className="fl-seat-bubble is-bl">架构 · 边界与落盘</span>
-              <span className="fl-seat-bubble is-br">测试 · 验收矩阵</span>
+              <span className="fl-seat-bubble is-top">产品 · MVP 与分期</span>
+              <span className="fl-seat-bubble is-bl">架构 · 契约与分支边界</span>
+              <span className="fl-seat-bubble is-br">测试 · 阶段验收矩阵</span>
             </div>
             <div className="fl-node-foot">
               <div className="fl-chip-row">
@@ -826,72 +823,30 @@ export function FluidFlowCanvas({
                     spec.md
                   </button>
                 )}
+                {hasTaskDoc && (
+                  <button type="button" className="fl-file-chip" onClick={e => { e.stopPropagation(); onOpenTaskDag(); }}>
+                    task.md
+                  </button>
+                )}
               </div>
               <span className="fl-enter-link is-sky">详情 →</span>
             </div>
           </article>
 
-          {/* 03 · 沙盒造物核心 */}
-          <article className={`fl-node fl-ceramic fl-node-coding is-${codingTone}`} data-testid="fluid-node-coding" onClick={() => onOpenStage('coding')}>
-            <div className="fl-node-top">
-              <span className="fl-node-kicker is-indigo">
-                <i className={`fl-dot-live is-${codingTone}`} /> 03 · 沙盒造物核心
-              </span>
-              <span className={`fl-mono-tag is-${codingTone}`}>
-                {codingTone === 'passed' ? '自测通过' : codingTone === 'running' ? '编码中' : codingTone === 'fail' ? '阻塞' : '待启动'}
-              </span>
-            </div>
-            <div className="fl-coding-body">
-              <div className="fl-orbital" aria-hidden="true">
-                <div className="fl-orbital-ring is-cw"><i /></div>
-                <div className="fl-orbital-ring is-ccw" />
-                <span>{cacheHitPct || (tasks.length ? `${passedTasks}/${tasks.length}` : 'CORE')}</span>
-              </div>
-              <div className="fl-coding-stats">
-                <strong>
-                  {slocCount ? `${slocCount.toLocaleString()} SLOC` : (tasks.length ? `${passedTasks} / ${tasks.length} 项任务` : '增量沙盒编码')}
-                </strong>
-                <span>{cacheHitPct ? `Prompt 缓存命中 ${cacheHitPct}` : (isBrownfield ? '存量隔离 Worktree' : '隔离沙盒自检')}</span>
-                <small>{traces.coding?.durationMs ? formatDuration(traces.coding.durationMs) : (ad?.durationMs ? formatDuration(ad.durationMs) : '等待执行')}</small>
-              </div>
-            </div>
-            <div className="fl-node-foot">
-              <div className="fl-chip-row">
-                {hasTaskDoc && (
-                  <button type="button" className="fl-file-chip is-strong" onClick={e => { e.stopPropagation(); onOpenTaskDag(); }}>
-                    task.md
-                  </button>
-                )}
-                <button type="button" className="fl-file-chip" onClick={e => { e.stopPropagation(); onOpenLogs('coding'); }}>
-                  执行日志
-                </button>
-              </div>
-              <span className="fl-enter-link is-indigo">进入详情 →</span>
-            </div>
-          </article>
+          {/* 03 · V0 MVP -> 切分支分阶段并行开发 */}
+          <StagedBranchRail
+            run={run}
+            ad={ad}
+            codingTone={codingTone}
+            cacheHitPct={cacheHitPct}
+            onOpenStage={onOpenStage}
+            onOpenTaskDag={onOpenTaskDag}
+            onOpenLogs={onOpenLogs}
+            onOpenMatrix={() => onOpenView('matrix')}
+          />
 
-          {subtaskPearls.map((t, idx) => {
-            const count = subtaskPearls.length;
-            const spread = Math.min(280, Math.max(120, (count - 1) * 68));
-            const sx = count === 1 ? 1118 : 1118 - spread / 2 + (spread / (count - 1)) * idx;
-            const tTone = resolveTone(taskStatuses[t.id]?.status);
-            return (
-              <button
-                key={t.id}
-                type="button"
-                className={`fl-pearl is-${tTone}`}
-                style={{ left: `${sx}px`, top: '528px' }}
-                title={`${t.id} · ${t.title}`}
-                onClick={() => onOpenTaskDag(t.id)}
-              >
-                <i />
-                <span>{t.id.replace('TASK-0', 'T')}</span>
-              </button>
-            );
-          })}
-
-          {/* 04 · 独立验收星群 */}
-          <button type="button" className={`fl-node fl-ceramic fl-verify-pill fl-v-api is-${apiTone}`} data-testid="fluid-node-api" onClick={() => onOpenStage('api_test')}>
+          {/* 04 · 全量独立验收星群 */}
+          <button type="button" className={`fl-node fl-ceramic fl-verify-pill fl-v-api fl-pos-verify is-${apiTone}`} data-testid="fluid-node-api" onClick={() => onOpenStage('api_test')}>
             <div>
               <strong>接口测试</strong>
               <small>{traces.api_test?.durationMs ? formatDuration(traces.api_test.durationMs) : 'HTTP 实测'}</small>
@@ -901,7 +856,7 @@ export function FluidFlowCanvas({
             </em>
           </button>
 
-          <button type="button" className={`fl-node fl-ceramic fl-verify-pill fl-v-e2e is-${e2eTone}`} data-testid="fluid-node-e2e" onClick={() => onOpenStage('e2e_test')}>
+          <button type="button" className={`fl-node fl-ceramic fl-verify-pill fl-v-e2e fl-pos-verify is-${e2eTone}`} data-testid="fluid-node-e2e" onClick={() => onOpenStage('e2e_test')}>
             <div>
               <strong>端到端 E2E</strong>
               <small>{traces.e2e_test?.durationMs ? formatDuration(traces.e2e_test.durationMs) : '桌面浏览器'}</small>
@@ -911,7 +866,7 @@ export function FluidFlowCanvas({
             </em>
           </button>
 
-          <button type="button" className={`fl-node fl-ceramic fl-verify-pill fl-v-review is-${reviewTone}`} data-testid="fluid-node-review" onClick={() => onOpenStage('review')}>
+          <button type="button" className={`fl-node fl-ceramic fl-verify-pill fl-v-review fl-pos-verify is-${reviewTone}`} data-testid="fluid-node-review" onClick={() => onOpenStage('review')}>
             <div>
               <strong>代码审查</strong>
               <small>{reviewSeats ? `${reviewSeats.openBlockingIssues} 阻塞` : '独立审查'}</small>
@@ -922,7 +877,7 @@ export function FluidFlowCanvas({
           </button>
 
           {/* 05 · 活体交付窗 */}
-          <article className={`fl-node fl-ceramic fl-node-delivery is-${releaseTone}`} data-testid="fluid-node-delivery" onClick={() => onOpenView('delivery')}>
+          <article className={`fl-node fl-ceramic fl-node-delivery fl-pos-delivery is-${releaseTone}`} data-testid="fluid-node-delivery" onClick={() => onOpenView('delivery')}>
             <div className="fl-delivery-head">
               <span className={`fl-node-kicker is-${releaseTone}`}>
                 <CheckCircle2 size={13} /> 05 · {isBrownfield ? '增量分支交付' : '活体成品交付'}

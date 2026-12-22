@@ -1,27 +1,39 @@
 import {
+  Boxes,
   Flag,
   History,
   Play,
   Plus,
   RotateCcw,
+  Save,
   ShieldCheck,
+  Trash2,
   Wrench,
 } from 'lucide-react';
+import { useState } from 'react';
 import type {
   ExecutionMode,
   RunRecord,
+  WorkflowNodeConfig,
   WorkflowNodeKind,
   WorkflowVersionRecord,
 } from '../types';
+import { BUILTIN_WORKFLOW_MODULES, type ReusableWorkflowModule } from './workflow-modules';
+export { BUILTIN_WORKFLOW_MODULES, type ReusableWorkflowModule };
 
 export interface WorkflowEditorLeftRailProps {
   executionMode: ExecutionMode;
   versions: WorkflowVersionRecord[];
   currentRun?: RunRecord | null;
+  currentNodes?: WorkflowNodeConfig[];
+  savedModules?: ReusableWorkflowModule[];
   lockLabel: string;
   busy: boolean;
   onLockLabelChange: (label: string) => void;
   onAddNode: (kind: WorkflowNodeKind) => void;
+  onApplyModule?: (mod: ReusableWorkflowModule) => void;
+  onSaveCurrentModule?: (name: string) => void;
+  onDeleteModule?: (id: string) => void;
   onLoadVersionToDraft: (version: WorkflowVersionRecord) => void;
   onLaunchVersion?: (version: WorkflowVersionRecord) => Promise<void>;
 }
@@ -30,13 +42,19 @@ export function WorkflowEditorLeftRail({
   executionMode,
   versions,
   currentRun,
+  savedModules = [],
   lockLabel,
   busy,
   onLockLabelChange,
   onAddNode,
+  onApplyModule,
+  onSaveCurrentModule,
+  onDeleteModule,
   onLoadVersionToDraft,
   onLaunchVersion,
 }: WorkflowEditorLeftRailProps) {
+  const [moduleName, setModuleName] = useState('');
+  const allModules = [...BUILTIN_WORKFLOW_MODULES, ...savedModules];
   return (
     <aside className="wf-left-rail">
       <div className="wf-rail-section">
@@ -88,6 +106,69 @@ export function WorkflowEditorLeftRail({
           </button>
         </div>
       </div>
+
+      {onApplyModule && (
+        <div className="wf-rail-section" data-testid="wf-reusable-modules">
+          <div className="wf-rail-head">
+            <span><Boxes size={12} /> 可复用模块库 ({allModules.length})</span>
+          </div>
+          <div className="wf-palette-btns">
+            {allModules.map(mod => (
+              <div key={mod.id} style={{ display: 'flex', gap: 4, alignItems: 'stretch' }}>
+                <button
+                  type="button"
+                  className="wf-pal-btn"
+                  style={{ flex: 1 }}
+                  disabled={busy}
+                  title={`${mod.description}（输入端口：${mod.inputPort} → 输出端口：${mod.outputPort}）`}
+                  onClick={() => onApplyModule(mod)}
+                >
+                  <Boxes size={13} />
+                  <div>
+                    <strong>{mod.name}</strong>
+                    <span>{mod.inputPort} → {mod.outputPort}</span>
+                  </div>
+                  <Plus size={12} />
+                </button>
+                {!mod.builtin && onDeleteModule && (
+                  <button
+                    type="button"
+                    className="st-icon-btn"
+                    title="移除自定义模块"
+                    onClick={() => onDeleteModule(mod.id)}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+          {onSaveCurrentModule && (
+            <div style={{ display: 'flex', gap: 4, marginTop: 6 }}>
+              <input
+                type="text"
+                className="wf-rail-lock-input"
+                style={{ margin: 0, flex: 1 }}
+                placeholder="将当前自定义门禁存为模块…"
+                value={moduleName}
+                onChange={e => setModuleName(e.target.value)}
+              />
+              <button
+                type="button"
+                className="st-btn st-btn-ghost st-btn-sm"
+                disabled={busy || !moduleName.trim()}
+                title="保存当前工作流中的自定义节点组合，供其他项目复用"
+                onClick={() => {
+                  onSaveCurrentModule(moduleName.trim());
+                  setModuleName('');
+                }}
+              >
+                <Save size={11} />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="wf-rail-section wf-versions-section" data-testid="wf-versions-list">
         <div className="wf-rail-head">

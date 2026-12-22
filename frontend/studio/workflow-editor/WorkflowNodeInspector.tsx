@@ -83,6 +83,18 @@ export function WorkflowNodeInspector({
           <span>{support.detail}</span>
         </div>
 
+        {node.id === 'coding' && executionMode === 'greenfield' && (
+          <div className="wf-staged-inspector-card" data-testid="wf-coding-staged-info">
+            <strong>分阶段 MVP 切分支研发节奏</strong>
+            <ol>
+              <li><b>V0 · MVP 基线</b>：先交付可运行入口、核心页与开发自测，过快检/验收后锁基线。</li>
+              <li><b>切分支并行（V1 / V2…）</b>：按阶段切出独立 Worktree 分支并行实现模块，避免文件写入冲突。</li>
+              <li><b>合并收口</b>：每阶段增量审查与复盘，汇总后进入 03 独立验收与交付区。</li>
+            </ol>
+            <small>具体阶段卡、切分支条件（快检/验收）与并行人数（1~3 席）可在「启动新运行」时细调。</small>
+          </div>
+        )}
+
         <div className="wf-insp-toggles">
           <label className="wf-switch-row">
             <span>启用该节点{required ? '（当前模式必选）' : ''}</span>

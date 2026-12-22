@@ -15,6 +15,7 @@ import {
   PanelRight,
   Pause,
   Play,
+  Quote,
   Square,
   Users,
   X,
@@ -94,6 +95,7 @@ type Props = {
   error: (message: string) => void;
   onInspectInPane?: (path: string) => void;
   onOpenGraph?: () => void;
+  onQuoteReply?: (quoted: string) => void;
 };
 type Sheet = { name: string; rows: string[][]; count: number };
 type View = { title: string; text?: string; url?: string; truncated?: boolean; sheets?: Sheet[] };
@@ -349,6 +351,7 @@ export function Turn({
   error,
   onInspectInPane,
   onOpenGraph,
+  onQuoteReply,
 }: Props) {
   const [detail, display] = useState<View>();
   const [saved, setSaved] = useState('');
@@ -597,6 +600,26 @@ export function Turn({
         </div>
       )}
 
+      {latest.length > 0 && (
+        <div className="turnReceiptStrip" data-testid="turn-file-receipts">
+          <span>文件回执</span>
+          {latest.slice(0, 6).map(f => (
+            <button
+              key={`rcpt-${f.id}`}
+              type="button"
+              className="turnReceiptChip"
+              title={`${f.path} · v${f.version} (${size(f.size)})`}
+              onClick={() => (onInspectInPane ? onInspectInPane(f.path) : look('artifact', f.path, { fileId: f.id }))}
+            >
+              <FileText size={11} />
+              {f.path}
+              <small>v{f.version}</small>
+            </button>
+          ))}
+          {latest.length > 6 && <small>+{latest.length - 6}</small>}
+        </div>
+      )}
+
       <div className="agentFooter">
         {turn.answer && (
           <button
@@ -613,6 +636,24 @@ export function Turn({
             }
           >
             {copied ? <Check /> : <Copy />}
+          </button>
+        )}
+        {turn.answer && onQuoteReply && (
+          <button
+            type="button"
+            className="copyReply"
+            title="引用本轮答复继续追问"
+            onClick={() => {
+              const snippet = turn.answer!.trim().slice(0, 180).replace(/\n+/g, ' ');
+              onQuoteReply(`> 引用上一轮回复：${snippet}${turn.answer!.length > 180 ? '…' : ''}\n\n`);
+            }}
+          >
+            <Quote size={13} />
+          </button>
+        )}
+        {onOpenGraph && hasProcessDetails && (
+          <button type="button" className="copyReply" title="在监控矩阵/编排图查看" onClick={onOpenGraph}>
+            <GitBranch size={13} />
           </button>
         )}
         {['failed', 'interrupted', 'paused', 'limited', 'ready'].includes(turn.status) && !turn.unsafe && (

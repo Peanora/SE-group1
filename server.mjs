@@ -25,6 +25,7 @@ import { createProjectsRouter } from './lib/server/routes-projects.mjs';
 import { createAgenticRouter } from './lib/server/routes-agentic.mjs';
 import { createRosterRouter } from './lib/server/routes-roster.mjs';
 import { createAutomationRouter } from './lib/server/routes-automation.mjs';
+import { createWorkbenchRouter } from './lib/server/routes-workbench.mjs';
 import { createSseBroker } from './lib/server/sse-broker.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -75,6 +76,7 @@ async function routeApiRequest(ctx, routers) {
     if (await routers.settingsTools.handleFactory({ ...reqCtx, projectId: segments[2] })) return;
   }
   if (await routers.projects.handle({ request, response, segments, method })) return;
+  if (await routers.workbench.handle(reqCtx)) return;
   if (await routers.roster.handle(reqCtx)) return;
   if (await routers.automation.handle(reqCtx)) return;
   if (await routers.agentic.handle(reqCtx)) return;
@@ -209,6 +211,7 @@ export async function createApp(options = {}) {
     agentic: createAgenticRouter({ server, store, teamAccess, agenticDelivery, sseBroker, workflowEngine, desktopModels, memoryStore, commandTrustStore }),
     roster: createRosterRouter({ server, store, memoryStore, resolveWorkflowLlm }),
     automation: createAutomationRouter({ server, store, mergeQueue, automationHub, microIteration, options }),
+    workbench: createWorkbenchRouter({ server, store, memoryStore, mergeQueue }),
   };
 
   server.requestTimeout = 60_000;

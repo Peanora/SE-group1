@@ -12,26 +12,13 @@ import type {
   WorkflowVersionRecord,
 } from './types';
 import {
-  applyPresetToDraft,
-  computeWorkflowPositions,
-  createCustomNodeTemplate,
-  describeWorkflowApiError,
-  isNodeRequiredForMode,
-  runClientLiveChecks,
+  applyPresetToDraft, computeWorkflowPositions, createCustomNodeTemplate,
+  describeWorkflowApiError, isNodeRequiredForMode, runClientLiveChecks,
 } from './workflow-editor-helpers';
-import {
-  WorkflowEditorCanvas,
-  type FocusNodeRequest,
-  type NodePositionMap,
-} from './workflow-editor/WorkflowEditorCanvas';
-import {
-  summarizeValidationState,
-  WorkflowEditorToolbar,
-  WorkflowStatusBanners,
-  type WorkflowEditorViewMode,
-  type WorkflowPresetKind,
-} from './workflow-editor/WorkflowEditorHeader';
+import { WorkflowEditorCanvas, type FocusNodeRequest, type NodePositionMap } from './workflow-editor/WorkflowEditorCanvas';
+import { summarizeValidationState, WorkflowEditorToolbar, WorkflowStatusBanners, type WorkflowEditorViewMode, type WorkflowPresetKind } from './workflow-editor/WorkflowEditorHeader';
 import { WorkflowEditorLeftRail } from './workflow-editor/WorkflowEditorLeftRail';
+import { useWorkflowModules } from './workflow-editor/workflow-modules';
 import { WorkflowNodeInspector } from './workflow-editor/WorkflowNodeInspector';
 import { WorkflowNodesTable } from './workflow-editor/WorkflowNodesTable';
 import './workflow-editor-overrides.css';
@@ -111,7 +98,7 @@ export function WorkflowEditorPanel({
       setDirty(false);
       setVersions(res.versions || []);
       setValidation(res.validation);
-      setPositions(computeWorkflowPositions(res.draft.nodes, res.validation?.layers));
+      setPositions(computeWorkflowPositions(res.draft.nodes, res.validation?.layers, res.draft.executionMode));
       setFitTick(t => t + 1);
       if (res.draft.nodes.length) {
         setSelectedNodeId(prev => (
@@ -176,7 +163,7 @@ export function WorkflowEditorPanel({
       const releaseIdx = nextNodes.findIndex(n => n.id === 'release');
       if (releaseIdx >= 0) nextNodes.splice(releaseIdx, 0, newNode);
       else nextNodes.push(newNode);
-      setPositions(computeWorkflowPositions(nextNodes));
+      setPositions(computeWorkflowPositions(nextNodes, undefined, prev.executionMode));
       return { ...prev, nodes: nextNodes };
     });
     setSelectedNodeId(newNode.id);
@@ -198,7 +185,7 @@ export function WorkflowEditorPanel({
       const tgtIdx = nextNodes.findIndex(n => n.id === target);
       if (tgtIdx >= 0) nextNodes.splice(tgtIdx, 0, newNode);
       else nextNodes.push(newNode);
-      setPositions(computeWorkflowPositions(nextNodes));
+      setPositions(computeWorkflowPositions(nextNodes, undefined, prev.executionMode));
       return { ...prev, nodes: nextNodes };
     });
     setSelectedNodeId(newNode.id);
@@ -219,7 +206,7 @@ export function WorkflowEditorPanel({
           const merged = [...new Set([...n.dependsOn.filter(d => d !== id), ...upstream])].filter(d => d !== n.id);
           return { ...n, dependsOn: merged };
         });
-      setPositions(computeWorkflowPositions(nextNodes));
+      setPositions(computeWorkflowPositions(nextNodes, undefined, prev.executionMode));
       return { ...prev, nodes: nextNodes };
     });
     if (selectedNodeId === id) setSelectedNodeId('intake');
@@ -247,20 +234,27 @@ export function WorkflowEditorPanel({
 
   const handleAutoLayout = useCallback(() => {
     if (!draft) return;
-    setPositions(computeWorkflowPositions(draft.nodes, validation?.layers));
+    setPositions(computeWorkflowPositions(draft.nodes, validation?.layers, draft.executionMode));
     setFitTick(t => t + 1);
   }, [draft, validation?.layers]);
 
   const handleApplyPreset = useCallback((preset: WorkflowPresetKind) => {
     mutateDraft(prev => {
       const next = applyPresetToDraft(prev, preset);
-      setPositions(computeWorkflowPositions(next.nodes));
+      setPositions(computeWorkflowPositions(next.nodes, undefined, next.executionMode));
       return next;
     });
     setFitTick(t => t + 1);
-    const labels = { standard: '标准 10 节点', fast: '快速交付', strict_gates: '严格门禁' };
+    const labels: Record<WorkflowPresetKind, string> = {
+      staged_mvp: 'MVP 分阶段切分支', standard: '标准 10 节点', fast: '快速交付', strict_gates: '严格门禁',
+    };
     onToast?.(`已套用「${labels[preset]}」预设模板`);
   }, [mutateDraft, onToast]);
+
+  const bumpFit = useCallback(() => setFitTick(t => t + 1), []);
+  const { savedModules, applyModule, saveCurrentModule, deleteModule } = useWorkflowModules({
+    draft, mutateDraft, setPositions, onAfterMutate: bumpFit, onToast,
+  });
 
   const handleLoadVersionToDraft = useCallback((version: WorkflowVersionRecord) => {
     mutateDraft(() => {
@@ -273,16 +267,20 @@ export function WorkflowEditorPanel({
   }, [mutateDraft, onToast]);
 
   const handleExecutionModeChange = useCallback((mode: ExecutionMode) => {
-    mutateDraft(prev => ({
-      ...prev,
-      executionMode: mode,
-      nodes: prev.nodes.map(n => {
-        if (n.id === 'meeting' && mode === 'brownfield') return { ...n, requireHumanApproval: false };
-        if (n.id === 'e2e_test') return { ...n, enabled: mode === 'greenfield' };
-        if (mode === 'greenfield' && isNodeRequiredForMode(n.id, 'greenfield')) return { ...n, enabled: true };
-        return n;
-      }),
-    }));
+    mutateDraft(prev => {
+      const next: WorkflowGraphDraft = {
+        ...prev,
+        executionMode: mode,
+        nodes: prev.nodes.map(n => {
+          if (n.id === 'meeting' && mode === 'brownfield') return { ...n, requireHumanApproval: false };
+          if (n.id === 'e2e_test') return { ...n, enabled: mode === 'greenfield' };
+          if (mode === 'greenfield' && isNodeRequiredForMode(n.id, 'greenfield')) return { ...n, enabled: true };
+          return n;
+        }),
+      };
+      setPositions(computeWorkflowPositions(next.nodes, undefined, mode));
+      return next;
+    });
   }, [mutateDraft]);
 
   const patchDraft = useCallback((patch: Partial<WorkflowGraphDraft>) => {
@@ -438,15 +436,10 @@ export function WorkflowEditorPanel({
 
       <div className="wf-ide-body">
         <WorkflowEditorLeftRail
-          executionMode={draft.executionMode}
-          versions={versions}
-          currentRun={currentRun}
-          lockLabel={lockLabel}
-          busy={busy}
-          onLockLabelChange={setLockLabel}
-          onAddNode={addNodeFromLibrary}
-          onLoadVersionToDraft={handleLoadVersionToDraft}
-          onLaunchVersion={onLaunchVersion}
+          executionMode={draft.executionMode} versions={versions} currentRun={currentRun} currentNodes={draft.nodes}
+          savedModules={savedModules} lockLabel={lockLabel} busy={busy} onLockLabelChange={setLockLabel}
+          onAddNode={addNodeFromLibrary} onApplyModule={applyModule} onSaveCurrentModule={saveCurrentModule}
+          onDeleteModule={deleteModule} onLoadVersionToDraft={handleLoadVersionToDraft} onLaunchVersion={onLaunchVersion}
         />
 
         <div className="wf-center-stage">
@@ -455,6 +448,7 @@ export function WorkflowEditorPanel({
               draft={draft}
               positions={positions}
               serverLayers={validation?.layers}
+              currentRun={currentRun}
               selectedNodeId={selectedNodeId}
               selectedEdgeId={selectedEdgeId}
               affectedSet={affectedSet}

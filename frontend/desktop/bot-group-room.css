@@ -1,0 +1,177 @@
+.bgr-room {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  padding: 6px 10px 10px;
+}
+
+.bgr-members {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--line, rgba(15, 23, 42, 0.1));
+  background: var(--soft, rgba(15, 23, 42, 0.03));
+}
+.bgr-members-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--muted, #64748b);
+  font-weight: 600;
+}
+.bgr-member-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--line, rgba(15, 23, 42, 0.14));
+  background: var(--panel, #ffffff);
+  color: var(--ink, #0f172a);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.bgr-member-pill.is-selected {
+  background: var(--accent, #4f46e5);
+  border-color: var(--accent, #4f46e5);
+  color: #ffffff;
+  font-weight: 600;
+}
+.bgr-refresh {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: var(--muted, #64748b);
+  cursor: pointer;
+  padding: 3px;
+}
+
+.bgr-notice {
+  font-size: 11.5px;
+  color: #059669;
+  background: rgba(5, 150, 105, 0.1);
+  border-radius: 8px;
+  padding: 5px 9px;
+}
+
+.bgr-feed {
+  flex: 1;
+  min-height: 160px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 2px;
+}
+
+.bgr-empty {
+  margin: auto;
+  max-width: 340px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted, #64748b);
+  padding: 20px 10px;
+}
+.bgr-empty strong { color: var(--ink, #0f172a); font-size: 13px; }
+.bgr-empty p { margin: 0; font-size: 11.5px; line-height: 1.55; }
+
+.bgr-msg {
+  border: 1px solid var(--line, rgba(15, 23, 42, 0.1));
+  border-radius: 11px;
+  padding: 8px 10px;
+  background: var(--panel, #ffffff);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.bgr-msg.is-user {
+  background: rgba(79, 70, 229, 0.08);
+  border-color: rgba(79, 70, 229, 0.24);
+}
+.bgr-msg-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  flex-wrap: wrap;
+}
+.bgr-msg-head small { margin-left: auto; color: var(--muted, #64748b); font-size: 10.5px; }
+.bgr-role-chip {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--soft, rgba(15, 23, 42, 0.07));
+  color: var(--muted, #64748b);
+}
+.bgr-mentions { font-size: 11px; color: var(--accent, #4f46e5); font-weight: 560; }
+.bgr-msg-body { font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+
+.bgr-composer {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line, rgba(15, 23, 42, 0.1));
+}
+.bgr-composer textarea {
+  width: 100%;
+  border-radius: 9px;
+  border: 1px solid var(--line, rgba(15, 23, 42, 0.16));
+  background: var(--bg, #ffffff);
+  color: var(--ink, #0f172a);
+  padding: 7px 9px;
+  font-size: 12px;
+  resize: vertical;
+}
+.bgr-composer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.bgr-check { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted, #64748b); }
+.bgr-bar-right { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+.bgr-mention-pop {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  max-height: 180px;
+  overflow-y: auto;
+  border-radius: 10px;
+  border: 1px solid var(--line, rgba(15, 23, 42, 0.16));
+  background: var(--panel, #ffffff);
+  box-shadow: 0 12px 28px -10px rgba(15, 23, 42, 0.24);
+  padding: 4px;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bgr-mention-opt {
+  border: 0;
+  background: transparent;
+  border-radius: 7px;
+  padding: 5px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink, #0f172a);
+  cursor: pointer;
+}
+.bgr-mention-opt:hover { background: var(--soft, rgba(79, 70, 229, 0.1)); }
+.bgr-mention-opt small { color: var(--muted, #64748b); font-size: 11px; }
