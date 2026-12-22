@@ -6,7 +6,7 @@ import { mkdtemp, mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promis
 import { execFileSync } from 'node:child_process';
 import { startServer } from '../server.mjs';
 import { bootstrapUnity, copyUnityEntries, localUnityId } from '../lib/runtime/unity-bootstrap.mjs';
-import { pipelineHandshakeFailed } from '../lib/runtime/unity-candidate.mjs';
+import { pipelineHandshakeFailed, reconcileImportedAssets, verifySnapshot } from '../lib/runtime/unity-candidate.mjs';
 import { unityIntent } from '../lib/runtime/unity-intent.mjs';
 import { matchesUnityBaseline } from '../lib/runtime/unity-baseline.mjs';
 import { detectLocalUnityCli } from '../lib/integrations/mcp-nl-installer.mjs';
@@ -119,4 +119,26 @@ test('Unity copies staged entries into an existing empty folder without overwrit
   await writeFile(file,'keep');
   await assert.rejects(copyUnityEntries(repo,root),{code:'ERR_FS_CP_EEXIST'});
   assert.equal(await readFile(file,'utf8'),'keep');
+});
+
+test('reconcileImportedAssets accepts Unity UPM packages-lock.json resolution only when manifest.json is unchanged',async t=>{
+  const root=await folder(t);
+  await mkdir(path.join(root,'Packages'),{recursive:true});
+  const manifest=Buffer.from(JSON.stringify({dependencies:{'com.unity.cloud.gltfast':'6.22.0'}},null,2));
+  const oldLock=Buffer.from(JSON.stringify({dependencies:{}},null,2));
+  const newLock=Buffer.from(JSON.stringify({dependencies:{'com.unity.cloud.gltfast':{version:'6.22.0'}}},null,2));
+  await writeFile(path.join(root,'Packages','manifest.json'),manifest);
+  await writeFile(path.join(root,'Packages','packages-lock.json'),newLock);
+  const files=new Map([['Packages/manifest.json',manifest],['Packages/packages-lock.json',oldLock]]);
+  const {checkedFiles,normalizedAssets}=await reconcileImportedAssets(root,files);
+  assert.equal(normalizedAssets.length,1);
+  assert.equal(normalizedAssets[0].file,'Packages/packages-lock.json');
+  await verifySnapshot(root,checkedFiles);
+
+  await writeFile(path.join(root,'Packages','packages-lock.json'),'not-json');
+  await assert.rejects(reconcileImportedAssets(root,files),/导入包锁格式无效/u);
+
+  await writeFile(path.join(root,'Packages','packages-lock.json'),newLock);
+  await writeFile(path.join(root,'Packages','manifest.json'),Buffer.from('{}'));
+  await assert.rejects(reconcileImportedAssets(root,files),/文件已变化/u);
 });
