@@ -44,11 +44,13 @@ function argumentsFor(model, effort, native, readOnly = false, resumeConversatio
   ];
 }
 
-const WRITE_TOOLS = new Set(['write_to_file', 'replace_file_content', 'multi_replace_file_content', 'sed_file']);
+const WRITE_TOOLS = new Set([
+  'write_file', 'edit_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content', 'sed_file',
+]);
 
 function toolTargetPath(step) {
   const params = step.tool_info?.parameters;
-  return params?.TargetFile ?? params?.target_file;
+  return params?.Path ?? params?.path ?? params?.TargetFile ?? params?.target_file;
 }
 
 function reportTool(step, seen, onEvent, readOnly = false) {
@@ -73,16 +75,32 @@ function isRetryableStartupFailure(output, result) {
   return TRANSIENT_STARTUP_ERROR_RE.test(detail);
 }
 
+function formatFailureDetail(output, result) {
+  return [
+    result?.error,
+    result?.status && result.status !== 'SUCCESS' ? `status=${result.status}` : '',
+    output.exitCode !== 0 ? `exit=${output.exitCode}` : '',
+    output.stderr ? String(output.stderr).trim().slice(0, 200) : '',
+  ].filter(Boolean).join(' | ');
+}
+
+function hasValidResponse(result, native) {
+  if (native) return result?.response == null || typeof result.response === 'string';
+  return typeof result?.response === 'string' && result.response.trim().length > 0;
+}
+
 function validateOutput(output, result, native) {
   if (output.stopReason === 'timeout') throw Object.assign(Error('Antigravity CLI 执行超时。'), { code: 'native_timeout' });
   if (output.truncated) throw Error('Antigravity CLI 输出过长，已停止。');
-  if (!output.terminationConfirmed || output.stopReason || output.exitCode !== 0 ||
-      result?.status !== 'SUCCESS' || result.error || typeof result.response !== 'string' ||
-      (!native && !result.response.trim())) {
-    const err = Error('Antigravity 未成功完成。请先启动 agy 登录，检查所选模型、额度与 CLI 版本。');
-    if (isRetryableStartupFailure(output, result)) err.retryableStartup = true;
-    throw err;
-  }
+  const failed = !output.terminationConfirmed || output.stopReason || output.exitCode !== 0
+    || result?.status !== 'SUCCESS' || result.error || !hasValidResponse(result, native);
+  if (!failed) return;
+  const detail = formatFailureDetail(output, result);
+  const err = Error(detail
+    ? `Antigravity 未成功完成（${detail}）。请先启动 agy 登录，检查所选模型、额度与 CLI 版本。`
+    : 'Antigravity 未成功完成。请先启动 agy 登录，检查所选模型、额度与 CLI 版本。');
+  if (isRetryableStartupFailure(output, result)) err.retryableStartup = true;
+  throw err;
 }
 
 function validInitRow(row, native) {
@@ -126,7 +144,8 @@ function eventStream({ native, readOnly = false, onChunk, onEvent }) {
     if (nativeViolation) throw new ManagedReplyError('cli_native_forbidden');
     if (invalid) throw Error('Antigravity 回执无效，无法确认执行情况。');
     validateOutput(output, result, native);
-    const finalText = result.response.trim() ? result.response : streamedText;
+    const rawResponse = typeof result.response === 'string' ? result.response : '';
+    const finalText = rawResponse.trim() ? rawResponse : streamedText;
     if (!streamed && finalText) onChunk?.(finalText);
     return { result: { ...result, response: finalText }, conversationId: conversationId || result.conversation_id || null };
   }
