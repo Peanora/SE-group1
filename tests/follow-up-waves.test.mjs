@@ -19,6 +19,12 @@ test('exact scoped cards, locked owner, generated identities and bounded waves',
   for(const invalid of [{owner:'C'},{owner:'B'},{id:'W1-T1'},{writePaths:['a.js','A.js']}]){
     assert.throws(()=>validateFollowUpTasks(ctx,[{...card,...invalid}]));
   }
+  const unlocked={...ctx,state:{...ctx.state,taskPlan:{tasks:[{...card,fixedOwner:false}]},team:{tasks:[]}}};
+  const w1=queueFollowUpWave(unlocked,{reason:'first',followUpTasks:[card]},'repair');
+  assert.equal(w1.tasks[0].fixedOwner,false);
+  completeFollowUpWave(unlocked.state,{headCommitSha:'new0'});
+  unlocked.state.team.tasks=w1.tasks;
+  assert.equal(validateFollowUpTasks(unlocked,[{...card,owner:'B'}])[0].owner,'B');
   for(let i=1;i<=3;i++){
     const w=queueFollowUpWave(ctx,{reason:'fix',followUpTasks:[card]},'repair');
     assert.equal(w.tasks[0].id,'W'+i+'-T1');
