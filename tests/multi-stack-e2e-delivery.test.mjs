@@ -77,6 +77,7 @@ test('End-to-End Delivery: cli-tool (node-ts-cli) runs full pipeline to sealed &
           edgeCases: ['非法参数返回退出码 2'],
         },
         filesToWrite: [
+          { path: 'README.md', content: 'Usage: node src/cli.mjs upper a.txt b.txt\n' },
           {
             path: 'src/cli.mjs',
             content: [
@@ -113,6 +114,7 @@ test('End-to-End Delivery: cli-tool (node-ts-cli) runs full pipeline to sealed &
               expectedExitCode: 0,
               stdoutIncludes: ['OK:HELLO CLI'],
               stderrEmpty: true,
+              expectedProjectFiles: [{ path: 'README.md', includes: ['node src/cli.mjs upper'] }],
               expectedFiles: [{ path: 'b.txt', exact: 'HELLO CLI\n' }],
             },
           ],
