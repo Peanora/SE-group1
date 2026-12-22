@@ -12,10 +12,22 @@ function shouldPassEffort(model, effort) {
   return !(typeof model === 'string' && MODEL_EFFORT_SUFFIX_RE.test(model.trim()));
 }
 
+const MANAGED_DENY_TOOLS = [
+  'command(*)', 'read_file(*)', 'write_file(*)',
+  'view_file(*)', 'list_dir(*)', 'find_by_name(*)', 'grep_search(*)',
+  'write_to_file(*)', 'replace_file_content(*)', 'multi_replace_file_content(*)', 'sed_file(*)',
+  'run_command(*)', 'command_status(*)', 'send_command_input(*)',
+];
+const READONLY_DENY_TOOLS = [
+  'command(*)', 'write_file(*)',
+  'write_to_file(*)', 'replace_file_content(*)', 'multi_replace_file_content(*)', 'sed_file(*)',
+  'run_command(*)', 'command_status(*)', 'send_command_input(*)',
+];
+
 function argumentsFor(model, effort, native, readOnly = false, resumeConversationId = null) {
   const deny = ['mcp(*)', 'read_url(*)', 'execute_url(*)'];
-  if (!native) deny.push('command(*)', 'read_file(*)', 'write_file(*)');
-  else if (readOnly) deny.push('command(*)', 'write_file(*)');
+  if (!native) deny.push(...MANAGED_DENY_TOOLS);
+  else if (readOnly) deny.push(...READONLY_DENY_TOOLS);
   const settings = {
     agentMode: native ? 'accept-edits' : '',
     toolPermission: native ? 'proceed-in-sandbox' : 'strict',

@@ -104,5 +104,11 @@ test('runAntigravity omits --effort when model ID already encodes effort suffix'
   assert.ok(captured[0].includes('--model'));
   assert.ok(captured[0].includes('gemini-4-neon-high'));
   assert.ok(!captured[0].includes('--effort'));
+  const settingsIdx = captured[0].indexOf('--settings');
+  assert.ok(settingsIdx >= 0);
+  const parsedSettings = JSON.parse(captured[0][settingsIdx + 1]);
+  assert.ok(parsedSettings.permissions.deny.includes('write_to_file(*)'));
+  assert.ok(parsedSettings.permissions.deny.includes('list_dir(*)'));
+  assert.ok(parsedSettings.permissions.deny.includes('run_command(*)'));
 });
 
