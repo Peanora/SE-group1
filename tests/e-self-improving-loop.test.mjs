@@ -83,6 +83,10 @@ test('distillAndRecordRunLessons records actionable PIP, bugs, and failure root 
     assert.equal(differentStackFeedback.entries.length, 0);
     assert.equal(differentStackFeedback.block, '');
     assert.ok(store.recall({ projectId: PLATFORM_MEMORY_PROJECT_ID }).length >= 4);
+
+    const retiredId = first.projectRecorded[0].id;
+    store.retireMemory(retiredId);
+    assert.ok(!store.recall({ projectId: 'proj-alpha' }).some(item => item.id === retiredId));
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
