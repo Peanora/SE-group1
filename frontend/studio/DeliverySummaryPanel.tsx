@@ -4,6 +4,7 @@ import { formatDuration, renderMarkdownHtml } from './api';
 import { deriveDiagnostics } from './DiagnosticActionCard';
 import { analyzeRunDiagnosis } from './failure-diagnosis';
 import { useArtifactContent } from './useArtifactContent';
+import { SelfImprovingMemoryPanel } from './panels/SelfImprovingMemoryPanel';
 import './failure-diagnosis.css';
 import type { AutomaticDeliveryStatus, ContextTelemetry, DeliverySummary, RunArtifact, RunRecord } from './types';
 
@@ -313,6 +314,10 @@ export function DeliverySummaryPanel({
           <p>三份专题附录将在验收通过并进入交付封包阶段后自动生成。</p>
         </section>
       ) : null}
+
+      {showGovernance && (
+        <SelfImprovingMemoryPanel projectId={run.projectId} runId={run.id} />
+      )}
 
       {evidenceFiles.length > 0 && (
         <details className="tf-run-archive tf-evidence-drawer" data-testid="raw-evidence-drawer">

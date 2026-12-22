@@ -181,7 +181,7 @@ export const studioApi = {
       body: JSON.stringify({ repoPath, fingerprint }),
     }),
   getProjectMemory: (projectId: string) =>
-    requestJson<{ entries: ProjectMemoryEntry[]; sessions: RoleSessionRecord[] }>(
+    requestJson<{ entries: ProjectMemoryEntry[]; platformEntries?: ProjectMemoryEntry[]; sessions: RoleSessionRecord[] }>(
       `/api/projects/${encodeURIComponent(projectId)}/memory`,
       { cache: 'no-store' },
     ),
