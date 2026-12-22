@@ -5,6 +5,13 @@ import { runProcess } from '../../lib/runtime/managed-process.mjs';
 import { normalizeEffort } from './discovery-meta.mjs';
 import { ManagedReplyError } from '../../lib/core/managed-reply.mjs';
 
+const MODEL_EFFORT_SUFFIX_RE = /-(?:none|low|medium|high|xhigh|max)$/iu;
+
+function shouldPassEffort(model, effort) {
+  if (!effort) return false;
+  return !(typeof model === 'string' && MODEL_EFFORT_SUFFIX_RE.test(model.trim()));
+}
+
 function argumentsFor(model, effort, native, readOnly = false, resumeConversationId = null) {
   const deny = ['mcp(*)', 'read_url(*)', 'execute_url(*)'];
   if (!native) deny.push('command(*)', 'read_file(*)', 'write_file(*)');
@@ -21,7 +28,7 @@ function argumentsFor(model, effort, native, readOnly = false, resumeConversatio
     ...(native ? ['--mode', 'accept-edits', '--sandbox'] : []),
     ...(resumeConversationId ? ['--resume', resumeConversationId] : []),
     ...(model && model !== 'agy-default' ? ['--model', model] : []),
-    ...(effort ? ['--effort', effort] : []),
+    ...(shouldPassEffort(model, effort) ? ['--effort', effort] : []),
   ];
 }
 

@@ -9,6 +9,7 @@ import {
   buildSelfImprovingPromptFeedback,
   distillAndRecordRunLessons,
 } from '../lib/agentic/memory/self-improving-loop.mjs';
+import { runAntigravity } from '../desktop/cli/antigravity.mjs';
 
 test('distillAndRecordRunLessons records actionable PIP, bugs, and failure root causes with deduplication', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'taskflow-self-loop-'));
@@ -81,3 +82,27 @@ test('distillAndRecordRunLessons records actionable PIP, bugs, and failure root 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('runAntigravity omits --effort when model ID already encodes effort suffix', async () => {
+  const captured = [];
+  const fakeRun = async (_cmd, args, opts) => {
+    captured.push(args);
+    const init = JSON.stringify({ event: 'init', init: { permission_mode: 'strict' } });
+    const res = JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'OK', usage: { input_tokens: 1, output_tokens: 1 } } });
+    opts.onStdout?.(Buffer.from(`${init}\n${res}\n`));
+    return { exitCode: 0, terminationConfirmed: true, stopReason: null, truncated: false, stdout: '', stderr: '' };
+  };
+  await runAntigravity({
+    launch: { command: 'agy', prefix: [] },
+    cwd: os.tmpdir(),
+    env: {},
+    model: 'gemini-4-neon-high',
+    reasoningEffort: 'medium',
+    prompt: 'hi',
+    run: fakeRun,
+  });
+  assert.ok(captured[0].includes('--model'));
+  assert.ok(captured[0].includes('gemini-4-neon-high'));
+  assert.ok(!captured[0].includes('--effort'));
+});
+
