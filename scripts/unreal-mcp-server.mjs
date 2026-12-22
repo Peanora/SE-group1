@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { readProjectManifest } from '../lib/runtime/project-manifest.mjs';
-import { syncExternalAssetJunctions } from '../lib/runtime/external-asset-pool.mjs';
+import { syncExternalAssetJunctions, unlinkNestedJunctions } from '../lib/runtime/external-asset-pool.mjs';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -245,9 +245,10 @@ async function handleStatus(args) {
 async function withEphemeralUeCopy(projectRoot, fn) {
   const probeDir = await mkdtemp(path.join(os.tmpdir(), 'tf-uemcp-ws-'));
   const skipTop = new Set(['.git', 'node_modules', 'Saved', 'Intermediate', 'DerivedDataCache', 'Binaries', '.vs'].map(n => path.resolve(projectRoot, n)));
+  let links = null;
   try {
     const manifest = await readProjectManifest(projectRoot);
-    const links = await syncExternalAssetJunctions(projectRoot, probeDir, manifest?.externalAssets);
+    links = await syncExternalAssetJunctions(projectRoot, probeDir, manifest?.externalAssets);
     await cp(projectRoot, probeDir, {
       recursive: true,
       filter: src => !skipTop.has(path.resolve(src)) && !links.skipResolvedPaths.has(path.resolve(src)),
@@ -266,6 +267,8 @@ async function withEphemeralUeCopy(projectRoot, fn) {
     }
     return out;
   } finally {
+    await links?.cleanup?.().catch(() => {});
+    await unlinkNestedJunctions(probeDir).catch(() => {});
     await rm(probeDir, { recursive: true, force: true, maxRetries: 4 }).catch(() => {});
   }
 }

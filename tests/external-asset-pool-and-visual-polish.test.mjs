@@ -13,7 +13,7 @@ import {
 } from '../lib/runtime/external-asset-pool.mjs';
 import { normalizeProjectManifest } from '../lib/runtime/project-manifest.mjs';
 import { includeSource } from '../lib/runtime/git-snapshot.mjs';
-import { resolveInsideWorktree } from '../lib/runtime/git-worktree.mjs';
+import { provisionWorktree, removeWorktree, resolveInsideWorktree, rewindToCheckpoint } from '../lib/runtime/git-worktree.mjs';
 import { evaluateVisualPolishGate } from '../lib/agentic/workflow/visual-qa-loop.mjs';
 
 async function fixture(t) {
@@ -213,4 +213,31 @@ test('supervisor can accept soft polish but hard light thresholds always block r
   applyVisualPolishReview(ctx,review,{screenshots:[{path:'scene.png',hyperSatRatio:0.6}]},'h2');
   assert.equal(review.verdict,'fail');
   assert.equal(review.routing,'rework_code');
+});
+
+test('removeWorktree and rewindToCheckpoint unlink nested junctions and never delete external source files', async t => {
+  const f = await fixture(t);
+  await f.add('GASP/GM_Sandbox.uasset');
+  await f.add('Megascans/Curb.fbx');
+  await writeFile(path.join(f.root, 'README.md'), 'init\n');
+  git(f.root, 'init', '-b', 'main');
+  git(f.root, 'config', 'user.email', 'test@example.invalid');
+  git(f.root, 'config', 'user.name', 'Test');
+  git(f.root, 'add', '.');
+  git(f.root, 'commit', '-m', 'init');
+  const head = git(f.root, 'rev-parse', 'HEAD');
+  const wtRoot = path.join(f.dir, 'worktrees');
+  const wt = await provisionWorktree({ repoPath: f.root, worktreesRoot: wtRoot, runId: 'junc-safe', baseCommit: head });
+  const mounts = [
+    { source: path.join(f.source, 'GASP'), mount: 'Content/Blueprints', readOnly: true },
+    { source: path.join(f.source, 'Megascans'), mount: 'Content/ExternalAssets/Megascans/Curbs', readOnly: true },
+  ];
+  await mountExternalAssets(wt.worktreePath, mounts);
+  await rewindToCheckpoint({ worktreePath: wt.worktreePath, runId: 'junc-safe', targetCommitSha: head });
+  assert.equal(await readFile(path.join(f.source, 'GASP', 'GM_Sandbox.uasset'), 'utf8'), 'asset');
+  assert.equal(await readFile(path.join(f.source, 'Megascans', 'Curb.fbx'), 'utf8'), 'asset');
+  await mountExternalAssets(wt.worktreePath, mounts);
+  await removeWorktree({ repoPath: f.root, worktreePath: wt.worktreePath, keepBranch: false, branchName: wt.branchName });
+  assert.equal(await readFile(path.join(f.source, 'GASP', 'GM_Sandbox.uasset'), 'utf8'), 'asset');
+  assert.equal(await readFile(path.join(f.source, 'Megascans', 'Curb.fbx'), 'utf8'), 'asset');
 });
