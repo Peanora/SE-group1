@@ -217,3 +217,24 @@ test('visual-qa endpoint returns real PNG screenshot metrics and previews', asyn
     await env.close();
   }
 });
+
+test('supervisor question appears once at review and consumes only the current HTTP challenge',async t=>{
+  const env=await startTestServer();
+  t.after(()=>env.close());
+  const project=await env.app.store.create({name:'gate',source:{content:'test gate'}});
+  const full=env.app.store.get(project.id);
+  const challengeId='question-1',nodeId='review',rid='supervisor-run';
+  full.runs.push({id:rid,projectId:project.id,executionMode:'brownfield',status:'awaiting_human',pendingHumanNodeId:nodeId,
+    pendingGateChallenge:{challengeId},automaticDelivery:{status:'awaiting_human'},createdAt:new Date().toISOString(),
+    coordination:{questions:[{owner:'supervisor',id:challengeId,nodeId,text:'Which scope?',answer:null}]},
+    brownfieldState:{pendingSupervisorDecision:{nodeId,questionId:challengeId,waveId:null,candidateCommit:'h'},brownfield:{headCommitSha:'h'}}});
+  await env.app.store.save(full);
+  const items=async()=> (await (await fetch(env.baseUrl+'/api/workbench/inbox')).json()).items.filter(i=>i.runId===rid);
+  assert.deepEqual((await items()).map(i=>[i.stageId,i.summary]),[['review','Which scope?']]);
+  const answer=async token=>fetch(env.baseUrl+'/api/projects/'+project.id+'/runs/'+rid+'/control/human-decision',{
+    method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({nodeId,action:'reject',challengeId:token})});
+  assert.equal((await answer('wrong')).status,409);
+  assert.equal((await answer(challengeId)).status,200);
+  assert.equal((await answer(challengeId)).status,409);
+  assert.deepEqual(await items(),[]);
+});

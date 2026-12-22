@@ -30,11 +30,15 @@ function trimHandoffSummary(text) {
   return clean.length > 600 ? clean.slice(-600) : clean;
 }
 
+function physicalSeat(run,role,meta){
+  if(!meta?.executor || !meta.model) return role;
+  return JSON.stringify([role,meta.executor,meta.model,...(meta.reuseSession?[run.id]:[])]);
+}
 function resolvePersistedSeat(memoryStore, run, seatKey, meta) {
   if (!memoryStore || !run?.projectId || !seatKey) return null;
   return memoryStore.resolveRoleSession({
     projectId: run.projectId,
-    role: seatKey,
+    role: seatKey, sessionRole:physicalSeat(run,seatKey,meta),
     executor: meta?.executor || 'agy',
     model: meta?.model || '',
     paths: meta?.paths || [],
@@ -45,14 +49,20 @@ function pickText(primary, secondary, fallback = '') {
   return primary || secondary || fallback;
 }
 
+function contextSize(usage,prev){
+  return usage?.contextTokens ?? usage?.inputTokens ?? prev.contextTokens;
+}
+
 function persistSeatRelease(memoryStore, run, seatKey, meta, nextId, reset, usageMeta) {
   if (!memoryStore || !run || !run.projectId || !seatKey || reset || !nextId) return;
-  const prev = memoryStore.getRoleSession(run.projectId, seatKey) || {};
+  const sessionRole=physicalSeat(run,seatKey,meta);
+  const stored=memoryStore.getRoleSession(run.projectId,seatKey,sessionRole);
+  const prev=stored?.sessionId===nextId ? stored : {};
   const info = meta || {};
-  const tokens = usageMeta?.contextTokens ?? usageMeta?.inputTokens ?? prev.contextTokens;
+  const tokens = contextSize(usageMeta,prev);
   memoryStore.saveRoleSession({
     projectId: run.projectId,
-    role: seatKey,
+    role: seatKey, sessionRole,
     executor: pickText(info.executor, prev.executor, 'agy'),
     sessionId: nextId,
     model: pickText(info.model, prev.model),
@@ -78,26 +88,31 @@ function silentSeat(store,run,role,meta) {
   };
 }
 
+function resumableEntry(seats,key,persisted){
+  const entry=seats.get(key);
+  if(entry?.conversationId && persisted?.action==='fresh_with_memory') seats.delete(key);
+  return seats.get(key);
+}
 function createRoleMemory(memoryStore = null, persistCodex = false) {
   const seats = new Map();
   const busy = new Set();
-  const quiet = meta => !persistCodex && meta?.executor === 'codex';
-  const makeKey = (run, seatKey) => run?.projectId && run?.id && seatKey
-    ? `${run.projectId}:${run.id}:${seatKey}` : null;
+  const quiet = meta => !persistCodex && !meta?.reuseSession && meta?.executor === 'codex';
+  const makeKey = (run, seatKey, meta) => run?.projectId && run?.id && seatKey
+    ? JSON.stringify([run.projectId,run.id,seatKey,meta?.executor,meta?.model]) : null;
   return {
     acquire(run, seatKey, meta = null) {
-      const fullKey = makeKey(run, seatKey);
+      const fullKey = makeKey(run, seatKey, meta);
       if (!fullKey || busy.has(fullKey)) {
         return { conversationId: null, handoffSummary: '', memoryContext: '', persistThread: false, release() {} };
       }
       if (quiet(meta)) return silentSeat(memoryStore,run,seatKey,meta);
       busy.add(fullKey);
       const persisted = resolvePersistedSeat(memoryStore, run, seatKey, meta);
-      const localEntry = seats.get(fullKey);
+      const localEntry = resumableEntry(seats,fullKey,persisted);
       const conversationId = localEntry ? localEntry.conversationId : persisted?.session?.sessionId ?? null;
       const handoffSummary = localEntry?.handoffSummary ?? '';
       const memoryContext = persisted?.promptContext || '';
-      const persistThread = Boolean(memoryStore);
+      const persistThread = Boolean(memoryStore || meta?.reuseSession);
       let released = false;
       return {
         conversationId,
@@ -109,6 +124,7 @@ function createRoleMemory(memoryStore = null, persistCodex = false) {
           released = true;
           busy.delete(fullKey);
           if (reset) {
+            memoryStore?.clearRoleSession?.(run.projectId,physicalSeat(run,seatKey,meta));
             if (nextHandoff) seats.set(fullKey, { conversationId: null, handoffSummary: nextHandoff });
             else seats.delete(fullKey);
           } else if (typeof nextId === 'string' && nextId) {
@@ -324,7 +340,7 @@ export function createNativeCoder({ launch, model, reasoningEffort, run, nativeS
       });
       const meta = { start: Date.now(), model, transport: adapter.transport, isolationLevel: isolation.isolationLevel };
       const seatKey = 'dev:' + (nativeTask.owner || nativeTask.taskId || 'coding');
-      const seat = nativeSessions.acquireSeat?.(run, seatKey, { executor: adapter.executor, model, paths: nativeTask.writePaths })
+      const seat = nativeSessions.acquireSeat?.(run, seatKey, { executor: adapter.executor, model, paths: nativeTask.writePaths, reuseSession:nativeTask.reuseSession===true })
         ?? { conversationId: null, handoffSummary: '', memoryContext: '', persistThread: false, release() {} };
       const runInWorkspace = shouldUseStreamingWorkspace(nativeTask)
         ? withProjectedExecutionWorkspace

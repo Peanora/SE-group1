@@ -224,3 +224,21 @@ test('runSupervisorAgent delivers all parallel tool results when a batch exceeds
   assert.equal(secondTurnObservations[0].call.name, 'environment');
   assert.equal(secondTurnObservations[2].call.file, 'contract.md');
 });
+
+test('observation tools expose only bounded summaries and never start an MCP server',async()=>{
+  const {runSupervisorAgent}=await import('../lib/agentic/workflow/supervisor-agent.mjs');
+  const ctx={state:{onboarding:{manifest:{mcpVerifiers:[{id:'viewer',token:'private-value'}]}},
+    brownfield:{testResult:{commitSha:'h',stderr:'password=private-value'}}},ac:new AbortController(),tracer:{log(){}}};
+  let turn=0;
+  const llm={chat:async({messages})=>{
+    if(!turn++) return {content:JSON.stringify({tools:[{name:'capabilities'},{name:'artifacts',bucket:'test'},{name:'mcp_inspect'}]})};
+    const text=messages.at(-1).content;
+    assert.match(text,/viewer/);
+    assert.match(text,/current/);
+    assert.match(text,/未授权工具/);
+    assert.doesNotMatch(text,/private-value/);
+    return {content:'{"action":"hold"}'};
+  }};
+  await runSupervisorAgent(ctx,{llm,revision:{commit:'h'}});
+  assert.equal(turn,2);
+});

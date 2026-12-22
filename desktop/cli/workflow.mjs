@@ -61,7 +61,8 @@ export function createDesktopWorkflows(registry, settings, nativeSessions) {
       if (effort && !efforts?.includes(effort)) throw new HttpError(400, '该 CLI 不支持所选推理强度。');
       return { targetId, model };
     }
-    if (requested) throw new HttpError(400, '请在 API 服务中设置对应模型。');
+
+    if(requested) throw new HttpError(400,'请在 API 服务中设置对应模型。');
     let config;
     try { config = settings.resolveProvider(targetId); }
     catch { throw new HttpError(409, '所选模型尚未配置。请在输入框选择可用模型，或在模型设置中分配研发角色。'); }
@@ -83,7 +84,13 @@ export function createDesktopWorkflows(registry, settings, nativeSessions) {
     return { ...selected, ...bind(selected.targetId, raw.model, selected.reasoningEffort) };
   }
 
-  function select(raw) {
+  const bindCapabilities=capabilityBinder(selectOverride);
+  function select(raw){
+    if(raw?.capabilityOverrides===undefined) return selectNodes(raw);
+    const {capabilityOverrides,...rest}=raw;
+    return {...selectNodes(rest),capabilityOverrides:bindCapabilities(capabilityOverrides)};
+  }
+  function selectNodes(raw) {
     if (raw?.overrides === undefined) return selectDefault(raw);
     const { overrides, ...defaults } = raw;
     if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)
@@ -134,13 +141,7 @@ export function createDesktopWorkflows(registry, settings, nativeSessions) {
   const pending = new Set();
   function resolve(role, selection, run, scope = {}) {
     const nodeId = scope.nodeId ?? defaultNodes[role];
-    const roleBinding = selection.bindings?.[role];
-    const defaultExecutor = roleBinding
-      ? (roleBinding.executor ?? (supportsNativeTarget(roleBinding.targetId) && selection.executor === 'native' ? 'native' : 'managed'))
-      : (supportsNativeTarget(selection.targetId) && selection.executor === 'native' ? 'native' : 'managed');
-    const binding = selection.nodes ? selection.nodes[nodeId] : {
-      ...selection, ...roleBinding, executor: defaultExecutor,
-    };
+    const binding=chooseBinding(selection,role,nodeId,scope);
     if (!binding || workflowRoles[nodeId] !== role) throw new HttpError(409, '缺少匹配的步骤模型，请重新选择。');
     const provider = resolveProvider(role, binding, run, { ...scope, nodeId });
     if (!run?.id) return provider;
@@ -177,7 +178,8 @@ export function createDesktopWorkflows(registry, settings, nativeSessions) {
   // Resolve only the roles actually requested by a file-based project. No
   // other provider is a fallback, and no provider secrets enter its ledger.
   function selectSteps(raw, ids) {
-    const { overrides = {}, ...defaults } = raw || {};
+    const { overrides = {}, capabilityOverrides, ...defaults } = raw || {};
+    const capabilities=bindCapabilities(capabilityOverrides);
     const nodes = {};
     for (const id of ids) {
       if (!Object.hasOwn(workflowRoles,id)) throw Error('任务角色不可用。');
@@ -185,6 +187,7 @@ export function createDesktopWorkflows(registry, settings, nativeSessions) {
       const source = custom ? selectOverride(overrides[id], id) : selectDefault(defaults,[workflowRoles[id]]);
       nodes[id] = bindStep(id,source,custom);
     }
+    if(nodes.coding && capabilities) nodes.coding.capabilityOverrides=capabilities;
     return nodes;
   }
   function resolveDefaultNativeCoding(targetId, run, scope = {}) {
@@ -195,4 +198,38 @@ export function createDesktopWorkflows(registry, settings, nativeSessions) {
     return resolve('coding', { targetId, model, executor: 'native' }, run, { ...scope, nodeId: 'coding' });
   }
   return { select, selectSteps, resolve, resolveDefaultNativeCoding, activity };
+}
+
+function capabilityBinder(selectOverride){
+  return function bindCapabilities(raw){
+    if(raw===undefined) return undefined;
+    const allowed=['frontend_visual','backend_systems','asset_pipeline','qa_verification'];
+    if(!raw || typeof raw!=='object'||Array.isArray(raw)) throw new HttpError(400,'能力配置无效');
+    return Object.fromEntries(Object.entries(raw).map(([key,spec])=>{
+      if(!allowed.includes(key)||!spec?.targetId||!spec.model) throw new HttpError(400,'能力或模型无效');
+      const targetId=spec.targetId==='cli-codex'?'codex-local':spec.targetId;
+      const normalized={...spec,targetId};
+      request(normalized);
+      if(!supportsNativeTarget(targetId)) delete normalized.model;
+      const binding=bindStep('coding',selectOverride(normalized));
+      if(binding.model!==spec.model) throw new HttpError(400,'能力模型与服务配置不匹配');
+      return [key,binding];
+    }));
+  }
+}
+
+function capabilityBinding(selection,nodeId,role,scope){
+    return nodeId==='coding' && role==='coding' && Object.hasOwn(selection.capabilityOverrides || selection.nodes?.coding?.capabilityOverrides || {},scope.capability)
+      ? (selection.capabilityOverrides || selection.nodes.coding.capabilityOverrides)[scope.capability] : null;
+}
+
+function chooseBinding(selection,role,nodeId,scope){
+    const roleBinding = selection.bindings?.[role];
+    const defaultExecutor = roleBinding
+      ? (roleBinding.executor ?? (supportsNativeTarget(roleBinding.targetId) && selection.executor === 'native' ? 'native' : 'managed'))
+      : (supportsNativeTarget(selection.targetId) && selection.executor === 'native' ? 'native' : 'managed');
+    const custom=capabilityBinding(selection,nodeId,role,scope);
+    return custom || (selection.nodes ? selection.nodes[nodeId] : {
+      ...selection, ...roleBinding, executor: defaultExecutor,
+    });
 }

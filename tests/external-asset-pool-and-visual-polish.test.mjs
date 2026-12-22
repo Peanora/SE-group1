@@ -203,3 +203,14 @@ test('objective defects stay blocking, optional polish is bounded and only follo
   assert.equal(evaluateVisualPolishGate(evidence, { polishConfig, reviewVerdict: 'fail' }).requestPolishPass, false);
   assert.equal(evaluateVisualPolishGate(evidence, { polishConfig: { ...polishConfig, minPasses: 99, maxPasses: 99 }, completedPasses: 4 }).requestPolishPass, false);
 });
+
+test('supervisor can accept soft polish but hard light thresholds always block release',()=>{
+  const ctx={run:{dispatchPolicy:'supervisor-v1'},state:{onboarding:{manifest:{visualPolish:{enabled:true,minPasses:3,maxPasses:3}}}}};
+  const review={verdict:'pass'};
+  applyVisualPolishReview(ctx,review,{screenshots:[{path:'scene.png',clippedWhiteRatio:0}]},'h1');
+  assert.equal(review.verdict,'pass');
+  assert.ok(ctx.state.polishAdvice);
+  applyVisualPolishReview(ctx,review,{screenshots:[{path:'scene.png',hyperSatRatio:0.6}]},'h2');
+  assert.equal(review.verdict,'fail');
+  assert.equal(review.routing,'rework_code');
+});
