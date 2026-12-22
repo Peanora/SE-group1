@@ -114,14 +114,29 @@ function createRequestHandler({ publicDir, mcpStore, agentSettings, getRouters, 
   };
 }
 
+function isLoopbackHost(host) {
+  return ['127.0.0.1', 'localhost', '::1'].includes(host);
+}
+
+function resolveDesktopCli(options, host, teamEnabled) {
+  const allowed = Boolean(options.desktopToken) || (Boolean(options.allowLocalCli) && !teamEnabled && isLoopbackHost(host));
+  return allowed ? options.desktopCli ?? null : null;
+}
+
+function resolveDesktopWorkflowModels(options, agentSettings, teamAccess) {
+  const host = options.host ?? process.env.HOST ?? '127.0.0.1';
+  const allowed = !teamAccess && (Boolean(options.desktopToken) || (Boolean(options.allowLocalCli) && isLoopbackHost(host)));
+  return allowed ? options.desktopWorkflowModels?.(agentSettings) ?? null : null;
+}
+
 async function initCoreServices(options) {
   const store = options.store ?? await new ProjectStore(options.dataDir ?? process.env.DATA_DIR ?? path.join(ROOT, 'data')).init();
   const host = options.host ?? process.env.HOST ?? '127.0.0.1';
   const teamEnabled = options.teamEnabled ?? process.env.TASKFLOW_TEAM_MODE === '1';
   const agentSettings = await createAgentSettings({
     directory: path.join(store.directory, 'agent-settings'),
-    desktopCli: options.desktopToken ? options.desktopCli : null,
-    disableCodex: teamEnabled || !['127.0.0.1', 'localhost', '::1'].includes(host),
+    desktopCli: resolveDesktopCli(options, host, teamEnabled),
+    disableCodex: teamEnabled || !isLoopbackHost(host),
     ...(options.agentEnvironment === undefined ? {} : { environment: options.agentEnvironment }),
   });
   const mcpStore = await createMcpStore({ directory: path.join(store.directory, 'mcp-servers') });
@@ -156,9 +171,12 @@ export async function createApp(options = {}) {
   const automationHub = options.automationHub ?? ownedAutomationHub;
   const microIteration = options.microIteration ?? createMicroIterationService();
   const sseBroker = createSseBroker({ store });
-  const desktopModels = options.desktopToken && !teamAccess ? options.desktopWorkflowModels?.(agentSettings) : null;
-  const deliveryOptions = buildAgenticServiceOptions(options, store, agentSettings, sseBroker);
-  if (desktopModels) deliveryOptions.desktopModels = desktopModels;
+  const desktopModels = resolveDesktopWorkflowModels(options, agentSettings, teamAccess);
+  const deliveryOptions = {
+    ...buildAgenticServiceOptions(options, store, agentSettings, sseBroker),
+    ...(desktopModels ? { desktopModels } : {}),
+    ...(memoryStore ? { memoryStore } : {}),
+  };
   const agenticDelivery = createAgenticDeliveryService(deliveryOptions);
   await agenticDelivery.init();
 
@@ -258,8 +276,32 @@ export async function startServer(options = {}) {
   return { ...app, url: `http://${host}:${address.port}` };
 }
 
+async function buildLocalCliOptions() {
+  const host = process.env.HOST ?? '127.0.0.1';
+  if (process.env.TASKFLOW_TEAM_MODE === '1' || process.env.TASKFLOW_DISABLE_LOCAL_CLI === '1') return {};
+  if (!['127.0.0.1', 'localhost', '::1'].includes(host)) return {};
+  try {
+    const [{ createRegistry }, { createDesktopWorkflows }, { createNativeSessions }] = await Promise.all([
+      import('./desktop/cli/catalog.mjs'),
+      import('./desktop/cli/workflow.mjs'),
+      import('./desktop/cli/native-coder.mjs'),
+    ]);
+    const registry = createRegistry();
+    await registry.refresh();
+    const nativeSessions = createNativeSessions();
+    return {
+      allowLocalCli: true,
+      desktopCli: registry,
+      desktopWorkflowModels: settings => createDesktopWorkflows(registry, settings, nativeSessions),
+    };
+  } catch (error) {
+    console.warn('[server] local CLI discovery skipped:', error?.message || error);
+    return {};
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  startServer().then(app => {
+  buildLocalCliOptions().then(localCli => startServer(localCli)).then(app => {
     console.log(`\n  Taskflow SE 研发工作台  ${app.url}\n  默认工作流：三席需求会议 → 设计规格 → PM DAG → 增量编码自测 → 独立 HTTP & Edge E2E → 独立代码审查 → 1+3 交付摘要与 ZIP 冷启复验\n  本地数据保存在 data/；按 Ctrl+C 停止。\n`);
     let stopping = false;
     const stop = async () => { if (stopping) return; stopping = true; await app.close(); process.exit(0); };

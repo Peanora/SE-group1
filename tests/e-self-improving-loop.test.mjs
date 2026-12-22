@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { test } from 'node:test';
+import { openProjectMemoryStore } from '../lib/agentic/memory/project-memory-store.mjs';
+import {
+  PLATFORM_MEMORY_PROJECT_ID,
+  buildSelfImprovingPromptFeedback,
+  distillAndRecordRunLessons,
+} from '../lib/agentic/memory/self-improving-loop.mjs';
+
+test('distillAndRecordRunLessons records actionable PIP, bugs, and failure root causes with deduplication', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'taskflow-self-loop-'));
+  const store = openProjectMemoryStore(path.join(dir, 'memory.sqlite'));
+  try {
+    const input = {
+      memoryStore: store,
+      projectId: 'proj-alpha',
+      runId: 'run-1',
+      stackId: 'node-zero-dep-web',
+      releasePassed: false,
+      failureReason: '冷启动复验失败：未监听 PORT 环境变量导致 500 超时',
+      bugTracker: [
+        { severity: 'high', rootCause: 'auth-403', summary: '普通成员审批接口未返回 403', blocking: true },
+        { severity: 'high', rootCause: 'auth-403', summary: '普通成员审批接口未返回 403', blocking: true },
+        { severity: 'low', rootCause: 'typo', summary: '按钮文案拼写', status: 'resolved' },
+      ],
+      pspReport: {
+        pipRecommendations: [
+          '【高频根因】记录缺陷最高频根因：「auth-403」（2 次），建议纳入后续检查清单。',
+          '【测试规模指标】单元测试 20 SLOC / 业务源码 300 SLOC（测试代码比 0.07），低于 0.2 阈值，建议补充边界与异常单测。',
+          '【数据缺失】暂无执行轮次、缺陷与代码规模证据，未生成过程改进建议（未提供）。',
+        ],
+      },
+    };
+
+    const first = distillAndRecordRunLessons(input);
+    assert.equal(first.projectRecorded.length, 4);
+    assert.equal(first.platformRecorded.length, 4);
+    assert.equal(first.skippedDuplicates, 0);
+
+    const second = distillAndRecordRunLessons({ ...input, runId: 'run-2' });
+    assert.equal(second.projectRecorded.length, 0);
+    assert.equal(second.platformRecorded.length, 0);
+    assert.ok(second.skippedDuplicates >= 8);
+
+    const sameProjectFeedback = buildSelfImprovingPromptFeedback({
+      memoryStore: store,
+      projectId: 'proj-alpha',
+      role: 'coding',
+      stackId: 'node-zero-dep-web',
+    });
+    assert.equal(sameProjectFeedback.entries.length, 4);
+    assert.match(sameProjectFeedback.block, /历史复盘与平台防踩坑约束/);
+    assert.match(sameProjectFeedback.block, /本项目历史/);
+    assert.match(sameProjectFeedback.block, /auth-403/);
+    assert.doesNotMatch(sameProjectFeedback.block, /数据缺失/);
+
+    const crossProjectFeedback = buildSelfImprovingPromptFeedback({
+      memoryStore: store,
+      projectId: 'proj-beta',
+      role: 'coding',
+      stackId: 'node-zero-dep-web',
+    });
+    assert.equal(crossProjectFeedback.entries.length, 4);
+    assert.match(crossProjectFeedback.block, /平台经验/);
+    assert.match(crossProjectFeedback.block, /冷启动复验失败/);
+
+    const differentStackFeedback = buildSelfImprovingPromptFeedback({
+      memoryStore: store,
+      projectId: 'proj-gamma',
+      role: 'coding',
+      stackId: 'python-fastapi',
+    });
+    assert.equal(differentStackFeedback.entries.length, 0);
+    assert.equal(differentStackFeedback.block, '');
+    assert.ok(store.recall({ projectId: PLATFORM_MEMORY_PROJECT_ID }).length >= 4);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
