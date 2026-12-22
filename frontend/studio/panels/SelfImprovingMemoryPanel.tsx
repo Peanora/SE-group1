@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { RefreshCw, Sparkles } from 'lucide-react';
+import { ArchiveX, Layers, RefreshCw, Sparkles } from 'lucide-react';
 import { formatTime, studioApi } from '../api';
+import type { RoleSessionRecord } from '../types';
 import './self-improving-memory.css';
 
 interface MemoryEntryView {
@@ -38,7 +39,8 @@ export function SelfImprovingMemoryPanel({
   const [error, setError] = useState('');
   const [projectEntries, setProjectEntries] = useState<MemoryEntryView[]>([]);
   const [platformEntries, setPlatformEntries] = useState<MemoryEntryView[]>([]);
-  const [sessionCount, setSessionCount] = useState(0);
+  const [sessions, setSessions] = useState<RoleSessionRecord[]>([]);
+  const [retiringId, setRetiringId] = useState('');
   const [scope, setScope] = useState<ScopeFilter>('all');
   const [query, setQuery] = useState('');
 
@@ -50,13 +52,31 @@ export function SelfImprovingMemoryPanel({
       const data = await studioApi.getProjectMemory(projectId);
       setProjectEntries((data.entries ?? []).map(item => ({ ...item, scope: 'project' })));
       setPlatformEntries((data.platformEntries ?? []).map(item => ({ ...item, scope: 'platform' })));
-      setSessionCount((data.sessions ?? []).length);
+      setSessions(data.sessions ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载经验库失败。');
     } finally {
       setLoading(false);
     }
   }, [projectId]);
+
+  const handleRetire = useCallback(async (entry: MemoryEntryView) => {
+    if (!projectId || retiringId) return;
+    setRetiringId(entry.id);
+    setError('');
+    try {
+      await studioApi.retireProjectMemory(projectId, entry.id);
+      if (entry.scope === 'platform') {
+        setPlatformEntries(prev => prev.filter(item => item.id !== entry.id));
+      } else {
+        setProjectEntries(prev => prev.filter(item => item.id !== entry.id));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '淘汰经验条目失败。');
+    } finally {
+      setRetiringId('');
+    }
+  }, [projectId, retiringId]);
 
   useEffect(() => {
     void loadMemory();
@@ -112,7 +132,7 @@ export function SelfImprovingMemoryPanel({
         </div>
         <div className="tf-mem-kpi">
           <span>持久化角色会话</span>
-          <strong>{sessionCount}</strong>
+          <strong>{sessions.length}</strong>
           <small>支持上下文防腐化续接</small>
         </div>
       </div>
@@ -183,12 +203,39 @@ export function SelfImprovingMemoryPanel({
               <h4 className="tf-mem-item-title">{item.title}</h4>
               <p className="tf-mem-item-body">{item.content}</p>
               <div className="tf-mem-item-meta">
-                <span>角色: {item.role}</span>
-                <span>{formatTime(item.createdAt)}</span>
+                <span>角色: {item.role} · {formatTime(item.createdAt)}</span>
+                <button
+                  type="button"
+                  className="tf-mem-retire-btn"
+                  disabled={retiringId === item.id}
+                  onClick={() => void handleRetire(item)}
+                  title="标记该经验为已过时，下轮编码不再注入"
+                >
+                  <ArchiveX size={11} aria-hidden="true" />
+                  {retiringId === item.id ? '淘汰中…' : '淘汰'}
+                </button>
               </div>
             </article>
           ))}
         </div>
+      )}
+
+      {sessions.length > 0 && (
+        <details className="tf-mem-sessions">
+          <summary>
+            <Layers size={13} aria-hidden="true" />
+            查看持久化角色会话（{sessions.length} 个）
+          </summary>
+          <div className="tf-mem-session-grid">
+            {sessions.map(session => (
+              <div key={`${session.role}-${session.sessionId}`} className="tf-mem-session-card">
+                <strong>{session.role} · {session.executor}</strong>
+                <span>模型: {session.model || '默认'}</span>
+                <span>轮次: {session.turnCount} · 上下文: {session.contextTokens.toLocaleString()} tok</span>
+              </div>
+            ))}
+          </div>
+        </details>
       )}
     </section>
   );

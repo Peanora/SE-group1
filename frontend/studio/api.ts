@@ -185,6 +185,11 @@ export const studioApi = {
       `/api/projects/${encodeURIComponent(projectId)}/memory`,
       { cache: 'no-store' },
     ),
+  retireProjectMemory: (projectId: string, entryId: string) =>
+    requestJson<{ retired: boolean; id: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/memory/${encodeURIComponent(entryId)}/retire`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
   getProjectRoster: (projectId: string) =>
     requestJson<{ bots: ResidentBotSeat[]; board: CollaborationBoard }>(
       `/api/projects/${encodeURIComponent(projectId)}/roster`,
