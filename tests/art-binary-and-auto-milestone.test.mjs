@@ -343,3 +343,31 @@ test('classifyUnityCandidateError routes candidate file mutation to supervisor r
   const hostErr = classifyUnityCandidateError(new Error('候选 Unity 启动超时。'));
   assert.equal(hostErr.code, 'mcp_host_unavailable');
 });
+
+test('gatherEnforcedPaths preserves supervisor-approved writePaths from prior recoveryLog rounds', async () => {
+  const { gatherEnforcedPaths } = await import('../lib/agentic/workflow/brownfield-nodes.mjs');
+  const paths = gatherEnforcedPaths(
+    {
+      taskPlan: { tasks: [{ id: 'TASK-003', writePaths: ['Assets/Scripts/Visuals/Editor/UrpShaderPreprocess.cs'] }] },
+      recoveryLog: [
+        {
+          node: 'api_test',
+          action: 'repair',
+          assignments: [
+            {
+              id: 'TASK-003',
+              writePaths: [
+                'Assets/Scripts/Visuals/Resources/Shaders/StandaloneRetainedShaders.shadervariants',
+                'Assets/Scripts/Visuals/Resources/Art/Generated/road_asphalt_neon.png',
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    { parallelSummary: { workers: [{ writePaths: ['Assets/Scripts/Visuals/Editor/UrpShaderPreprocess.cs'] }] } },
+  );
+  assert.ok(paths.includes('Assets/Scripts/Visuals/Editor/UrpShaderPreprocess.cs'));
+  assert.ok(paths.includes('Assets/Scripts/Visuals/Resources/Shaders/StandaloneRetainedShaders.shadervariants'));
+  assert.ok(paths.includes('Assets/Scripts/Visuals/Resources/Art/Generated/road_asphalt_neon.png'));
+});
