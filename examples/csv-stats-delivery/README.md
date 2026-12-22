@@ -36,3 +36,5 @@ python verify_stats.py src/cli.mjs
 - 运行编号 `aec24aef-cf96-4d3e-83c0-66f51d192a8a`
 - 候选提交 `1bf388c325e97ff1d5d7b48542437062fdcbb87f`
 - 原始 ZIP SHA-256 `fd2f639e328fc3130c77dceae5a2cc003a57b994abca98935d934c6f1ddad24b`
+
+仓库示例将原交付版本的 parseCsv 拆分为引号内外两个读取函数，以符合仓库复杂度限制。上面的哈希仅对应历史 ZIP。

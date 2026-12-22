@@ -46,38 +46,28 @@ export function parseCsv(input) {
     afterQuote = false;
   };
 
-  for (let index = 0; index < text.length; index += 1) {
+  function readQuoted(index) {
     const character = text[index];
-
-    if (inQuotes) {
-      if (character === '"') {
-        if (text[index + 1] === '"') {
-          field += '"';
-          index += 1;
-        } else {
-          inQuotes = false;
-          afterQuote = true;
-        }
+    if (character === '"') {
+      if (text[index + 1] === '"') {
+        field += '"';
+        index += 1;
       } else {
-        field += character;
+        inQuotes = false;
+        afterQuote = true;
       }
-      continue;
+    } else {
+      field += character;
     }
+    return index;
+  }
 
-    if (afterQuote) {
-      if (character === ',') {
-        row.push(field);
-        field = '';
-        afterQuote = false;
-      } else if (character === '\n' || character === '\r') {
-        finishRow();
-        if (character === '\r' && text[index + 1] === '\n') index += 1;
-      } else {
-        throw new CliError('INVALID_CSV', `第 ${rows.length + 1} 行的结束引号后存在非法字符`);
-      }
-      continue;
+  function readUnquoted(index) {
+    const character = text[index];
+    const newline = character === '\n' || character === '\r';
+    if (afterQuote && character !== ',' && !newline) {
+      throw new CliError('INVALID_CSV', `第 ${rows.length + 1} 行的结束引号后存在非法字符`);
     }
-
     if (character === '"') {
       if (field.length !== 0) {
         throw new CliError('INVALID_CSV', `第 ${rows.length + 1} 行包含位置非法的引号`);
@@ -86,12 +76,18 @@ export function parseCsv(input) {
     } else if (character === ',') {
       row.push(field);
       field = '';
-    } else if (character === '\n' || character === '\r') {
+      afterQuote = false;
+    } else if (newline) {
       finishRow();
       if (character === '\r' && text[index + 1] === '\n') index += 1;
     } else {
       field += character;
     }
+    return index;
+  }
+
+  for (let index = 0; index < text.length; index += 1) {
+    index = inQuotes ? readQuoted(index) : readUnquoted(index);
   }
 
   if (inQuotes) {
