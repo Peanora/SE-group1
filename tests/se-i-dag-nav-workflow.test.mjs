@@ -68,8 +68,14 @@ test('workbench navigation deduplicates workflow config subtab while preserving 
   const { WORKSPACES, WORKSPACE_SUBTABS, subTabsForView, workspaceForView } = await loadStudioModule('frontend/studio/workspace-nav.ts');
   assert.deepEqual(WORKSPACES.map(w => w.id), ['design', 'orchestration', 'verification', 'delivery']);
   assert.equal(workspaceForView('workflow'), 'orchestration');
-  assert.deepEqual(WORKSPACE_SUBTABS.orchestration.map(t => t.id), ['execution', 'tasks']);
-  assert.deepEqual(subTabsForView('tasks').map(t => t.id), ['execution', 'tasks']);
+  const executionTabs = ['execution', 'tasks', 'matrix', 'automation'];
+  assert.deepEqual(WORKSPACE_SUBTABS.orchestration.map(t => t.id), executionTabs);
+  for (const view of executionTabs) {
+    assert.equal(workspaceForView(view), 'orchestration');
+    assert.deepEqual(subTabsForView(view).map(t => t.id), executionTabs);
+  }
+  assert.equal(workspaceForView('ops'), 'delivery');
+  assert.deepEqual(subTabsForView('ops').map(t => t.id), ['delivery', 'trace', 'ops']);
   assert.deepEqual(subTabsForView('workflow'), []);
 
   const [dagSrc, sidebarSrc] = await Promise.all([
