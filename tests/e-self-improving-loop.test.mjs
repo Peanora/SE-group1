@@ -10,6 +10,12 @@ import {
   distillAndRecordRunLessons,
 } from '../lib/agentic/memory/self-improving-loop.mjs';
 import { runAntigravity } from '../desktop/cli/antigravity.mjs';
+import {
+  unityEditorBinaryPath,
+  unityHubEditorRoot,
+  unityProjectTemplatesDir,
+  unityVersionFromEditorPath,
+} from '../lib/runtime/unity-bootstrap.mjs';
 
 test('distillAndRecordRunLessons records actionable PIP, bugs, and failure root causes with deduplication', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'taskflow-self-loop-'));
@@ -111,4 +117,23 @@ test('runAntigravity omits --effort when model ID already encodes effort suffix'
   assert.ok(parsedSettings.permissions.deny.includes('list_dir(*)'));
   assert.ok(parsedSettings.permissions.deny.includes('run_command(*)'));
 });
+
+test('unity-bootstrap resolves macOS and Windows Unity 6 editor and template paths cleanly', () => {
+  const macHub = unityHubEditorRoot('darwin');
+  assert.equal(macHub, '/Applications/Unity/Hub/Editor');
+  const macEditor = unityEditorBinaryPath(macHub, '6000.0.42f1', 'darwin');
+  assert.equal(macEditor, '/Applications/Unity/Hub/Editor/6000.0.42f1/Unity.app/Contents/MacOS/Unity');
+  assert.equal(unityVersionFromEditorPath(macEditor, 'darwin'), '6000.0.42f1');
+  assert.equal(
+    unityProjectTemplatesDir(macEditor, 'darwin'),
+    '/Applications/Unity/Hub/Editor/6000.0.42f1/Unity.app/Contents/Resources/PackageManager/ProjectTemplates',
+  );
+
+  const winHub = unityHubEditorRoot('win32', { ProgramFiles: 'C:\\Program Files' });
+  assert.match(winHub, /Unity[\\/]Hub[\\/]Editor$/);
+  const winEditor = unityEditorBinaryPath('/Unity/Hub/Editor', '6000.0.42f1', 'win32');
+  assert.equal(unityVersionFromEditorPath(winEditor, 'win32'), '6000.0.42f1');
+  assert.match(unityProjectTemplatesDir(winEditor, 'win32'), /Data[\\/]Resources[\\/]PackageManager[\\/]ProjectTemplates$/);
+});
+
 
