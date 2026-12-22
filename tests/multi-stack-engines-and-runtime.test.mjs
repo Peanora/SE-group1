@@ -263,6 +263,21 @@ test('HTTP API exposes /api/stacks, /api/runtime/environment, /api/runtime/setup
     const listRes = await fetch(`${app.url}/api/projects`);
     const listJson = await listRes.json();
     assert.equal(listJson.projects[0].appProfile.stackId, 'node-ts-cli');
+
+    for (const [content, appProfile, expected] of [
+      ['非 Web，node src/cli.mjs 3661 输出 01:01:01。', undefined, 'node-ts-cli'],
+      ['Python 命令行工具', { stackId: 'node-zero-dep-web' }, 'node-zero-dep-web'],
+    ]) {
+      const response = await fetch(`${app.url}/api/projects`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: '新项目', filename: '会话.md', content, appProfile }),
+      });
+      assert.equal(response.status, 201);
+      const { project } = await response.json();
+      assert.equal(project.appProfile.stackId, expected);
+      const saved = await fetch(`${app.url}/api/projects/${project.id}`);
+      assert.equal((await saved.json()).project.appProfile.stackId, expected);
+    }
   } finally {
     await app.close();
     await rm(dataDir, { recursive: true, force: true });

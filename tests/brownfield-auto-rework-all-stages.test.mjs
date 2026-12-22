@@ -1235,3 +1235,27 @@ for (const pause of [false,true]) test('director selects lean route, preserves r
   run.brownfieldState.directorLog=[];
   assert.ok(check().some(msg=>msg.includes('meeting')));
 });
+
+test('brownfield identical spec gaps stop before a third assignment or coding', async t => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'tf-bf-repeat-data-'));
+  const { repoDir, head } = await createSampleRepo('tf-bf-repeat-repo-');
+  const prompts = [];
+  const app = await createApp({
+    dataDir, teamEnabled: false, agenticLlmForRole: role => createSpecReworkLlm({ specCalls: 0, codingTurn: 0 }, prompts)(role),
+  });
+  t.after(async () => {
+    await app.close();
+    await rm(repoDir, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  const project = await app.store.create({
+    name: '重复遗漏', source: { content: '禁止访客删除已支付的跨境商品订单并清空客户资料。交付后汇报测试结果。' },
+  });
+  const run = await app.workflowEngine.startBrownfieldRun(project.id, {
+    targetRepoPath: repoDir, sourceCommit: head, requirePrdApproval: false, awaitCompletion: true,
+  });
+  assert.equal(run.status, 'failed');
+  assert.equal(prompts.length, 2);
+  assert.match(run.automaticDelivery?.error || '', /未覆盖条款未变化/u);
+  assert.notEqual(run.nodeTraces.coding?.status, 'passed');
+});

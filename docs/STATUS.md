@@ -1,5 +1,13 @@
 # Taskflow 状态与交接
 
+## 规格覆盖与非 Web 创建修复（本地分支）
+
+- 纯进度、测试汇报及交付指令在 `handoffClauses` 中单列，依据规格摘要和 PRD 决策核对。功能、约束和混合句继续参与业务门禁。规格存在时，仅已关联的 PRD 条目补充正文证据，兼容旧字段 `detail`。边界场景可补充行为证据。
+- 新项目规格出现遗漏时，在同一次节点运行内定向补齐一次，仍有遗漏则失败。增量项目按现有返工预算执行，同一批遗漏重复出现时停止派工。手动开启新一轮不共享内存中的尝试集合。
+- 创建接口仅在未指定应用配置时根据正文推断 CLI、Worker/ETL、SDK 或静态前端，未识别时保留默认全栈配置。历史项目不会自动迁移。关键词识别可能需要人工指定技术栈。
+- CLI 验收和 ZIP 复验共用文件断言。仓库文件使用 `expectedProjectFiles`，命令输出使用 `expectedFiles`。旧格式根目录 README 和 package.json 默认检查仓库，要求命令生成同名文件时指定 `scope: "runtime"`。文档内容断言不能证明自动化测试已运行。
+- 离线回归见 [规格与交付](../tests/spec-handoff.test.mjs)、[增量返工](../tests/brownfield-auto-rework-all-stages.test.mjs) 和 [应用配置](../tests/multi-stack-engines-and-runtime.test.mjs)。
+
 ## 2026-12-21 L5 架构升级：人机高频微调、大仓流式 Worktree、多原生 CLI 与常驻记忆双向同步、Compose/Merge Queue/自动化中枢与性能基线
 
 - **统一修订与人机高频微调（追 Orca）**：新增 [candidate-revision.mjs](../lib/agentic/workflow/candidate-revision.mjs) 与 [micro-iterate.mjs](../lib/agentic/workflow/micro-iterate.mjs)，接入 [controls.mjs](../lib/agentic/workflow/controls.mjs) 与 [routes-automation.mjs](../lib/server/routes-automation.mjs)。微调前写入 `mutation_pending` 意图并校验服务端签发的一次性 `confirmedScopeId`，变更后自动作废下游旧验收/审查/发布凭据、保留 `nodeEvidenceVersion` 与原始需求，局部校验（`targeted`）标记 `releaseEligible: false` 且严禁直接发布或合并。预览端 [preview-inspector.mjs](../desktop/preview-inspector.mjs) 与 [preview-server.mjs](../desktop/preview-server.mjs) 实现 nonce+同源+同帧隔离的 DOM 元素点选（敏感字段脱敏），前端 [PatchViewer.tsx](../frontend/desktop/PatchViewer.tsx)、[FileWorkbench.tsx](../frontend/desktop/FileWorkbench.tsx)、[Engineer.tsx](../frontend/desktop/Engineer.tsx) 支持 Diff 行级批注队列与 Design Mode 上下文一键注入微调指令。

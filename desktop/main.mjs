@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import { inspectFolder, inspectGitChanges, locate, readAsset, readText, runConsole } from './files.mjs';
 import { createHtmlPreviewServer } from './preview-server.mjs';
+import { watchRenderer } from './renderer-recovery.mjs';
 import { controllerRuntime } from './runtime.mjs';
 import { handleMaterials } from './materials.mjs';
 import { handleAssistant } from './assistant.mjs';
@@ -229,8 +230,25 @@ function openWindow(relative, primary = false) {
     applyWindowTaskbarIcon(win, winIcon);
     win.show();
   });
-  win.loadURL(origin + relative).catch((e) => {
-    if (!quitting) dialog.showErrorBox('无法打开工作台', e.message);
+  // Reopen the trusted entry point. Desktop bootstrap restores preferences.selected.
+  const load = () => win.loadURL(origin + relative);
+  watchRenderer(win, {
+    stopping: () => quitting,
+    load,
+    record: info => {
+      const entry = { ...info, primary, electron: process.versions.electron };
+      console.warn('Renderer stopped', entry);
+      void writeFile(path.join(home, 'last-renderer-crash.json'), JSON.stringify(entry), { mode: 0o600 })
+        .catch(() => console.warn('无法保存渲染进程退出记录'));
+    },
+    prompt: () => dialog.showMessageBox(win, {
+      type: 'warning', title: 'HANSER 界面恢复', buttons: ['重新加载界面'],
+      message: '工作台界面未能稳定运行，已暂停自动恢复。',
+      detail: '后台控制器仍在运行。重新加载只会读取当前状态，不会重新发起开发或批准需求。',
+    }),
+  });
+  load().catch((e) => {
+    if (!quitting && e.code !== 'ERR_ABORTED') dialog.showErrorBox('无法打开工作台', e.message);
   });
   return win;
 }
