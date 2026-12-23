@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAgenticLlm, summarizeReceipts } from '../lib/agentic/llm.mjs';
+import { createAgenticLlm, extractJsonObject, summarizeReceipts } from '../lib/agentic/llm.mjs';
 
 const config = {
   model: 'fixture-model',
@@ -94,4 +94,12 @@ test('E8 LLM blocks credentials before sending and rejects echoes in text or too
     assert.equal(receipts[0].error, 'credential_response');
     assert.equal(JSON.stringify(receipts).includes(config.apiKey), false);
   }
+});
+
+test('extractJsonObject parses largest balanced JSON even when prose mentions braces', () => {
+  const prose = 'Following {projectTitle, inScope} format:\n{"projectTitle":"Demo","inScope":[{"id":"PRD-001","text":"brace } inside"}]}\nDone.';
+  assert.deepEqual(extractJsonObject(prose), { projectTitle: 'Demo', inScope: [{ id: 'PRD-001', text: 'brace } inside' }] });
+  const fenced = 'Here is the spec:\n```json\n{"ok":true,"count":2}```\nNote: {ok}';
+  assert.deepEqual(extractJsonObject(fenced), { ok: true, count: 2 });
+  assert.throws(() => extractJsonObject('No json {broken'), { code: 'invalid_model_response' });
 });
