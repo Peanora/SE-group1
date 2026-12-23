@@ -361,3 +361,51 @@ test('full-stack reviewer can request both verifiers through either action',asyn
     assert.ok(state.browserRequest);
   }
 });
+
+function fastContext(brownfield) {
+  const state = { brownfield, team: { tasks: [{ writePaths: ['Source/Game/A.cpp'] }, { writePaths: ['Tests/B.cpp'] }] } };
+  const ctx = { state, run: { dispatchPolicy: 'supervisor-v1' }, graph: {}, requirements: 'fix',
+    ac: new AbortController(), tracer: { log() {}, registerArtifact() {} }, calls: 0,
+    guardedResolveLlm: () => ({ chat: async ({ messages }) => {
+      ctx.calls++;
+      const choices = JSON.parse(messages[1].content).choices;
+      const action = ['release', 'repair', 'joint'].find(x => choices.includes(x));
+      return { content: JSON.stringify({ action, reason: 'checked' }) };
+    } }) };
+  return ctx;
+}
+
+test('first api failure routes proof and owned compiler errors without asking', async () => {
+  const { directRepair } = await import('../lib/agentic/workflow/director.mjs');
+  const ctx = fastContext({ runtimeProof: { status: 'failed', blockers: ['missing EXP-01'] } });
+  const plan = { occurrence: 1, targetNodeId: 'coding' };
+  await directRepair(ctx, 'api_test', plan, Error('proof'));
+  assert.match(plan.instruction, /missing EXP-01/u);
+  assert.equal(ctx.state.directorWidth, 1);
+  ctx.state.brownfield = { testResult: { stderr: 'D:\\repo\\Source\\Game\\A.cpp(123): error C2011\nTests/B.cpp(45): error C2001' } };
+  await directRepair(ctx, 'api_test', plan, Error('build'));
+  assert.equal(ctx.calls, 0);
+  assert.equal(ctx.state.directorWidth, 2);
+  assert.deepEqual(ctx.state.directorLog.map(x => x.action), ['repair', 'repair']);
+});
+
+test('later, interactive and unowned failures still consult supervisor', async () => {
+  const { directRepair } = await import('../lib/agentic/workflow/director.mjs');
+  for (const [occurrence, file, interactive] of [[2, 'Tests/B.cpp'], [1, 'Other.cpp'], [1, 'Tests/B.cpp', true]]) {
+    const ctx = fastContext({ testResult: { stderr: file + '(45): error C2001' } });
+    ctx.run.interactiveSupervisorHold = interactive;
+    await directRepair(ctx, 'api_test', { occurrence, targetNodeId: 'coding' }, Error('build'));
+    assert.equal(ctx.calls, 1);
+  }
+});
+
+test('advisory alone releases while explicit follow-up invokes goal checkpoint', async () => {
+  const { goalCheckpoint } = await import('../lib/agentic/workflow/director.mjs');
+  const ctx = fastContext({ headCommitSha: 'abc' });
+  ctx.state.review = { verdict: 'pass', candidateCommit: 'abc', issues: [{ severity: 'advisory' }] };
+  assert.equal(await goalCheckpoint(ctx), 'release');
+  assert.equal(ctx.calls, 0);
+  ctx.state.review.followUpRisks = ['check'];
+  await goalCheckpoint(ctx);
+  assert.equal(ctx.calls, 1);
+});

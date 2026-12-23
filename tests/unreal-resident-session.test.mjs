@@ -10,7 +10,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createUnrealSessionManager, isResidentUnrealEnabled } from '../lib/runtime/unreal-session.mjs';
-import { readFreshProjectReport } from '../scripts/unreal-mcp-server.mjs';
+import { readFreshProjectReport, stampReportCommitSha } from '../scripts/unreal-mcp-server.mjs';
 
 test('resident defaults on with explicit opt outs', () => {
   for (const value of [undefined, '1', 'true']) assert.equal(isResidentUnrealEnabled({ TASKFLOW_UE_RESIDENT: value }), true);
@@ -242,4 +242,50 @@ test('fresh evidence binds commit, map, Source and project descriptor', async t 
     assert.equal(await readFreshProjectReport(root), null);
     await rm(file);
   }
+});
+
+test('runtime proof reuse requires fresh sources, HEAD and usable screenshots', async t => {
+  const root = await temp(t);
+  for (const dir of ['visual-qa', 'Source', '.git/refs', '.git/objects']) await mkdir(path.join(root, dir), { recursive: true });
+  const commitSha = 'b'.repeat(40);
+  await writeFile(path.join(root, '.git/HEAD'), commitSha + '\n');
+  const report = path.join(root, 'visual-qa/ue-verify-report.json');
+  await writeFile(report, '{"ok":true}');
+  const proof = path.join(root, 'visual-qa/runtime-proof.json');
+  const data = { commitSha, ok: true, buildOk: true, bootOk: true };
+  await writeFile(proof, JSON.stringify(data));
+  assert.equal(await readFreshProjectReport(root), null);
+  const png = path.join(root, 'visual-qa/test.png');
+  for (const frame of [
+    'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAEElEQVR4nGNgGAWjYBTAAAADEAABPywr7AAAAABJRU5ErkJggg==',
+    'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAGElEQVR4nGN4RiJg+EUiYBi1YdSGIWMDAOR10B8KWP4iAAAAAElFTkSuQmCC',
+  ]) {
+    await writeFile(png, Buffer.from(frame, 'base64'));
+    assert.equal(await readFreshProjectReport(root), null);
+  }
+  await writeFile(png, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAGElEQVR4nGMIIBEwpJAIGEZtGLVhyNgAAKwWDhBjj7yZAAAAAElFTkSuQmCC', 'base64'));
+  assert.deepEqual((await readFreshProjectReport(root))?.report, data);
+  assert.equal(await readFreshProjectReport(root, { mapPath: '/Game/M' }), null);
+  await writeFile(proof, JSON.stringify({ ...data, commitSha: 'other' }));
+  assert.equal(await readFreshProjectReport(root), null);
+  await writeFile(proof, JSON.stringify(data));
+  const src = path.join(root, 'Source/Game.cpp');
+  await writeFile(src, '');
+  const later = new Date(Date.now() + 10000);
+  await utimes(src, later, later);
+  assert.equal(await readFreshProjectReport(root), null);
+});
+
+test('stamp binds a passing unbound report once and preserves failure and prior bindings', async t => {
+  const root = await temp(t);
+  for (const dir of ['visual-qa', '.git/refs', '.git/objects']) await mkdir(path.join(root, dir), { recursive: true });
+  const commitSha = 'c'.repeat(40);
+  await writeFile(path.join(root, '.git/HEAD'), commitSha + '\n');
+  const file = path.join(root, 'visual-qa/ue-verify-report.json');
+  for (const report of [{ ok: false }, { ok: true, commitSha: 'other' }, { ok: true }]) {
+    await writeFile(file, JSON.stringify(report));
+    await stampReportCommitSha(root, file);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), report.ok ? { commitSha, ...report } : report);
+  }
+  assert.equal((await readFreshProjectReport(root)).report.commitSha, commitSha);
 });

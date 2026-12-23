@@ -4,16 +4,17 @@ import { isResidentUnrealEnabled } from '../lib/runtime/unreal-session.mjs';
 import { createDaemon } from './ue-resident-daemon.mjs';
 import { readProjectManifest } from '../lib/runtime/project-manifest.mjs';
 import { syncExternalAssetJunctions, unlinkNestedJunctions } from '../lib/runtime/external-asset-pool.mjs';
+import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { cp, lstat, unlink, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, lstat, rename, unlink, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline';
 import { promisify } from 'node:util';
 import { detectLocalUnreal, detectUnrealProject } from '../lib/runtime/unreal-adapter.mjs';
-import { collectVisualQaEvidence } from '../lib/agentic/workflow/visual-qa-loop.mjs';
+import { collectVisualQaEvidence, evaluateApiTestVisualGate } from '../lib/agentic/workflow/visual-qa-loop.mjs';
 
 const execFileAsync = promisify(execFile);
 const SERVER_INFO = { name: 'taskflow-unreal-mcp', version: '1.0.0' };
@@ -335,10 +336,8 @@ async function newestMtimeInDirs(rootDir, relDirs) {
 }
 
 async function matchesProjectHead(projectRoot, commitSha) {
-  const options = { cwd: projectRoot, windowsHide: true, timeout: 10000 };
   try {
-    const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], options);
-    return stdout.trim() === commitSha;
+    return await projectHead(projectRoot) === commitSha;
   } catch {
     // A standalone export has no Git history. Fail closed for unreadable repositories.
     for (let dir = path.resolve(projectRoot); ; dir = path.dirname(dir)) {
@@ -353,22 +352,59 @@ function validProjectReport(parsed, args) {
     && (!args.mapPath || parsed.mapPath === args.mapPath);
 }
 
+async function projectHead(projectRoot) {
+  const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
+    cwd: projectRoot, windowsHide: true, timeout: 10000,
+  });
+  return stdout.trim();
+}
+
+export async function stampReportCommitSha(projectRoot, reportPath) {
+  const temp = reportPath + '.' + randomUUID() + '.tmp';
+  try {
+    const parsed = JSON.parse(await readFile(reportPath, 'utf8'));
+    if (parsed?.ok !== true || parsed.commitSha) return;
+    const commitSha = await projectHead(projectRoot);
+    await writeFile(temp, JSON.stringify({ ...parsed, commitSha }), { flag: 'wx' });
+    await rename(temp, reportPath);
+  } catch {
+    // A standalone export or read-only workspace can still return the live inspection.
+    await unlink(temp).catch(() => {});
+  }
+}
+
+async function freshJson(root, name, maxAgeMs, srcMtime) {
+  const file = path.join(root, 'visual-qa', name);
+  const st = await stat(file).catch(() => null);
+  if (!st || Date.now() - st.mtimeMs > maxAgeMs || st.mtimeMs < srcMtime) return null;
+  return JSON.parse(await readFile(file, 'utf8'));
+}
+
+async function runtimeEvidence(root, maxAgeMs, srcMtime) {
+  const report = await freshJson(root, 'runtime-proof.json', maxAgeMs, srcMtime);
+  if (report?.ok !== true || report.buildOk !== true || report.bootOk !== true ||
+      report.visualFallback?.ok === false || !report.commitSha || !await matchesProjectHead(root, report.commitSha)) return null;
+  const vqa = await collectVisualQaEvidence(root);
+  if (!vqa.ok || !vqa.screenshots.length || vqa.screenshots.some(shot => !shot.sampled)) return null;
+  const polishConfig = { enabled: true, forbidShadowCrush: false, maxHyperSatRatio: 1 };
+  return evaluateApiTestVisualGate(vqa, { polishConfig }).ok ? { report, vqa } : null;
+}
+
 export async function readFreshProjectReport(projectRoot, maxAgeMs = 600_000, args = {}) {
   if (typeof maxAgeMs === 'object') {
     args = maxAgeMs;
     maxAgeMs = 600_000;
   }
-  const reportPath = path.join(projectRoot, 'visual-qa', 'ue-verify-report.json');
-  const st = await stat(reportPath).catch(() => null);
-  if (!st || Date.now() - st.mtimeMs > maxAgeMs) return null;
   const srcMtime = await newestMtimeInDirs(projectRoot, ['Source', 'Plugins', 'Content/Maps', 'Scripts', 'Content/Art', 'Config']);
-  if (srcMtime > st.mtimeMs) return null;
   try {
-    const parsed = JSON.parse(await readFile(reportPath, 'utf8'));
-    if (!validProjectReport(parsed, args)) return null;
-    if (!await matchesProjectHead(projectRoot, parsed.commitSha)) return null;
-    const vqa = await collectVisualQaEvidence(projectRoot);
-    return vqa.ok ? { report: parsed, vqa } : null;
+    const parsed = await freshJson(projectRoot, 'ue-verify-report.json', maxAgeMs, srcMtime);
+    if (parsed && !validProjectReport(parsed, args)) return null;
+    if (parsed && await matchesProjectHead(projectRoot, parsed.commitSha)) {
+      const vqa = await collectVisualQaEvidence(projectRoot);
+      return vqa.ok ? { report: parsed, vqa } : null;
+    }
+    if (args.mapPath || parsed?.commitSha) return null;
+    return await runtimeEvidence(projectRoot, maxAgeMs, srcMtime);
   } catch {
     return null;
   }
@@ -492,6 +528,13 @@ function resolveResidentInspectOp(projectRoot, args, capture) {
   return { op: capture ? 'capture_views' : 'inspect_level', args: { mapPath: args.mapPath, outputDir: 'visual-qa' }, unwrap: false };
 }
 
+async function stampInspection(projectRoot, startedAt) {
+  const file = path.join(projectRoot, 'visual-qa', 'ue-verify-report.json');
+  const st = await lstat(file).catch(() => null);
+  // A generic map inspection may leave an unrelated old project report in place.
+  if (st?.isFile() && st.mtimeMs >= startedAt) await stampReportCommitSha(projectRoot, file);
+}
+
 async function handleInspectOrCapture(args, capture) {
   const projectRoot = resolveProjectRoot(args);
   const proj = await detectUnrealProject(projectRoot);
@@ -507,6 +550,7 @@ async function handleInspectOrCapture(args, capture) {
     }
   }
   const plan = resolveResidentInspectOp(projectRoot, args, capture);
+  const startedAt = Date.now();
   const rawReport = await inspectWorkspace(projectRoot, proj, plan.op, plan.args, async probeDir => {
     const probeUproj = path.join(probeDir, proj.uprojectFile);
     const fromProject = !args.mapPath && await runProjectVerifyScriptIfPresent(probeDir, probeUproj);
@@ -522,9 +566,14 @@ async function handleInspectOrCapture(args, capture) {
     if (!existsSync(reportPath)) throw new Error('UE5 MCP 脚本未输出验收报告。');
     return JSON.parse(await readFile(reportPath, 'utf8'));
   });
+  return finishInspection(projectRoot, plan, rawReport, capture, startedAt);
+}
+
+async function finishInspection(projectRoot, plan, rawReport, capture, startedAt) {
   const report = plan.unwrap && rawReport?.result && typeof rawReport.result === 'object' ? rawReport.result : rawReport;
   const vqa = capture ? await collectVisualQaEvidence(projectRoot) : null;
   const ok = Boolean(report.ok && (!vqa || vqa.ok));
+  if (ok) await stampInspection(projectRoot, startedAt);
   return { isError: !ok, data: { ...report, ...(vqa ? { visualQa: vqa.manifest } : {}), ok } };
 }
 

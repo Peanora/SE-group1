@@ -217,3 +217,24 @@ test('repair evidence narrows the actual worker worktree contract and preserves 
   assert.deepEqual(seen,[['core.mjs']]);
   assert.deepEqual(saved.cards[0].writePaths,original[0].writePaths);
 });
+
+test('native zero diff retries only passive replies', async () => {
+  const { runNativeBrownfield, shouldSkipZeroDiffRetry } = await import('../lib/agentic/brownfield.mjs');
+  for (const reply of [{ toolCommandsCount: 2 }, { commands: ['ls', 'pwd'] }, { receipt: { commands: 2 } },
+    { content: 'outside allowed write scope' }, { content: '目标不在本次写入范围' }]) {
+    assert.equal(shouldSkipZeroDiffRetry(reply), true);
+  }
+  for (const commands of [1, 2]) {
+    let calls = 0;
+    const events = [];
+    const llm = { chat: async () => {
+      calls++;
+      return { changes: [], content: '请确认', receipt: { commands } };
+    } };
+    const tracer = { log: (_node, _level, event) => events.push(event), recordPrompt() {}, registerArtifact() {} };
+    await assert.rejects(runNativeBrownfield({ llm, messages: [{}, { content: 'fix' }], receipts: [], toolState: {}, tracer }),
+      commands === 1 ? /未产生可导入/u : /转交主管重新调度/u);
+    assert.equal(calls, commands === 1 ? 2 : 1);
+    assert.ok(events.includes(commands === 1 ? 'native_zero_diff_retry' : 'native_zero_diff_skip_retry'));
+  }
+});

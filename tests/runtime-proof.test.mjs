@@ -98,3 +98,16 @@ test('api_test retains a failed audit when repository verification itself passed
   assert.equal(bf.runtimeProof.status, 'failed');
   assert.ok(artifacts.some(a => a.name === 'runtime-proof-audit.json'));
 });
+
+test('runtime contract and passed-only diagnostics include all frozen IDs', async () => {
+  const { formatRuntimeProofContract } = await import('../lib/agentic/workflow/runtime-proof.mjs');
+  assert.equal(formatRuntimeProofContract({ required: false }), '');
+  const frozen = { ...policy, requiredFlowIds: ['FLOW-01', 'EXP-01', 'EXP-02'] };
+  const contract = formatRuntimeProofContract(frozen);
+  for (const token of [policy.report, ...frozen.requiredFlowIds, '"ok": true', 'passed',
+    'TASKFLOW_CANDIDATE_COMMIT', 'TASKFLOW_EXECUTION_ID']) assert.ok(contract.includes(token), token);
+  const result = evaluateRuntimeProof({ ...proof, flows: [{ id: 'FLOW-01', passed: true, after: 1 }] },
+    { policy: frozen, candidateCommit: commitSha, executionId: 'run' });
+  assert.ok(result.blockers.includes('流程缺少布尔字段 ok: true（仅提供 passed） FLOW-01'));
+  assert.deepEqual(result.missingFlowIds, frozen.requiredFlowIds);
+});
