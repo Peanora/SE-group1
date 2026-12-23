@@ -1,16 +1,16 @@
 import { execApiTestNode } from '../lib/agentic/workflow/brownfield-nodes.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { normalizeProjectManifest, writeProjectManifest, readProjectManifest } from '../lib/runtime/project-manifest.mjs';
-import { resolveRuntimeProofPolicy, evaluateRuntimeProof, readRuntimeProof, formatRuntimeProofBlock } from '../lib/agentic/workflow/runtime-proof.mjs';
+import { resolveRuntimeProofPolicy, evaluateRuntimeProof, readRuntimeProof, formatRuntimeProofContract, formatRuntimeProofBlock } from '../lib/agentic/workflow/runtime-proof.mjs';
 import { captureVerificationEnvironment, isReusableCodingTestResult } from '../lib/agentic/workflow/brownfield-verification.mjs';
 import { evaluateReleasePrerequisites } from '../lib/agentic/workflow/node-registry.mjs';
 
 const commitSha = 'a'.repeat(40);
-const manifest = { runtimeProof: { required: true, runtime: 'unreal', target: 'pie',
+const manifest = { runtimeProof: { required: true, requirePlayerExperience: false, runtime: 'unreal', target: 'pie',
   requiredFlowIds: ['move'], report: 'proof.json' } };
 const spec = { experienceContract: { criteria: [{ id: 'EXP-01' }] } };
 const policy = resolveRuntimeProofPolicy({ manifest, spec });
@@ -110,4 +110,54 @@ test('runtime contract and passed-only diagnostics include all frozen IDs', asyn
     { policy: frozen, candidateCommit: commitSha, executionId: 'run' });
   assert.ok(result.blockers.includes('流程缺少布尔字段 ok: true（仅提供 passed） FLOW-01'));
   assert.deepEqual(result.missingFlowIds, frozen.requiredFlowIds);
+});
+
+test('player experience defaults follow game archetypes and respect explicit overrides', () => {
+  const enabled = (archetype, runtimeProof = {}) =>
+    normalizeProjectManifest({ archetype, runtimeProof }).runtimeProof.requirePlayerExperience;
+  assert.equal(enabled('unreal-game'), true);
+  assert.equal(enabled('unity-game'), true);
+  assert.equal(enabled('unreal-game', { requirePlayerExperience: false }), false);
+  assert.equal(enabled(undefined), false);
+  assert.equal(enabled('generic-repo', { requirePlayerExperience: true }), true);
+});
+
+const playerPolicy = resolveRuntimeProofPolicy({
+  manifest: { runtimeProof: { ...manifest.runtimeProof, requirePlayerExperience: true } }, spec,
+});
+
+test('player experience changes the frozen policy fingerprint and contract only when enabled', () => {
+  assert.notEqual(playerPolicy.policyFingerprint, policy.policyFingerprint);
+  for (const field of ['playerExperience', 'pawnVisible', 'cameraTurnVerified', 'hudCrisp', 'playerShotPath']) {
+    assert.ok(formatRuntimeProofContract(playerPolicy).includes(field));
+    assert.ok(!formatRuntimeProofContract(policy).includes(field));
+  }
+});
+
+test('player experience requires strict checks and a nonempty player screenshot inside the workspace', t => {
+  const workspacePath = workspace(t);
+  const options = { policy: playerPolicy, workspacePath };
+  const player = { pawnVisible: true, cameraTurnVerified: true, hudCrisp: true, playerShotPath: 'visual-qa/player.png' };
+  const check = patch => evaluateRuntimeProof({ ...proof, playerExperience: { ...player, ...patch } }, options);
+  assert.deepEqual(evaluateRuntimeProof(proof, options).blockers, ['缺少玩家实机体验验证 playerExperience']);
+  mkdirSync(path.join(workspacePath, 'visual-qa'));
+  const shot = path.join(workspacePath, player.playerShotPath);
+  assert.match(check({}).blockers.join(), /截图不存在或为空/u);
+  writeFileSync(shot, '');
+  assert.match(check({}).blockers.join(), /截图不存在或为空/u);
+  writeFileSync(shot, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+  assert.equal(check({}).ok, true);
+  for (const field of ['pawnVisible', 'cameraTurnVerified', 'hudCrisp']) {
+    const result = check({ [field]: false });
+    assert.equal(result.ok, false);
+    assert.ok(result.blockers.join().includes(field));
+  }
+  for (const playerShotPath of [undefined, '../escape.png', 'visual-qa/../escape.png', '/visual-qa/a.png',
+    'visual-qa/a:b.png', 'visual-qa/a.jpg', 'other/a.png']) {
+    assert.match(check({ playerShotPath }).blockers.join(), /缺少有效的 PIE 玩家视口截图路径/u);
+  }
+  const outside = workspace(t);
+  writeFileSync(path.join(outside, 'outside.png'), 'external');
+  symlinkSync(outside, path.join(workspacePath, 'visual-qa', 'link'), 'junction');
+  assert.match(check({ playerShotPath: 'visual-qa/link/outside.png' }).blockers.join(), /截图不存在或为空/u);
 });
