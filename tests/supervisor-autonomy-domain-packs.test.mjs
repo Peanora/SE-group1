@@ -317,3 +317,11 @@ test('offline fault-recovery benchmark suite passes 4/4 scenarios with 0% false 
   assert.ok(report.scopeAmendmentsApproved >= 1);
   assert.ok(report.scopeAmendmentsBlocked >= 3);
 });
+
+test('isInspectableRepoPath allows read-only inspection of verification scripts while isProtectedOrSensitivePath still blocks write amendments', async () => {
+  const { isInspectableRepoPath, isProtectedOrSensitivePath } = await import('../lib/agentic/workflow/scope-amendment.mjs');
+  assert.equal(isInspectableRepoPath('scripts/run-unity-tests.mjs').blocked, false);
+  assert.equal(isProtectedOrSensitivePath('scripts/run-unity-tests.mjs').blocked, true);
+  assert.equal(isInspectableRepoPath('.env').blocked, true);
+  assert.equal(isInspectableRepoPath('../outside.mjs').blocked, true);
+});
