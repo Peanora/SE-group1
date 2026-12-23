@@ -132,6 +132,31 @@ async function checkAutomation(send, cwd) {
   assert.equal(readFileSync(path.join(cwd, args.reportPath), 'utf8'), '[42]');
 }
 
+test('resident runner resolves EditorStartupMap when editor starts on /Temp/Untitled_0', { skip: !python }, async t => {
+  const cwd = await temp(t);
+  await mkdir(path.join(cwd, 'Config'));
+  await writeFile(path.join(cwd, 'Config/DefaultEngine.ini'),
+    '[/Script/EngineSettings.GameMapsSettings]\nEditorStartupMap=/Game/Maps/Lvl_Demo.Lvl_Demo\n');
+  const script = [
+    'import runpy, sys, types',
+    'u=sys.modules["unreal"]=types.SimpleNamespace()',
+    'u.Paths=types.SimpleNamespace(project_dir=lambda: ".", convert_relative_path_to_full=lambda p: p)',
+    'u.EditorPythonScripting=types.SimpleNamespace(set_keep_python_script_alive=lambda x: None)',
+    'u.register_ticker_callback=lambda fn,d: fn',
+    'u.unregister_ticker_callback=lambda h: None',
+    'u.SystemLibrary=types.SimpleNamespace(quit_editor=lambda: None)',
+    'u.UnrealEditorSubsystem=object',
+    'u.get_editor_subsystem=lambda cls: types.SimpleNamespace(get_editor_world=lambda: types.SimpleNamespace(get_path_name=lambda: "/Temp/Untitled_0.Untitled_0"))',
+    'u.EditorAssetLibrary=types.SimpleNamespace(does_asset_exist=lambda p: p=="/Game/Maps/Lvl_Demo", list_assets=lambda *a,**k: [])',
+    'mod=runpy.run_path(sys.argv[1])',
+    'mod["server"].shutdown(); mod["server"].server_close()',
+    'assert mod["default_map"]() == "/Game/Maps/Lvl_Demo"',
+  ].join('\n');
+  const res = spawnSync(python, ['-B', '-c', script, runner], { cwd, windowsHide: true,
+    env: { ...process.env, TASKFLOW_UE_DAEMON_TOKEN: 'a'.repeat(64) } });
+  assert.equal(res.status, 0, res.stderr.toString());
+});
+
 function fake(events, options = {}) {
   let child;
   let buildId;

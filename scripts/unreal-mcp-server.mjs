@@ -486,6 +486,12 @@ async function inspectWorkspace(projectRoot, proj, op, args, fn) {
   });
 }
 
+function resolveResidentInspectOp(projectRoot, args, capture) {
+  const useProjectVerify = !args.mapPath && existsSync(path.join(projectRoot, 'Scripts', 'ue_verify_and_capture.py'));
+  if (useProjectVerify) return { op: 'run_named_scenario', args: { name: 'run_ue_verification' }, unwrap: true };
+  return { op: capture ? 'capture_views' : 'inspect_level', args: { mapPath: args.mapPath, outputDir: 'visual-qa' }, unwrap: false };
+}
+
 async function handleInspectOrCapture(args, capture) {
   const projectRoot = resolveProjectRoot(args);
   const proj = await detectUnrealProject(projectRoot);
@@ -500,8 +506,8 @@ async function handleInspectOrCapture(args, capture) {
       };
     }
   }
-  const report = await inspectWorkspace(projectRoot, proj, capture ? 'capture_views' : 'inspect_level',
-    { mapPath: args.mapPath, outputDir: 'visual-qa' }, async probeDir => {
+  const plan = resolveResidentInspectOp(projectRoot, args, capture);
+  const rawReport = await inspectWorkspace(projectRoot, proj, plan.op, plan.args, async probeDir => {
     const probeUproj = path.join(probeDir, proj.uprojectFile);
     const fromProject = !args.mapPath && await runProjectVerifyScriptIfPresent(probeDir, probeUproj);
     if (fromProject) return fromProject;
@@ -516,6 +522,7 @@ async function handleInspectOrCapture(args, capture) {
     if (!existsSync(reportPath)) throw new Error('UE5 MCP 脚本未输出验收报告。');
     return JSON.parse(await readFile(reportPath, 'utf8'));
   });
+  const report = plan.unwrap && rawReport?.result && typeof rawReport.result === 'object' ? rawReport.result : rawReport;
   const vqa = capture ? await collectVisualQaEvidence(projectRoot) : null;
   const ok = Boolean(report.ok && (!vqa || vqa.ok));
   return { isError: !ok, data: { ...report, ...(vqa ? { visualQa: vqa.manifest } : {}), ok } };

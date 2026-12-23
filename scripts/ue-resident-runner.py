@@ -120,6 +120,29 @@ def xyz(v):
     return [v.x, v.y, v.z]
 
 
+def default_map():
+    current = world().get_path_name().split(".")[0]
+    if current.startswith("/Game/"):
+        return None
+    candidates = []
+    ini = root / "Config/DefaultEngine.ini"
+    if ini.is_file():
+        text = ini.read_text(encoding="utf-8", errors="ignore")
+        for key in ("EditorStartupMap", "GameDefaultMap"):
+            match = re.search(rf"^\s*{key}\s*=\s*(/Game/[\w/]+)", text, re.M)
+            if match:
+                candidates.append(match.group(1))
+    lib = unreal.EditorAssetLibrary
+    for candidate in (*candidates, "/Game/ThirdPerson/Lvl_ThirdPerson", "/Game/VehicleTemplate/Maps/Lvl_VehicleBasic"):
+        if lib.does_asset_exist(candidate):
+            return candidate
+    for item in lib.list_assets("/Game/Maps", recursive=True) or []:
+        pkg = item.split(".")[0]
+        if not pkg.endswith("_BuiltData") and lib.does_asset_exist(pkg):
+            return pkg
+    return None
+
+
 def execute(op, args):
     if op == "ping":
         return dict(ok=True, pid=os.getpid(), world=world().get_name(),
@@ -136,6 +159,8 @@ def execute(op, args):
     asset = args.get("mapPath")
     if op == "reset_session":
         asset = asset or world().get_path_name().split(".")[0]
+    elif op in ("inspect_level", "capture_views") and not asset:
+        asset = default_map()
     if asset:
         if not re.fullmatch(r"/Game/[\w/]+(?:\.\w+)?", asset):
             raise ValueError()
