@@ -501,3 +501,20 @@ test('Release quality gate does not deadlock on non-remediable NFR disclaimers w
   assert.equal(integration.exitCriteria.p0_verified, true);
   assert.equal(integration.overallPassed, true);
 });
+
+test('extractRequirementClauses treats colon-terminated list lead-in intros as context while keeping numbered child rules mandatory', () => {
+  const doc = [
+    '## 业务约束',
+    '为了让系统具备严谨性，以下规则必须在任何情况下严格成立，绝不允许绕过：',
+    '1. 账户余额绝不允许扣成负数。',
+    '2. 同一笔任务奖励不得重复领取。',
+  ].join('\n');
+  const clauses = extractRequirementClauses(doc);
+  assert.equal(clauses.length, 3);
+  assert.equal(clauses[0].clauseType, 'context');
+  assert.equal(clauses[0].trackable, false);
+  assert.equal(clauses[1].clauseType, 'mandatory');
+  assert.equal(clauses[1].trackable, true);
+  assert.equal(clauses[2].clauseType, 'mandatory');
+  assert.equal(clauses[2].trackable, true);
+});
