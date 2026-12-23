@@ -173,7 +173,7 @@ test('buildPmPlanMessages repository prompt instructs shallow wide parallel DAG 
     repository: { techStack: 'unity', existingPaths: ['Assets/Scenes/SampleScene.unity'], testCommands: ['node scripts/run-unity-tests.mjs'] },
   });
   assert.match(messages[0].content, /SHALLOW, WIDE DAG/u);
-  assert.match(messages[0].content, /2–3 parallel tasks/u);
+  assert.match(messages[0].content, /parallelize independent tasks with disjoint writePaths/u);
 });
 
 test('OpenCode native reader runs meeting text-only and falls back cleanly on malformed_tool_call in review', async t => {
