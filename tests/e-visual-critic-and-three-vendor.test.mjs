@@ -6,6 +6,7 @@ import path from 'node:path';
 import { resolveLocalThreeVendorDir, startStaticWebRuntime } from '../lib/runtime/static-web-runtime.mjs';
 import {
   VISUAL_CRITIC_DIMENSIONS,
+  analyzeVisualHeuristics,
   buildVisualCritiquePrompt,
   parseVisualCritiqueResponse,
   runVisualCritiqueLoop,
@@ -70,6 +71,15 @@ test('parseVisualCritiqueResponse enforces fail-closed threshold and blocking de
   const cleanPass = parseVisualCritiqueResponse('```json\n{"overallScore": 8.4, "passed": true, "blockingDefects": [], "summary": "Sharp PBR lighting"}\n```', { minScore: 7.5 });
   assert.equal(cleanPass.passed, true);
   assert.equal(cleanPass.overallScore, 8.4);
+
+  const blowout = analyzeVisualHeuristics({ clippedWhiteRatio: 0.22, upperVoidBlackRatio: 0.72 });
+  assert.equal(blowout.ok, false);
+  assert.equal(blowout.defects.length, 2);
+  assert.ok(blowout.directives.some(d => d.includes('UnrealBloomPass')));
+  assert.ok(blowout.directives.some(d => d.includes('FogExp2')));
+
+  const balanced = analyzeVisualHeuristics({ clippedWhiteRatio: 0.04, upperVoidBlackRatio: 0.15 });
+  assert.equal(balanced.ok, true);
 });
 
 test('runVisualCritiqueLoop iterates Capture -> Critique -> Refine until score passes threshold', async () => {
