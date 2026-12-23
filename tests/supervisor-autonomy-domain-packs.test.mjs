@@ -325,3 +325,20 @@ test('isInspectableRepoPath allows read-only inspection of verification scripts 
   assert.equal(isInspectableRepoPath('.env').blocked, true);
   assert.equal(isInspectableRepoPath('../outside.mjs').blocked, true);
 });
+
+test('Unity Domain Pack routes missing runtime-proof.json to PlayMode capture diagnosis and hints TASKFLOW_CANDIDATE_COMMIT', () => {
+  const verdict = classifyDomainFailure({
+    state: { unityBootstrap: true },
+    text: '运行态证明未通过 缺少有效运行态证明 visual-qa/runtime-proof.json',
+    result: { ok: true },
+  });
+  assert.equal(verdict?.packId, 'unity');
+  assert.equal(verdict?.kind, 'source_error');
+  assert.equal(verdict?.needsDiagnosis, true);
+
+  const { hints } = collectDomainDiagnosisHints({
+    state: { unityBootstrap: true },
+    feedback: '缺少有效运行态证明 visual-qa/runtime-proof.json',
+  });
+  assert.ok(hints.some(h => h.includes('TASKFLOW_CANDIDATE_COMMIT') && h.includes('visual-qa/runtime-proof.json')));
+});

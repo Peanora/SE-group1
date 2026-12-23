@@ -161,3 +161,27 @@ test('player experience requires strict checks and a nonempty player screenshot 
   symlinkSync(outside, path.join(workspacePath, 'visual-qa', 'link'), 'junction');
   assert.match(check({ playerShotPath: 'visual-qa/link/outside.png' }).blockers.join(), /截图不存在或为空/u);
 });
+
+test('runRepoVerifyCommand passes TASKFLOW_CANDIDATE_COMMIT into isolated verify workspace and ignores untracked visual-qa sync outputs', async t => {
+  const { execFileSync } = await import('node:child_process');
+  const { runRepoVerifyCommand } = await import('../lib/agentic/brownfield.mjs');
+  const { inspectWorktreeVerificationState } = await import('../lib/agentic/workflow/brownfield-verification.mjs');
+  const dir = workspace(t);
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', windowsHide: true }).trim();
+  git('init', '-q');
+  writeFileSync(path.join(dir, 'verify.mjs'), [
+    'import { mkdirSync, writeFileSync } from "node:fs";',
+    'mkdirSync("visual-qa", { recursive: true });',
+    'writeFileSync("visual-qa/runtime-proof.json", JSON.stringify({ commitSha: process.env.TASKFLOW_CANDIDATE_COMMIT || "" }));',
+  ].join('\n'));
+  git('add', 'verify.mjs');
+  git('-c', 'user.name=QA', '-c', 'user.email=qa@local.invalid', 'commit', '-qm', 'init');
+  const head = git('rev-parse', 'HEAD');
+  const res = await runRepoVerifyCommand(dir, 'node verify.mjs');
+  assert.equal(res.ok, true);
+  const synced = readRuntimeProof(dir, { report: 'visual-qa/runtime-proof.json' });
+  assert.equal(synced.exists, true);
+  assert.equal(synced.proof.commitSha, head);
+  const postSnap = await inspectWorktreeVerificationState({ worktreePath: dir, includeDiff: false });
+  assert.equal(postSnap.dirty, false);
+});
