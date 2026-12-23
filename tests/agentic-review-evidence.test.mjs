@@ -4,6 +4,21 @@ import { verifyIssueEvidence } from '../lib/agentic/review/evidence.mjs';
 import { normalizeReviewChecklist } from '../lib/agentic/review/checklist.mjs';
 import { updateBugTracker } from '../lib/agentic/acceptance/review.mjs';
 
+test('recover only verbatim multi-line blocks with an unambiguous location', () => {
+  const quote = '  foo();\n  bar();';
+  const block = ['a', 'b', quote, 'c', 'd'].join('\n');
+  const verify = (startLine, text = quote, content = block, count = 2) =>
+    verifyIssueEvidence({ path: 'x', quote: text, startLine, endLine: startLine + count - 1 }, [{ path: 'x', content }]);
+  const exact = verify(3);
+  assert.equal(exact.status, 'verified');
+  for (const start of [1, 5]) assert.deepEqual(verify(start), exact);
+  assert.deepEqual(verify(1, quote, block + '\n'.repeat(20) + quote), exact);
+  for (const result of [verify(1, quote.slice(1)), verify(1, quote.replace('foo', 'foO')),
+    verify(2, '  foo();', block, 1), verify(1, quote, block + '\n' + quote), verify(1, quote, block, 3)]) {
+    assert.deepEqual(result, { status: 'unverified', reason: 'quote_mismatch' });
+  }
+});
+
 const commit = 'b'.repeat(40), sourceHash = 'c'.repeat(64);
 const files = [{ path: 'src/app.mjs', content: 'export function app() {\n  return 1;\n}\n' }];
 const evidence = { path: 'src/app.mjs', startLine: 2, endLine: 2, quote: '  return 1;' };

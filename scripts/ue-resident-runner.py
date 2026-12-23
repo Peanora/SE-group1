@@ -1,6 +1,7 @@
 """UE editor Python entry point. Only the ticker calls Unreal APIs."""
 import hmac
 import json
+import math
 import os
 import queue
 import re
@@ -10,7 +11,7 @@ import threading
 import time
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import unreal
 
@@ -22,7 +23,7 @@ IDLE = float(os.environ.get("TASKFLOW_UE_IDLE_TIMEOUT_SEC", "600"))
 START = last = time.monotonic()
 pending = queue.Queue(maxsize=16)
 cache = OrderedDict()
-operations = {"ping", "inspect_level", "capture_views", "run_named_scenario", "reset_session", "shutdown"}
+operations = {"ping", "inspect_level", "capture_views", "run_named_scenario", "reset_session", "shutdown", "run_automation_tests"}
 root = Path(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())).resolve()
 
 
@@ -157,10 +158,97 @@ def execute(op, args):
 
 
 stopping = None
+active_job = None
+
+
+def report_file(name):
+    parts = PureWindowsPath(name)
+    if parts.anchor or ".." in parts.parts or ":" in name:
+        raise ValueError()
+    candidate = root.joinpath(*parts.parts)
+    file = candidate.resolve()
+    if file != candidate:
+        raise ValueError()
+    if not any(file != root / base and file.is_relative_to(root / base)
+               for base in ("Saved", "visual-qa")):
+        raise ValueError()
+    return file
+
+
+def start_automation(args, rid, response):
+    test_filter = args.get("filter")
+    if not isinstance(test_filter, str) or not re.fullmatch(r"[A-Za-z0-9_.*+-]{1,128}", test_filter):
+        raise ValueError()
+    timeout = args.get("timeoutSec", 240)
+    if type(timeout) not in (float, int) or not math.isfinite(timeout):
+        raise ValueError()
+    file = report_file(args["reportPath"]) if args.get("reportPath") is not None else None
+    if args.get("mapPath") is not None:
+        asset = args["mapPath"]
+        if not isinstance(asset, str) or not re.fullmatch(r"/Game/[\w/]+(?:\.\w+)?", asset):
+            raise ValueError()
+        if not unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).load_level(asset):
+            raise RuntimeError()
+    if file and args.get("clearReport") is True:
+        file.unlink(missing_ok=True)
+    job = dict(rid=rid, response=response, filter=test_filter, timeout=max(10, min(timeout, 420)),
+               file=file, name=args.get("reportPath"), saw_running=False,
+               start=time.monotonic(), wall=time.time())
+    unreal.SystemLibrary.execute_console_command(world(), f"Automation RunTests {test_filter}")
+    return job
+
+
+def fresh_report(job):
+    try:
+        file = report_file(job["name"])
+        return file == job["file"] and file.is_file() and file.stat().st_mtime >= job["wall"]
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def poll_automation(job):
+    elapsed = time.monotonic() - job["start"]
+    result = dict(filter=job["filter"], durationMs=int(elapsed * 1000))
+    if elapsed >= job["timeout"]:
+        return dict(result, ok=False, error="automation_timeout")
+    if unreal.AutomationLibrary.are_automated_tests_running():
+        job["saw_running"] = True
+        return None
+    if not job["saw_running"] and elapsed < 8:
+        if elapsed < 2 or not job["file"] or not fresh_report(job):
+            return None
+    if job["file"]:
+        result["reportPath"] = job["name"]
+        try:
+            if not fresh_report(job):
+                raise ValueError()
+            result["report"] = json.loads(job["file"].read_text(encoding="utf-8-sig"))
+            json.dumps(result, allow_nan=False)
+        except (OSError, ValueError, RecursionError):
+            result.pop("report", None)
+            return dict(result, ok=False, error="missing_report")
+    return dict(result, ok=True)
+
+
+def finish(rid, response, result):
+    cache[rid] = result
+    if len(cache) > 64:
+        cache.popitem(last=False)
+    response.put_nowait((result, stopping or threading.Event()))
 
 
 def tick(delta_seconds):
-    global last, stopping
+    global last, stopping, active_job
+    if active_job is not None:
+        last = time.monotonic()
+        try:
+            result = poll_automation(active_job)
+        except Exception:
+            result = {"ok": False, "error": "operation_failed"}
+        if result is not None:
+            finish(active_job["rid"], active_job["response"], result)
+            active_job = None
+        return True
     if stopping is None:
         try:
             msg, response = pending.get_nowait()
@@ -169,18 +257,21 @@ def tick(delta_seconds):
                 return True
         else:
             rid = msg["requestId"]
-            if rid not in cache:
+            if rid in cache:
+                result = cache[rid]
+            else:
                 try:
+                    if msg["op"] == "run_automation_tests":
+                        active_job = start_automation(msg.get("args", {}), rid, response)
+                        last = time.monotonic()
+                        return True
                     result = execute(msg["op"], msg.get("args", {}))
                     json.dumps(result, allow_nan=False)
                 except Exception:
                     result = {"ok": False, "error": "operation_failed"}
-                cache[rid] = result
-                if len(cache) > 64:
-                    cache.popitem(last=False)
                 if msg["op"] == "shutdown":
                     stopping = threading.Event()
-            response.put((cache[rid], stopping or threading.Event()))
+            finish(rid, response, result)
             last = time.monotonic()
             return True
     elif not stopping.is_set() and time.monotonic() - last < 2:

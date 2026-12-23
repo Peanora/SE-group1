@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { withPersistentVerifyStage } from '../lib/runtime/incremental-verify-stage.mjs';
+import { isResidentUnrealEnabled } from '../lib/runtime/unreal-session.mjs';
 import { createDaemon } from './ue-resident-daemon.mjs';
 import { readProjectManifest } from '../lib/runtime/project-manifest.mjs';
 import { syncExternalAssetJunctions, unlinkNestedJunctions } from '../lib/runtime/external-asset-pool.mjs';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, lstat, unlink, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -68,6 +69,17 @@ const TOOLS = [
         sourcePath: { type: 'string', description: 'Relative path inside project, e.g. Content/Art/Models/tower.fbx' },
         destinationPath: { type: 'string', description: 'UE content path, default /Game/Art/Models' },
         assetName: { type: 'string', description: 'Target asset name, e.g. SM_CyberTower' },
+      },
+    },
+  },
+  {
+    name: 'unreal.run_automation_tests',
+    description: 'Run UE Automation/PIE tests and optionally return a fresh project JSON report.',
+    inputSchema: {
+      type: 'object', required: ['filter'],
+      properties: {
+        projectPath: { type: 'string' }, filter: { type: 'string' }, mapPath: { type: 'string' },
+        reportPath: { type: 'string' }, clearReport: { type: 'boolean' }, timeoutSec: { type: 'number' },
       },
     },
   },
@@ -428,18 +440,21 @@ async function stopSessions() {
   await Promise.all(active.map(session => session.stop()));
 }
 
-async function coldInspect(projectRoot, proj, fn) {
+async function coldInspect(projectRoot, proj, fn, op) {
   const manifest = await readProjectManifest(projectRoot);
-  if (manifest?.buildCache?.persistentStage !== true) return withEphemeralUeCopy(projectRoot, fn);
+  if (manifest?.buildCache?.persistentStage !== true) {
+    // Automation needs the project's compiled binaries, excluded from inspection copies.
+    return op === 'run_automation_tests' ? fn(projectRoot) : withEphemeralUeCopy(projectRoot, fn);
+  }
   return withPersistentVerifyStage({ worktreePath: projectRoot, manifest, async fn(stage) {
     await buildStage(stage, proj, await createDaemon(stage.stageDir));
     return fn(stage.stageDir);
   } });
 }
 
-async function inspectWorkspace(projectRoot, proj, args, capture, fn) {
-  const coldFallback = () => coldInspect(projectRoot, proj, fn);
-  if (process.env.TASKFLOW_UE_RESIDENT !== '1') return coldFallback();
+async function inspectWorkspace(projectRoot, proj, op, args, fn) {
+  const coldFallback = () => coldInspect(projectRoot, proj, fn, op);
+  if (!isResidentUnrealEnabled(process.env)) return coldFallback();
   return serializeInspection(async () => {
     if (!sessions.has(projectRoot)) await stopSessions();
     let session = sessions.get(projectRoot);
@@ -454,10 +469,9 @@ async function inspectWorkspace(projectRoot, proj, args, capture, fn) {
     }
     session.deadline = Date.now() + Number(process.env.TASKFLOW_UE_IDLE_TIMEOUT_SEC || 600) * 1000;
     try {
-      const result = await session.daemon.send(capture ? 'capture_views' : 'inspect_level',
-        { mapPath: args.mapPath, outputDir: 'visual-qa' }, {
-          coldFallback: () => session.stageDir ? fn(session.stageDir) : coldFallback(),
-        });
+      const result = await session.daemon.send(op, args, {
+        coldFallback: () => session.stageDir ? fn(session.stageDir) : coldFallback(),
+      });
       await session.publish?.();
       if (result.ok === false) {
         sessions.delete(projectRoot);
@@ -486,7 +500,8 @@ async function handleInspectOrCapture(args, capture) {
       };
     }
   }
-  const report = await inspectWorkspace(projectRoot, proj, args, capture, async probeDir => {
+  const report = await inspectWorkspace(projectRoot, proj, capture ? 'capture_views' : 'inspect_level',
+    { mapPath: args.mapPath, outputDir: 'visual-qa' }, async probeDir => {
     const probeUproj = path.join(probeDir, proj.uprojectFile);
     const fromProject = !args.mapPath && await runProjectVerifyScriptIfPresent(probeDir, probeUproj);
     if (fromProject) return fromProject;
@@ -551,7 +566,7 @@ async function handleRunPython(args) {
   }
   const absScript = resolveInsideProject(projectRoot, cleanRel);
   if (!existsSync(absScript)) throw new Error(`脚本不存在：${cleanRel}`);
-  if (process.env.TASKFLOW_UE_RESIDENT === '1') {
+  if (isResidentUnrealEnabled(process.env)) {
     return withEphemeralUeCopy(projectRoot, dir => runColdPython(dir, proj.uprojectFile, cleanRel, args));
   }
   return runColdPython(projectRoot, proj.uprojectFile, cleanRel, args);
@@ -579,7 +594,67 @@ async function runColdPython(projectRoot, uprojectFile, cleanRel, args) {
   };
 }
 
+function automationArgs({ filter, mapPath, reportPath, clearReport, timeoutSec = 240 }) {
+  if (typeof filter !== 'string' || !/^[A-Za-z0-9_.*+-]{1,128}$/u.test(filter)) throw Error('Invalid automation filter');
+  if (mapPath !== undefined && (typeof mapPath !== 'string' || !/^\/Game\/[\p{L}\p{N}_/]+(?:\.[\p{L}\p{N}_]+)?$/u.test(mapPath))) {
+    throw Error('Invalid automation map');
+  }
+  if (!Number.isFinite(timeoutSec)) throw Error('Invalid automation timeout');
+  if (reportPath !== undefined && (typeof reportPath !== 'string' || !/^(Saved|visual-qa)[\\/]/u.test(reportPath)
+    || reportPath.split(/[\\/]/u).some(part => !part || part === '.' || part === '..' || part.includes(':')))) {
+    throw Error('Invalid automation report path');
+  }
+  return { filter, mapPath, reportPath, clearReport, timeoutSec: Math.max(10, Math.min(420, timeoutSec)) };
+}
+
+async function checkedReportFile(root, name) {
+  let file = root;
+  for (const part of name.split(/[\\/]/u)) {
+    file = path.join(file, part);
+    const entry = await lstat(file).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (entry?.isSymbolicLink()) throw Error('Linked automation report path');
+  }
+  return file;
+}
+
+async function coldAutomation(root, proj, { filter, mapPath, reportPath, clearReport, timeoutSec }) {
+  const { editorCmdExe } = detectLocalUnreal(process.env, proj);
+  if (!editorCmdExe) throw Error('UE editor unavailable');
+  const file = reportPath && await checkedReportFile(root, reportPath);
+  if (file && clearReport === true && existsSync(file)) await unlink(file);
+  const started = Date.now();
+  try {
+    await execFileAsync(editorCmdExe, [path.join(root, proj.uprojectFile), ...(mapPath ? [mapPath] : []),
+      '-ExecCmds=Automation RunTests ' + filter + '; Quit', '-unattended', '-nop4', '-nosplash', '-RenderOffscreen'],
+    { cwd: root, windowsHide: true, timeout: timeoutSec * 1000, maxBuffer: 16 * 1024 * 1024 });
+  } catch (error) {
+    if (!error.killed) throw error;
+    return { ok: false, error: 'automation_timeout', filter, durationMs: Date.now() - started };
+  }
+  const result = { ok: true, filter, durationMs: Date.now() - started, reportPath };
+  if (!file) return result;
+  try {
+    const info = await stat(await checkedReportFile(root, reportPath));
+    if (!info.isFile() || info.mtimeMs < started) throw Error('Missing fresh report');
+    return { ...result, report: JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/u, '')) };
+  } catch {
+    return { ...result, ok: false, error: 'missing_report' };
+  }
+}
+
+async function handleAutomation(args) {
+  const params = automationArgs(args);
+  const root = resolveProjectRoot(args);
+  const proj = await detectUnrealProject(root);
+  if (!proj) throw Error('Missing .uproject');
+  const data = await inspectWorkspace(root, proj, 'run_automation_tests', params, dir => coldAutomation(dir, proj, params));
+  return { isError: !data.ok, data };
+}
+
 async function dispatchTool(name, args = {}) {
+  if (name === 'unreal.run_automation_tests') return handleAutomation(args);
   if (name === 'unreal.status') return handleStatus(args);
   if (name === 'unreal.inspect_level') return handleInspectOrCapture(args, false);
   if (name === 'unreal.capture_views') return handleInspectOrCapture(args, true);

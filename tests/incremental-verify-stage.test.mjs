@@ -40,6 +40,7 @@ test('brownfield binds the real child and publishes proof outside visual-qa', as
     "import { mkdirSync, writeFileSync } from 'node:fs';",
     "mkdirSync('proof', { recursive: true });",
     "writeFileSync('proof/runtime-proof.json', JSON.stringify({ executionId: process.env.TASKFLOW_EXECUTION_ID,",
+    "  resident: process.env.TASKFLOW_UE_RESIDENT, daemon: process.env.TASKFLOW_UE_DAEMON_SCRIPT,",
     "  commitSha: process.env.TASKFLOW_CANDIDATE_COMMIT, cwd: process.cwd() }));",
   ].join('\n'));
   const snapshot = { exists: true, worktreePath: src(''), headCommitSha: 'a'.repeat(40) };
@@ -48,6 +49,8 @@ test('brownfield binds the real child and publishes proof outside visual-qa', as
   const proof = JSON.parse(await readFile(src('proof/runtime-proof.json')));
   assert.ok(result.executionId);
   assert.equal(proof.executionId, result.executionId);
+  assert.equal(proof.resident, process.env.TASKFLOW_UE_RESIDENT ?? '1');
+  assert.equal(proof.daemon, path.resolve('scripts/ue-resident-daemon.mjs'));
   assert.equal(proof.commitSha, snapshot.headCommitSha);
   assert.notEqual(proof.cwd, src(''));
 });

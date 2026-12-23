@@ -9,8 +9,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createUnrealSessionManager } from '../lib/runtime/unreal-session.mjs';
+import { createUnrealSessionManager, isResidentUnrealEnabled } from '../lib/runtime/unreal-session.mjs';
 import { readFreshProjectReport } from '../scripts/unreal-mcp-server.mjs';
+
+test('resident defaults on with explicit opt outs', () => {
+  for (const value of [undefined, '1', 'true']) assert.equal(isResidentUnrealEnabled({ TASKFLOW_UE_RESIDENT: value }), true);
+  for (const value of ['0', 'false', ' FALSE ']) assert.equal(isResidentUnrealEnabled({ TASKFLOW_UE_RESIDENT: value }), false);
+});
+
+test('manager dispatches warm automation', async () => {
+  const events = [];
+  const manager = fake(events);
+  await manager.send('run_automation_tests', { filter: 'Game.PIE' });
+  assert.deepEqual(events, ['spawn:', 'run_automation_tests']);
+  await manager.stop();
+});
 
 const runner = fileURLToPath(new URL('../scripts/ue-resident-runner.py', import.meta.url));
 const python = ['python', 'python3', 'D:\\anaconda3\\python.exe'].find(exe =>
@@ -59,7 +72,26 @@ test('real loopback rejects invalid bearer and oversize, deduplicates scenario',
     'u.unregister_ticker_callback=lambda h: None',
     'u.SystemLibrary=types.SimpleNamespace(quit_editor=lambda: None)',
     'tick=runpy.run_path(sys.argv[1])["tick"]',
-    'while tick(0): time.sleep(.005)',
+    'from pathlib import Path',
+    'report=Path("Saved/result.json")',
+    'report.parent.mkdir()',
+    'report.write_text("old")',
+    'u.UnrealEditorSubsystem=object',
+    'u.get_editor_subsystem=lambda cls: types.SimpleNamespace(get_editor_world=lambda: 1)',
+    'frame=0',
+    'def launch(w, cmd):',
+    '    global start',
+    '    assert w==1 and cmd=="Automation RunTests Game.PIE" and not report.exists()',
+    '    start=frame',
+    '    with open("runs","a") as f: f.write("x")',
+    'def running():',
+    '    assert frame>start',
+    '    if frame-start<3: return True',
+    '    report.write_text("[42]")',
+    '    return False',
+    'u.SystemLibrary.execute_console_command=launch',
+    'u.AutomationLibrary=types.SimpleNamespace(are_automated_tests_running=running)',
+    'while tick(0): frame+=1; time.sleep(.005)',
   ].join('\n');
   child = spawn(python, ['-B', '-c', stub, runner], { cwd, windowsHide: true,
     env: { ...process.env, TASKFLOW_UE_DAEMON_TOKEN: token } });
@@ -77,10 +109,28 @@ test('real loopback rejects invalid bearer and oversize, deduplicates scenario',
   assert.equal((await send('{"op":"eval","requestId":"1"}')).status, 400);
   for (let i = 0; i < 2; i++) assert.equal((await (await send(msg)).json()).ok, true);
   assert.equal(readFileSync(path.join(cwd, 'count'), 'utf8'), 'x');
+  await checkAutomation(send, cwd);
   const exit = once(child, 'exit');
   await send('{"op":"shutdown","requestId":"2"}');
   assert.equal((await exit)[0], 0);
 });
+
+async function checkAutomation(send, cwd) {
+  const args = { filter: 'Game.PIE', reportPath: 'Saved/result.json', clearReport: true };
+  const run = async (requestId, overrides) => (await send(JSON.stringify({
+    op: 'run_automation_tests', requestId, args: { ...args, ...overrides },
+  }))).json();
+  const [first, duplicate] = await Promise.all([run('pie'), run('pie')]);
+  assert.equal(first.ok, true);
+  assert.deepEqual(first.report, [42]);
+  assert.deepEqual(first, duplicate);
+  for (const filter of ['Game;Quit', 'Game\n', 'Game PIE', '"Game"']) {
+    assert.equal((await run(filter, { filter })).error, 'operation_failed');
+  }
+  assert.equal((await run('escape', { reportPath: 'Saved/../count' })).error, 'operation_failed');
+  assert.equal(readFileSync(path.join(cwd, 'runs'), 'utf8'), 'x');
+  assert.equal(readFileSync(path.join(cwd, args.reportPath), 'utf8'), '[42]');
+}
 
 function fake(events, options = {}) {
   let child;
