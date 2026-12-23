@@ -123,6 +123,7 @@ test('follow-up card, file and acceptance boundaries',()=>{
   assert.throws(()=>validateFollowUpTasks(ctx,rows));
   assert.throws(()=>validateFollowUpTasks(ctx,[{...card,writePaths:[...rows[0].writePaths,'extra.js']}]));
   assert.throws(()=>validateFollowUpTasks(ctx,[{...card,acceptance:Array(13).fill('check')}]));
+  assert.throws(()=>validateFollowUpTasks(ctx,[{...card,writePaths:['scripts/run-unity-tests.mjs']}]));
 });
 
 test('follow-up capacity respects configured rounds, wave limit and consecutive failures',()=>{
