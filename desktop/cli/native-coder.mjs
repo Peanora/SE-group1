@@ -473,6 +473,25 @@ function readerPrompt(scope, body, resumed, memoryContext = '', textOnly = false
   ].filter(Boolean).join('\n');
 }
 
+function isValidReaderReply(text, body) {
+  if (!text?.trim()) return false;
+  if (!body.tools?.length && body.response_format) {
+    try { extractJsonObject(text); } catch { return false; }
+  }
+  return true;
+}
+
+async function invokeValidReaderReply(adapter, args, body, runSignal) {
+  const first = await adapter.invoke(args);
+  if (isValidReaderReply(first?.text, body)) return first;
+  if (args.resumeConversationId || runSignal?.aborted) return first;
+  const suffix = body.response_format && !body.tools?.length
+    ? '\n\n[FORMAT REPAIR] Your previous reply was empty or not a valid JSON object. Return ONLY one strictly valid JSON object matching the schema — no prose, no commentary, no trailing text.'
+    : '\n\n[RETRY] Previous reply was empty. Provide the complete response now.';
+  const retry = await adapter.invoke({ ...args, resumeConversationId: null, prompt: args.prompt + suffix });
+  return retry?.text?.trim() ? retry : first;
+}
+
 // Each seat gets an isolated read-only snapshot; sequential calls for the same
 // native role seat reuse conversation memory within the same run.
 export function createNativeReader({ launch, model, reasoningEffort, run, role, scope,
@@ -498,18 +517,9 @@ export function createNativeReader({ launch, model, reasoningEffort, run, role, 
           const session = nativeSessions.open(run, task, model, cwd, adapter.provider);
           meta.session = session.info;
           const runSignal = signal ? AbortSignal.any([signal, session.signal]) : session.signal;
-          const invokeNonEmpty = async args => {
-            const first = await adapter.invoke(args);
-            if (first?.text?.trim()) return first;
-            if (args.resumeConversationId || runSignal?.aborted) {
-              throw Error('原生只读任务没有返回结果。');
-            }
-            const retry = await adapter.invoke({ ...args, resumeConversationId: null });
-            if (retry?.text?.trim()) return retry;
-            throw Error('原生只读任务没有返回结果。');
-          };
+          const invokeChecked = args => invokeValidReaderReply(adapter, args, body, runSignal);
           try {
-            const response = await invokeWithSeat(invokeNonEmpty, seat, resumeConversationId => ({
+            const response = await invokeWithSeat(invokeChecked, seat, resumeConversationId => ({
               launch, cwd, model, reasoningEffort, readOnly: true, outputSchema: opts.outputSchema,
               ...(resumeConversationId ? { resumeConversationId } : {}),
               ...(seat.persistThread ? { persistThread: true } : {}),
