@@ -25,8 +25,8 @@ test('exact scoped cards, locked owner, generated identities and bounded waves',
   completeFollowUpWave(unlocked.state,{headCommitSha:'new0'});
   unlocked.state.team.tasks=w1.tasks;
   assert.equal(validateFollowUpTasks(unlocked,[{...card,owner:'B'}])[0].owner,'B');
-  for(let i=1;i<=3;i++){
-    const w=queueFollowUpWave(ctx,{reason:'fix',followUpTasks:[card]},'repair');
+  for(let i=1;i<=8;i++){
+    const w=queueFollowUpWave(ctx,{reason:'fix',failureKey:'issue'+i,followUpTasks:[card]},'repair');
     assert.equal(w.tasks[0].id,'W'+i+'-T1');
     assert.equal(activeFollowUpWave(structuredClone(ctx.state)).id,w.id);
     assert.equal(canAddTasks(ctx),false);
@@ -114,3 +114,31 @@ test('ABC -> H1 -> targeted W1-T1 -> verified H2 release',t=>integration(t,false
 test('interactive review checkpoint continues exact candidate before W1',t=>integration(t,true));
 
 test('human approval after a failed review returns to repair and reruns verification',t=>integration(t,'repair'));
+
+test('follow-up card, file and acceptance boundaries',()=>{
+  const ctx={run:{},state:{taskPlan:{tasks:[card]},brownfield:{worktreePath:process.cwd()}}};
+  const rows=Array.from({length:9},(_,i)=>({...card,acceptance:Array(12).fill('check'),
+    writePaths:Array.from({length:8},(_,j)=>i+'-'+j+'.js')}));
+  assert.equal(validateFollowUpTasks(ctx,rows.slice(0,8)).length,8);
+  assert.throws(()=>validateFollowUpTasks(ctx,rows));
+  assert.throws(()=>validateFollowUpTasks(ctx,[{...card,writePaths:[...rows[0].writePaths,'extra.js']}]));
+  assert.throws(()=>validateFollowUpTasks(ctx,[{...card,acceptance:Array(13).fill('check')}]));
+});
+
+test('follow-up capacity respects configured rounds, wave limit and consecutive failures',()=>{
+  const ctx={graph:{},run:{dispatchPolicy:'supervisor-v1',maxAutoReworkRounds:12,maxFollowUpWaves:10},
+    directedLimits:{budgets:{postCoding:12}},state:{brownfield:{worktreePath:process.cwd()},directorRounds:{postCoding:9}}};
+  const waves=ctx.state.followUpWaves=Array.from({length:9},()=>({status:'completed',failureKey:null}));
+  assert.equal(canAddTasks(ctx),true);
+  ctx.run.maxFollowUpWaves=9;
+  assert.equal(canAddTasks(ctx),false);
+  delete ctx.run.maxFollowUpWaves;
+  assert.equal(canAddTasks(ctx),true);
+  ctx.state.directorRounds.postCoding=12;
+  assert.equal(canAddTasks(ctx),false);
+  ctx.state.directorRounds.postCoding=9;
+  waves[7].failureKey=waves[8].failureKey='same';
+  assert.equal(canAddTasks(ctx),false);
+  waves[8].failureKey='different';
+  assert.equal(canAddTasks(ctx),true);
+});

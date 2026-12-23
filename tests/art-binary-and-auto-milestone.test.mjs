@@ -186,8 +186,10 @@ test('auto-milestone detects large open-world projects and partitions explicit o
     repositoryProfile: { engine: 'unity', productKind: 'interactive_game' },
   });
   assert.equal(gtaPolicy.enabled, true);
-  assert.equal(gtaPolicy.maxMilestones, 3);
-  assert.equal(gtaPolicy.maxWritePathsPerTask, 8);
+  assert.equal(gtaPolicy.maxMilestones, 8);
+  assert.equal(gtaPolicy.maxTasksTotal, 32);
+  assert.equal(gtaPolicy.recommendedInputTokenBudget, null);
+  assert.equal(gtaPolicy.maxWritePathsPerTask, 12);
   assert.match(buildAutoMilestonePlanningPromptNote(gtaPolicy), /AUTO-MILESTONE MODE/u);
 
   const explicitTasks = [
@@ -404,4 +406,25 @@ test('validateBrownfieldTestEvidence allows cross-Node-version viewing of alread
     currentEnvironment: { platform: process.platform, arch: process.arch, nodeVersion: 'v24.24.0', cwd: '/tmp/wt' },
   });
   assert.equal(unreleased.ok, false);
+});
+
+test('plain game requests scale by length or requirement count while small fixes stay lean', () => {
+  const requirements = '做一个能在小镇里自由探索的三维游戏，玩家可以走路、跑步、骑车，沿着河边的小路寻找散落的贝壳，和路上的居民聊天，帮他们找回走失的小猫，天黑后可以回家休息，第二天再出门继续探索。';
+  const repositoryProfile = { engine: 'unity', productKind: 'interactive_game' };
+  assert.equal(assessAutoMilestonePolicy({ requirements, repositoryProfile }).enabled, true);
+  assert.equal(assessAutoMilestonePolicy({ requirements: '做一个三维游戏', repositoryProfile: { engine: 'unreal' },
+    spec: { requirements: ['走路', '骑车', '聊天'] } }).enabled, true);
+  assert.deepEqual(assessAutoMilestonePolicy({ requirements: '修复登录按钮样式偏移', repositoryProfile: { productKind: 'web_app' } }),
+    { enabled: false, maxMilestones: 1, maxTasksTotal: 12, maxWritePathsPerTask: 8, recommendedInputTokenBudget: null });
+});
+
+test('milestones preserve explicit tags and balance sixteen dependent tasks', () => {
+  const tasks = Array.from({ length: 16 }, (_, i) => ({ id: 'T'+i, dependsOn: i ? ['T'+(i-1)] : [] }));
+  const tagged = tasks.slice(0, 4).map((task, i) => ({ ...task, milestone: 'M'+(i+1) }));
+  assert.deepEqual(partitionTasksIntoMilestones(tagged).map(m => m.id), ['M1','M2','M3','M4']);
+  tagged[3].milestone = 'M12';
+  assert.equal(partitionTasksIntoMilestones(tagged).at(-1).id, 'M12');
+  const groups = partitionTasksIntoMilestones(tasks, { maxMilestones: 8 });
+  assert.deepEqual(groups.map(m => m.tasks.length), [4,4,4,4]);
+  assert.deepEqual(groups.flatMap(m => m.tasks), tasks);
 });
