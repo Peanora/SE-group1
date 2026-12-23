@@ -42,6 +42,14 @@ test('UE 5.9 banned range overrides preferred family, missing SDK blocks standal
   }
   const preferred = evaluateMsvcCompatibility('14.44.35211', rules);
   assert.ok(preferred.compatible && preferred.preferred);
+  const serviced = detectLocalCppToolchain({
+    env: {}, vswhereRunner: () => 'VS',
+    compilerVersionProbe: () => '14.44.35230',
+    fsProbe: { existsSync: () => true, readdirSync: dir => dir.endsWith('Include') ? ['10.0.22621.0'] : ['14.44.35207'] },
+  });
+  assert.equal(serviced.compilerFamily, '14.44.35207');
+  assert.equal(serviced.compilerVersion, '14.44.35230');
+  assert.equal(evaluateMsvcCompatibility(serviced.compilerVersion, rules).compatible, true);
   assert.equal(cpp('14.44.35211', []).available, false);
 });
 
