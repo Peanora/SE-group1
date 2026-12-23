@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { withPersistentVerifyStage } from '../lib/runtime/incremental-verify-stage.mjs';
+import { createDaemon } from './ue-resident-daemon.mjs';
 import { readProjectManifest } from '../lib/runtime/project-manifest.mjs';
 import { syncExternalAssetJunctions, unlinkNestedJunctions } from '../lib/runtime/external-asset-pool.mjs';
 import { execFile } from 'node:child_process';
@@ -310,6 +312,9 @@ async function newestMtimeInDirs(rootDir, relDirs) {
       }
     }
   }
+  for (const name of await readdir(rootDir)) {
+    if (/\.uproject$/iu.test(name)) newest = Math.max(newest, (await stat(path.join(rootDir, name))).mtimeMs);
+  }
   for (const rel of relDirs) {
     const abs = path.join(rootDir, rel);
     if (existsSync(abs)) await walk(abs);
@@ -331,16 +336,25 @@ async function matchesProjectHead(projectRoot, commitSha) {
   }
 }
 
-export async function readFreshProjectReport(projectRoot, maxAgeMs = 600_000) {
+function validProjectReport(parsed, args) {
+  return parsed?.ok === true && parsed.performance?.ok !== false && parsed.perf?.ok !== false
+    && (!args.mapPath || parsed.mapPath === args.mapPath);
+}
+
+export async function readFreshProjectReport(projectRoot, maxAgeMs = 600_000, args = {}) {
+  if (typeof maxAgeMs === 'object') {
+    args = maxAgeMs;
+    maxAgeMs = 600_000;
+  }
   const reportPath = path.join(projectRoot, 'visual-qa', 'ue-verify-report.json');
   const st = await stat(reportPath).catch(() => null);
   if (!st || Date.now() - st.mtimeMs > maxAgeMs) return null;
-  const srcMtime = await newestMtimeInDirs(projectRoot, ['Scripts', 'Content/Art', 'Config']);
+  const srcMtime = await newestMtimeInDirs(projectRoot, ['Source', 'Plugins', 'Content/Maps', 'Scripts', 'Content/Art', 'Config']);
   if (srcMtime > st.mtimeMs) return null;
   try {
     const parsed = JSON.parse(await readFile(reportPath, 'utf8'));
-    if (parsed?.ok !== true || parsed.performance?.ok === false || parsed.perf?.ok === false) return null;
-    if (Object.hasOwn(parsed, 'commitSha') && !await matchesProjectHead(projectRoot, parsed.commitSha)) return null;
+    if (!validProjectReport(parsed, args)) return null;
+    if (!await matchesProjectHead(projectRoot, parsed.commitSha)) return null;
     const vqa = await collectVisualQaEvidence(projectRoot);
     return vqa.ok ? { report: parsed, vqa } : null;
   } catch {
@@ -348,12 +362,122 @@ export async function readFreshProjectReport(projectRoot, maxAgeMs = 600_000) {
   }
 }
 
+const sessions = new Map();
+let pendingInspection = Promise.resolve();
+
+async function openSession(projectRoot, proj, manifest) {
+  if (!manifest?.buildCache?.persistentStage) {
+    const daemon = await createDaemon(projectRoot);
+    return { daemon, unchanged: () => true, stop: daemon.stop };
+  }
+
+  // A hot editor holds the stage lease. Yield between requests to a waiting verifier.
+  const ready = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const done = withPersistentVerifyStage({ worktreePath: projectRoot, manifest, async fn(stage) {
+    const daemon = await createDaemon(stage.stageDir);
+    try {
+      await buildStage(stage, proj, daemon);
+      ready.resolve({ ...stage, daemon });
+      return await release.promise;
+    } finally {
+      await daemon.stop();
+    }
+  } });
+  done.catch(ready.reject);
+  const session = await ready.promise;
+  session.stop = async (ok = true) => {
+    clearInterval(session.timer);
+    release.resolve({ ok });
+    await done;
+  };
+  session.timer = setInterval(() => {
+    if (!session.contested() && Date.now() < session.deadline) return;
+    clearInterval(session.timer);
+    void serializeInspection(async () => {
+      if (sessions.get(projectRoot) === session) {
+        sessions.delete(projectRoot);
+        await session.stop();
+      }
+    }).catch(() => process.stderr.write('UE stage cleanup failed\n'));
+  }, 250);
+  session.timer.unref();
+  return session;
+}
+
+function serializeInspection(task) {
+  const next = pendingInspection.then(task);
+  pendingInspection = next.catch(() => undefined);
+  return next;
+}
+
+async function buildStage(stage, proj, daemon) {
+  const { stageDir, invalidation, verifying } = stage;
+  const targetName = path.basename(proj.uprojectFile, '.uproject') + 'Editor';
+  const dll = path.join(stageDir, 'Binaries/Win64/UnrealEditor-' + path.basename(proj.uprojectFile, '.uproject') + '.dll');
+  if (existsSync(path.join(stageDir, 'Source')) && (invalidation.kind !== 'none' || !existsSync(dll))) {
+    const build = await daemon.rebuild({ targetName });
+    if (!build.ok) throw Error('UE build failed: ' + build.errorCode);
+  }
+  await verifying();
+}
+
+async function stopSessions() {
+  const active = [...sessions.values()];
+  sessions.clear();
+  await Promise.all(active.map(session => session.stop()));
+}
+
+async function coldInspect(projectRoot, proj, fn) {
+  const manifest = await readProjectManifest(projectRoot);
+  if (manifest?.buildCache?.persistentStage !== true) return withEphemeralUeCopy(projectRoot, fn);
+  return withPersistentVerifyStage({ worktreePath: projectRoot, manifest, async fn(stage) {
+    await buildStage(stage, proj, await createDaemon(stage.stageDir));
+    return fn(stage.stageDir);
+  } });
+}
+
+async function inspectWorkspace(projectRoot, proj, args, capture, fn) {
+  const coldFallback = () => coldInspect(projectRoot, proj, fn);
+  if (process.env.TASKFLOW_UE_RESIDENT !== '1') return coldFallback();
+  return serializeInspection(async () => {
+    if (!sessions.has(projectRoot)) await stopSessions();
+    let session = sessions.get(projectRoot);
+    if (session && (session.contested?.() || !await session.unchanged())) {
+      sessions.delete(projectRoot);
+      await session.stop();
+      session = null;
+    }
+    if (!session) {
+      session = await openSession(projectRoot, proj, await readProjectManifest(projectRoot));
+      sessions.set(projectRoot, session);
+    }
+    session.deadline = Date.now() + Number(process.env.TASKFLOW_UE_IDLE_TIMEOUT_SEC || 600) * 1000;
+    try {
+      const result = await session.daemon.send(capture ? 'capture_views' : 'inspect_level',
+        { mapPath: args.mapPath, outputDir: 'visual-qa' }, {
+          coldFallback: () => session.stageDir ? fn(session.stageDir) : coldFallback(),
+        });
+      await session.publish?.();
+      if (result.ok === false) {
+        sessions.delete(projectRoot);
+        await session.stop(false);
+      }
+      return result;
+    } catch (error) {
+      sessions.delete(projectRoot);
+      await session.stop(false);
+      throw error;
+    }
+  });
+}
+
 async function handleInspectOrCapture(args, capture) {
   const projectRoot = resolveProjectRoot(args);
   const proj = await detectUnrealProject(projectRoot);
   if (!proj) throw new Error(`未在 ${projectRoot} 找到 .uproject 文件。`);
   if (!args.forceRefresh) {
-    const fresh = await readFreshProjectReport(projectRoot);
+    const fresh = await readFreshProjectReport(projectRoot, args);
     if (fresh) {
       const ok = Boolean(fresh.report.ok && (!capture || fresh.vqa.ok));
       return {
@@ -362,9 +486,9 @@ async function handleInspectOrCapture(args, capture) {
       };
     }
   }
-  const report = await withEphemeralUeCopy(projectRoot, async probeDir => {
+  const report = await inspectWorkspace(projectRoot, proj, args, capture, async probeDir => {
     const probeUproj = path.join(probeDir, proj.uprojectFile);
-    const fromProject = await runProjectVerifyScriptIfPresent(probeDir, probeUproj);
+    const fromProject = !args.mapPath && await runProjectVerifyScriptIfPresent(probeDir, probeUproj);
     if (fromProject) return fromProject;
     const reportPath = path.join(probeDir, 'visual-qa', capture ? 'ue-mcp-capture.json' : 'ue-mcp-inspect.json');
     await mkdir(path.dirname(reportPath), { recursive: true });
@@ -427,11 +551,18 @@ async function handleRunPython(args) {
   }
   const absScript = resolveInsideProject(projectRoot, cleanRel);
   if (!existsSync(absScript)) throw new Error(`脚本不存在：${cleanRel}`);
+  if (process.env.TASKFLOW_UE_RESIDENT === '1') {
+    return withEphemeralUeCopy(projectRoot, dir => runColdPython(dir, proj.uprojectFile, cleanRel, args));
+  }
+  return runColdPython(projectRoot, proj.uprojectFile, cleanRel, args);
+}
+
+async function runColdPython(projectRoot, uprojectFile, cleanRel, args) {
   const ue = detectLocalUnreal();
   if (!ue.found || !ue.editorCmdExe) throw new Error('未检测到本机 Unreal Engine 5。');
   const cliArgs = [
-    proj.uprojectPath,
-    `-ExecutePythonScript=${absScript}`,
+    path.join(projectRoot, uprojectFile),
+    `-ExecutePythonScript=${resolveInsideProject(projectRoot, cleanRel)}`,
     ...(args.renderOffscreen ? ['-RenderOffscreen'] : []),
     '-unattended', '-nop4', '-nosplash',
   ];
@@ -500,11 +631,19 @@ async function handleRequest(msg) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const running = new Set();
+  rl.on('close', async () => {
+    await Promise.allSettled(running);
+    await serializeInspection(stopSessions);
+  });
+  for (const event of ['SIGINT', 'SIGTERM']) process.once(event, () => { rl.close(); process.stdin.pause(); });
   rl.on('line', line => {
     const trimmed = line.trim();
     if (!trimmed) return;
     let parsed;
     try { parsed = JSON.parse(trimmed); } catch { return; }
-    void handleRequest(parsed);
+    const request = handleRequest(parsed);
+    running.add(request);
+    void request.finally(() => running.delete(request));
   });
 }
