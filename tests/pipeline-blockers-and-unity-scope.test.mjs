@@ -166,7 +166,8 @@ test('T16 only matching receipt completes candidate PlayMode proof',()=>{
   assert.ok(!evaluate(mergePlatformWindowsProof(proof,{...receipt,executionId:'old'},binding),false));
 });
 test('T17 editor and repository delivery have different proof obligations',()=>{
-  for (const [manifest,expected] of [[{},'unity_editor_only'],[{commands:{build:'build.cmd'}},'unity_repository_build']]) {
+  for (const [manifest,expected] of [[{},'unity_editor_only'],[{commands:{build:'build.cmd'}},'unity_editor_only'],
+    [{runtimeProof:{deliveryStrategy:'unity_repository_build'}},'unity_repository_build']]) {
     const deliveryStrategy = resolveUnityDeliveryStrategy({...input,requirements:'Editor only',manifest});
     assert.equal(deliveryStrategy,expected);
     assert.doesNotMatch(formatRuntimeProofContract(policy,{deliveryStrategy}),/由平台/u);
