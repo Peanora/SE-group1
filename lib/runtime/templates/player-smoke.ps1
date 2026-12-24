@@ -58,6 +58,7 @@ try {
         for ($x=0; $x -lt $rect.w; $x+=32) { $colors[$image.GetPixel($x,$y).ToArgb()] = 1 }
       }
       if ($colors.Count -lt 3) { continue }
+      [IO.File]::WriteAllText((Join-Path $root 'player.pid'),[string]$player.Id)
       $image.Save((Join-Path $root 'first-frame.png'),[Drawing.Imaging.ImageFormat]::Png)
       return
     } finally { $image.Dispose() }
