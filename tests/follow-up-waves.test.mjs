@@ -143,3 +143,49 @@ test('follow-up capacity respects configured rounds, wave limit and consecutive 
   waves[8].failureKey='different';
   assert.equal(canAddTasks(ctx),true);
 });
+
+test('supervisorArtifacts exposes commit-bound runtimeProof and windowsPlayer without host path leakage',()=>{
+  const head='a'.repeat(40);
+  const state={
+    brownfield:{
+      headCommitSha:head,
+      runtimeProof:{status:'passed',ok:true,verifiedFlowIds:['EXP-01','EXP-02'],missingFlowIds:[],blockers:[],binding:{commitSha:head}},
+    },
+    windowsPlayer:{commit:head,dir:'E:\\secret\\path',version:'6000.6.5f1',smoke:'window-rendered',exeSha256:'e'.repeat(64),archiveSha256:'b'.repeat(64),frameSha256:'f'.repeat(64)},
+  };
+  const current=supervisorArtifacts({state},{commit:head});
+  assert.equal(current.runtimeProof.status,'current');
+  assert.equal(current.runtimeProof.summary.ok,true);
+  assert.deepEqual(current.runtimeProof.summary.verifiedFlowIds,['EXP-01','EXP-02']);
+  assert.equal(current.windowsPlayer.status,'current');
+  assert.equal(current.windowsPlayer.summary.smoke,'window-rendered');
+  assert.equal('dir' in current.windowsPlayer.summary,false);
+  const stale=supervisorArtifacts({state},{commit:'c'.repeat(40)});
+  assert.equal(stale.runtimeProof.status,'stale');
+  assert.equal(stale.windowsPlayer.status,'stale');
+});
+
+test('mountCandidateExternalAssets and cleanupCandidateWorkspace preserve external asset source files',async t=>{
+  const { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } = await import('node:fs');
+  const os = await import('node:os');
+  const { mountCandidateExternalAssets, cleanupCandidateWorkspace } = await import('../lib/runtime/unity-candidate.mjs');
+  const root = mkdtempSync(path.join(os.tmpdir(), 'tf-win-ext-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const extDir = path.join(root, 'ext-assets');
+  const repoDir = path.join(root, 'repo');
+  const stageDir = path.join(root, 'stage');
+  mkdirSync(extDir, { recursive: true });
+  mkdirSync(path.join(repoDir, '.taskflow'), { recursive: true });
+  mkdirSync(stageDir, { recursive: true });
+  writeFileSync(path.join(extDir, 'hero.fbx'), 'mesh-data');
+  writeFileSync(path.join(repoDir, '.taskflow', 'project.json'), JSON.stringify({
+    version: 1,
+    externalAssets: [{ mount: 'Assets/ExternalAssets/Realistic', source: extDir, readOnly: true }],
+  }));
+  const links = await mountCandidateExternalAssets(repoDir, stageDir);
+  assert.ok(links);
+  assert.equal(existsSync(path.join(stageDir, 'Assets/ExternalAssets/Realistic/hero.fbx')), true);
+  await cleanupCandidateWorkspace(stageDir, links);
+  assert.equal(existsSync(stageDir), false);
+  assert.equal(existsSync(path.join(extDir, 'hero.fbx')), true);
+});
