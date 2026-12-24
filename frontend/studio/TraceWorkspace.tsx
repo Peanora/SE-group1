@@ -1,13 +1,27 @@
 import { useMemo, useState } from 'react';
-import { Activity, AlertCircle } from 'lucide-react';
+import { Activity, AlertCircle, Flag } from 'lucide-react';
 import { safeTrace } from '../../lib/agentic/diagnostics.mjs';
 import { formatDuration, formatTime } from './api';
 import { executionDetail, resultLabel, summarizeCoverage, verifiedCount } from './coverage';
 import { deriveDiagnostics } from './DiagnosticActionCard';
 import { ContextGovernanceCard, DeliverySummaryPanel } from './DeliverySummaryPanel';
+import { ExperienceVerdictComparison } from './EvidenceComparison';
 import { analyzeRunDiagnosis, stagePhrase } from './failure-diagnosis';
 import './failure-diagnosis.css';
-import type { AutomaticDeliveryStatus, PspMetricsReport, RtmReport, RtmRow, RunArtifact, RunEvent, RunRecord } from './types';
+import './presentation-evidence.css';
+import type {
+  AutomaticDeliveryStatus,
+  ExperienceEvidenceManifest,
+  ExperienceScenarioEvaluation,
+  MilestoneGateRecord,
+  PspMetricsReport,
+  RevisionImpactSummary,
+  RtmReport,
+  RtmRow,
+  RunArtifact,
+  RunEvent,
+  RunRecord,
+} from './types';
 
 const STAGE_LABELS: Record<string, string> = {
   intake: '需求录入',
@@ -225,6 +239,94 @@ function traceStatusSummary(
   return { value: '待执行', sub: '尚未开始运行' };
 }
 
+function milestoneReasons(item: MilestoneGateRecord): string[] {
+  return [...(item.blockingReasons ?? []), ...(item.reasons ?? []), ...(item.reason ? [item.reason] : [])].filter(Boolean);
+}
+
+function MilestoneGatesCard({
+  planningStrategy,
+  milestones,
+  blockedMilestone,
+  evaluation,
+  manifest,
+  impact,
+}: {
+  planningStrategy?: string | null;
+  milestones?: MilestoneGateRecord[] | null;
+  blockedMilestone?: MilestoneGateRecord | null;
+  evaluation?: ExperienceScenarioEvaluation | null;
+  manifest?: ExperienceEvidenceManifest | null;
+  impact?: RevisionImpactSummary | null;
+}) {
+  const list = useMemo(() => {
+    const base = [...(milestones ?? [])];
+    if (blockedMilestone) {
+      const blockedId = blockedMilestone.milestoneId ?? blockedMilestone.id ?? blockedMilestone.milestone;
+      const exists = base.some(m => (m.milestoneId ?? m.id ?? m.milestone) === blockedId);
+      if (!exists) base.unshift({ ...blockedMilestone, status: blockedMilestone.status || 'blocked' });
+    }
+    return base;
+  }, [milestones, blockedMilestone]);
+
+  if (!planningStrategy && !list.length && !evaluation?.scenarioResults?.length && !impact?.invalidatedEvidenceIds?.length) {
+    return null;
+  }
+
+  return (
+    <section className="st-card tf-ms-card" data-testid="milestone-gates-card" aria-label="里程碑门禁与竖切片状态">
+      <div className="tf-pres-head">
+        <h3><Flag size={15} /> 里程碑门禁（M1 竖切片与体验关卡）</h3>
+        <div className="tf-pres-pills">
+          {planningStrategy && (
+            <span className={`tf-pres-pill ${planningStrategy === 'vertical_first' ? 'is-rich' : 'is-minimal'}`}>
+              编排策略：{planningStrategy}
+            </span>
+          )}
+          {evaluation?.summary && (
+            <span className={`tf-pres-pill ${evaluation.ok ? 'is-pass' : 'is-fail'}`}>
+              体验场景：{evaluation.summary.passed ?? 0}/{evaluation.summary.total ?? 0} 通过
+            </span>
+          )}
+          {blockedMilestone && <span className="tf-pres-pill is-blocked">已阻断后续里程碑</span>}
+        </div>
+      </div>
+
+      {!!list.length && (
+        <div className="tf-ms-list">
+          {list.map((item, idx) => {
+            const id = item.milestoneId ?? item.id ?? item.milestone ?? `M${idx + 1}`;
+            const status = item.status || 'pending';
+            const isBlocked = status === 'blocked' || status === 'failed';
+            const reasons = milestoneReasons(item);
+            return (
+              <div key={id} className={`tf-ms-row${isBlocked ? ' is-blocked' : status === 'passed' ? ' is-passed' : ''}`} data-testid={`milestone-row-${id}`}>
+                <div className="tf-ms-row-head">
+                  <strong>{id}{item.title ? ` · ${item.title}` : ''}</strong>
+                  <span className={`tf-pres-pill ${isBlocked ? 'is-blocked' : status === 'passed' ? 'is-pass' : 'is-warn'}`}>
+                    {isBlocked ? '门禁阻断' : status === 'passed' ? '已通过' : status === 'awaiting_human' ? '待人工确认' : status}
+                  </span>
+                </div>
+                {!!reasons.length && (
+                  <ul className="tf-pres-list">
+                    {reasons.map((reason, rIdx) => <li key={rIdx}>{reason}</li>)}
+                  </ul>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <ExperienceVerdictComparison
+        verdicts={evaluation?.scenarioResults}
+        entries={manifest?.entries}
+        impact={impact}
+        milestone={blockedMilestone ?? list[0] ?? null}
+      />
+    </section>
+  );
+}
+
 export function TraceView({
   run,
   automatic,
@@ -328,6 +430,14 @@ export function TraceView({
       )}
 
       {psp && <PspMetricsCard psp={psp} />}
+      <MilestoneGatesCard
+        planningStrategy={ad?.planningStrategy ?? run.planningStrategy}
+        milestones={ad?.milestones ?? run.milestones}
+        blockedMilestone={ad?.blockedMilestone ?? run.blockedMilestone}
+        evaluation={ad?.experienceEvaluation ?? run.experienceEvaluation}
+        manifest={ad?.evidenceManifest ?? run.evidenceManifest}
+        impact={ad?.impactAnalysis ?? run.impactAnalysis}
+      />
       {rtm && rtm.rows.length > 0 && <RtmMatrixCard rtm={rtm} />}
       <DeliverySummaryPanel run={run} automatic={ad} showSummary={false} showGovernance={false} />
       <RunEventsCard events={run.events ?? []} />

@@ -8,7 +8,8 @@ import { normalizeTrackStateClass } from './execution-track';
 import { RequirementsBaseline } from './RequirementsBaseline';
 import { baselineState } from './dag/flow-model';
 import { MeetingRoom } from './MeetingRoom';
-import { ReleaseEvidence, ReviewEvidence, TestEvidence } from './NodeEvidence';
+import { PresentationSpecPanel } from './DesignPreview';
+import { ExperienceEvidenceSection, ReleaseEvidence, ReviewEvidence, TestEvidence } from './NodeEvidence';
 import { NodeReceiptDetails } from './NodeReceiptDetails';
 import { ContextPane, Documents, NodeLogs } from './NodeRecords';
 import { isRetryableNodeForRun, isStaleTestSuite } from './failure-diagnosis';
@@ -39,12 +40,14 @@ function makeTabs(node: NodeTrace, files: RunArtifact[], repository: boolean, st
   if (node.nodeId === 'meeting' && node.meetingAudit) items.push({ id: 'discussion', icon: MessagesSquare, label: '讨论与结论' });
   const preferLogsFirst = staleTestSuite && Boolean(node.logs?.length);
   if (preferLogsFirst) items.push({ id: 'logs', icon: History, label: '执行日志' });
-  if (node.testSuite || node.reviewSeats || (node.nodeId === 'release' && !repository)) {
+  if (node.testSuite || node.reviewSeats || node.evidenceManifest || node.experienceEvaluation || (node.nodeId === 'release' && !repository)) {
     const evidenceLabel = node.reviewSeats
       ? '审查结论'
       : node.testSuite
         ? (staleTestSuite ? '上轮用例（历史）' : '测试用例')
-        : '交付凭据';
+        : (node.evidenceManifest || node.experienceEvaluation)
+          ? '体验证据'
+          : '交付凭据';
     items.push({ id: 'evidence', icon: TestTube2, label: evidenceLabel });
   }
   if (files.length) items.push({ id: 'artifacts', icon: NotebookTabs, label: '节点文件' });
@@ -225,13 +228,24 @@ export function NodeInspector({
           audit={node.meetingAudit} approval={approval} busy={busy} waiting={waiting} onDecision={onPrdDecision} openDocument={openDocument} />}
         {active === 'logs' && <NodeLogs node={node} />}
         {active === 'context' && <ContextPane key={run.id + selected} run={run} node={node} traces={traces} select={select} />}
-        {active === 'artifacts' && <Documents run={run} files={files} chosen={chosen} onChoose={chooseFile} />}
+        {active === 'artifacts' && <>
+          {selected === 'spec' && <PresentationSpecPanel spec={(ad?.spec ?? run.spec)?.presentationSpec} />}
+          <Documents run={run} files={files} chosen={chosen} onChoose={chooseFile} />
+        </>}
         {active === 'evidence' && <div data-testid="inspector-evidence-pane">
           {hydratedSuite && <TestEvidence key={selected} ad={ad} archive={archiveStep === selected} chooseArchive={value => selectArchive(value ? selected : '')}
             suite={hydratedSuite} script={scriptBody.content || undefined}
             historicalNotice={staleTestSuite ? { sourceRound: node.testSuiteAttempt, running: node.status === 'running' } : null}
             openDocument={openDocument} />}
           {node.reviewSeats && <ReviewEvidence review={node.reviewSeats} isHistoricalPriorRound={isHistoricalPriorReview} openDocument={openDocument} />}
+          {(node.evidenceManifest || node.experienceEvaluation || node.impactAnalysis) && (
+            <ExperienceEvidenceSection
+              presentationSpec={(ad?.spec ?? run.spec)?.presentationSpec}
+              manifest={node.evidenceManifest}
+              evaluation={node.experienceEvaluation}
+              impact={node.impactAnalysis}
+            />
+          )}
           {selected === 'release' && <ReleaseEvidence run={run} ad={ad} openDocument={openDocument} select={id => {
             select(id);
             if (id === 'api_test' || id === 'e2e_test') selectArchive(id);

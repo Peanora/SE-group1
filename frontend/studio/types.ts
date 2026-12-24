@@ -155,6 +155,197 @@ export interface SpecRequirement {
   sourceQuote?: string;
 }
 
+export type PresentationProfile = 'none' | 'minimal' | 'standard' | 'rich';
+
+export interface PresentationSurface {
+  id: string;
+  kind?: string;
+  purpose?: string;
+  parentId?: string;
+  experienceIds?: string[];
+}
+
+export interface PresentationInteractionMode {
+  id: string;
+  inputOwner?: string;
+  focusPolicy?: string;
+  allowedActions?: string[];
+}
+
+export interface PresentationTransition {
+  from: string;
+  action: string;
+  to: string;
+  effects?: string[];
+  experienceIds?: string[];
+}
+
+export interface PresentationAssetRule {
+  id: string;
+  sourceRef?: string;
+  intendedUse?: string;
+  preserve?: string[];
+  allowedTransforms?: string[];
+  fallback?: string;
+  verificationScenarioId?: string;
+}
+
+export interface PresentationStateBinding {
+  stateRef: string;
+  surfaceId: string;
+  observableResult?: string;
+  experienceIds?: string[];
+}
+
+export interface PresentationScenario {
+  id: string;
+  milestone?: string;
+  core?: boolean;
+  experienceIds?: string[];
+  preconditions?: string[];
+  actions?: string[];
+  expectedObservations?: string[];
+  requiredEvidence?: string[];
+}
+
+export interface PresentationSpec {
+  version?: number;
+  profile: PresentationProfile;
+  visualSystem?: {
+    direction?: string;
+    hierarchy?: unknown;
+    tokens?: unknown;
+    references?: unknown[];
+    consistencyRules?: string[];
+  };
+  spatialOrLayoutArchitecture?: Array<{
+    surfaceId: string;
+    composition?: unknown;
+    regions?: unknown[];
+    scaleAndConstraints?: unknown;
+    adaptation?: unknown;
+  }>;
+  interactionModel?: {
+    initialMode?: string;
+    modes?: PresentationInteractionMode[];
+    transitions?: PresentationTransition[];
+  };
+  renderingAndAssetIdiom?: {
+    renderingPath?: string;
+    compositionStrategy?: string;
+    assets?: PresentationAssetRule[];
+    deviations?: Array<{ decision?: string; rationale?: string; validation?: string }>;
+  };
+  surfaces?: PresentationSurface[];
+  stateToViewBindings?: PresentationStateBinding[];
+  scenarios?: PresentationScenario[];
+}
+
+export type EvidenceLevel =
+  | 'L0_STATIC'
+  | 'L1_PROGRAMMATIC'
+  | 'L2_RENDER_CAPTURE'
+  | 'L3_COMPOSITED_INTERACTIVE'
+  | 'L4_HUMAN_REVIEW'
+  | string;
+
+export interface ExperienceEvidenceArtifact {
+  type?: string;
+  path?: string;
+  sha256?: string;
+  captureSource?: string;
+  evidenceLevel?: EvidenceLevel;
+  width?: number;
+  height?: number;
+  frameCount?: number;
+  notes?: string;
+}
+
+export interface ExperienceEvidenceEntry {
+  id: string;
+  scenarioId?: string;
+  experienceIds?: string[];
+  surfaceIds?: string[];
+  evidenceLevel?: EvidenceLevel;
+  captureSource?: string;
+  composited?: boolean;
+  artifacts?: ExperienceEvidenceArtifact[];
+  observations?: Record<string, unknown>;
+  verdict?: 'pass' | 'fail' | 'inconclusive' | 'invalidated' | string;
+  invalidationReason?: string;
+}
+
+export interface ExperienceEvidenceManifest {
+  version?: number;
+  executionId?: string;
+  adapterId?: string;
+  candidateCommit?: string;
+  buildHash?: string;
+  contractHash?: string;
+  milestone?: string;
+  capturedAt?: string;
+  entries?: ExperienceEvidenceEntry[];
+  summary?: {
+    total?: number;
+    passed?: number;
+    failed?: number;
+    inconclusive?: number;
+    invalidated?: number;
+    highestLevel?: EvidenceLevel | null;
+    hasCompositedVisual?: boolean;
+  };
+}
+
+export interface ExperienceScenarioVerdict {
+  scenarioId: string;
+  milestone?: string;
+  core?: boolean;
+  experienceIds?: string[];
+  verdict: 'pass' | 'fail' | 'inconclusive' | 'invalidated' | string;
+  requiredEvidence?: string[];
+  satisfiedEvidence?: string[];
+  missingEvidence?: string[];
+  reasons?: string[];
+  highestEvidenceLevel?: EvidenceLevel | null;
+  captureSources?: string[];
+}
+
+export interface ExperienceScenarioEvaluation {
+  ok: boolean;
+  profile?: PresentationProfile | string;
+  evaluatedAt?: string;
+  scenarioResults?: ExperienceScenarioVerdict[];
+  blockingFailures?: Array<{ scenarioId?: string; reason?: string; reasons?: string[] }>;
+  summary?: {
+    total?: number;
+    passed?: number;
+    failed?: number;
+    inconclusive?: number;
+  };
+}
+
+export interface RevisionImpactSummary {
+  impactedDecisionIds?: string[];
+  affectedTaskIds?: string[];
+  invalidatedEvidenceIds?: string[];
+  invalidatedScenarioIds?: string[];
+  reasonsByTask?: Record<string, string[]>;
+  reasonsByEvidence?: Record<string, string[]>;
+}
+
+export interface MilestoneGateRecord {
+  id?: string;
+  milestoneId?: string;
+  milestone?: string;
+  title?: string;
+  status?: 'passed' | 'blocked' | 'failed' | 'pending' | 'awaiting_human' | string;
+  blockingReasons?: string[];
+  reasons?: string[];
+  reason?: string;
+  humanReviewStatus?: 'approved' | 'rejected' | 'pending' | string;
+  checkedAt?: string;
+}
+
 export interface RunSpec {
   title?: string;
   summary?: string;
@@ -165,6 +356,7 @@ export interface RunSpec {
   uiFlows?: string[];
   edgeCases?: string[];
   requirements?: SpecRequirement[];
+  presentationSpec?: PresentationSpec | null;
   designBasis?: { sha256: string; links: { prdId: string; moduleId: string; requirementIds: string[] }[] };
 }
 
@@ -578,6 +770,9 @@ export interface NodeTrace {
   testSuiteAttempt?: number;
   reviewSeats?: NodeReviewSeats | null;
   meetingAudit?: MeetingAuditInfo | null;
+  evidenceManifest?: ExperienceEvidenceManifest | null;
+  experienceEvaluation?: ExperienceScenarioEvaluation | null;
+  impactAnalysis?: RevisionImpactSummary | null;
 }
 
 export interface RunEvent {
@@ -988,6 +1183,12 @@ export interface AutomaticDeliveryStatus {
     message?: string;
   } | null;
   spec?: RunSpec | null;
+  planningStrategy?: string | null;
+  milestones?: MilestoneGateRecord[] | null;
+  blockedMilestone?: MilestoneGateRecord | null;
+  evidenceManifest?: ExperienceEvidenceManifest | null;
+  experienceEvaluation?: ExperienceScenarioEvaluation | null;
+  impactAnalysis?: RevisionImpactSummary | null;
   schedule?: PlanSchedule | null;
   rtm?: RtmReport | null;
   psp?: PspMetricsReport | null;
@@ -1221,6 +1422,12 @@ export interface RunRecord {
   nodeEvidenceVersion?: number | null;
   nodeTraces?: Record<string, NodeTrace> | null;
   spec?: RunSpec | null;
+  planningStrategy?: string | null;
+  milestones?: MilestoneGateRecord[] | null;
+  blockedMilestone?: MilestoneGateRecord | null;
+  evidenceManifest?: ExperienceEvidenceManifest | null;
+  experienceEvaluation?: ExperienceScenarioEvaluation | null;
+  impactAnalysis?: RevisionImpactSummary | null;
   tasks?: PlanTask[];
   schedule?: PlanSchedule | null;
   rtm?: RtmReport | null;

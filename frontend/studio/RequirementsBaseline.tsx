@@ -106,7 +106,7 @@ export function RequirementsBaseline({ run, ad, baseline, select }: Props) {
               <GitCompareArrows size={15} />{preview ? '返回需求规格' : '生成设计规格'}</button>
           </div>
         </section>
-        {preview ? <DesignPreview source={source} recorded={recorded?.content} /> : <>
+        {preview ? <DesignPreview source={source} recorded={recorded?.content} presentationSpec={spec?.presentationSpec} /> : <>
           <div className="tf-heading-line tf-srs-summary">
             <h3>功能需求（{entries.length}）</h3>
             <div className="tf-spec-filter-row">

@@ -1,11 +1,24 @@
 import { safeTrace } from '../../lib/agentic/diagnostics.mjs';
 import { useState } from 'react';
 import { matchesCase, TestCases } from './TestCases';
-import { CheckCircle2, CircleDashed, FileCode2, FileText, Search, ChevronRight, XCircle } from 'lucide-react';
+import { CheckCircle2, CircleDashed, Eye, FileCode2, FileText, Search, ChevronRight, XCircle } from 'lucide-react';
 import { executionDetail, resultLabel, summarizeCoverage, verifiedCount } from './coverage';
+import { ExperienceEvidenceBadge, ExperienceVerdictComparison } from './EvidenceComparison';
 import { routingLabel } from './failure-diagnosis';
 import './failure-diagnosis.css';
-import type { AutomaticDeliveryStatus, NodeReviewSeats, NodeTestSuite, RunRecord, SessionSwitchEvidence } from './types';
+import './presentation-evidence.css';
+import type {
+  AutomaticDeliveryStatus,
+  ExperienceEvidenceManifest,
+  ExperienceScenarioEvaluation,
+  MilestoneGateRecord,
+  NodeReviewSeats,
+  NodeTestSuite,
+  PresentationSpec,
+  RevisionImpactSummary,
+  RunRecord,
+  SessionSwitchEvidence,
+} from './types';
 
 type ShowDocument = { openDocument: (name: string) => void };
 
@@ -202,6 +215,90 @@ const detailsByStep: Record<string, VerificationLink> = {
   端到端复验: { id: 'e2e_test', hint: '查看端到端用例' },
 };
 
+export function ExperienceEvidenceSection({
+  presentationSpec,
+  manifest,
+  evaluation,
+  impact,
+  milestone,
+}: {
+  presentationSpec?: PresentationSpec | null;
+  manifest?: ExperienceEvidenceManifest | null;
+  evaluation?: ExperienceScenarioEvaluation | null;
+  impact?: RevisionImpactSummary | null;
+  milestone?: MilestoneGateRecord | null;
+}) {
+  const entries = manifest?.entries ?? [];
+  const verdicts = evaluation?.scenarioResults ?? [];
+  const bindings = presentationSpec?.stateToViewBindings ?? [];
+  if (!entries.length && !verdicts.length && !bindings.length && !impact?.invalidatedEvidenceIds?.length) return null;
+
+  return (
+    <section className="tf-exp-card" data-testid="experience-evidence-section">
+      <div className="tf-pres-head">
+        <h4><Eye size={15} /> 体验证据与界面绑定（EXP ↔ Surface ↔ L0–L4）</h4>
+        <div className="tf-pres-pills">
+          {manifest?.adapterId && <span className="tf-pres-pill">执行器：{manifest.adapterId}</span>}
+          {manifest?.summary?.highestLevel && <ExperienceEvidenceBadge level={manifest.summary.highestLevel} />}
+          {manifest?.summary?.hasCompositedVisual && <span className="tf-pres-pill is-l3">含合成画面证明</span>}
+        </div>
+      </div>
+
+      {!!entries.length && (
+        <div className="tf-table-scroll">
+          <table className="st-manifest-table" data-testid="experience-manifest-table">
+            <thead>
+              <tr>
+                <th>场景 / 体验</th>
+                <th>界面表面</th>
+                <th>证据层级与来源</th>
+                <th>结论</th>
+              </tr>
+            </thead>
+            <tbody>
+              {entries.map(entry => (
+                <tr key={entry.id}>
+                  <td>
+                    <code>{entry.scenarioId || entry.id}</code>
+                    {!!entry.experienceIds?.length && <><br /><small>{entry.experienceIds.join('、')}</small></>}
+                  </td>
+                  <td>{entry.surfaceIds?.join('、') || '—'}</td>
+                  <td>
+                    <ExperienceEvidenceBadge level={entry.evidenceLevel} />
+                    {entry.captureSource && <small> · {entry.captureSource}</small>}
+                    {entry.composited && <small>（合成帧）</small>}
+                  </td>
+                  <td>
+                    <ExperienceEvidenceBadge verdict={entry.verdict} />
+                    {entry.invalidationReason && <small> · {entry.invalidationReason}</small>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {!!bindings.length && (
+        <details className="tf-fold">
+          <summary>状态到界面可观测绑定（{bindings.length}）</summary>
+          <ul className="tf-pres-list">
+            {bindings.map((binding, idx) => (
+              <li key={`${binding.surfaceId}-${binding.stateRef}-${idx}`}>
+                <code>{binding.stateRef}</code> → <code>{binding.surfaceId}</code>
+                {binding.observableResult && <>：{binding.observableResult}</>}
+                {!!binding.experienceIds?.length && <small>（{binding.experienceIds.join('、')}）</small>}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+
+      <ExperienceVerdictComparison verdicts={verdicts} entries={entries} impact={impact} milestone={milestone} />
+    </section>
+  );
+}
+
 export function ReleaseEvidence({ run, ad, openDocument, select }: {
   run: RunRecord; ad: AutomaticDeliveryStatus | null; select: (id: string) => void;
 } & ShowDocument) {
@@ -273,5 +370,12 @@ export function ReleaseEvidence({ run, ad, openDocument, select }: {
       <p>提交　{ad.delivery.candidateCommit}</p><p>源码哈希　{ad.delivery.sourceHash}</p>
       <p>ZIP 哈希　{ad.delivery.sha256}</p><p>复验对象　{v?.archiveHash || '暂无记录'}</p>
     </details>}
+    <ExperienceEvidenceSection
+      presentationSpec={(ad?.spec ?? run.spec)?.presentationSpec}
+      manifest={ad?.evidenceManifest ?? run.evidenceManifest}
+      evaluation={ad?.experienceEvaluation ?? run.experienceEvaluation}
+      impact={ad?.impactAnalysis ?? run.impactAnalysis}
+      milestone={ad?.blockedMilestone ?? run.blockedMilestone ?? ad?.milestones?.[0] ?? run.milestones?.[0] ?? null}
+    />
   </section>;
 }
