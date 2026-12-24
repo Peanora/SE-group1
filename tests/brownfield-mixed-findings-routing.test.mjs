@@ -56,3 +56,10 @@ test('Windows failure ownership precedes message heuristics',async()=>{
   assert.equal(error.code,'unity_compile_failed');
   assert.equal((await route(context([]),{},error,'api_test')).targetNodeId,'coding');
 });
+
+test('milestone_blocked at coding triggers targeted coding auto-rework',async()=>{
+  const err=Object.assign(Error('M1 验收阻塞'),{code:'milestone_blocked',recoverable:true});
+  const plan=await route(context([]),{postCoding:0},err,'coding');
+  assert.equal(plan?.targetNodeId,'coding');
+  assert.equal(plan?.phase,'post_coding');
+});
