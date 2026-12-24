@@ -100,6 +100,7 @@ test('director and diagnosis cannot override repeated hardware or candidate fail
   }
   const attribution=classifyFailureAttribution({errorMessage:'NullReferenceException in Player.cs'});
   assert.equal(attribution,'candidate_code_defect');
+  assert.equal(classifyFailureAttribution({errorMessage:'command=node scripts/run-unity-tests.mjs\n[unity-tests] PlayMode total=2 passed=1 failed=1\n- FAIL Demo.Test: Expected Locked'}),'candidate_code_defect');
   for (const [sameFailureCount,candidateCommitUnchanged,expected] of [[1,true,false],[2,false,false],[2,true,true],[3,false,true]]) {
     const result=evaluateReworkCircuitBreaker({sameFailureCount,attribution,candidateCommitUnchanged,directorDecided:true});
     assert.equal(result.shouldBreak,expected);
