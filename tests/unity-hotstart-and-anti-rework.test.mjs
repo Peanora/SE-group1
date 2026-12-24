@@ -68,6 +68,9 @@ test('candidate requires PlayMode evidence and exact binding while delivery requ
   const failed=mergePlatformWindowsProof({...proof,blockingIssues:['missing executionId','broken HUD']},receipt,binding);
   assert.deepEqual(failed.blockingIssues,['broken HUD']);
   assert.equal(failed.ok,false);
+  const zhPending={...proof,buildOk:false,bootOk:false,ok:false,blockingIssues:['缺少成功的 Windows x64 构建','缺少本次构建的冷启动证据']};
+  assert.equal(evaluateRuntimeProof(zhPending,opts).ok,true);
+  assert.equal(evaluateRuntimeProof(mergePlatformWindowsProof(zhPending,receipt,binding),{...opts,stage:'delivery'}).ok,true);
   assert.equal(proof.ok,false);
 });
 
