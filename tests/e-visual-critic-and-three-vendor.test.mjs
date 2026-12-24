@@ -4,6 +4,9 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveLocalThreeVendorDir, startStaticWebRuntime } from '../lib/runtime/static-web-runtime.mjs';
+import { renderGlbPreviews } from '../lib/runtime/blender-godot.mjs';
+import { generateCheckedTaskPlan } from '../lib/agentic/planning.mjs';
+import { resolveProjectProfile } from '../lib/stacks/registry.mjs';
 import {
   VISUAL_CRITIC_DIMENSIONS,
   analyzeVisualHeuristics,
@@ -141,5 +144,46 @@ test('runVisualCritiqueLoop iterates Capture -> Critique -> Refine until score p
     assert.ok(refineCalls[0].directives.some(d => d.includes('UnrealBloomPass')));
   } finally {
     await rm(outDir, { recursive: true, force: true });
+  }
+});
+
+test('3D web-canvas-game fast plan auto-splits into M1/M2/M3 milestones', async () => {
+  const profile = resolveProjectProfile({ archetypeId: 'web-game', stackId: 'web-canvas-game' });
+  const spec = {
+    title: '赛博东京 3D 开放世界赛车',
+    requirements: [{ id: 'REQ-001', title: 'Blender 3D 跑车与 Three.js WebGPU 赛博都市' }],
+  };
+  const plan = await generateCheckedTaskPlan({ spec, stackProfile: profile, workflowTemplate: 'fast', requirements: spec.title });
+  assert.equal(plan.tasks.length, 3);
+  assert.deepEqual(plan.tasks.map(t => t.milestone), ['M1', 'M2', 'M3']);
+  assert.deepEqual(plan.tasks[1].dependsOn, ['TASK-001']);
+  assert.deepEqual(plan.tasks[2].dependsOn, ['TASK-002']);
+});
+
+test('renderGlbPreviews invokes Blender headless to render 3/4 turntable PNGs per .glb', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'tf-glb-preview-'));
+  const modelsDir = path.join(tmp, 'assets');
+  const previewDir = path.join(tmp, 'previews');
+  const calls = [];
+  try {
+    await mkdir(modelsDir, { recursive: true });
+    await writeFile(path.join(modelsDir, 'hero_car.glb'), Buffer.from('glTF\x02\x00\x00\x00\x14\x00\x00\x00\x00\x00\x00\x00JSON'));
+    const res = await renderGlbPreviews({
+      modelsDir,
+      previewDir,
+      blenderPath: '/opt/homebrew/bin/blender',
+      exec: async (bin, args) => {
+        calls.push({ bin, args });
+        const outPng = args[args.length - 1];
+        await writeFile(outPng, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+        return { stdout: 'rendered', stderr: '' };
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(calls.length, 1);
+    assert.equal(res.previews.length, 1);
+    assert.equal(res.previews[0].name, 'hero_car.glb');
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
   }
 });
