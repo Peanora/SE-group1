@@ -117,6 +117,7 @@ export function useStudioActions({
     stagePolicy?: import('./contracts').StagePolicy;
     engine: 'agentic' | 'legacy';
     workflowTemplate: 'standard' | 'fast';
+    preparationMode?: 'efficient' | 'deliberate' | 'legacy';
     workflowPreset?: import('./contracts').WorkflowPreset;
     enableE2e?: boolean;
     enableReview?: boolean;

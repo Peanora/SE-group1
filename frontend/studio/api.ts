@@ -110,6 +110,7 @@ export const studioApi = {
       modelSelection?: WorkflowModelSelection;
       engine?: 'agentic' | 'legacy';
       workflowTemplate?: 'standard' | 'fast';
+      preparationMode?: 'efficient' | 'deliberate' | 'legacy';
       workflowPreset?: WorkflowPreset;
       enableE2e?: boolean;
       enableReview?: boolean;
@@ -149,6 +150,7 @@ export const studioApi = {
           ...(payload.independentIds?.length ? { independentIds: payload.independentIds } : {}),
           ...(payload.engine ? { engine: payload.engine } : {}),
           ...(payload.workflowTemplate ? { workflowTemplate: payload.workflowTemplate } : {}),
+          ...(payload.preparationMode ? { preparationMode: payload.preparationMode } : {}),
           ...(typeof payload.requirePrdApproval === 'boolean' ? { requirePrdApproval: payload.requirePrdApproval } : {}),
         },
       }),

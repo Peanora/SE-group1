@@ -225,13 +225,14 @@ function makeReceipt(meta, purpose, error = null) {
   return {
     role: meta.role || 'coding', purpose, model: meta.model, transport: meta.transport,
     ...optional,
+    ...(meta.formatRetries ? { formatRetries: meta.formatRetries } : {}),
     commands: meta.session?.commands ?? 0, failedCommands: meta.session?.failedCommands ?? 0,
     finishReason: error ? 'error' : 'stop', inputTokens, outputTokens,
     peakContextTokens: count(meta.peakContextTokens ?? usage.contextTokens),
     modelRequests: count(meta.modelRequests),
     cachedInputTokens: count(usage.cachedInputTokens),
     usageKnown: inputTokens !== null && outputTokens !== null,
-    durationMs: Date.now() - meta.start, transportAttempts: 1, error,
+    durationMs: Date.now() - meta.start, transportAttempts: 1 + Number(meta.formatRetries || 0), error,
   };
 }
 
@@ -483,6 +484,53 @@ function isValidReaderReply(text, body) {
   return true;
 }
 
+const PRE_CODING_READER_NODES = new Set(['meeting', 'spec', 'planning', 'design_review']);
+
+function sumNullableInt(a, b) {
+  const va = Number.isSafeInteger(a) && a >= 0 ? a : null;
+  const vb = Number.isSafeInteger(b) && b >= 0 ? b : null;
+  if (va === null && vb === null) return null;
+  return (va ?? 0) + (vb ?? 0);
+}
+
+function mergeReaderUsage(u1 = {}, u2 = {}) {
+  const keys = ['inputTokens', 'outputTokens', 'cachedInputTokens'];
+  const merged = {};
+  for (const key of keys) {
+    const total = sumNullableInt(u1[key], u2[key]);
+    if (total !== null) merged[key] = total;
+  }
+  return merged;
+}
+
+function responsePeakTokens(resp) {
+  if (!resp) return 0;
+  return Number(resp.peakContextTokens ?? resp.usage?.contextTokens ?? 0) || 0;
+}
+
+function responseRequests(resp) {
+  return resp?.modelRequests ?? 1;
+}
+
+function pickNonEmptyResponse(first, retry) {
+  return retry && typeof retry.text === 'string' && retry.text.trim() ? retry : first;
+}
+
+function mergeReaderResponses(first, retry) {
+  const chosen = pickNonEmptyResponse(first, retry) ?? {};
+  const peakContextTokens = Math.max(responsePeakTokens(first), responsePeakTokens(retry)) || undefined;
+  const modelRequests = sumNullableInt(responseRequests(first), responseRequests(retry));
+  const merged = {
+    ...chosen,
+    model: chosen.model || first?.model,
+    usage: { ...(chosen.usage ?? {}), ...mergeReaderUsage(first?.usage, retry?.usage) },
+    formatRetries: Number(first?.formatRetries || 0) + 1,
+  };
+  if (peakContextTokens) merged.peakContextTokens = peakContextTokens;
+  if (modelRequests !== null) merged.modelRequests = modelRequests;
+  return merged;
+}
+
 async function invokeValidReaderReply(adapter, args, body, runSignal) {
   const first = await adapter.invoke(args);
   if (isValidReaderReply(first?.text, body)) return first;
@@ -499,7 +547,7 @@ async function invokeValidReaderReply(adapter, args, body, runSignal) {
     textOnlyRetry: true,
     prompt: args.prompt + suffix,
   });
-  return retry?.text?.trim() ? retry : first;
+  return mergeReaderResponses(first, retry);
 }
 
 // Each seat gets an isolated read-only snapshot; sequential calls for the same
@@ -513,6 +561,7 @@ export function createNativeReader({ launch, model, reasoningEffort, run, role, 
     baseUrl: adapter.transport + '://' + scope.nodeId + '/' + (scope.commit || 'new'),
     async chat(opts) {
       const { signal, purpose } = opts;
+      const effectiveEffort = opts.reasoningEffort ?? reasoningEffort;
       const body = { messages: opts.messages, tools: opts.tools, tool_choice: opts.toolChoice,
         response_format: opts.jsonMode, max_tokens: opts.maxOutputTokens };
       const meta = { start: Date.now(), role, model, transport: adapter.transport, commit: scope.commit };
@@ -522,7 +571,8 @@ export function createNativeReader({ launch, model, reasoningEffort, run, role, 
         ?? { conversationId: null, memoryContext: '', persistThread: false, release() {} };
       try {
         const result = await withReadOnlyCopy(scope, signal, async (cwd, files) => {
-          const evidence = adapter.executor === 'codex' && scope.nodeId !== 'meeting'
+          const skipEvidence = PRE_CODING_READER_NODES.has(scope.nodeId) && !scope.repoPath && !scope.files?.length;
+          const evidence = !skipEvidence && adapter.executor === 'codex' && scope.nodeId !== 'meeting'
             ? readerEvidence(files, body, scope.requestedSources, scope.evidencePaths) : '';
           const session = nativeSessions.open(run, task, model, cwd, adapter.provider);
           meta.session = session.info;
@@ -530,14 +580,20 @@ export function createNativeReader({ launch, model, reasoningEffort, run, role, 
           const invokeChecked = args => invokeValidReaderReply(adapter, args, body, runSignal);
           try {
             const response = await invokeWithSeat(invokeChecked, seat, resumeConversationId => ({
-              launch, cwd, model, reasoningEffort, readOnly: true, outputSchema: opts.outputSchema,
+              launch, cwd, model, reasoningEffort: effectiveEffort, readOnly: true, outputSchema: opts.outputSchema,
               ...(resumeConversationId ? { resumeConversationId } : {}),
               ...(seat.persistThread ? { persistThread: true } : {}),
-              prompt: readerPrompt(scope, body, Boolean(resumeConversationId), seat.memoryContext || '', textOnly, evidence),
+              prompt: readerPrompt(scope, body, Boolean(resumeConversationId), seat.memoryContext || '', textOnly || skipEvidence, evidence),
               signal: runSignal,
               onEvent: session.onEvent, onReady: session.onReady, onUsage: update => Object.assign(meta, update),
             }), runSignal);
-            Object.assign(meta, { model: response.model || model, peakContextTokens: response.peakContextTokens, modelRequests: response.modelRequests, usage: response.usage ?? meta.usage });
+            Object.assign(meta, {
+              model: response.model || model,
+              peakContextTokens: response.peakContextTokens,
+              modelRequests: response.modelRequests,
+              usage: response.usage ?? meta.usage,
+              formatRetries: response.formatRetries ?? 0,
+            });
             session.signal.throwIfAborted();
             if (session.info.writeAttempted) throw Error('只读任务出现文件变更，已拒绝该结果。');
             return readResponse(response.text, body);

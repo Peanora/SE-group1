@@ -313,6 +313,7 @@ export function StartDeliveryModal({
     stagePolicy?: StagePolicy;
     engine: 'agentic' | 'legacy';
     workflowTemplate: 'standard' | 'fast';
+    preparationMode?: 'efficient' | 'deliberate' | 'legacy';
     workflowPreset?: WorkflowPreset;
     enableE2e?: boolean;
     enableReview?: boolean;
@@ -341,6 +342,7 @@ export function StartDeliveryModal({
   const [workflowPreset, setWorkflowPreset] = useState<WorkflowPreset>('standard');
   const [enableRepoE2e, setEnableRepoE2e] = useState(true);
   const [requirePrdApproval, setRequirePrdApproval] = useState(true);
+  const [efficientPrep, setEfficientPrep] = useState(false);
   const [stagePolicy, setStagePolicy] = useState<StagePolicy | undefined>(defaultPolicy);
   const [lockedVersions, setLockedVersions] = useState<WorkflowVersionRecord[]>([]);
   const [selectedVersionId, setSelectedVersionId] = useState('');
@@ -455,6 +457,9 @@ export function StartDeliveryModal({
     await onStart({
       engine: useAgentic ? 'agentic' : 'legacy',
       workflowTemplate: isSingleDevMvp ? 'fast' : template,
+      ...(useAgentic && standard && !selectedVersionId && executionMode === 'greenfield' && efficientPrep
+        ? { preparationMode: 'efficient' }
+        : {}),
       ...(isSingleDevMvp ? { workflowPreset: 'single_dev_mvp', enableAutoRework: true } : {}),
       ...(isSingleDevMvp && executionMode === 'brownfield' ? { enableE2e: enableRepoE2e, enableReview: true } : {}),
       requirePrdApproval: useAgentic && humanMeeting,
@@ -630,9 +635,21 @@ export function StartDeliveryModal({
                     onChange={e => setRequirePrdApproval(e.target.checked)}
                   />
                   <span>
-                    {locked && !meeting ? '此版本未启用需求会议' : standard ? '会议结束后，等我确认需求文档（PRD）' : '快速流程跳过需求会议'}
+                    {locked && !meeting ? '此版本未启用需求会议' : standard ? (efficientPrep ? '需求基线生成后，等我确认需求文档（PRD）' : '会议结束后，等我确认需求文档（PRD）') : '快速流程跳过需求会议'}
                   </span>
                 </label>
+
+                {standard && !locked && executionMode === 'greenfield' && (
+                  <label className="st-check">
+                    <input
+                      id="automatic-efficient-prep"
+                      type="checkbox"
+                      checked={efficientPrep}
+                      onChange={e => setEfficientPrep(e.target.checked)}
+                    />
+                    <span>精简前置需求分析（跳过三席辩论，省 60%+ Token；保留规格、规划、验收与审查）</span>
+                  </label>
+                )}
 
                 {standard && (!locked || meeting) && !humanMeeting && (
                   <div

@@ -11,6 +11,27 @@ import {
 
 const fields = new Set(['targetId', 'model', 'reasoningEffort', 'executor']);
 const roles = ['spec', 'engineering', 'coding', 'verification', 'review'];
+const EFFORT_RANK = Object.freeze({ low: 1, medium: 2, high: 3, xhigh: 4 });
+const PRE_CODING_EFFORT_CAP = Object.freeze({
+  meeting: 'low',
+  spec: 'medium',
+  planning: 'medium',
+  design_review: 'medium',
+});
+const LOW_EFFORT_PURPOSE_RE = /^(?:meeting_compact_kickoff|design_spec_(?:prd_repair|patch|coverage_patch)|design_review_test_plan_repair|difficulty_classification)/u;
+
+export function capReasoningEffort(effort, cap, supported = null) {
+  if (!effort || !cap) return effort;
+  const currentRank = EFFORT_RANK[effort] ?? 0;
+  const capRank = EFFORT_RANK[cap] ?? 0;
+  if (!currentRank || !capRank || currentRank <= capRank) return effort;
+  if (!Array.isArray(supported) || !supported.length) return cap;
+  if (supported.includes(cap)) return cap;
+  const allowed = supported
+    .filter(level => (EFFORT_RANK[level] ?? 99) <= capRank)
+    .sort((a, b) => (EFFORT_RANK[b] ?? 0) - (EFFORT_RANK[a] ?? 0));
+  return allowed[0] ?? effort;
+}
 export const workflowRoles = Object.freeze({
   meeting: 'spec', spec: 'spec', planning: 'engineering', design_review: 'review',
   coding: 'coding', api_test: 'verification', e2e_test: 'verification', review: 'review',
@@ -38,14 +59,32 @@ function request(raw) {
   return { targetId, executor, ...(reasoningEffort ? { reasoningEffort } : {}) };
 }
 
-function bindStep(id, source) {
+const explicitOverrideBindings = new WeakSet();
+
+function bindStep(id, source, custom = false) {
   const binding = source.bindings?.[workflowRoles[id]] ?? source;
   const native = source.executor === 'native' && supportsNativeTarget(binding.targetId);
-  return {
+  const bound = {
     targetId: binding.targetId, model: binding.model, executor: native ? 'native' : 'managed',
     ...(binding.fingerprint ? { fingerprint: binding.fingerprint } : {}),
     ...(source.reasoningEffort ? { reasoningEffort: source.reasoningEffort } : {}),
   };
+  if (custom) explicitOverrideBindings.add(bound);
+  return bound;
+}
+
+function supportedEffortsFor(registry, binding) {
+  const cli = registry.view().find(item => item.id === binding.targetId);
+  if (!cli) return null;
+  return cli.models?.find(entry => entry.id === binding.model)?.supportedEfforts ?? cli.supportedEfforts ?? null;
+}
+
+function effectiveStepEffort(registry, binding, nodeId, purpose = '') {
+  if (!binding?.reasoningEffort || explicitOverrideBindings.has(binding)) return binding?.reasoningEffort;
+  const nodeCap = PRE_CODING_EFFORT_CAP[nodeId];
+  if (!nodeCap) return binding.reasoningEffort;
+  const purposeCap = LOW_EFFORT_PURPOSE_RE.test(String(purpose || '')) ? 'low' : nodeCap;
+  return capReasoningEffort(binding.reasoningEffort, purposeCap, supportedEffortsFor(registry, binding));
 }
 
 // Bind only non-secret identities. Re-resolve credentials on use and reject drift
@@ -119,7 +158,7 @@ export function createDesktopWorkflows(registry, settings, nativeSessions) {
 
   function resolveProvider(role, binding, run, scope) {
     const { targetId, model } = binding;
-    const { reasoningEffort } = binding;
+    const reasoningEffort = effectiveStepEffort(registry, binding, scope?.nodeId);
     if (binding.fingerprint) {
       const config = settings.resolveProvider(targetId);
       if (fingerprint(config) !== binding.fingerprint) throw new HttpError(409, 'API 地址或模型已变更。请重新选择模型后从此节点返工。');
@@ -148,12 +187,16 @@ export function createDesktopWorkflows(registry, settings, nativeSessions) {
     return {
       ...provider,
       async chat(opts) {
+        const cappedEffort = effectiveStepEffort(registry, binding, nodeId, opts?.purpose);
         const route = { nodeId, executor: binding.executor, targetId: binding.targetId };
         const call = { ...route, model: binding.model, projectId: run.projectId, runId: run.id,
           startedAt: new Date().toISOString(), purpose: opts.purpose };
         pending.add(call);
         try {
-          const result = await provider.chat(opts);
+          const callOpts = cappedEffort && cappedEffort !== provider.reasoningEffort
+            ? { ...opts, reasoningEffort: cappedEffort }
+            : opts;
+          const result = await provider.chat(callOpts);
           if (result.receipt) Object.assign(result.receipt, route);
           return result;
         } catch (error) {

@@ -86,6 +86,7 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
   }, [req.action]);
   const [useRepo, setUseRepo] = useState(Boolean(dir) && (!req.proposalId || !!unityIntent(req.text)));
   const [adaptive, setAdaptive] = useState(true);
+  const [fullMeeting, setFullMeeting] = useState(false);
   const [policy, setPolicy] = useState<StagePolicy | undefined>(defaultPolicy);
   const [selectedIds, selectIndependent] = useState<string[]>([]);
   const [choice, choose] = useState<string>(template);
@@ -235,6 +236,9 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
         modelUsageConfirmed: true,
         modelSelection,
         workflowTemplate: selectedTemplate,
+        ...(!version && !useRepo && selectedTemplate === 'standard'
+          ? { preparationMode: fullMeeting ? 'deliberate' : 'efficient' }
+          : {}),
         requirePrdApproval,
         ...(repo ? { executionMode: 'brownfield', ...repository } : {}),
       });
@@ -358,10 +362,18 @@ export function Control({ req, dir, template, modelSummary, controls, busy, dism
             </fieldset>}
             {staged && <StageEditor previous={run} value={policy} change={setPolicy}/>}
             {!version && selectedTemplate === 'standard' && (
-              <label>
-                <input type="checkbox" checked={approval || !!stagePolicy?.origin} disabled={!!stagePolicy?.origin} onChange={(e) => setApproval(e.target.checked)} />
-                {canAdapt && adaptive ? '需求基线生成后等我确认' : '需求会议结束后等我确认'}
-              </label>
+              <>
+                <label>
+                  <input type="checkbox" checked={approval || !!stagePolicy?.origin} disabled={!!stagePolicy?.origin} onChange={(e) => setApproval(e.target.checked)} />
+                  {fullMeeting ? '需求会议结束后等我确认' : '需求基线生成后等我确认'}
+                </label>
+                {!useRepo && (
+                  <label>
+                    <input type="checkbox" checked={fullMeeting} onChange={(e) => setFullMeeting(e.target.checked)} />
+                    启用完整三席需求辩论（高消耗；默认精简为原文基线/单次收敛，省 60%+ 前置 Token）
+                  </label>
+                )}
+              </>
             )}
           </>
         )}
