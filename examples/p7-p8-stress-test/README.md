@@ -1,6 +1,6 @@
 # P7 / P8 压测记录与独立复验工具
 
-本目录汇总两道压测题的结论、证据口径与独立复验工具。**不是** `-delivery` 成功交付案例：P7 取得正式 ZIP；P8 终态为 `failed` / `quality_gate`，正式可下载 ZIP 未提供。除默认流程外，其余结果均为「复现组员跑法、非默认流程」，**不能**当作平台默认流程的验收结果。
+本目录汇总两道压测题的结论、证据口径，以及**整理进仓库的交付源码、随包单测与独立复验工具**。**不是** `-delivery` 成功交付案例：P7 取得正式 ZIP；P8 终态为 `failed` / `quality_gate`，正式可下载 ZIP 未提供。除默认流程外，其余结果均为「复现组员跑法、非默认流程」，**不能**当作平台默认流程的验收结果。
 
 ## 基线与范围
 
@@ -21,6 +21,18 @@
 | P7 复跑 | `fast` + `coding=deepseek-v4-pro` | `completed` | `delivery.zip`，119117 字节，SHA-256 `4470b68e0d99ec78e63f883e2001d8a6b400605e513161c384a31c1b71b2dfe9` | `npm test` 25/25，独立埋雷 6/6 |
 | P8 默认 | `standard` | `failed` / `design_review` | 未提供（`FEAS-HTTP` 与同轮评审报告结论冲突） | 不适用 |
 | P8 复跑 | `fast` + 本地确定性补齐 + 合成测试密钥 | `failed` / `quality_gate` | **未提供**（封存元数据 127046 字节，但 `download` 返回 409） | 候选源码 `node --test` 22/22，独立埋雷 10/10 |
+
+## 本目录内容与源码来源
+
+| 文件 | 来源 | 说明 |
+| --- | --- | --- |
+| `p7/package.json`、`p7/src/index.mjs`、`p7/tests/sdk.test.mjs` | P7 正式 `delivery.zip` 解压后的 `package.json` / `src` / `tests` | 运行 `8fbae3e0-…`，候选提交 `695733b308f7d66c5fef20411dcd01fc6397309e` |
+| `p8/package.json`、`p8/src/server.mjs`、`p8/tests/server.test.mjs` | P8 失败运行的候选源码 checkpoint 导出（3 文件） | 运行 `f399ec44-…`，候选提交 `856e949855a8811b05c9846717c04ca15bb8bcba`，**不是 ZIP 成品** |
+| `verify-p7.mjs`、`verify-p8.mjs` | 本机独立复验脚本参数化改造 | 不引用随包测试，可对本目录源码直接运行 |
+
+- P7 原始 ZIP：`delivery.zip`，119117 字节，SHA-256 `4470b68e0d99ec78e63f883e2001d8a6b400605e513161c384a31c1b71b2dfe9`。P8 只有封存元数据（127046 字节，SHA-256 `def35848f5404943f270308561970d00459072d74e37937c22cf929592f7c8b8`），`download` 返回 409，**没有可下载 ZIP**。ZIP 二进制本体与含 `runId`、内部路径、哈希的 `delivery/*`、`docs/*` 运行输出不提交，与已合入案例的做法一致。
+- 为满足 `scripts/lint.mjs` 对变更文件「零告警」的要求，两份 `src` 做了**等价整理**：删除未使用的 `textResponse` / `finalSubtotal`，把权重排序、尾差补齐、上限截断、最优券组合、退货项校验、请求体读取、Webhook 验签与事件处理等分支抽成独立函数，未改变任何计算顺序、状态码、错误文案或业务分支。共消除 8 条 lint 告警（6 处 `complexity` 超限、2 处 `no-unused-vars`）。整理后复跑随包单测仍为 P7 25/25、P8 22/22，独立复验仍为 6/6、10/10，与整理前一致。
+- `p7` 与 `p8` 各自的 `package.json` 只是原交付包的清单，便于 `node --test` 复验；不影响仓库根 `package.json` / `npm ci`。
 
 ## P7：成功运行与干净目录复验
 
@@ -49,19 +61,26 @@
 
 ## 复验工具用法
 
-两个脚本都是独立黑盒/函数级复验，不引用交付包自带测试；交付源码与 ZIP 属本机压测留档，**未随本仓库提交**（平台运行数据在 `data/` 下被 `.gitignore` 忽略，源码另有 lint 警告，故不塞进 `examples`）。因此脚本用参数或环境变量指向本机解压目录：
+两个脚本都不引用交付包自带测试，默认直接复验本目录整理好的源码，开箱即可运行：
 
 ```bash
-# P7：把 ZIP 解压到任意空目录后
-P7_SRC=/path/to/unzipped/src/index.mjs node examples/p7-p8-stress-test/verify-p7.mjs
-# 或
-node examples/p7-p8-stress-test/verify-p7.mjs /path/to/unzipped/src/index.mjs
+# 随包单测（各自在子目录内跑，与 ZIP / 候选导出结果一致）
+(cd examples/p7-p8-stress-test/p7 && node --test)   # 25/25
+(cd examples/p7-p8-stress-test/p8 && node --test)   # 22/22
 
-# P8：指向含 src/server.mjs 的候选目录
+# 独立复验：固定随机种子的函数级埋雷 + 真实 HTTP 黑盒
+node examples/p7-p8-stress-test/verify-p7.mjs       # TOTAL 6 PASS 6 FAIL 0
+node examples/p7-p8-stress-test/verify-p8.mjs       # TOTAL 10 PASS 10 FAIL 0
+```
+
+若要用本机原始 ZIP 解压目录 / 其他候选导出目录复验，可用环境变量或第一个参数覆盖默认值：
+
+```bash
+P7_SRC=/path/to/unzipped/src/index.mjs node examples/p7-p8-stress-test/verify-p7.mjs
 P8_CANDIDATE_DIR=/path/to/candidate-verify node examples/p7-p8-stress-test/verify-p8.mjs
 ```
 
-`verify-p8.mjs` 会自动挑选空闲端口、设置合成 `WEBHOOK_SECRET` 与临时 `DB_PATH`、启动 `node src/server.mjs`、执行用例后清理进程与临时目录；输出 `TOTAL 10 PASS 10 FAIL 0` 即复验通过（其中一项是业务 Bug 的确定性复现）。
+`verify-p7.mjs` 固定随机种子 `20261225`，直接调用交付包导出函数；`verify-p8.mjs` 会自动挑选空闲端口、设置合成 `WEBHOOK_SECRET` 与临时 `DB_PATH`、启动 `node src/server.mjs`、执行用例后清理进程与临时目录；输出 `TOTAL 10 PASS 10 FAIL 0` 即复验通过（其中一项是业务 Bug 的确定性复现，不代表业务验收通过）。
 
 ## 用量与成本
 
@@ -75,6 +94,6 @@ P8_CANDIDATE_DIR=/path/to/candidate-verify node examples/p7-p8-stress-test/verif
 
 ## 边界声明
 
-- 本 PR 只新增文档与两个复验工具，**不改平台源码、不改门禁、不放宽任何验收规则**；本机 4 处临时补丁已用备份还原，`git status` 干净。
-- `.env`、API key、运行凭据、`data/`、ZIP 本体、含 `runId` 与内部路径的 `delivery/*` 运行输出**均未提交**。
+- 本 PR 只新增 `examples/p7-p8-stress-test/` 下的文档、源码、单测与两个复验工具，**不改平台源码、不改门禁、不放宽任何验收规则**；本机 4 处临时补丁已用备份还原，`git status` 干净。
+- `.env`、API key、运行凭据、`data/`、ZIP 二进制本体、含 `runId` 与内部路径的 `delivery/*` 与 `docs/*` 运行输出**均未提交**；`p8` 源码是失败运行的候选 checkpoint，不是 `completed` 交付包。
 - 平台 Bug 的现象 / 位置 / 严重级别草稿与逐运行日志摘要在本机记录中，未直接提交到仓库；是否登记为 GitHub Issue 由团队按分工文档的流程决定。

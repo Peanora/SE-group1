@@ -1,5 +1,5 @@
 // P8 独立复验：不引用候选包自带测试，直接对启动后的服务发真实 HTTP 请求。
-// 用法：node 独立复验.mjs   （在 E:\soft\mem\stress-test\p8 下运行）
+// 用法：node examples/p7-p8-stress-test/verify-p8.mjs [候选源码目录]
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import net from 'node:net';
@@ -9,8 +9,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
-// 候选源码不随本仓库提交：用 P8_CANDIDATE_DIR 或第一个参数指向含 src/server.mjs 的目录。
-const CANDIDATE = path.resolve(process.env.P8_CANDIDATE_DIR || process.argv[2] || path.join(ROOT, 'candidate-verify'));
+// 默认复验本目录整理的 P8 候选源码；P8_CANDIDATE_DIR 或第一个参数可指向其他导出目录。
+const CANDIDATE = path.resolve(process.env.P8_CANDIDATE_DIR || process.argv[2] || path.join(ROOT, 'p8'));
 const SECRET = 'taskflow-p8-independent-verify-secret';
 const TMP = await mkdtemp(path.join(os.tmpdir(), 'taskflow-p8-verify-'));
 const DB_PATH = path.join(TMP, 'bot.db');

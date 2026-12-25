@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-// 交付源码不随本仓库提交：用 P7_SRC 或第一个参数指向解压后的 src/index.mjs。
-const target = process.env.P7_SRC || process.argv[2] || './zip-verify/src/index.mjs';
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+// 默认复验本目录整理的 P7 交付源码；P7_SRC 或第一个参数可指向 ZIP 解压出的 src/index.mjs。
+const target = process.env.P7_SRC || process.argv[2] || path.join(ROOT, 'p7/src/index.mjs');
 const {
   calculatePrice, createOrderSnapshot, calculatePartialRefund,
   StructuredError, ErrorCodes,

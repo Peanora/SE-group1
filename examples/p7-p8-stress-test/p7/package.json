@@ -1,0 +1,26 @@
+{
+  "name": "promo-pricing-engine",
+  "version": "1.0.0",
+  "description": "无 UI、无 HTTP 服务的促销与优惠券计价规则引擎 SDK（纯函数、类型与单元测试）",
+  "type": "module",
+  "main": "src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check src/index.mjs"
+  },
+  "keywords": [
+    "promotion",
+    "coupon",
+    "pricing",
+    "engine",
+    "sdk"
+  ],
+  "license": "MIT"
+}

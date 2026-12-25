@@ -1,0 +1,14 @@
+{
+  "name": "node-mcp-bot",
+  "version": "1.0.0",
+  "description": "Local webhook receiver and tool-call bot service",
+  "type": "module",
+  "main": "src/server.mjs",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
