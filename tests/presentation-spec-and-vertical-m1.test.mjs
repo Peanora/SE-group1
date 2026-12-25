@@ -10,6 +10,7 @@ import { normalizeSpec, renderSpecMarkdown, normalizeTaskDag, normalizePlanningM
 import { buildSpecMessages } from '../lib/agentic/prompts/spec.mjs';
 import { buildPmPlanMessages } from '../lib/agentic/prompts/planning.mjs';
 import { buildAutoMilestonePlanningPromptNote, runAutoMilestoneTeam, executeMilestoneWithAutoRepair } from '../lib/agentic/workflow/auto-milestone.mjs';
+import { enforceMilestoneCompletion, nextUnfinishedMilestone } from '../lib/agentic/workflow/brownfield-nodes.mjs';
 import { evaluateRuntimeProof, resolveRuntimeProofPolicy } from '../lib/agentic/workflow/runtime-proof.mjs';
 import { normalizeProjectManifest } from '../lib/runtime/project-manifest.mjs';
 
@@ -176,4 +177,39 @@ test('composited capture is opt-in and fingerprinted',()=>{
     assert.equal(result.ok,['composited_window','headless_browser'].includes(captureSource),result.blockers.join());
     assert.equal(result.binding.evidenceLevel,'L3');
   }
+});
+
+test('enforceMilestoneCompletion prevents follow-up waves from bypassing unfinished M1..M4 milestones',()=>{
+  const planTasks=[
+    {id:'TASK-001',milestone:'M1',writePaths:['a.cs'],dependsOn:[]},
+    {id:'TASK-002',milestone:'M2',writePaths:['b.cs'],dependsOn:['TASK-001']},
+    {id:'TASK-003',milestone:'M3',writePaths:['c.cs'],dependsOn:['TASK-002']},
+  ];
+  const state={
+    autoMilestone:{enabled:true,maxMilestones:8},
+    taskPlan:{tasks:planTasks},
+    milestones:[{milestoneId:'M1',ok:false,milestoneGateStatus:'blocked'}],
+  };
+  const run={};
+  assert.equal(nextUnfinishedMilestone(state),'M1');
+  const waveBf={ok:false,headCommitSha:'2c186d4',testResult:{ok:false}};
+  assert.throws(()=>enforceMilestoneCompletion({state,run},waveBf),err=>err?.code==='milestone_blocked');
+  assert.equal(state.blockedMilestone,'M1');
+  assert.equal(run.blockedMilestone,'M1');
+
+  state.milestones=[{milestoneId:'M1',ok:true,milestoneGateStatus:'passed'}];
+  assert.equal(nextUnfinishedMilestone(state),'M2');
+  const m1OnlyBf={ok:true,headCommitSha:'3d297e5',testResult:{ok:true}};
+  assert.throws(()=>enforceMilestoneCompletion({state,run},m1OnlyBf),err=>err?.code==='milestone_blocked');
+  assert.equal(state.blockedMilestone,'M2');
+
+  state.milestones=[
+    {milestoneId:'M1',ok:true,milestoneGateStatus:'passed'},
+    {milestoneId:'M2',ok:true,milestoneGateStatus:'passed'},
+    {milestoneId:'M3',ok:true,milestoneGateStatus:'passed'},
+  ];
+  assert.equal(nextUnfinishedMilestone(state),null);
+  enforceMilestoneCompletion({state,run},{ok:true,headCommitSha:'4e3a8f6'});
+  assert.equal(state.blockedMilestone,undefined);
+  assert.equal(run.blockedMilestone,undefined);
 });
