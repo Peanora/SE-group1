@@ -103,3 +103,15 @@ test('B-4 complete tracer baseline is reused in a later round; missing baseline 
   assert.equal(seen[0].reviewScope.mode,'full');assert.equal(seen[1].reviewScope.mode,'incremental');
   assert.equal(seen[1].reviewScope.baseCommit,'a'.repeat(40));assert.match(seen[1].reviewScope.changes[0].patch,/return 2/u);
 });
+
+test('same-commit review retry falls back to full scope instead of producing an empty incremental diff', async () => {
+  const seen=[];const tracer={log(){},recordPrompt(){}};
+  const llm={chat:async input=>{seen.push(JSON.parse(input.messages[1].content));return{content:JSON.stringify({verdict:'pass',checklist:[{item:'源码',status:'pass',note:'完整检查'}],issues:[]})};}};
+  const input={llm,tracer,requirements:'x',httpTestCode:'',browserTestCode:'',parallelSeats:false,
+    candidateFiles:[{path:'src/app.mjs',content:'export function answer() { return 1; }'}],
+    executionResult:{allPassed:true,http:{},browserSuite:{}},candidateCommit:'a'.repeat(40),sourceHash:'b'.repeat(64)};
+  await reviewCandidateAndTests(input);
+  await reviewCandidateAndTests({...input,round:2,attempt:2});
+  assert.equal(seen[1].reviewScope.mode,'full');
+  assert.ok(seen[1].candidateFiles.some(f=>f.path==='src/app.mjs'));
+});
