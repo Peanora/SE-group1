@@ -289,3 +289,30 @@ test('scanExternalAssetCatalog balances root files, multiple mounts, HDRI kits, 
   assert.match(prompt, /- hdriAndLighting:.*(?:night_sky_2k\.hdr|shanghai_bund_2k\.exr|sunset_)/u);
   assert.match(prompt, /- vehicles:.*police_car\.fbx/u);
 });
+
+test('withNativeCopy mounts manifest externalAssets into sandbox even when source worktree lacks junction', async t => {
+  const { withNativeCopy } = await import('../desktop/cli/native-workspace.mjs');
+  const f = await fixture(t);
+  await f.add('Characters/SwatOperator/swat.fbx');
+  await mkdir(path.join(f.root, '.taskflow'), { recursive: true });
+  await writeFile(path.join(f.root, '.taskflow', 'project.json'), JSON.stringify({
+    archetype: 'unity-game',
+    externalAssets: [{ mount: 'Assets/ExternalAssets/Realistic', source: f.source, readOnly: true }],
+  }));
+  await mkdir(path.join(f.root, 'Assets'), { recursive: true });
+  await writeFile(path.join(f.root, 'Assets', 'Init.cs'), 'class Init {}\n');
+  let sawMountedAsset = false;
+  const out = await withNativeCopy(
+    { workspace: f.root, canWrite: p => p === 'Assets/Init.cs' },
+    new AbortController().signal,
+    async cwd => {
+      const content = await readFile(path.join(cwd, 'Assets/ExternalAssets/Realistic/Characters/SwatOperator/swat.fbx'), 'utf8');
+      sawMountedAsset = content === 'asset';
+      await writeFile(path.join(cwd, 'Assets', 'Init.cs'), 'class Init { int v = 1; }\n');
+      return { text: 'done' };
+    },
+  );
+  assert.equal(sawMountedAsset, true);
+  assert.equal(out.changes.length, 1);
+  assert.equal(out.changes[0].path, 'Assets/Init.cs');
+});

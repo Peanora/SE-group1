@@ -273,14 +273,15 @@ async function withSnapshot(before, signal, execute) {
 
 async function mountCopyExternalLinks(root, cwd, externalAssets, allowedSourceLinks) {
   const copyLinkTargets = new Map();
-  if (!allowedSourceLinks.size) return copyLinkTargets;
+  if (!allowedSourceLinks.size && !externalAssets?.length) return copyLinkTargets;
   const copyLinks = await syncExternalAssetJunctions(root, cwd, externalAssets);
   await copyLinks.remount();
-  for (const [srcAbs, targetReal] of allowedSourceLinks) {
+  for (const srcAbs of copyLinks.skipResolvedPaths) {
     const rel = path.relative(root, srcAbs);
-    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
-      copyLinkTargets.set(path.resolve(cwd, rel), targetReal);
-    }
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+    const destAbs = path.resolve(cwd, rel);
+    const targetReal = await realpath(destAbs).catch(() => null);
+    if (targetReal) copyLinkTargets.set(destAbs, targetReal);
   }
   return copyLinkTargets;
 }
