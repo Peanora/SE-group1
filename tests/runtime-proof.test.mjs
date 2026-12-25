@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, symlinkSync, rmSync, writeFileSync } from 'node
 import os from 'node:os';
 import path from 'node:path';
 import { normalizeProjectManifest, writeProjectManifest, readProjectManifest } from '../lib/runtime/project-manifest.mjs';
-import { resolveRuntimeProofPolicy, evaluateRuntimeProof, readRuntimeProof, formatRuntimeProofContract, formatRuntimeProofBlock } from '../lib/agentic/workflow/runtime-proof.mjs';
+import { resolveRuntimeProofPolicy, evaluateRuntimeProof, mergePlatformWindowsProof, readRuntimeProof, formatRuntimeProofContract, formatRuntimeProofBlock } from '../lib/agentic/workflow/runtime-proof.mjs';
 import { captureVerificationEnvironment, isReusableCodingTestResult } from '../lib/agentic/workflow/brownfield-verification.mjs';
 import { evaluateReleasePrerequisites } from '../lib/agentic/workflow/node-registry.mjs';
 
@@ -184,4 +184,26 @@ test('runRepoVerifyCommand passes TASKFLOW_CANDIDATE_COMMIT into isolated verify
   assert.equal(synced.proof.commitSha, head);
   const postSnap = await inspectWorktreeVerificationState({ worktreePath: dir, includeDiff: false });
   assert.equal(postSnap.dirty, false);
+});
+
+test('candidate stage and Windows delivery merge accept Chinese standalone player interaction pending blocker', () => {
+  const policy = { required: true, runtime: 'unity', target: 'windows', report: 'visual-qa/runtime-proof.json', requiredFlowIds: ['EXP-01'] };
+  const proof = {
+    schemaVersion: 1,
+    runtime: 'unity',
+    target: 'windows',
+    commitSha: 'c'.repeat(40),
+    executionId: 'exec-1',
+    flows: [{ id: 'EXP-01', ok: true, after: { ok: true } }],
+    blockingIssues: ['缺少成功的 Windows x64 构建', '缺少本次构建的冷启动证据', '缺少本次 Windows 独立程序交互记录'],
+    ok: false,
+  };
+  const cand = evaluateRuntimeProof(proof, { policy, candidateCommit: 'c'.repeat(40), executionId: 'exec-1', stage: 'candidate' });
+  assert.equal(cand.ok, true);
+  assert.equal(cand.pendingWindowsDelivery, true);
+  const merged = mergePlatformWindowsProof(proof, { commitSha: 'c'.repeat(40), executionId: 'exec-1', buildOk: true, bootOk: true }, { candidateCommit: 'c'.repeat(40), executionId: 'exec-1' });
+  assert.deepEqual(merged.blockingIssues, []);
+  assert.equal(merged.ok, true);
+  const realDefect = evaluateRuntimeProof({ ...proof, blockingIssues: ['玩家模型穿模'] }, { policy, candidateCommit: 'c'.repeat(40), executionId: 'exec-1', stage: 'candidate' });
+  assert.equal(realDefect.ok, false);
 });
