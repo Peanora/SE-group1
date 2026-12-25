@@ -13,7 +13,7 @@ import {buildPmPlanMessages} from '../lib/agentic/prompts/planning.mjs';
 import {buildDesignReviewMessages} from '../lib/agentic/prompts/design-review.mjs';
 import {unityDomainPack} from '../lib/agentic/workflow/domain-packs/unity.mjs';
 import {runLayeredBrownfieldCoding} from '../lib/agentic/parallel-coder.mjs';
-import {runBrownfieldDeliveryStep} from '../lib/agentic/brownfield.mjs';
+import {buildWorkerRequirements,runBrownfieldDeliveryStep} from '../lib/agentic/brownfield.mjs';
 
 const repositoryProfile = {engine:'unity',productKind:'interactive_game'};
 const prototype = {repositoryProfile,requirements:'Unity 2×2 jump prototype'.padEnd(250,'x'),spec:{requirements:[1,2,3,4,5]}};
@@ -169,4 +169,14 @@ test('repository planner retains one worker for simple scope and ordered milesto
       assert.deepEqual(plan.tasks.map(task=>task.milestone),['M1','M2']);
     }
   }
+});
+
+test('buildWorkerRequirements pins rework and human feedback verbatim ahead of compacted long requirements',()=>{
+  const base = Array.from({length:260},(_,i)=>`- 规则 ${i+1}：系统必须保持完整可追踪并与主模块契约一致，禁止省略核心字段和验证逻辑。`).join('\n');
+  const directive = '请仅修改 Assets/Neon/Character/ThirdPersonMotor.cs 第 25 行 RunWeight 与第 131 行清理逻辑。';
+  const combined = `${base}\n\n## 人工补充指令\n${directive}\n\n## 主管交接\n保持 132/132 EditMode 通过`;
+  assert.ok(combined.length > 9000);
+  const result = buildWorkerRequirements(combined,{title:'角色移动',writePaths:['Assets/Neon/Character/ThirdPersonMotor.cs']});
+  assert.ok(result.startsWith('## 人工补充指令\n'+directive));
+  assert.match(result,/## 主管交接\n保持 132\/132 EditMode 通过/u);
 });
