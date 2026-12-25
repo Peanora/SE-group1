@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { runProcess } from '../lib/runtime/managed-process.mjs';
 import { applyProjectFiles } from '../lib/runtime/project-files.mjs';
+import { buildCoderSystemPrompt } from '../lib/agentic/prompts/coder.mjs';
 import { runCandidateNodeTests } from '../lib/agentic/coder/self-check.mjs';
 import { dispatchCoderToolCall } from '../lib/agentic/coder/tool-handlers.mjs';
 import { createPipelineTracer } from '../lib/agentic/context.mjs';
@@ -226,4 +228,65 @@ test('progress for serial native repair requires a longer verified prefix, stabl
     window.evaluate([...rounds, rounds.at(-1)]);
     assert.equal(window.stalled, true);
   }
+});
+
+// Model the MXC restriction without requiring Codex or a Windows host in CI.
+test('restricted sandbox runs isolated files without spawning nested Node processes', async t => {
+  const files = ['a', 'b', 'broken', 'later'].map(label => ({
+    path: 'tests/' + label + '.test.mjs',
+    content: `import test from 'node:test';
+      import assert from 'node:assert/strict';
+      console.log('test output');
+      test${label === 'later' ? '.skip' : ''}('${label}', () => {
+        assert.equal(globalThis.seen, undefined);
+        globalThis.seen = true;
+        assert.notEqual('${label}', 'broken', 'real assertion');
+      });`,
+  }));
+  const workspace = await workspaceFor(t, files);
+  const sandbox = {
+    supportsNestedProcesses: false,
+    run({ runnerFile, input, timeoutMs, maxOutputBytes }) {
+      return runProcess(process.execPath, ['--permission', '--allow-fs-read=*', runnerFile], {
+        cwd: workspace, input, timeoutMs, maxOutputBytes,
+      });
+    },
+  };
+  const good = await runCandidateNodeTests({ workspace, files: files.slice(0, 2), sandbox });
+  assert.equal(good.ok, true, JSON.stringify(good.failures));
+  assert.deepEqual(good.cases.map(c => c.name), ['a', 'b']);
+  const bad = await runCandidateNodeTests({ workspace, files, sandbox });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.passed, 2);
+  assert.equal(bad.failed, 1);
+  assert.equal(bad.skippedCount, 1);
+  assert.match(bad.failures[0].message, /real assertion/);
+});
+
+test('incremental Node test instructions cover writable temporary storage', () => {
+  for (const nativeAgent of [true, false]) {
+    const prompt = buildCoderSystemPrompt({ isFinalLayer: false }, false, { nativeAgent });
+    assert.match(prompt, /os\.tmpdir\(\)/);
+  }
+});
+
+test('sandbox reports a blocked temp directory and stops on unconfirmed termination', async t => {
+  const files = [initial, { ...initial, path: 'tests/next.test.mjs' }];
+  const workspace = await workspaceFor(t, files);
+  let calls = 0;
+  const sandbox = {
+    supportsNestedProcesses: false,
+    async run() {
+      calls++;
+      return {
+        stdout: JSON.stringify({ failed: 1, failures: [{ message: 'EPERM: operation not permitted, mkdtemp' }] }),
+        exitCode: 1, terminationConfirmed: false,
+      };
+    },
+  };
+  const result = await runCandidateNodeTests({ workspace, files, sandbox });
+  assert.equal(calls, 1);
+  assert.equal(result.ok, false);
+  assert.equal(result.terminationConfirmed, false);
+  assert.match(result.failures[0].message, /EPERM.*os\.tmpdir\(\)/);
 });
