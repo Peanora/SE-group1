@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createApp } from '../src/app.mjs';
-import { validateDocument, updateTask, addTask } from '../src/model.mjs';
+import { validateDocument, updateTask, addTask, reorderTasks } from '../src/model.mjs';
 
 const task = (id, start, end, dependencies = [], locked = false) => ({
   id,
@@ -123,6 +123,19 @@ test('cycles and invalid imported references are rejected', () => {
   );
 });
 
+test('editing a dependency rejects a multi-hop cycle without changing tasks', () => {
+  const initial = validateDocument({
+    schemaVersion: 2,
+    tasks: [
+      task('a', '2026-01-01', '2026-01-01'),
+      task('b', '2026-01-02', '2026-01-02', ['a']),
+      task('c', '2026-01-03', '2026-01-03', ['b']),
+    ],
+  });
+  assert.throws(() => updateTask(initial, 'a', { dependencies: ['c'] }), /成环/);
+  assert.deepEqual(initial.tasks[0].dependencies, []);
+});
+
 test('delaying a predecessor cascades through unlocked chain', () => {
   const initial = validateDocument({
     schemaVersion: 2,
@@ -166,4 +179,37 @@ test('new dependent task moves to the first available day', () => {
   );
   assert.equal(changed.tasks[1].start, '2026-01-06');
   assert.equal(changed.tasks[1].end, '2026-01-07');
+});
+
+test('reorder targets IDs in a filtered view and keeps hidden task position', () => {
+  const initial = validateDocument([
+    { ...task('a', '2026-01-01', '2026-01-01'), order: 0 },
+    { ...task('b', '2026-01-01', '2026-01-01'), order: 0 },
+    { ...task('c', '2026-01-01', '2026-01-01'), order: 0 },
+    { ...task('d', '2026-01-01', '2026-01-01'), order: 0 },
+  ]);
+  const changed = reorderTasks(initial, ['d', 'a', 'c'], 'd', 'c');
+  const ordered = [...changed.tasks].sort((left, right) => left.order - right.order);
+  assert.deepEqual(ordered.map((item) => item.id), ['a', 'b', 'd', 'c']);
+  assert.deepEqual(initial.tasks.map((item) => item.order), [0, 0, 0, 0]);
+  assert.throws(() => reorderTasks(initial, ['a', 'missing'], 'a', 'missing'), /不存在/);
+});
+
+test('reorder swaps adjacent visible tasks downward without moving hidden slots', () => {
+  const initial = validateDocument([
+    { ...task('a', '2026-01-01', '2026-01-01'), order: 0 },
+    { ...task('b', '2026-01-01', '2026-01-01'), order: 1 },
+    { ...task('c', '2026-01-01', '2026-01-01'), order: 2 },
+  ]);
+  const changed = reorderTasks(initial, ['a', 'c'], 'a', 'c');
+  const ordered = [...changed.tasks].sort((left, right) => left.order - right.order);
+  assert.deepEqual(ordered.map((item) => item.id), ['c', 'b', 'a']);
+  assert.equal(changed.tasks.find((item) => item.id === 'b').order, 1);
+});
+
+test('import rejects null dependencies rather than silently dropping them', () => {
+  assert.throws(
+    () => validateDocument([{ ...task('a', '2026-01-01', '2026-01-01'), dependencies: null }]),
+    /依赖无效/,
+  );
 });

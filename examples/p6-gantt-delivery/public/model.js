@@ -55,7 +55,7 @@
         (!Number.isSafeInteger(item.order) || item.order < 0)
       )
         throw new Error(`任务 ${name} 的顺序无效`);
-      const deps = item.dependencies ?? [];
+      const deps = item.dependencies === undefined ? [] : item.dependencies;
       if (
         !Array.isArray(deps) ||
         deps.some((dep) => typeof dep !== 'string') ||
@@ -151,6 +151,33 @@
     return reconcile(next);
   }
 
+  function reorderTasks(document, visibleIds, id, targetId) {
+    const ids = new Set(visibleIds);
+    if (
+      ids.size !== visibleIds.length ||
+      !ids.has(id) ||
+      !ids.has(targetId) ||
+      visibleIds.some((visibleId) => !document.tasks.some((task) => task.id === visibleId))
+    ) throw new Error('任务不存在');
+    if (id === targetId) return document;
+    const moved = [...visibleIds];
+    const sourceIndex = moved.indexOf(id);
+    const targetIndex = moved.indexOf(targetId);
+    moved.splice(sourceIndex, 1);
+    moved.splice(moved.indexOf(targetId) + (targetIndex === sourceIndex + 1 ? 1 : 0), 0, id);
+    const ordered = [...document.tasks].sort(
+      (a, b) => a.order - b.order || a.id.localeCompare(b.id),
+    );
+    let visibleIndex = 0;
+    const result = ordered.map((task) =>
+      ids.has(task.id) ? moved[visibleIndex++] : task.id,
+    );
+    const positions = new Map(result.map((taskId, index) => [taskId, index]));
+    const next = clone(document);
+    for (const task of next.tasks) task.order = positions.get(task.id);
+    return validateDocument(next);
+  }
+
   globalThis.GanttModel = {
     SCHEMA_VERSION,
     dayNumber,
@@ -161,5 +188,6 @@
     reconcile,
     updateTask,
     addTask,
+    reorderTasks,
   };
 })();

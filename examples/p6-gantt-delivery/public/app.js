@@ -3,6 +3,7 @@ const {
   validateDocument,
   updateTask,
   addTask,
+  reorderTasks,
   clone,
   dayNumber,
   dateFromDay,
@@ -407,18 +408,14 @@ function startInlineEdit(id, wrap) {
 function reorder(id, targetId) {
   if (id === targetId) return;
   perform(() => {
-    const next = clone(documentState);
-    const visible = visibleTasks();
-    const slots = visible.map((t) => t.order).sort((a, b) => a - b);
-    const from = visible.findIndex((t) => t.id === id),
-      to = visible.findIndex((t) => t.id === targetId);
-    if (from < 0 || to < 0) throw new Error('任务不存在');
-    visible.splice(to, 0, ...visible.splice(from, 1));
-    const order = new Map(visible.map((t, i) => [t.id, slots[i]]));
-    for (const task of next.tasks)
-      if (order.has(task.id)) task.order = order.get(task.id);
+    const next = reorderTasks(
+      documentState,
+      visibleTasks().map((task) => task.id),
+      id,
+      targetId,
+    );
     $('sort').value = 'order';
-    return validateDocument(next);
+    return next;
   }, '任务顺序已调整');
 }
 function moveBar(drag, day) {

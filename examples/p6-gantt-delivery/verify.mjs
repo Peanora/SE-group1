@@ -105,11 +105,26 @@ async function history(page) {
   await page.keyboard.press('Escape');
   assert.equal((await read(page)).tasks.length, 1);
 }
+async function backupText(page) {
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.click('#storage-export'),
+  ]);
+  const chunks = [];
+  for await (const chunk of await download.createReadStream())
+    chunks.push(chunk);
+  return Buffer.concat(chunks).toString();
+}
 async function storage(page) {
+  const literal = '<b>计划</b>';
+  await seed(page, [{ ...task('literal'), name: literal }]);
+  assert.equal(await page.locator('.task-title').textContent(), literal);
+  assert.equal(await page.locator('.task-title b').count(), 0);
   await seed(page, '{broken');
   assert.ok(await page.isVisible('#storage-dialog'));
   for (const button of ['#storage-export', '#storage-reset'])
     assert.ok(await page.isEnabled(button));
+  assert.equal(await backupText(page), '{broken');
   await page.click('#storage-close');
   await seed(page, [task('旧任务')]);
   const doc = await read(page);
@@ -117,6 +132,9 @@ async function storage(page) {
   assert.deepEqual(doc.tasks[0].dependencies, []);
   for (const [k, v] of Object.entries(task('旧任务')))
     assert.equal(doc.tasks[0][k], v);
+  await seed(page, chain());
+  const expected = await read(page);
+  assert.deepEqual(expected.tasks[2].dependencies, ['B']);
   const [download] = await Promise.all([
     page.waitForEvent('download'),
     page.click('#export'),
@@ -124,7 +142,7 @@ async function storage(page) {
   const chunks = [];
   for await (const chunk of await download.createReadStream())
     chunks.push(chunk);
-  assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()), doc);
+  assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()), expected);
 }
 const row = (page, name) => page.locator('.task-row').filter({ hasText: name });
 const dates = async (page) =>
@@ -258,6 +276,13 @@ async function quota(page) {
     };
   });
   await add(page, '未保存');
+  const backup = JSON.parse(await backupText(page));
+  assert.equal(backup.schemaVersion, 2);
+  assert.deepEqual(
+    backup.tasks.map((t) => t.name),
+    ['未保存'],
+  );
+  assert.equal(await read(page), null);
   assert.ok(await page.isVisible('#storage-dialog'));
   assert.match(await page.innerText('#storage-message'), /空间|配额|存储/);
   assert.ok(
@@ -305,8 +330,13 @@ try {
     try {
       const page = context.pages()[0];
       await page.goto(entry.href);
-      if (first) await add(page, '重启验证');
-      else
+      if (first) {
+        await add(page, '新建');
+        await page.getByTestId('task-edit-button').click();
+        await page.fill('#task-name', '重启验证');
+        await page.click('#save-task');
+        assert.equal((await read(page)).tasks[0].name, '重启验证');
+      } else
         assert.deepEqual(await page.locator('.task-title').allTextContents(), [
           '重启验证',
         ]);
