@@ -266,3 +266,39 @@ test('runAntigravity grants 30m default timeout for native coding while keeping 
   await runAntigravity({ ...base, readOnly: true });
   assert.deepEqual(timeouts, [30 * 60 * 1000, 15 * 60 * 1000]);
 });
+
+test('runAntigravity retries transient zero-work model catalog startup hiccups cleanly', async () => {
+  let attempts = 0;
+  const fakeRun = async () => {
+    attempts += 1;
+    if (attempts === 1) {
+      return {
+        terminationConfirmed: true,
+        exitCode: 1,
+        stdout: JSON.stringify({ event: 'result', result: { status: 'ERROR', error: 'invalid model selection: model gemini-4-neon-medium is not recognized as a known model or custom model in settings', num_turns: 0, usage: { input_tokens: 0, output_tokens: 0 } } }),
+        stderr: '',
+      };
+    }
+    return {
+      terminationConfirmed: true,
+      exitCode: 0,
+      stdout: [
+        JSON.stringify({ event: 'init', conversation_id: 'conv-ok', init: { permission_mode: 'proceed-in-sandbox' } }),
+        JSON.stringify({ event: 'result', conversation_id: 'conv-ok', result: { status: 'SUCCESS', response: 'ok', usage: { input_tokens: 10, output_tokens: 5 } } }),
+      ].join('\n'),
+      stderr: '',
+    };
+  };
+  const out = await runAntigravity({
+    launch: item,
+    cwd: path.join(tmpdir(), 'tf-native-model-hiccup'),
+    env: process.env,
+    model: 'gemini-4-neon-medium',
+    reasoningEffort: 'medium',
+    prompt: 'hi',
+    native: true,
+    run: fakeRun,
+  });
+  assert.equal(attempts, 2);
+  assert.equal(out.text, 'ok');
+});

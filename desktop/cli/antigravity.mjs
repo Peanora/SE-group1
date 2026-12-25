@@ -94,7 +94,7 @@ function reportTool(step, seen, onEvent, readOnly = false) {
   return wrote;
 }
 
-const TRANSIENT_STARTUP_ERROR_RE = /Eligibility check failed|EOF|ECONNRESET|ETIMEDOUT|connection reset|TLS handshake|502|503|504|temporarily unavailable/iu;
+const TRANSIENT_STARTUP_ERROR_RE = /Eligibility check failed|is not recognized as a known model|EOF|ECONNRESET|ETIMEDOUT|connection reset|TLS handshake|502|503|504|temporarily unavailable/iu;
 
 function isRetryableStartupFailure(output, result) {
   if (!output || output.stopReason === 'timeout' || output.truncated) return false;
