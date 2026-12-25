@@ -10,7 +10,14 @@ import { normalizeSpec, renderSpecMarkdown, normalizeTaskDag, normalizePlanningM
 import { buildSpecMessages } from '../lib/agentic/prompts/spec.mjs';
 import { buildPmPlanMessages } from '../lib/agentic/prompts/planning.mjs';
 import { buildAutoMilestonePlanningPromptNote, runAutoMilestoneTeam, executeMilestoneWithAutoRepair } from '../lib/agentic/workflow/auto-milestone.mjs';
-import { enforceMilestoneCompletion, nextUnfinishedMilestone, resolvePendingMilestone } from '../lib/agentic/workflow/brownfield-nodes.mjs';
+import {
+  deriveCodingRetryFeedback,
+  enforceMilestoneCompletion,
+  hasCompletedAllMilestones,
+  nextUnfinishedMilestone,
+  resolvePendingMilestone,
+  shouldRunMilestoneTeam,
+} from '../lib/agentic/workflow/brownfield-nodes.mjs';
 import { evaluateRuntimeProof, resolveRuntimeProofPolicy } from '../lib/agentic/workflow/runtime-proof.mjs';
 import { normalizeProjectManifest } from '../lib/runtime/project-manifest.mjs';
 
@@ -229,4 +236,35 @@ test('resolvePendingMilestone returns null on fresh round-1 coding without brown
   };
   assert.equal(resolvePendingMilestone(resumedState), 'M2');
   assert.equal(resumedState.blockedMilestone, 'M2');
+});
+
+test('post-review coding retry derives feedback from blockingCodeDefects and does not restart completed milestones', () => {
+  const allTasks = [
+    { id: 'T1', milestone: 'M1', writePaths: ['a.cs'], dependsOn: [] },
+    { id: 'T2', milestone: 'M2', writePaths: ['b.cs'], dependsOn: ['T1'] },
+  ];
+  const state = {
+    autoMilestone: { enabled: true, maxMilestones: 4 },
+    taskPlan: { tasks: allTasks },
+    brownfield: { headCommitSha: 'd8dc796059bab9ede4e2f31aee84cfbae3b3ca08' },
+    milestones: [
+      { milestoneId: 'M1', ok: true, milestoneGateStatus: 'passed' },
+      { milestoneId: 'M2', ok: true, milestoneGateStatus: 'passed' },
+    ],
+    review: {
+      verdict: 'fail',
+      openBlockingIssues: 2,
+      blockingCodeDefects: [
+        { target: 'Assets/Resources/RealisticAssetCatalog.asset', title: '资产目录脚本丢失', detail: 'm_Script 为空' },
+        { target: 'Assets/Scripts/World/VehicleWorldSpawner.cs', title: '重绑会话引用过期', symptom: '_registry 未刷新' },
+      ],
+    },
+  };
+  const feedback = deriveCodingRetryFeedback(state);
+  assert.match(feedback, /RealisticAssetCatalog\.asset/);
+  assert.match(feedback, /VehicleWorldSpawner\.cs/);
+  assert.equal(resolvePendingMilestone(state), null);
+  assert.equal(hasCompletedAllMilestones(state), true);
+  assert.equal(shouldRunMilestoneTeam({ state, allTasks, incrementalRework: false, skipCompletedMilestones: true }), false);
+  assert.equal(shouldRunMilestoneTeam({ state, allTasks, incrementalRework: false, skipCompletedMilestones: false }), true);
 });
