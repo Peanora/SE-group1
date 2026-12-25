@@ -180,3 +180,36 @@ test('buildWorkerRequirements pins rework and human feedback verbatim ahead of c
   assert.ok(result.startsWith('## 人工补充指令\n'+directive));
   assert.match(result,/## 主管交接\n保持 132\/132 EditMode 通过/u);
 });
+
+test('buildWorkerRequirements pins ## 自动里程碑指令 verbatim and in-place milestone repair strips stale rework feedback and preserves pass-1 commit on team_blocked',async()=>{
+  const base = Array.from({length:260},(_,i)=>`- 规则 ${i+1}：系统必须保持完整可追踪并与主模块契约一致，禁止省略核心字段和验证逻辑。`).join('\n');
+  const stale = '旧提交 4159259 的过期错误：UiDirector.cs _atlas CS0103';
+  const fresh = '自动里程碑 M1 集成后编译或核心测试未通过：\nAssets/Tests/PlayMode/M1WalkingSkeletonScn01PlayModeTests.cs(88): NullReferenceException';
+  const pinned = buildWorkerRequirements(`${base}\n\n## 自动里程碑指令\n${fresh}`,{title:'UI总装',writePaths:['Assets/Scripts/UI/UiDirector.cs']});
+  assert.match(pinned,/## 自动里程碑指令/u);
+  assert.match(pinned,/NullReferenceException/u);
+
+  const seenCalls = [];
+  const out = await executeMilestoneWithAutoRepair({
+    ctx:{state:{}},
+    common:{requirements:`${base}\n\n## 主管自动返工\n${stale}`},
+    milestone:{id:'M1',index:1,title:'M1',tasks:[{id:'TASK-003',writePaths:['Assets/Scripts/UI/UiDirector.cs','Assets/Tests/PlayMode/M1WalkingSkeletonScn01PlayModeTests.cs']}]},
+    total:2,
+    integrationWt:{worktreePath:process.cwd()},
+    currentHead:'4159259',
+    runPass:async opts=>{
+      seenCalls.push({startPoint:opts.startPoint,requirements:opts.common.requirements,repairNote:opts.repairNote});
+      if (seenCalls.length===1) {
+        return {ok:false,headCommitSha:'f9a5443',checkpoint:{commitSha:'f9a5443'},diff:{changedFiles:['Assets/Scripts/UI/UiDirector.cs']},testResult:{ok:false,stderr:'Assets/Tests/PlayMode/M1WalkingSkeletonScn01PlayModeTests.cs(88): NullReferenceException'},receipts:[]};
+      }
+      throw Object.assign(new Error('自动里程碑 M1 阻塞：返工任务均未产生变更'),{code:'team_blocked'});
+    },
+  });
+  assert.equal(seenCalls.length,2);
+  assert.equal(seenCalls[1].startPoint,'f9a5443');
+  assert.doesNotMatch(seenCalls[1].requirements,/旧提交 4159259/u);
+  assert.match(seenCalls[1].repairNote,/NullReferenceException/u);
+  assert.equal(out.head,'f9a5443');
+  assert.equal(out.res.headCommitSha,'f9a5443');
+  assert.equal(out.summaryRow.milestoneGateStatus,'blocked');
+});
