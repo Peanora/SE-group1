@@ -282,7 +282,7 @@ async function executeAntigravityWithStartupRetry({ launch, args, cwd, runEnv, i
 export async function runAntigravity({
   launch, cwd, env, model, reasoningEffort, prompt, signal, native = false, readOnly = false,
   resumeConversationId = null, readOnlyExternalDirs = [],
-  timeoutMs = native ? 15 * 60 * 1000 : 10 * 60 * 1000,
+  timeoutMs = native ? (readOnly ? 15 * 60 * 1000 : 30 * 60 * 1000) : 10 * 60 * 1000,
   onChunk, onEvent, onUsage, run = runProcess,
 }) {
   signal?.throwIfAborted();

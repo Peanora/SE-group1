@@ -250,3 +250,19 @@ test('runAntigravity grants --add-dir read access for mounted readOnlyExternalDi
   assert.ok(settings.permissions.deny.includes(`write_file(${posixDir}/**)`));
   assert.ok(settings.permissions.deny.includes(`edit_file(${posixDir}/**)`));
 });
+
+test('runAntigravity grants 30m default timeout for native coding while keeping 15m for native readOnly', async () => {
+  const timeouts = [];
+  const fakeRun = async (_cmd, _args, opts) => {
+    timeouts.push(opts.timeoutMs);
+    const stdout = [
+      JSON.stringify({ event: 'init', conversation_id: 'conv-to', init: { permission_mode: 'proceed-in-sandbox' } }),
+      JSON.stringify({ event: 'result', conversation_id: 'conv-to', result: { status: 'SUCCESS', response: 'ok', usage: { input_tokens: 1, output_tokens: 1 } } }),
+    ].join('\n');
+    return { terminationConfirmed: true, exitCode: 0, stdout };
+  };
+  const base = { launch: item, cwd: path.join(tmpdir(), 'tf-native-to'), env: process.env, model: item.model, reasoningEffort: 'low', prompt: 'hi', native: true, run: fakeRun };
+  await runAntigravity({ ...base, readOnly: false });
+  await runAntigravity({ ...base, readOnly: true });
+  assert.deepEqual(timeouts, [30 * 60 * 1000, 15 * 60 * 1000]);
+});
