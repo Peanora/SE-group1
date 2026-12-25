@@ -124,6 +124,10 @@ test('follow-up card, file and acceptance boundaries',()=>{
   assert.throws(()=>validateFollowUpTasks(ctx,[{...card,writePaths:[...rows[0].writePaths,'extra.js']}]));
   assert.throws(()=>validateFollowUpTasks(ctx,[{...card,acceptance:Array(13).fill('check')}]));
   assert.throws(()=>validateFollowUpTasks(ctx,[{...card,writePaths:['scripts/run-unity-tests.mjs']}]));
+  const unityCtx={run:{},state:{repositoryProfile:{engine:'unity'},taskPlan:{tasks:[card]},brownfield:{worktreePath:process.cwd()}}};
+  for(const restricted of ['ProjectSettings/GraphicsSettings.asset','ProjectSettings/EditorBuildSettings.asset','Packages/manifest.json','Assets/ExternalAssets/foo.fbx']){
+    assert.throws(()=>validateFollowUpTasks(unityCtx,[{...card,writePaths:[restricted]}]),restricted);
+  }
 });
 
 test('follow-up capacity respects configured rounds, wave limit and consecutive failures',()=>{
