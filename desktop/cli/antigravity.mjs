@@ -108,6 +108,11 @@ function validInitRow(row, native) {
   return row.event === 'init' && row.init?.permission_mode === (native ? 'proceed-in-sandbox' : 'strict');
 }
 
+function stepResponseText(step) {
+  if (typeof step?.text_delta === 'string' && step.text_delta) return step.text_delta;
+  return typeof step?.text === 'string' && step.text ? step.text : '';
+}
+
 function eventStream({ native, readOnly = false, onChunk, onEvent }) {
   const decoder = new StringDecoder('utf8');
   const seen = new Set();
@@ -117,10 +122,13 @@ function eventStream({ native, readOnly = false, onChunk, onEvent }) {
     if (step?.step_type === 'tool' || step?.tool_name || step?.tool_info) {
       if (!native) { invalid = true; nativeViolation = true; }
       else reportTool(step, seen, onEvent, readOnly);
-    } else if (step?.step_type === 'agent_response' && typeof step.text_delta === 'string' && step.text_delta) {
-      streamed = true;
-      streamedText += step.text_delta;
-      onChunk?.(step.text_delta);
+    } else if (step?.step_type === 'agent_response') {
+      const chunk = stepResponseText(step);
+      if (chunk) {
+        streamed = true;
+        streamedText += chunk;
+        onChunk?.(chunk);
+      }
     }
   }
   function consume(line) {

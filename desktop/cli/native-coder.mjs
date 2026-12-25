@@ -287,7 +287,9 @@ async function invokeOpenCodeWithFallback(options, readOnly, textOnly) {
 }
 
 const NATIVE_INVOKERS = {
-  agy: (readOnly) => options => runAntigravity({ ...options, env: cliEnvironment('agy'), native: true, readOnly }),
+  agy: (readOnly) => options => runAntigravity({
+    ...options, env: cliEnvironment('agy'), native: !(readOnly && options.textOnlyRetry), readOnly,
+  }),
   opencode: (readOnly, textOnly) => options => invokeOpenCodeWithFallback(options, readOnly, textOnly),
   claude: (readOnly) => options => runClaude({ ...options, env: cliEnvironment('claude'), native: true, readOnly }),
   pi: (readOnly) => options => runPi({ ...options, env: cliEnvironment('pi'), native: true, readOnly }),
@@ -484,11 +486,19 @@ function isValidReaderReply(text, body) {
 async function invokeValidReaderReply(adapter, args, body, runSignal) {
   const first = await adapter.invoke(args);
   if (isValidReaderReply(first?.text, body)) return first;
-  if (args.resumeConversationId || runSignal?.aborted) return first;
+  if (runSignal?.aborted) return first;
+  if (args.resumeConversationId) {
+    throw Error('原生只读续聊未返回有效结果，重建干净会话重试。');
+  }
   const suffix = body.response_format && !body.tools?.length
     ? '\n\n[FORMAT REPAIR] Your previous reply was empty or not a valid JSON object. Return ONLY one strictly valid JSON object matching the schema — no prose, no commentary, no trailing text.'
     : '\n\n[RETRY] Previous reply was empty. Provide the complete response now.';
-  const retry = await adapter.invoke({ ...args, resumeConversationId: null, prompt: args.prompt + suffix });
+  const retry = await adapter.invoke({
+    ...args,
+    resumeConversationId: null,
+    textOnlyRetry: true,
+    prompt: args.prompt + suffix,
+  });
   return retry?.text?.trim() ? retry : first;
 }
 

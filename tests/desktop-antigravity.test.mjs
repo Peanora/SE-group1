@@ -153,3 +153,36 @@ test('runAntigravity skips --resume in ephemeral tf-native/tf-read snapshots and
   assert.equal(seenArgs[2].includes('--resume'), false);
   assert.equal(seenArgs[3].includes('--resume'), false);
 });
+
+test('createNativeReader recovers from empty resumed and fresh replies via clean session and textOnlyRetry fallback', async () => {
+  const { createNativeReader } = await import('../desktop/cli/native-coder.mjs');
+  const sessions = createNativeSessions();
+  const calls = [];
+  const execute = async args => {
+    calls.push({ resume: args.resumeConversationId || null, textOnlyRetry: Boolean(args.textOnlyRetry), prompt: args.prompt });
+    if (calls.length === 1) return { text: '{"ok":true}', conversationId: 'conv-dr-1', usage: { inputTokens: 10, outputTokens: 5 } };
+    if (calls.length === 2) return { text: '', conversationId: 'conv-dr-1', usage: { inputTokens: 10, outputTokens: 5000 } };
+    if (calls.length === 3) return { text: '', conversationId: 'conv-dr-2', usage: { inputTokens: 10, outputTokens: 5000 } };
+    return { text: '{"verdict":"pass"}', conversationId: null, usage: { inputTokens: 10, outputTokens: 20 } };
+  };
+  const reader = createNativeReader({
+    launch: item,
+    model: item.model,
+    run: { id: 'run-empty', projectId: 'proj-empty' },
+    role: 'review',
+    scope: { nodeId: 'design_review', commit: 'abc' },
+    nativeSessions: sessions,
+    execute,
+  });
+  const first = await reader.chat({ messages, purpose: 'design_review_gate', jsonMode: { type: 'json_object' } });
+  assert.equal(first.content, '{"ok":true}');
+  const second = await reader.chat({ messages, purpose: 'design_review_gate', jsonMode: { type: 'json_object' } });
+  assert.equal(second.content, '{"verdict":"pass"}');
+  assert.equal(calls.length, 4);
+  assert.equal(calls[1].resume, 'conv-dr-1');
+  assert.equal(calls[2].resume, null);
+  assert.equal(calls[2].textOnlyRetry, false);
+  assert.equal(calls[3].resume, null);
+  assert.equal(calls[3].textOnlyRetry, true);
+  assert.match(calls[3].prompt, /\[FORMAT REPAIR\]/u);
+});
