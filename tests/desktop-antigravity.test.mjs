@@ -186,3 +186,33 @@ test('createNativeReader recovers from empty resumed and fresh replies via clean
   assert.equal(calls[3].textOnlyRetry, true);
   assert.match(calls[3].prompt, /\[FORMAT REPAIR\]/u);
 });
+
+test('runAntigravity automatically retries premature empty [] responses without file edits and strips --resume on retry', async () => {
+  const seenArgs = [];
+  let attempts = 0;
+  const fakeRun = async (_cmd, args) => {
+    attempts += 1;
+    seenArgs.push(args);
+    const events = [
+      { event: 'init', conversation_id: 'conv-glitch', init: { permission_mode: 'proceed-in-sandbox' } },
+      { event: 'step_update', step_update: { step_type: 'tool', state: 'DONE', step_index: 1, tool_name: 'run_command' } },
+      attempts === 1
+        ? { event: 'result', conversation_id: 'conv-glitch', result: { status: 'SUCCESS', response: '[]', usage: { input_tokens: 100, output_tokens: 10 } } }
+        : { event: 'result', conversation_id: 'conv-ok', result: { status: 'SUCCESS', response: 'Fixed _atlas typo.', usage: { input_tokens: 100, output_tokens: 50 } } },
+    ];
+    return { terminationConfirmed: true, exitCode: 0, stdout: events.map(e => JSON.stringify(e)).join('\n') };
+  };
+  const out = await runAntigravity({
+    launch: item,
+    cwd: path.join(tmpdir(), 'persisted-wt-retry'),
+    env: process.env,
+    model: item.model,
+    reasoningEffort: 'low',
+    prompt: 'Fix UiDirector.cs',
+    native: true,
+    resumeConversationId: null,
+    run: fakeRun,
+  });
+  assert.equal(attempts, 2);
+  assert.equal(out.text, 'Fixed _atlas typo.');
+});

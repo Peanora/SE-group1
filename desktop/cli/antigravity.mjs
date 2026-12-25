@@ -55,15 +55,18 @@ function toolTargetPath(step) {
 }
 
 function reportTool(step, seen, onEvent, readOnly = false) {
-  if (step.state !== 'DONE' || seen.has(step.step_index)) return;
+  if (step.state !== 'DONE' || seen.has(step.step_index)) return false;
   const name = step.tool_name || step.tool_info?.name;
+  let wrote = false;
   if (name === 'run_command') {
     onEvent?.({ type: 'commandExecution' });
     if (readOnly) onEvent?.({ type: 'fileChange', changes: [] });
   } else if (WRITE_TOOLS.has(name)) {
+    wrote = true;
     onEvent?.({ type: 'fileChange', changes: [{ path: toolTargetPath(step) }] });
   }
   seen.add(step.step_index);
+  return wrote;
 }
 
 const TRANSIENT_STARTUP_ERROR_RE = /Eligibility check failed|EOF|ECONNRESET|ETIMEDOUT|connection reset|TLS handshake|502|503|504|temporarily unavailable/iu;
@@ -113,15 +116,20 @@ function stepResponseText(step) {
   return typeof step?.text === 'string' && step.text ? step.text : '';
 }
 
+function isEmptyAgyReply(text) {
+  const trimmed = String(text || '').trim();
+  return !trimmed || /^\[\s*\]$/u.test(trimmed);
+}
+
 function eventStream({ native, readOnly = false, onChunk, onEvent }) {
   const decoder = new StringDecoder('utf8');
   const seen = new Set();
   let pending = '', streamed = false, streamedText = '', received = false, result, invalid = false;
-  let nativeViolation = false, conversationId = null;
+  let nativeViolation = false, wroteFiles = false, conversationId = null;
   function consumeStep(step) {
     if (step?.step_type === 'tool' || step?.tool_name || step?.tool_info) {
       if (!native) { invalid = true; nativeViolation = true; }
-      else reportTool(step, seen, onEvent, readOnly);
+      else if (reportTool(step, seen, onEvent, readOnly)) wroteFiles = true;
     } else if (step?.step_type === 'agent_response') {
       const chunk = stepResponseText(step);
       if (chunk) {
@@ -154,7 +162,10 @@ function eventStream({ native, readOnly = false, onChunk, onEvent }) {
     if (invalid) throw Error('Antigravity 回执无效，无法确认执行情况。');
     validateOutput(output, result, native);
     const rawResponse = typeof result.response === 'string' ? result.response : '';
-    const finalText = rawResponse.trim() ? rawResponse : streamedText;
+    const finalText = isEmptyAgyReply(rawResponse) ? streamedText : rawResponse;
+    if (isEmptyAgyReply(finalText) && !wroteFiles) {
+      throw Object.assign(Error('Antigravity CLI 提前返回空响应（无文件变更），准备自动重试。'), { retryableStartup: true });
+    }
     if (!streamed && finalText) onChunk?.(finalText);
     return { result: { ...result, response: finalText }, conversationId: conversationId || result.conversation_id || null };
   }
@@ -207,6 +218,15 @@ function recordConversationCwd(conversationId, cwd, native) {
   conversationCwds.set(conversationId, path.resolve(cwd || process.cwd()));
 }
 
+function stripResumeArg(args) {
+  const out = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '--resume') { i += 1; continue; }
+    out.push(args[i]);
+  }
+  return out;
+}
+
 // One stdin message per isolated process. Only a successful terminal receipt
 // authorizes the host to consume a reply or inspect the candidate changes.
 async function executeAntigravityWithStartupRetry({ launch, args, cwd, runEnv, input, signal, timeoutMs, native, readOnly, onChunk, onEvent, onUsage, run }) {
@@ -215,7 +235,8 @@ async function executeAntigravityWithStartupRetry({ launch, args, cwd, runEnv, i
     signal?.throwIfAborted();
     const { onStdout, finish } = eventStream({ native, readOnly, onChunk, onEvent });
     if (attempt === 1) onUsage?.({ sent: true });
-    const output = await run(launch.command, [...launch.prefix, ...args], {
+    const attemptArgs = attempt === 1 ? args : stripResumeArg(args);
+    const output = await run(launch.command, [...launch.prefix, ...attemptArgs], {
       cwd, env: runEnv, input, signal, onStdout, timeoutMs, maxOutputBytes: maxBytes,
     });
     signal?.throwIfAborted();
