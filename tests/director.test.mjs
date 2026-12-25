@@ -405,6 +405,9 @@ test('advisory alone releases while explicit follow-up invokes goal checkpoint',
   ctx.state.review = { verdict: 'pass', candidateCommit: 'abc', issues: [{ severity: 'advisory' }] };
   assert.equal(await goalCheckpoint(ctx), 'release');
   assert.equal(ctx.calls, 0);
+  ctx.state.followUpWaves = [{ id: 'W1', trigger: 'repair', status: 'completed' }];
+  assert.equal(await goalCheckpoint(ctx), 'release');
+  assert.equal(ctx.calls, 0);
   ctx.state.review.followUpRisks = ['check'];
   await goalCheckpoint(ctx);
   assert.equal(ctx.calls, 1);
