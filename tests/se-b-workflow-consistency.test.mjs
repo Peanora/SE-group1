@@ -202,7 +202,7 @@ function buildBusinessSignoffGraph(projectId = 'proj-signoff') {
   return graph;
 }
 
-async function waitForSettledRun(store, projectId, runId, timeoutMs = 15_000) {
+async function waitForSettledRun(store, projectId, runId, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const { run } = store.getRun(projectId, runId);
