@@ -21,6 +21,7 @@ import {
   runArtAssetPipeline,
   shouldGenerateVisualAssets,
 } from '../lib/agentic/workflow/art-asset-pipeline.mjs';
+import { select3dCatalogEntries } from '../lib/agentic/workflow/asset-catalog-3d.mjs';
 import {
   assessAutoMilestonePolicy,
   buildAutoMilestonePlanningPromptNote,
@@ -427,4 +428,87 @@ test('milestones preserve explicit tags and balance sixteen dependent tasks', ()
   const groups = partitionTasksIntoMilestones(tasks, { maxMilestones: 8 });
   assert.deepEqual(groups.map(m => m.tasks.length), [4,4,4,4]);
   assert.deepEqual(groups.flatMap(m => m.tasks), tasks);
+});
+
+test('mounted external realistic 3D assets skip Kenney cartoon GLB and procedural PNG fallback', async t => {
+  const repoDir = await mkdtemp(path.join(os.tmpdir(), 'tf-real-repo-'));
+  const wtDir = await mkdtemp(path.join(os.tmpdir(), 'tf-real-wt-'));
+  const emptyRepoDir = await mkdtemp(path.join(os.tmpdir(), 'tf-empty-ext-'));
+  t.after(() => Promise.all([
+    rm(repoDir, { recursive: true, force: true }),
+    rm(wtDir, { recursive: true, force: true }),
+    rm(emptyRepoDir, { recursive: true, force: true }),
+  ]));
+  const profile = { engine: 'unity', productKind: 'interactive_game' };
+  const reqs = '构建 200m 霓虹街区、写实车辆与警匪通缉，使用 Assets/ExternalAssets/Realistic 写实素材。';
+
+  // Empty ExternalAssets directory or .meta-only / empty subdir must NOT suppress asset generation on its own
+  await mkdir(path.join(emptyRepoDir, 'Assets', 'ExternalAssets', 'EmptySub'), { recursive: true });
+  await writeFile(path.join(emptyRepoDir, 'Assets', 'ExternalAssets', 'EmptySub.meta'), 'fileFormatVersion: 2\n');
+  assert.equal(shouldGenerateVisualAssets({ requirements: '城市载具通缉', repositoryProfile: profile, repoPath: emptyRepoDir }), true);
+
+  // Non-empty mounted directory with real 3D asset suppresses Kenney GLBs and automatic procedural art
+  await mkdir(path.join(repoDir, 'Assets', 'ExternalAssets', 'Realistic', 'Characters'), { recursive: true });
+  await writeFile(path.join(repoDir, 'Assets', 'ExternalAssets', 'Realistic', 'Characters', 'swat.fbx'), 'fbx');
+  assert.deepEqual(select3dCatalogEntries({ requirements: reqs, repositoryProfile: profile, worktreePath: wtDir, repoPath: repoDir }), []);
+  assert.equal(shouldGenerateVisualAssets({ requirements: reqs, repositoryProfile: profile, worktreePath: wtDir, repoPath: repoDir }), false);
+  assert.deepEqual(select3dCatalogEntries({ requirements: '城市载具通缉', repositoryProfile: profile, externalAssets: [{ mount: 'Assets/ExternalAssets/Realistic', source: 'E:\\Assets' }] }), []);
+  assert.deepEqual(select3dCatalogEntries({ requirements: '现代写实风格开放世界城市与载具', repositoryProfile: profile }), []);
+
+  // Explicit spec.assetManifest still allows native generation, but skips procedural PNG fallback & Kenney GLBs when realistic external assets are mounted
+  const explicitSpec = { assetManifest: [{ id: 'custom_hud_badge', path: 'Assets/Art/Generated/custom_hud_badge.png', width: 128, height: 128 }] };
+  assert.equal(shouldGenerateVisualAssets({ requirements: reqs, repositoryProfile: profile, spec: explicitSpec, worktreePath: wtDir, repoPath: repoDir }), true);
+  const failingLlm = { nativeAgent: true, async chat() { throw new Error('HTTP 503 UNAVAILABLE'); } };
+  const artOut = await runArtAssetPipeline({
+    llm: failingLlm,
+    worktreePath: wtDir,
+    repoPath: repoDir,
+    requirements: reqs,
+    repositoryProfile: profile,
+    spec: explicitSpec,
+    receipts: [],
+  });
+  assert.equal(artOut.nativeCount, 0);
+  assert.equal(artOut.fallbackCount, 0);
+  assert.equal(artOut.models3d, null);
+  assert.deepEqual(artOut.generatedFiles, ['Assets/Art/Generated/asset-manifest.json']);
+  assert.equal(formatGeneratedAssetsPromptBlock(artOut, profile), '');
+});
+
+test('prepareArtAssetsWorktree passes newly provisioned worktreePath (not null) on first run', async t => {
+  const { execFileSync } = await import('node:child_process');
+  const { prepareArtAssetsWorktree } = await import('../lib/agentic/workflow/auto-milestone.mjs');
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'tf-art-wt-'));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  const repoDir = path.join(tmp, 'repo');
+  const worktreesRoot = path.join(tmp, 'worktrees');
+  await mkdir(repoDir, { recursive: true });
+  const git = (...args) => execFileSync('git', args, { cwd: repoDir, encoding: 'utf8', windowsHide: true }).trim();
+  git('init', '-b', 'main');
+  git('config', 'user.email', 'qa@example.invalid');
+  git('config', 'user.name', 'QA');
+  await writeFile(path.join(repoDir, 'README.md'), 'init\n');
+  git('add', '.');
+  git('commit', '-m', 'init');
+  const sourceCommit = git('rev-parse', 'HEAD');
+  const profile = { engine: 'web', productKind: 'interactive_game' };
+  const spec = { assetManifest: [{ id: 'badge', path: 'public/assets/generated/badge.png', width: 64, height: 64 }] };
+  const state = { repositoryProfile: profile, spec };
+  const ctx = {
+    state,
+    graph: { targetRepoPath: repoDir, sourceCommit },
+    worktreesRoot,
+    runId: 'art-first-run',
+    requirements: '做一个 2D 小游戏',
+    ac: new AbortController(),
+    receipts: [],
+    tracer: { log() {}, registerArtifact() {} },
+    resolveLlm: () => ({ nativeAgent: false }),
+  };
+  const prep = await prepareArtAssetsWorktree(ctx, { requirements: ctx.requirements }, null);
+  assert.ok(prep.worktree && typeof prep.worktree.worktreePath === 'string' && prep.worktree.worktreePath.length > 0);
+  assert.ok(prep.startPoint && prep.startPoint !== sourceCommit);
+  const badgeBuf = await readFile(path.join(prep.worktree.worktreePath, 'public/assets/generated/badge.png'));
+  assert.equal(matchesBinaryAssetMagic('badge.png', badgeBuf), true);
+  assert.match(prep.assetPromptBlock, /badge\.png/u);
 });

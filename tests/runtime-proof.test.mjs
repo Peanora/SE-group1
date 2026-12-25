@@ -186,7 +186,7 @@ test('runRepoVerifyCommand passes TASKFLOW_CANDIDATE_COMMIT into isolated verify
   assert.equal(postSnap.dirty, false);
 });
 
-test('candidate stage and Windows delivery merge accept Chinese standalone player interaction pending blocker', () => {
+test('candidate stage and Windows delivery merge accept Chinese build/boot pending blockers only and reject interaction defects', () => {
   const policy = { required: true, runtime: 'unity', target: 'windows', report: 'visual-qa/runtime-proof.json', requiredFlowIds: ['EXP-01'] };
   const proof = {
     schemaVersion: 1,
@@ -195,7 +195,7 @@ test('candidate stage and Windows delivery merge accept Chinese standalone playe
     commitSha: 'c'.repeat(40),
     executionId: 'exec-1',
     flows: [{ id: 'EXP-01', ok: true, after: { ok: true } }],
-    blockingIssues: ['缺少成功的 Windows x64 构建', '缺少本次构建的冷启动证据', '缺少本次 Windows 独立程序交互记录'],
+    blockingIssues: ['缺少成功的 Windows x64 构建', '缺少本次构建的冷启动证据'],
     ok: false,
   };
   const cand = evaluateRuntimeProof(proof, { policy, candidateCommit: 'c'.repeat(40), executionId: 'exec-1', stage: 'candidate' });
@@ -204,6 +204,28 @@ test('candidate stage and Windows delivery merge accept Chinese standalone playe
   const merged = mergePlatformWindowsProof(proof, { commitSha: 'c'.repeat(40), executionId: 'exec-1', buildOk: true, bootOk: true }, { candidateCommit: 'c'.repeat(40), executionId: 'exec-1' });
   assert.deepEqual(merged.blockingIssues, []);
   assert.equal(merged.ok, true);
-  const realDefect = evaluateRuntimeProof({ ...proof, blockingIssues: ['玩家模型穿模'] }, { policy, candidateCommit: 'c'.repeat(40), executionId: 'exec-1', stage: 'candidate' });
-  assert.equal(realDefect.ok, false);
+
+  for (const defect of [
+    '玩家模型穿模',
+    '缺少Windows',
+    '缺少本次 Windows 独立程序交互记录',
+    '缺少独立程序交互验证，射击无响应',
+    '缺少成功的 Windows x64 构建，并且射击无响应',
+    { code: 'windows_build_pending', message: '射击无响应' },
+    { code: 'windows_build_pending', details: '射击无响应' },
+    { code: 'windows_build_pending', extra: { bug: 'no shoot' } },
+  ]) {
+    const failed = evaluateRuntimeProof({ ...proof, blockingIssues: [defect] }, { policy, candidateCommit: 'c'.repeat(40), executionId: 'exec-1', stage: 'candidate' });
+    assert.equal(failed.ok, false, `candidate must stay blocked for: ${JSON.stringify(defect)}`);
+    const mergedDefect = mergePlatformWindowsProof({ ...proof, blockingIssues: ['缺少成功的 Windows x64 构建', defect] }, { commitSha: 'c'.repeat(40), executionId: 'exec-1', buildOk: true, bootOk: true }, { candidateCommit: 'c'.repeat(40), executionId: 'exec-1' });
+    assert.deepEqual(mergedDefect.blockingIssues, [defect]);
+    assert.equal(mergedDefect.ok, false, `merge must retain defect: ${JSON.stringify(defect)}`);
+  }
+
+  // Missing executionId in candidate report MUST NOT be backfilled by mergePlatformWindowsProof
+  const stripped = { ...proof };
+  delete stripped.executionId;
+  const unmerged = mergePlatformWindowsProof(stripped, { commitSha: 'c'.repeat(40), executionId: 'exec-1', buildOk: true, bootOk: true }, { candidateCommit: 'c'.repeat(40), executionId: 'exec-1' });
+  assert.equal(unmerged, stripped);
+  assert.equal(evaluateRuntimeProof(unmerged, { policy, candidateCommit: 'c'.repeat(40), executionId: 'exec-1', stage: 'delivery' }).ok, false);
 });

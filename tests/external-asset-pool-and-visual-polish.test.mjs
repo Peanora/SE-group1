@@ -241,3 +241,51 @@ test('removeWorktree and rewindToCheckpoint unlink nested junctions and never de
   assert.equal(await readFile(path.join(f.source, 'GASP', 'GM_Sandbox.uasset'), 'utf8'), 'asset');
   assert.equal(await readFile(path.join(f.source, 'Megascans', 'Curb.fbx'), 'utf8'), 'asset');
 });
+
+test('scanExternalAssetCatalog balances root files, multiple mounts, HDRI kits, and prompt byte budget across categories', async t => {
+  const f = await fixture(t);
+  const secondSource = path.join(f.dir, 'library2');
+  await mkdir(secondSource, { recursive: true });
+  const add2 = async name => {
+    await mkdir(path.dirname(path.join(secondSource, name)), { recursive: true });
+    await writeFile(path.join(secondSource, name), 'asset');
+  };
+  await f.add('root_hero_prop.fbx');
+  for (let i = 0; i < 79; i++) await f.add(`Animations/VeryLongLocomotionDirectoryName/clip_sequence_${String(i).padStart(2, '0')}.fbx`);
+  await f.add('Buildings/ModernCity/tower.fbx');
+  await f.add('Characters/SwatOperator/swat.fbx');
+  await f.add('HDRI/night_sky_2k.hdr');
+  await f.add('HDRI/shanghai_bund_2k.exr');
+  await f.add('SkyDomes/sunset_a.exr');
+  await f.add('SkyDomes/sunset_b.hdr');
+  await f.add('BrokenTexturesOnly/wall_diff.png');
+  await f.add('BrokenTexturesOnly/wall_norm.png');
+  await f.add('Weapons/AK47/rifle.fbx');
+  await add2('Vehicles/Interceptor/police_car.fbx');
+
+  const mounts = [
+    { source: f.source, mount: 'Assets/ExternalAssets/Realistic', readOnly: true },
+    { source: secondSource, mount: 'Assets/ExternalAssets/ExtraVehicles', readOnly: true },
+  ];
+  const catalog = await scanExternalAssetCatalog(f.root, mounts, { maxEntries: 30 });
+  assert.equal(catalog.truncated, true);
+  assert.ok(catalog.categories.vegetationAndProps.some(e => e.path.endsWith('root_hero_prop.fbx')));
+  assert.ok(catalog.categories.buildings.some(e => e.path.endsWith('tower.fbx')));
+  assert.ok(catalog.categories.charactersAndAnimations.some(e => e.path.endsWith('swat.fbx')));
+  assert.ok(catalog.categories.hdriAndLighting.some(e => e.path.endsWith('night_sky_2k.hdr')));
+  assert.ok(catalog.categories.weapons.some(e => e.path.endsWith('rifle.fbx')));
+  assert.ok(catalog.categories.vehicles.some(e => e.path.endsWith('police_car.fbx')));
+
+  // Pure .hdr/.exr folders must NOT be flagged as incomplete kits, while non-HDRI texture-only folders still are
+  const fullCatalog = await scanExternalAssetCatalog(f.root, mounts, { maxEntries: 200 });
+  assert.equal(fullCatalog.incompleteKits.some(k => /HDRI|SkyDomes/iu.test(k.path)), false);
+  assert.equal(fullCatalog.incompleteKits.some(k => /BrokenTexturesOnly/iu.test(k.path)), true);
+
+  // Prompt formatting must round-robin across categories so long animation lists cannot starve weapons/buildings/HDRI
+  const prompt = formatExternalAssetCatalogPrompt(fullCatalog);
+  assert.ok(Buffer.byteLength(prompt) <= 4096);
+  assert.match(prompt, /- weapons:.*rifle\.fbx/u);
+  assert.match(prompt, /- buildings:.*tower\.fbx/u);
+  assert.match(prompt, /- hdriAndLighting:.*(?:night_sky_2k\.hdr|shanghai_bund_2k\.exr|sunset_)/u);
+  assert.match(prompt, /- vehicles:.*police_car\.fbx/u);
+});

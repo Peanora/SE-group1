@@ -5,7 +5,7 @@ import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {checkBuildInputs,validatePlayer, wantsWindowsPlayer} from '../lib/runtime/unity-windows.mjs';
-import {prepareDelivery, verifyDelivery} from '../lib/agentic/workflow/windows-delivery.mjs';
+import {prepareDelivery, shouldDeferWindowsDelivery, verifyDelivery} from '../lib/agentic/workflow/windows-delivery.mjs';
 
 test('only explicit Windows delivery on a managed Unity run requests a player',async()=>{
   for(const request of ['提供可直接运行的 Unity 工程和 Windows 可执行程序','交付 Windows x64 Player','打包 game.exe'])
@@ -104,4 +104,28 @@ test('Unity import rejects linked assets',async t=>{
   const files=new Map([['Assets/A.mat',Buffer.from('%YAML old')]]);
   await assert.rejects(reconcileImportedAssets(root,files));
   await assert.rejects(checkBuildInputs(root,files));
+});
+
+test('Windows player build defers to release only when review node is enabled and attaches artifacts to release',async t=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),'tf-defer-'));
+  t.after(()=>rm(directory,{force:true,recursive:true}));
+  const baseCtx={store:{directory},state:{unityBootstrap:true,brownfield:{headCommitSha:'c'.repeat(40)}},
+    requirements:'交付 Windows x64 独立程序',ac:new AbortController()};
+  assert.equal(shouldDeferWindowsDelivery({...baseCtx,graph:{nodes:[{id:'api_test',enabled:true},{id:'review',enabled:true}]}}),true);
+  assert.equal(shouldDeferWindowsDelivery({...baseCtx,graph:{nodes:[{id:'api_test',enabled:true},{id:'review',enabled:false}]}}),false);
+  assert.equal(shouldDeferWindowsDelivery(baseCtx),false);
+  const hash=createHash('sha256').update('ok').digest('hex');
+  const logged=[], registered=[];
+  const ctx={...baseCtx,tracer:{log:(nodeId,level,cat,msg)=>logged.push({nodeId,cat,msg}),registerArtifact:a=>registered.push(a)}};
+  const build=async({parent,commit,onProgress})=>{
+    onProgress('building');
+    const dir=path.join(parent,'rel');
+    await mkdir(path.join(dir,'Windows','Game_Data'),{recursive:true});
+    for(const file of ['Windows.zip','first-frame.png','Windows/Game.exe','Windows/UnityPlayer.dll','Windows/Game_Data/globalgamemanagers'])
+      await writeFile(path.join(dir,file),'ok');
+    return {dir,commit,exeSha256:hash,archiveSha256:hash,frameSha256:hash,smoke:'window-rendered',version:'6000.6.5f1'};
+  };
+  await prepareDelivery(ctx,build,{nodeId:'release'});
+  assert.equal(logged[0].nodeId,'release');
+  assert.equal(registered[0].nodeId,'release');
 });
