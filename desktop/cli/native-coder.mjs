@@ -205,6 +205,7 @@ function nativePrompt({ messages, nativeTask }, resumed = false, handoffSummary 
     !resumed && memoryContext ? memoryContext : '',
     ...messages.map(m => m.content),
     'Execution: use your native tools in this directory. The host handles independent verification after you return.',
+    'Only read or inspect files via relative paths inside this workspace directory (never read absolute host temp paths from logs).',
     nativeTask.allowBinaryAssets
       ? 'Do not emit virtual tool calls. Add or edit UTF-8 text files and approved media assets (.png/.jpg/.webp/.wav/.ogg/.glb) within allowed writePaths. Do not create links or delete/rename unrelated files (relocating an owned file into a subfolder of its directory to resolve conflicts such as duplicate Unity .asmdef files is allowed).'
       : 'Do not emit virtual tool calls. Add or edit UTF-8 text files only. Do not create links or delete/rename unrelated files (relocating an owned file into a subfolder of its directory to resolve conflicts such as duplicate Unity .asmdef files is allowed).',
@@ -349,13 +350,15 @@ export function createNativeCoder({ launch, model, reasoningEffort, run, nativeS
         ? withProjectedExecutionWorkspace
         : withNativeCopy;
       try {
-        const result = await runInWorkspace(nativeTask, signal, async cwd => {
+        const result = await runInWorkspace(nativeTask, signal, async (cwd, workspaceMeta = {}) => {
+          const readOnlyExternalDirs = Array.isArray(workspaceMeta?.readOnlyExternalDirs) ? workspaceMeta.readOnlyExternalDirs : [];
           const session = nativeSessions.open(run, nativeTask, model, cwd, adapter.provider);
           meta.session = session.info;
           const runSignal = signal ? AbortSignal.any([signal, session.signal]) : session.signal;
           try {
             const response = await invokeWithSeat(adapter.invoke, seat, (resumeConversationId, handoff) => ({
               launch, cwd, model, reasoningEffort, prompt: nativePrompt(opts, Boolean(resumeConversationId), handoff, seat.memoryContext || ''),
+              ...(readOnlyExternalDirs.length ? { readOnlyExternalDirs } : {}),
               ...(resumeConversationId ? { resumeConversationId } : {}),
               ...(seat.persistThread ? { persistThread: true } : {}),
               signal: runSignal,

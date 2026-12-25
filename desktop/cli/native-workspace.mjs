@@ -310,8 +310,9 @@ export async function withNativeCopy({ workspace, canWrite, allowBinaryAssets = 
   }
   return withSnapshot(guarded, signal, async cwd => {
     const copyLinkTargets = await mountCopyExternalLinks(root, cwd, manifest?.externalAssets, allowedSourceLinks);
+    const readOnlyExternalDirs = [...new Set(copyLinkTargets.values())];
     try {
-      const result = await execute(cwd);
+      const result = await execute(cwd, { readOnlyExternalDirs });
       signal?.throwIfAborted();
       const after = await snapshot(cwd, { signal, allowedLinks: copyLinkTargets });
       if (guarded.get(runner) !== before.get(runner) && !guarded.get(runner).equals(after.get(runner) || Buffer.alloc(0))) {

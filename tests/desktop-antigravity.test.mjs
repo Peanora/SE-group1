@@ -216,3 +216,37 @@ test('runAntigravity automatically retries premature empty [] responses without 
   assert.equal(attempts, 2);
   assert.equal(out.text, 'Fixed _atlas typo.');
 });
+
+test('runAntigravity grants --add-dir read access for mounted readOnlyExternalDirs while denying writes to them', async () => {
+  const seenArgs = [];
+  const fakeRun = async (_cmd, args) => {
+    seenArgs.push(args);
+    const stdout = [
+      JSON.stringify({ event: 'init', conversation_id: 'conv-ext', init: { permission_mode: 'proceed-in-sandbox' } }),
+      JSON.stringify({ event: 'result', conversation_id: 'conv-ext', result: { status: 'SUCCESS', response: 'ok', usage: { input_tokens: 1, output_tokens: 1 } } }),
+    ].join('\n');
+    return { terminationConfirmed: true, exitCode: 0, stdout };
+  };
+  const extDir = path.join(tmpdir(), 'curated-realistic-assets');
+  await runAntigravity({
+    launch: item,
+    cwd: path.join(tmpdir(), 'tf-native-ext-test'),
+    env: process.env,
+    model: item.model,
+    reasoningEffort: 'low',
+    prompt: 'Inspect Assets/ExternalAssets/Realistic',
+    native: true,
+    readOnlyExternalDirs: [extDir, extDir],
+    run: fakeRun,
+  });
+  const args = seenArgs[0];
+  const addDirIdx = args.indexOf('--add-dir');
+  assert.ok(addDirIdx >= 0, 'expected --add-dir flag for external asset dir');
+  assert.equal(args[addDirIdx + 1], path.resolve(extDir));
+  assert.equal(args.filter(a => a === '--add-dir').length, 1, 'duplicate external dirs should be deduped');
+  const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
+  assert.equal(settings.allowNonWorkspaceAccess, false);
+  const posixDir = path.resolve(extDir).replace(/\\/gu, '/').replace(/\/+$/u, '');
+  assert.ok(settings.permissions.deny.includes(`write_file(${posixDir}/**)`));
+  assert.ok(settings.permissions.deny.includes(`edit_file(${posixDir}/**)`));
+});

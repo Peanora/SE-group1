@@ -14,21 +14,45 @@ function shouldPassEffort(model, effort) {
 }
 
 const MANAGED_DENY_TOOLS = [
-  'command(*)', 'read_file(*)', 'write_file(*)',
+  'command(*)', 'read_file(*)', 'write_file(*)', 'edit_file(*)',
   'view_file(*)', 'list_dir(*)', 'find_by_name(*)', 'grep_search(*)',
   'write_to_file(*)', 'replace_file_content(*)', 'multi_replace_file_content(*)', 'sed_file(*)',
   'run_command(*)', 'command_status(*)', 'send_command_input(*)',
 ];
 const READONLY_DENY_TOOLS = [
-  'command(*)', 'write_file(*)',
+  'command(*)', 'write_file(*)', 'edit_file(*)',
   'write_to_file(*)', 'replace_file_content(*)', 'multi_replace_file_content(*)', 'sed_file(*)',
   'run_command(*)', 'command_status(*)', 'send_command_input(*)',
 ];
+const EXTERNAL_WRITE_DENY_TOOLS = [
+  'write_file', 'edit_file', 'write_to_file',
+  'replace_file_content', 'multi_replace_file_content', 'sed_file',
+];
 
-function argumentsFor(model, effort, native, readOnly = false, resumeConversationId = null) {
+function normalizeExternalDirs(dirs) {
+  if (!Array.isArray(dirs)) return [];
+  return [...new Set(dirs.map(dir => String(dir || '').trim()).filter(Boolean).map(dir => path.resolve(dir)))];
+}
+
+function externalWriteDenyRules(dirs) {
+  const rules = [];
+  for (const dir of dirs) {
+    const posix = dir.replace(/\\/gu, '/').replace(/\/+$/u, '');
+    const win = dir.replace(/\//gu, '\\').replace(/\\+$/u, '');
+    for (const tool of EXTERNAL_WRITE_DENY_TOOLS) {
+      rules.push(`${tool}(${posix}/**)`);
+      if (win !== posix) rules.push(`${tool}(${win}\\**)`);
+    }
+  }
+  return rules;
+}
+
+function argumentsFor(model, effort, native, readOnly = false, resumeConversationId = null, readOnlyExternalDirs = []) {
+  const extDirs = native ? normalizeExternalDirs(readOnlyExternalDirs) : [];
   const deny = ['mcp(*)', 'read_url(*)', 'execute_url(*)'];
   if (!native) deny.push(...MANAGED_DENY_TOOLS);
   else if (readOnly) deny.push(...READONLY_DENY_TOOLS);
+  else if (extDirs.length) deny.push(...externalWriteDenyRules(extDirs));
   const settings = {
     agentMode: native ? 'accept-edits' : '',
     toolPermission: native ? 'proceed-in-sandbox' : 'strict',
@@ -39,6 +63,7 @@ function argumentsFor(model, effort, native, readOnly = false, resumeConversatio
     '--input-format', 'stream-json', '--output-format', 'stream-json', '--disable-slash-commands',
     '--settings', JSON.stringify(settings),
     ...(native ? ['--mode', 'accept-edits', '--sandbox'] : []),
+    ...extDirs.flatMap(dir => ['--add-dir', dir]),
     ...(resumeConversationId ? ['--resume', resumeConversationId] : []),
     ...(model && model !== 'agy-default' ? ['--model', model] : []),
     ...(shouldPassEffort(model, effort) ? ['--effort', effort] : []),
@@ -121,6 +146,12 @@ function isEmptyAgyReply(text) {
   return !trimmed || /^\[\s*\]$/u.test(trimmed);
 }
 
+function emptyReplyError(output) {
+  const permMatch = String(output?.stderr || '').match(/required the "([^"]+)" permission/iu);
+  const permNote = permMatch ? `（无头权限被拒：${permMatch[1]}）` : '';
+  return Object.assign(Error(`Antigravity CLI 提前返回空响应（无文件变更${permNote}），准备自动重试。`), { retryableStartup: true });
+}
+
 function eventStream({ native, readOnly = false, onChunk, onEvent }) {
   const decoder = new StringDecoder('utf8');
   const seen = new Set();
@@ -163,9 +194,7 @@ function eventStream({ native, readOnly = false, onChunk, onEvent }) {
     validateOutput(output, result, native);
     const rawResponse = typeof result.response === 'string' ? result.response : '';
     const finalText = isEmptyAgyReply(rawResponse) ? streamedText : rawResponse;
-    if (isEmptyAgyReply(finalText) && !wroteFiles) {
-      throw Object.assign(Error('Antigravity CLI 提前返回空响应（无文件变更），准备自动重试。'), { retryableStartup: true });
-    }
+    if (isEmptyAgyReply(finalText) && !wroteFiles) throw emptyReplyError(output);
     if (!streamed && finalText) onChunk?.(finalText);
     return { result: { ...result, response: finalText }, conversationId: conversationId || result.conversation_id || null };
   }
@@ -252,14 +281,14 @@ async function executeAntigravityWithStartupRetry({ launch, args, cwd, runEnv, i
 
 export async function runAntigravity({
   launch, cwd, env, model, reasoningEffort, prompt, signal, native = false, readOnly = false,
-  resumeConversationId = null,
+  resumeConversationId = null, readOnlyExternalDirs = [],
   timeoutMs = native ? 15 * 60 * 1000 : 10 * 60 * 1000,
   onChunk, onEvent, onUsage, run = runProcess,
 }) {
   signal?.throwIfAborted();
   if (Buffer.byteLength(prompt) > 4 * 1024 * 1024) throw Error('当前请求超过本机 CLI 的输入范围。');
   const effectiveResumeId = resolveResumeConversationId(resumeConversationId, cwd, native);
-  const args = argumentsFor(model, normalizeEffort(reasoningEffort), native, readOnly, effectiveResumeId);
+  const args = argumentsFor(model, normalizeEffort(reasoningEffort), native, readOnly, effectiveResumeId, readOnlyExternalDirs);
   const input = JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n';
   const runEnv = native ? nativeProcessEnv(cwd, env) : env;
   const { result, conversationId } = await executeAntigravityWithStartupRetry({
