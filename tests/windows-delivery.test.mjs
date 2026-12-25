@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {checkBuildInputs,validatePlayer, wantsWindowsPlayer} from '../lib/runtime/unity-windows.mjs';
+import {checkBuildInputs, parseEnabledBuildScenes, resolveBuildScenes, validatePlayer, wantsWindowsPlayer} from '../lib/runtime/unity-windows.mjs';
 import {prepareDelivery, shouldDeferWindowsDelivery, verifyDelivery} from '../lib/agentic/workflow/windows-delivery.mjs';
 
 test('only explicit Windows delivery on a managed Unity run requests a player',async()=>{
@@ -128,4 +128,46 @@ test('Windows player build defers to release only when review node is enabled an
   await prepareDelivery(ctx,build,{nodeId:'release'});
   assert.equal(logged[0].nodeId,'release');
   assert.equal(registered[0].nodeId,'release');
+});
+
+test('resolveBuildScenes selects real candidate scenes when EditorBuildSettings only enables template SampleScene', () => {
+  const sampleOnlyYaml = Buffer.from([
+    '%YAML 1.1',
+    'EditorBuildSettings:',
+    '  m_Scenes:',
+    '  - enabled: 1',
+    '    path: Assets/Scenes/SampleScene.unity',
+    '    guid: 99c9720ab356a0642a771bea13969a05',
+  ].join('\n'));
+  assert.deepEqual(parseEnabledBuildScenes(sampleOnlyYaml), ['Assets/Scenes/SampleScene.unity']);
+
+  const candidateFiles = new Map([
+    ['ProjectSettings/EditorBuildSettings.asset', sampleOnlyYaml],
+    ['Assets/Scenes/SampleScene.unity', Buffer.from('sample')],
+    ['Assets/Scenes/NeonDistrict.unity', Buffer.from('game')],
+    ['Assets/ExternalAssets/Demo/Demo.unity', Buffer.from('ext')],
+    ['Assets/Tests/PlayMode/Test.unity', Buffer.from('test')],
+  ]);
+  assert.deepEqual(resolveBuildScenes(candidateFiles), ['Assets/Scenes/NeonDistrict.unity']);
+
+  const configuredYaml = Buffer.from([
+    '%YAML 1.1',
+    'EditorBuildSettings:',
+    '  m_Scenes:',
+    '  - enabled: 1',
+    '    path: Assets/Scenes/CustomEntry.unity',
+    '    guid: 1234',
+  ].join('\n'));
+  const configuredFiles = new Map([
+    ['ProjectSettings/EditorBuildSettings.asset', configuredYaml],
+    ['Assets/Scenes/CustomEntry.unity', Buffer.from('entry')],
+    ['Assets/Scenes/Other.unity', Buffer.from('other')],
+  ]);
+  assert.equal(resolveBuildScenes(configuredFiles), null);
+
+  const sampleOnlyFiles = new Map([
+    ['ProjectSettings/EditorBuildSettings.asset', sampleOnlyYaml],
+    ['Assets/Scenes/SampleScene.unity', Buffer.from('sample')],
+  ]);
+  assert.equal(resolveBuildScenes(sampleOnlyFiles), null);
 });
