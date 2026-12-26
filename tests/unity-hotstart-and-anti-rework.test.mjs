@@ -190,6 +190,8 @@ test('clean Library generations exclude temporary entries, respect dry run and n
   const source=path.join(root,'src'),cacheRoot=path.join(root,'cache');
   const shader=path.join(source,'Library','ShaderCache');
   mkdirSync(path.join(shader,'Temp'),{recursive:true});
+  mkdirSync(path.join(source,'Library','Bee'),{recursive:true});
+  writeFileSync(path.join(source,'Library','Bee','1900b0aE.dag'),'abs-path');
   for (const key of ['data','UnityLockfile','EditorInstance.json','Temp/bad','x.lock']) writeFileSync(path.join(shader,key),'x');
   const options={projectPath:source,cacheRoot,seedKey};
   await saveUnityLibrarySeed({...options,dryRun:true});
@@ -202,6 +204,7 @@ test('clean Library generations exclude temporary entries, respect dry run and n
   const target=path.join(projectPath,'Library','ShaderCache');
   assert.equal(readFileSync(path.join(target,'data'),'utf8'),'new');
   for (const name of ['UnityLockfile','EditorInstance.json','Temp','x.lock']) assert.ok(!existsSync(path.join(target,name)));
+  assert.ok(!existsSync(path.join(projectPath,'Library','Bee')));
   assert.equal(await seedUnityLibrary({...options,projectPath}),false);
   await assert.rejects(seedUnityLibrary({...options,seedKey:'../escape'}));
 });
