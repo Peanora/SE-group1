@@ -1,0 +1,487 @@
+{
+  "engine": "cli",
+  "cases": [
+    {
+      "id": "CLI-001",
+      "name": "[REQ-001] 帮助列出命名参数和位置参数用法",
+      "args": [
+        "--help"
+      ],
+      "expectedExitCode": 0,
+      "stdoutIncludes": [
+        "--orders",
+        "--payments",
+        "--out",
+        "node src/cli.mjs <orders.csv> <payments.json> <dir>"
+      ],
+      "stderrEmpty": true,
+      "expectedProjectFiles": [
+        {
+          "path": "README.md",
+          "includes": [
+            "node src/cli.mjs --orders orders.csv --payments payments.json --out out",
+            "node src/cli.mjs orders.csv payments.json out",
+            "node src/cli.mjs --help"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "CLI-002",
+      "name": "[REQ-001] 未知参数返回致命错误",
+      "args": [
+        "--unknown"
+      ],
+      "expectedExitCode": 1,
+      "stderrIncludes": [
+        "FATAL:"
+      ],
+      "unchangedTree": true
+    },
+    {
+      "id": "CLI-003",
+      "name": "[REQ-002][REQ-004][REQ-005][REQ-007][REQ-008] BOM、混合换行、长文本订单号、显式匹配、FIFO、退款、去重与重复运行",
+      "args": [
+        "--orders",
+        "orders.csv",
+        "--payments",
+        "payments.json",
+        "--out",
+        "out"
+      ],
+      "setupFiles": [
+        {
+          "path": "orders.csv",
+          "content": "﻿orderId,amount,orderTime\r\n\"000900719925474099312345\",10.00,2024-01-01\n\"x,\"\"y\nz\",5.00,2024-01-02\r\n"
+        },
+        {
+          "path": "payments.json",
+          "content": "[{\"paymentId\":\"p1\",\"amountCents\":800,\"paymentTime\":\"2024-01-03\",\"orderIds\":[\"x,\\\"y\\nz\",\"000900719925474099312345\"]},{\"paymentId\":\"p1\",\"amountCents\":800,\"paymentTime\":\"2024-01-03\",\"orderIds\":[\"x,\\\"y\\nz\",\"000900719925474099312345\"]},{\"paymentId\":\"p2\",\"amountCents\":500,\"paymentTime\":\"2024-01-03\"},{\"paymentId\":\"refund\",\"amountCents\":-200,\"paymentTime\":\"2024-01-04\",\"orderIds\":[\"x,\\\"y\\nz\"]}]"
+        }
+      ],
+      "expectedExitCode": 0,
+      "stdoutIncludes": [
+        "SUCCESS"
+      ],
+      "stderrEmpty": true,
+      "unchangedFiles": [
+        "orders.csv",
+        "payments.json"
+      ],
+      "repeatCompare": [
+        "out/summary.json",
+        "out/reconciled.csv"
+      ],
+      "expectedFiles": [
+        {
+          "path": "out/summary.json",
+          "includes": [
+            "\"ordersTotal\": 2",
+            "\"ordersPartial\": 2",
+            "\"paymentsTotal\": 4",
+            "\"paymentsApplied\": 3",
+            "\"duplicatePaymentsIgnored\": 1",
+            "\"refundsApplied\": 1",
+            "\"anomalyCount\": 0"
+          ]
+        },
+        {
+          "path": "out/reconciled.csv",
+          "includes": [
+            "orderId,orderAmountCents,reconciledCents,remainingCents,status,paymentIds",
+            "000900719925474099312345,1000,800,200,PARTIAL,p1|p2",
+            "500,300,200,PARTIAL,p1|refund"
+          ]
+        },
+        {
+          "path": "out/anomalies.json",
+          "exact": "[]\n"
+        }
+      ]
+    },
+    {
+      "id": "CLI-004",
+      "name": "[REQ-002][REQ-003][REQ-006] 跨行 CSV 后的物理行号及订单和支付脏数据；修正：退出码 2 时允许异常警告写入 stderr",
+      "args": [
+        "orders.csv",
+        "payments.json",
+        "out"
+      ],
+      "setupFiles": [
+        {
+          "path": "orders.csv",
+          "content": "orderId,amount,orderTime\n\"a\nb\",1.00,2024-01-01\r\nmissing,,2024-01-01\ninvalid,1.00,2024-02-30\r\namount,xyz,2024-01-01\n"
+        },
+        {
+          "path": "payments.json",
+          "content": "[{\"paymentId\":\"p1\",\"amount\":\"1.00\",\"paymentTime\":\"2024-01-02\",\"orderIds\":[\"a\\nb\"]},{\"paymentId\":\"bad\",\"amount\":\"oops\",\"paymentTime\":\"2024-01-02\"}]"
+        }
+      ],
+      "expectedExitCode": 2,
+      "stdoutIncludes": [
+        "ANOMALIES"
+      ],
+      "unchangedFiles": [
+        "orders.csv",
+        "payments.json"
+      ],
+      "expectedFiles": [
+        {
+          "path": "out/summary.json",
+          "includes": [
+            "\"ordersTotal\": 1",
+            "\"ordersReconciled\": 1",
+            "\"anomalyCount\": 4"
+          ]
+        },
+        {
+          "path": "out/reconciled.csv",
+          "includes": [
+            "100,100,0,FULL,p1"
+          ]
+        },
+        {
+          "path": "out/anomalies.json",
+          "jsonRows": [
+            {
+              "file": "orders",
+              "lineNo": 3,
+              "reasonCode": "MISSING_REQUIRED_FIELD",
+              "raw": "missing,,2024-01-01"
+            },
+            {
+              "file": "orders",
+              "lineNo": 4,
+              "reasonCode": "INVALID_DATE",
+              "raw": "invalid,1.00,2024-02-30"
+            },
+            {
+              "file": "orders",
+              "lineNo": 5,
+              "reasonCode": "INVALID_AMOUNT",
+              "raw": "amount,xyz,2024-01-01"
+            },
+            {
+              "file": "payments",
+              "lineNo": 2,
+              "reasonCode": "INVALID_AMOUNT"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "CLI-005",
+      "name": "[REQ-002][REQ-004][REQ-008] payments 对象格式、整数分订单列与带千位分隔符的元金额",
+      "args": [
+        "orders.csv",
+        "payments.json",
+        "out"
+      ],
+      "setupFiles": [
+        {
+          "path": "orders.csv",
+          "content": "orderId,amountCents,orderTime\n000123,100029,2024-01-01\n"
+        },
+        {
+          "path": "payments.json",
+          "content": "{\"payments\":[{\"paymentId\":\"p\",\"amount\":\"1,000.29\",\"paymentTime\":\"2024-01-02\",\"orderIds\":[\"000123\"]}]}"
+        }
+      ],
+      "expectedExitCode": 0,
+      "stderrEmpty": true,
+      "unchangedFiles": [
+        "orders.csv",
+        "payments.json"
+      ],
+      "expectedFiles": [
+        {
+          "path": "out/summary.json",
+          "includes": [
+            "\"ordersTotal\": 1",
+            "\"ordersReconciled\": 1",
+            "\"paymentsTotal\": 1",
+            "\"anomalyCount\": 0"
+          ]
+        },
+        {
+          "path": "out/reconciled.csv",
+          "includes": [
+            "000123,100029,100029,0,FULL,p"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "CLI-006",
+      "name": "[REQ-005][REQ-006] 同一 paymentId 的金额冲突不覆盖已有结果",
+      "args": [
+        "orders.csv",
+        "payments.json",
+        "out"
+      ],
+      "setupFiles": [
+        {
+          "path": "orders.csv",
+          "content": "orderId,amount,orderTime\na,1.00,2024-01-01\n"
+        },
+        {
+          "path": "payments.json",
+          "content": "[{\"paymentId\":\"p\",\"amount\":\"1.00\",\"paymentTime\":\"2024-01-02\"},{\"paymentId\":\"p\",\"amount\":\"2.00\",\"paymentTime\":\"2024-01-02\"}]"
+        },
+        {
+          "path": "out/summary.json",
+          "content": "previous"
+        }
+      ],
+      "expectedExitCode": 1,
+      "stderrIncludes": [
+        "支付金额冲突"
+      ],
+      "unchangedTree": true
+    },
+    {
+      "id": "CLI-007",
+      "name": "[REQ-005][REQ-006] 日期无效的同 ID 记录仍触发金额冲突",
+      "args": [
+        "orders.csv",
+        "payments.json",
+        "out"
+      ],
+      "setupFiles": [
+        {
+          "path": "orders.csv",
+          "content": "orderId,amountCents,orderTime\na,100,2024-01-01\n"
+        },
+        {
+          "path": "payments.json",
+          "content": "[{\"paymentId\":\"p\",\"amountCents\":100,\"paymentTime\":\"2024-01-02\"},{\"paymentId\":\"p\",\"amountCents\":200,\"paymentTime\":\"2024-02-30\"}]"
+        },
+        {
+          "path": "out/summary.json",
+          "content": "previous"
+        }
+      ],
+      "expectedExitCode": 1,
+      "stderrIncludes": [
+        "支付金额冲突: paymentId=p"
+      ],
+      "unchangedTree": true
+    },
+    {
+      "id": "CLI-008",
+      "name": "[REQ-003][REQ-005] 日期无效的同金额记录保留异常，后续有效重复记录计数",
+      "args": [
+        "orders.csv",
+        "payments.json",
+        "out"
+      ],
+      "setupFiles": [
+        {
+          "path": "orders.csv",
+          "content": "orderId,amountCents,orderTime\na,100,2024-01-01\n"
+        },
+        {
+          "path": "payments.json",
+          "content": "[{\"paymentId\":\"p\",\"amountCents\":100,\"paymentTime\":\"2024-01-02\"},{\"paymentId\":\"p\",\"amountCents\":100,\"paymentTime\":\"2024-02-30\"},{\"paymentId\":\"p\",\"amountCents\":100,\"paymentTime\":\"2024-01-02\"}]"
+        }
+      ],
+      "expectedExitCode": 2,
+      "unchangedFiles": [
+        "orders.csv",
+        "payments.json"
+      ],
+      "expectedFiles": [
+        {
+          "path": "out/summary.json",
+          "includes": [
+            "\"ordersReconciled\": 1",
+            "\"duplicatePaymentsIgnored\": 1",
+            "\"anomalyCount\": 1"
+          ]
+        },
+        {
+          "path": "out/anomalies.json",
+          "jsonRows": [
+            {
+              "file": "payments",
+              "lineNo": 2,
+              "reasonCode": "INVALID_DATE"
+            }
+          ]
+        },
+        {
+          "path": "out/reconciled.csv",
+          "includes": [
+            "a,100,100,0,FULL,p"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "CLI-009",
+      "name": "[REQ-006] 顶层 JSON 损坏保留已有输出",
+      "args": [
+        "orders.csv",
+        "payments.json",
+        "out"
+      ],
+      "setupFiles": [
+        {
+          "path": "orders.csv",
+          "content": "orderId,amount,orderTime\na,1.00,2024-01-01\n"
+        },
+        {
+          "path": "payments.json",
+          "content": "{broken"
+        },
+        {
+          "path": "out/summary.json",
+          "content": "previous"
+        }
+      ],
+      "expectedExitCode": 1,
+      "stderrIncludes": [
+        "JSON 顶层损坏"
+      ],
+      "unchangedTree": true
+    },
+    {
+      "id": "CLI-010",
+      "name": "[REQ-006] 缺失订单表头保留已有输出",
+      "args": [
+        "orders.csv",
+        "payments.json",
+        "out"
+      ],
+      "setupFiles": [
+        {
+          "path": "orders.csv",
+          "content": "wrong,amount,orderTime\na,1.00,2024-01-01\n"
+        },
+        {
+          "path": "payments.json",
+          "content": "[]"
+        },
+        {
+          "path": "out/summary.json",
+          "content": "previous"
+        }
+      ],
+      "expectedExitCode": 1,
+      "stderrIncludes": [
+        "表头缺失"
+      ],
+      "unchangedTree": true
+    },
+    {
+      "id": "CLI-011",
+      "name": "[REQ-006] 输入文件不存在时不发布结果",
+      "args": [
+        "missing.csv",
+        "payments.json",
+        "out"
+      ],
+      "setupFiles": [
+        {
+          "path": "payments.json",
+          "content": "[]"
+        },
+        {
+          "path": "out/summary.json",
+          "content": "previous"
+        }
+      ],
+      "expectedExitCode": 1,
+      "stderrIncludes": [
+        "输入文件不存在"
+      ],
+      "unchangedTree": true
+    },
+    {
+      "id": "CLI-012",
+      "name": "[REQ-008] 无支付时输出未核销订单和完整报告",
+      "args": [
+        "orders.csv",
+        "payments.json",
+        "out"
+      ],
+      "setupFiles": [
+        {
+          "path": "orders.csv",
+          "content": "orderId,amountCents,orderTime\nb,200,2024-01-02\na,100,2024-01-01\n"
+        },
+        {
+          "path": "payments.json",
+          "content": "[]"
+        }
+      ],
+      "expectedExitCode": 0,
+      "stderrEmpty": true,
+      "expectedFiles": [
+        {
+          "path": "out/summary.json",
+          "includes": [
+            "\"ordersTotal\": 2",
+            "\"ordersUnmatched\": 2",
+            "\"paymentsTotal\": 0",
+            "\"anomalyCount\": 0"
+          ]
+        },
+        {
+          "path": "out/reconciled.csv",
+          "includes": [
+            "orderId,orderAmountCents,reconciledCents,remainingCents,status,paymentIds",
+            "a,100,0,100,UNMATCHED",
+            "b,200,0,200,UNMATCHED"
+          ]
+        },
+        {
+          "path": "out/anomalies.json",
+          "exact": "[]\n"
+        }
+      ]
+    },
+    {
+      "id": "CLI-013",
+      "name": "[REQ-008] 十万行订单在 256 MiB 堆内完成并报告实际总数",
+      "args": [
+        "orders.csv",
+        "payments.json",
+        "out"
+      ],
+      "nodeHeapMiB": 256,
+      "setupFiles": [
+        {
+          "path": "orders.csv",
+          "content": "orderId,amountCents,orderTime\n",
+          "repeatLine": "row-{i},100,2024-01-01",
+          "repeatCount": 100000
+        },
+        {
+          "path": "payments.json",
+          "content": "[]"
+        }
+      ],
+      "expectedExitCode": 0,
+      "expectedFiles": [
+        {
+          "path": "out/summary.json",
+          "includes": [
+            "\"ordersTotal\": 100000",
+            "\"ordersUnmatched\": 100000",
+            "\"paymentsTotal\": 0",
+            "\"anomalyCount\": 0"
+          ]
+        },
+        {
+          "path": "out/reconciled.csv",
+          "includes": [
+            "orderId,orderAmountCents,reconciledCents,remainingCents,status,paymentIds",
+            "row-1,100,0,100,UNMATCHED"
+          ]
+        }
+      ]
+    }
+  ]
+}
