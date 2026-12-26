@@ -317,3 +317,91 @@ test('asset-catalog-3d stages valid CC0 .glb models into Unity Resources and inj
     await rm(tmp, { recursive: true, force: true });
   }
 });
+
+test('shouldAllowBinaryAssetsForStep enables controlled binary assets when allowedWritePaths explicitly lists approved media', async () => {
+  const { shouldAllowBinaryAssetsForStep } = await import('../lib/agentic/brownfield.mjs');
+  assert.equal(shouldAllowBinaryAssetsForStep({ allowedWritePaths: ['Assets/Scripts/Visuals/Editor/UrpShaderPreprocess.cs'] }), false);
+  assert.equal(shouldAllowBinaryAssetsForStep({
+    allowedWritePaths: [
+      'Assets/Scripts/Visuals/Editor/UrpShaderPreprocess.cs',
+      'Assets/Scripts/Visuals/Resources/Art/Generated/road_asphalt_neon.png',
+    ],
+  }), true);
+  assert.equal(shouldAllowBinaryAssetsForStep({
+    allowedWritePaths: ['Assets/Scripts/Visuals/Resources/Art/Generated/road_asphalt_neon.png'],
+    allowBinaryAssets: false,
+  }), false);
+  assert.equal(shouldAllowBinaryAssetsForStep({ allowedWritePaths: ['Assets/Scripts/Evil.exe'] }), false);
+});
+
+test('classifyUnityCandidateError routes candidate file mutation to supervisor rework while keeping host failures non-retryable', async () => {
+  const { classifyUnityCandidateError } = await import('../lib/agentic/workflow/brownfield-nodes.mjs');
+  const mutated = classifyUnityCandidateError(new Error('Unity 验收期间文件已变化，证据无效。ProjectSettings/GraphicsSettings.asset'));
+  assert.equal(mutated.code, undefined);
+  assert.match(mutated.message, /InitializeOnLoad/u);
+
+  const hostErr = classifyUnityCandidateError(new Error('候选 Unity 启动超时。'));
+  assert.equal(hostErr.code, 'mcp_host_unavailable');
+});
+
+test('gatherEnforcedPaths preserves supervisor-approved writePaths from prior recoveryLog rounds', async () => {
+  const { gatherEnforcedPaths } = await import('../lib/agentic/workflow/brownfield-nodes.mjs');
+  const paths = gatherEnforcedPaths(
+    {
+      taskPlan: { tasks: [{ id: 'TASK-003', writePaths: ['Assets/Scripts/Visuals/Editor/UrpShaderPreprocess.cs'] }] },
+      recoveryLog: [
+        {
+          node: 'api_test',
+          action: 'repair',
+          assignments: [
+            {
+              id: 'TASK-003',
+              writePaths: [
+                'Assets/Scripts/Visuals/Resources/Shaders/StandaloneRetainedShaders.shadervariants',
+                'Assets/Scripts/Visuals/Resources/Art/Generated/road_asphalt_neon.png',
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    { parallelSummary: { workers: [{ writePaths: ['Assets/Scripts/Visuals/Editor/UrpShaderPreprocess.cs'] }] } },
+  );
+  assert.ok(paths.includes('Assets/Scripts/Visuals/Editor/UrpShaderPreprocess.cs'));
+  assert.ok(paths.includes('Assets/Scripts/Visuals/Resources/Shaders/StandaloneRetainedShaders.shadervariants'));
+  assert.ok(paths.includes('Assets/Scripts/Visuals/Resources/Art/Generated/road_asphalt_neon.png'));
+});
+
+test('validateBrownfieldTestEvidence allows cross-Node-version viewing of already-released receipts on same OS/arch', async () => {
+  const { validateBrownfieldTestEvidence } = await import('../lib/agentic/workflow/brownfield-verification.mjs');
+  const commit = '2b1d88e6f5cc665aa5d15cc1e6287de2b21da79c';
+  const tree = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const testResult = {
+    ok: true,
+    actualExecuted: true,
+    exitCode: 0,
+    command: 'node scripts/run-unity-tests.mjs',
+    commitSha: commit,
+    treeSha: tree,
+    worktreeDirty: false,
+    environment: { platform: process.platform, arch: process.arch, nodeVersion: 'v22.21.0', cwd: '/tmp/wt' },
+  };
+  const released = validateBrownfieldTestEvidence(testResult, {
+    run: {
+      worktreePath: '/tmp/wt',
+      releaseReceipt: { verdict: 'passed', candidateCommit: commit },
+    },
+    bf: { headCommitSha: commit },
+    expectedCommand: 'node scripts/run-unity-tests.mjs',
+    currentEnvironment: { platform: process.platform, arch: process.arch, nodeVersion: 'v24.24.0', cwd: '/tmp/wt' },
+  });
+  assert.equal(released.ok, true, JSON.stringify(released.blockers));
+
+  const unreleased = validateBrownfieldTestEvidence(testResult, {
+    run: { worktreePath: '/tmp/wt' },
+    bf: { headCommitSha: commit },
+    expectedCommand: 'node scripts/run-unity-tests.mjs',
+    currentEnvironment: { platform: process.platform, arch: process.arch, nodeVersion: 'v24.24.0', cwd: '/tmp/wt' },
+  });
+  assert.equal(unreleased.ok, false);
+});

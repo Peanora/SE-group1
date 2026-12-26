@@ -8,6 +8,7 @@ import {
   DEFAULT_BINARY_CHANGE_BUDGET_BYTES,
   DEFAULT_MAX_BINARY_ASSET_BYTES,
   isAllowedBinaryAssetPath,
+  matchesBinaryAssetMagic,
   validateBinaryAssetBuffer,
 } from '../../lib/runtime/binary-assets.mjs';
 
@@ -178,10 +179,35 @@ function candidateSnapshot(files = []) {
   return result;
 }
 
+const VISUAL_QA_OVERLAY_DIRS = ['visual-qa', 'Assets/Tests/VisualQA', 'Saved/Screenshots', 'test-results', 'playwright-report'];
+
+async function overlayVisualQaScreenshots(before, repoPath, signal) {
+  if (!repoPath) return;
+  let added = 0;
+  for (const dirRel of VISUAL_QA_OVERLAY_DIRS) {
+    if (added >= 8) break;
+    const absDir = path.join(repoPath, dirRel);
+    let names = [];
+    try { names = (await readdir(absDir)).sort(); } catch { continue; }
+    for (const name of names) {
+      if (added >= 8 || !/\.png$/iu.test(name)) continue;
+      const rel = `${dirRel}/${name}`;
+      if (before.has(rel) || !includeSource(rel)) continue;
+      const buf = await readFile(path.join(absDir, name), { signal }).catch(() => null);
+      if (!buf || !matchesBinaryAssetMagic(rel, buf) || buf.length > DEFAULT_MAX_BINARY_ASSET_BYTES) continue;
+      before.set(rel, buf);
+      added += 1;
+    }
+  }
+}
+
 export async function withReadOnlyCopy(scope, signal, execute) {
   const before = scope.repoPath
     ? await readGitSnapshot({ ...scope, include: includeSource, maxFiles, maxBytes, signal })
     : candidateSnapshot(scope.files);
+  if (scope.repoPath && scope.includeVisualQa !== false) {
+    await overlayVisualQaScreenshots(before, scope.repoPath, signal);
+  }
   return withSnapshot(before, signal, async cwd => {
     const response = await execute(cwd, before);
     signal?.throwIfAborted();
