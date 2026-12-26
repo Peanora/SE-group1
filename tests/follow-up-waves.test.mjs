@@ -193,3 +193,46 @@ test('mountCandidateExternalAssets and cleanupCandidateWorkspace preserve extern
   assert.equal(existsSync(stageDir), false);
   assert.equal(existsSync(path.join(extDir, 'hero.fbx')), true);
 });
+
+test('advanceAutoReworkRound falls back to coding repair when add_tasks wave touches protected verification paths', async () => {
+  const { advanceAutoReworkRound } = await import('../lib/agentic/workflow/brownfield-runner.mjs');
+  const logs = [];
+  const ctx = {
+    run: { dispatchPolicy: 'supervisor-v1', maxAutoReworkRounds: 4 },
+    graph: {},
+    reworkFeedbackByNode: {},
+    tracer: { log: (nodeId, level, kind, msg) => logs.push({ nodeId, level, kind, msg }) },
+    state: {
+      taskPlan: { tasks: [{ ...card, fixedOwner: false }] },
+      directorSpecialists: ['A'],
+      frozenTestPaths: ['scripts/run-unity-tests.mjs'],
+      brownfield: { worktreePath: process.cwd(), headCommitSha: 'base' },
+      reworkHistory: [],
+      recoveryLog: [],
+    },
+  };
+  const plan = {
+    phase: 'post_coding',
+    targetNodeId: 'coding',
+    maxRounds: 4,
+    retryChecked: true,
+    instruction: 'Fix real issues',
+    followUp: {
+      reason: 'review blockers',
+      followUpTasks: [{ ...card, writePaths: ['a.mjs', 'scripts/run-unity-tests.mjs'] }],
+    },
+  };
+  const counts = { preCoding: 0, postCoding: 0 };
+  const tracker = {};
+  assert.doesNotThrow(() => advanceAutoReworkRound(ctx, plan, 'review', new Error('review fail'), counts, tracker));
+  assert.equal(plan.followUp, undefined);
+  assert.equal(counts.postCoding, 1);
+  assert.equal(logs.some(l => l.kind === 'followup_wave_fallback'), true);
+});
+
+test('unity review system prompt documents coding-sandbox Unity Editor boundary', async () => {
+  const { buildReviewSystemPrompt } = await import('../lib/agentic/prompts/review.mjs');
+  const prompt = buildReviewSystemPrompt(null, { repositoryProfile: { engine: 'unity' } });
+  assert.match(prompt, /Do not start Unity/u);
+  assert.match(prompt, /\.unity/u);
+});
