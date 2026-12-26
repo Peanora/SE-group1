@@ -17,6 +17,12 @@ test('tail fields, complete manifest and incremental windows',async()=>{
   assert.match(settings.content,/activeInputHandler: 2/u);
   const data=Buffer.from('x'.repeat(8000)+'second section');
   assert.match(snapshotExcerpt('file.cs',data,{round:1}).content,/second section/u);
+  const largeCs=Buffer.from('a'.repeat(30000)+'\nprivate static void BuildSafehouseGarage() { /* garage */ }\n'+'b'.repeat(5000));
+  const targeted=snapshotExcerpt('Assets/Scripts/World/NeonDistrictWorldBuilder.cs',largeCs,{round:0,detail:'需补充 BuildSafehouseGarage 相关实现',limit:24576});
+  assert.match(targeted.content,/BuildSafehouseGarage/u);
+  const reqCtx={graph:{},requestedSources:['Assets/Settings/DefaultVolumeProfile.asset'],state:{},ac:new AbortController()};
+  const reqSnap=await designSnapshot(reqCtx,async()=>new Map([['Assets/Settings/DefaultVolumeProfile.asset',Buffer.from('v'.repeat(24000))]]));
+  assert.equal(JSON.parse(reqSnap).files[0].truncated,false);
 });
 
 test('scene index includes roots and requested later blocks',()=>{
