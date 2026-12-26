@@ -19,6 +19,7 @@ import {
   shouldRunMilestoneTeam,
 } from '../lib/agentic/workflow/brownfield-nodes.mjs';
 import { evaluateRuntimeProof, resolveRuntimeProofPolicy } from '../lib/agentic/workflow/runtime-proof.mjs';
+import { formatVisualQaReviewBlock } from '../lib/agentic/workflow/visual-qa-loop.mjs';
 import { normalizeProjectManifest } from '../lib/runtime/project-manifest.mjs';
 
 const experienceIds = ['EXP-01'];
@@ -267,4 +268,37 @@ test('post-review coding retry derives feedback from blockingCodeDefects and doe
   assert.equal(hasCompletedAllMilestones(state), true);
   assert.equal(shouldRunMilestoneTeam({ state, allTasks, incrementalRework: false, skipCompletedMilestones: true }), false);
   assert.equal(shouldRunMilestoneTeam({ state, allTasks, incrementalRework: false, skipCompletedMilestones: false }), true);
+});
+
+test('formatVisualQaReviewBlock injects project-specific presentationSpec contract without hardcoding one game style', () => {
+  const visualEvidence = {
+    screenshots: [{ path: 'visual-qa/shot_main.png', width: 1280, height: 720, meanLuma: 100, lumaStdDev: 30, isBlankOrUniform: false }],
+    blockingIssues: [],
+  };
+  const realisticSpec = {
+    profile: 'rich',
+    visualSystem: { direction: '写实都市霓虹雨夜', consistencyRules: ['ACES Tonemapping + Bloom'] },
+    renderingAndAssetIdiom: { renderingPath: 'URP HDR + MSAA 4x + Skybox IBL + ReflectionProbe', compositionStrategy: '紧凑沿街立面与天际线封口' },
+    spatialOrLayoutArchitecture: [{ surfaceId: 'city', composition: '高密度十字街区', scaleAndConstraints: '楼距 16-20m' }],
+  };
+  const stylizedSpec = {
+    profile: 'rich',
+    visualSystem: { direction: '低模风格化解谜留白', consistencyRules: ['扁平 Trilight 柔和明暗'] },
+    renderingAndAssetIdiom: { renderingPath: 'URP 扁平着色无 Bloom', compositionStrategy: '极简几何剪影与大面积留白' },
+    spatialOrLayoutArchitecture: [{ surfaceId: 'stage', composition: '悬浮几何孤岛', scaleAndConstraints: '四周留白' }],
+  };
+  const realisticBlock = formatVisualQaReviewBlock(visualEvidence, { engine: 'unity' }, realisticSpec);
+  assert.match(realisticBlock, /写实都市霓虹雨夜/);
+  assert.match(realisticBlock, /MSAA 4x/);
+  assert.match(realisticBlock, /高密度十字街区/);
+  assert.match(realisticBlock, /规格一致性核验/);
+
+  const stylizedBlock = formatVisualQaReviewBlock(visualEvidence, { engine: 'unity' }, stylizedSpec);
+  assert.match(stylizedBlock, /低模风格化解谜留白/);
+  assert.match(stylizedBlock, /扁平 Trilight/);
+  assert.match(stylizedBlock, /极简几何剪影/);
+  assert.doesNotMatch(stylizedBlock, /MSAA 4x/);
+
+  const plainBlock = formatVisualQaReviewBlock(visualEvidence, { engine: 'unity' }, null);
+  assert.doesNotMatch(plainBlock, /规格一致性核验/);
 });
