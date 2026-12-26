@@ -159,11 +159,14 @@ test('fast meeting records actual source without any debate and keeps repository
   const artifacts=[];
   let trace;
   const ctx={run:{workflowTemplate:'fast',requirePrdApproval:false},state:{},graph:{nodes:[{id:'meeting'}]},
-    requirements:'Unity 3D game\n\nEXP-01: Player can move',receipts:[],resolveLlm:()=>assert.fail('debate'),
+    requirements:'Unity 3D game\n\nEXP-01: Player can move\n\n保留 EXP-01..EXP-06 与 commitSha 字段。',receipts:[],resolveLlm:()=>assert.fail('debate'),
     tracer:{registerArtifact:a=>artifacts.push(a),finishNode:(id,value)=>{trace=value;}}};
   await executeBrownfieldNode('meeting',{},ctx);
   const meeting=ctx.state.meeting;
   assert.ok(meeting.skippedDiscussion && meeting.prd.inScope.length && meeting.prd.experienceContract);
+  assert.deepEqual(meeting.prd.experienceContract.criteria.map(c => ({ id: c.id, outcome: c.outcome })), [
+    { id: 'EXP-01', outcome: 'Player can move' },
+  ]);
   assert.equal(meeting.sourceHash,meeting.baseline.sourceHash);
   assert.equal(trace.meetingAudit.skippedDiscussion,true);
   assert.deepEqual(trace.meetingAudit.consensusVotes,[]);

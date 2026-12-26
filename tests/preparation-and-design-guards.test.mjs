@@ -59,6 +59,11 @@ test('one kickoff receipt, real decisions, no phantom evidence, stable spec and 
   const merged=mergeExperienceContract(meeting.prd.experienceContract,null);
   const {spec}=normalizeSpec({experienceContract:merged},requirements);
   assert.equal(spec.experienceContract.criteria[0].id,'EXP-01');
+  const healed=mergeExperienceContract(
+    { criteria: [{ id: 'EXP-01', outcome: '..EXP-06 truncated fragment' }] },
+    { criteria: [{ id: 'EXP-01', outcome: 'Complete playable Chinese menu and free-look district loop' }] },
+  );
+  assert.equal(healed.criteria[0].outcome, 'Complete playable Chinese menu and free-look district loop');
   const opts={spec,requirements,repositoryProfile,repository:{},taskPlan:{tasks:[]},executionMode:'brownfield'};
   for (const build of [buildPmPlanMessages,buildDesignReviewMessages]) assert.match(JSON.stringify(build(opts)),/EXP-01/u);
 });
