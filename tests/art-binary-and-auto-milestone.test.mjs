@@ -565,3 +565,16 @@ test('deferIntermediateVerify skips intermediate milestone tests and repairs ear
   assert.equal(state.milestones[1].repositoryTestStatus, 'deferred');
   assert.equal(state.milestones[2].repositoryTestStatus, 'passed');
 });
+
+test('selectReworkTasks narrows to matched owner union even when a shared file has two owners', async () => {
+  const { selectReworkTasks } = await import('../lib/agentic/workflow/auto-milestone.mjs');
+  const tasks = [
+    { id: 'TASK-001', writePaths: ['Assets/Coord.cs'] },
+    { id: 'TASK-002', writePaths: ['Assets/Anim.cs'] },
+    { id: 'TASK-003', writePaths: ['Assets/Car.cs'] },
+    { id: 'TASK-007', writePaths: ['Assets/Coord.cs', 'Assets/Hud.cs'] },
+    { id: 'TASK-008', writePaths: ['Assets/E2E.cs'] },
+  ];
+  const picked = selectReworkTasks(tasks, 'Assets/Car.cs:478 -> Assets/Coord.cs:1112 MissingReferenceException', 'deadbeef');
+  assert.deepEqual(picked.map(t => t.id), ['TASK-001', 'TASK-003', 'TASK-007']);
+});
