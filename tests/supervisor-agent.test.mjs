@@ -242,3 +242,39 @@ test('observation tools expose only bounded summaries and never start an MCP ser
   await runSupervisorAgent(ctx,{llm,revision:{commit:'h'}});
   assert.equal(turn,2);
 });
+
+test('runSupervisorAgent bounds outer tool turns for native agents and strips catalog on the final turn', async t => {
+  const bf = await fixture(t);
+  const ctx = { state: {}, ac: new AbortController(), tracer: { log() {} } };
+  const prompts = [];
+  let turn = 0;
+  const llm = {
+    nativeAgent: true,
+    async chat({ messages }) {
+      turn += 1;
+      prompts.push(messages[0].content);
+      if (turn === 1) return { content: JSON.stringify({ tools: [{ name: 'list' }] }) };
+      if (turn === 2) return { content: JSON.stringify({ tools: [{ name: 'read', file: 'contract.md' }] }) };
+      return { content: JSON.stringify({ action: 'planning', reason: 'done within budget' }) };
+    },
+  };
+  const { answer } = await runSupervisorAgent(ctx, { llm, revision: { repoPath: bf.worktreePath, commit: bf.headCommitSha } });
+  assert.equal(answer.action, 'planning');
+  assert.equal(turn, 3);
+  assert.match(prompts[0], /原生只读沙箱/u);
+  assert.match(prompts[2], /严禁再返回 tools 字段/u);
+
+  let extraTurn = 0;
+  const runaway = {
+    nativeAgent: true,
+    async chat() {
+      extraTurn += 1;
+      return { content: JSON.stringify({ tools: [{ name: 'read', file: 'contract.md', line: extraTurn }] }) };
+    },
+  };
+  await assert.rejects(
+    runSupervisorAgent(ctx, { llm: runaway, revision: { repoPath: bf.worktreePath, commit: bf.headCommitSha }, maxToolTurns: 1 }),
+    /主管查证已达上限/u,
+  );
+  assert.equal(extraTurn, 2);
+});
