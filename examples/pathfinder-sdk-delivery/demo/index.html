@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PathFinder</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231a3544'/%3E%3Cpath d='M14 48 26 34 37 40 50 16' fill='none' stroke='%23ffbd4a' stroke-width='7' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='14' cy='48' r='5' fill='%2316b878'/%3E%3Ccircle cx='50' cy='16' r='5' fill='%23ec6670'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <header>
+      <div>
+        <span class="eyebrow">GRID SEARCH LAB / 01</span>
+        <h1>PathFinder <small>路径规划实验室</small></h1>
+      </div>
+      <p>绘制地图 · 观察搜索 · 对比算法</p>
+    </header>
+    <main>
+      <aside class="panel">
+        <h2>搜索设置</h2>
+        <label
+          >算法<select id="algorithm">
+            <option value="astar">A* 启发式搜索</option>
+            <option value="dijkstra">Dijkstra 最短路径</option>
+            <option value="bfs">BFS 广度优先</option>
+            <option value="dfs">DFS 深度优先</option>
+          </select></label
+        ><label
+          >动画速度 <output id="speedValue">60</output> 节点/秒<input
+            id="speed"
+            type="range"
+            min="1"
+            max="200"
+            value="60"
+        /></label>
+        <div class="buttons">
+          <button id="start" class="primary">开始搜索</button><button id="pause">暂停</button
+          ><button id="step">单步</button><button id="instant">立即显示</button><button id="stop">停止</button
+          ><button id="reset">清除结果</button>
+        </div>
+        <h2>编辑地图</h2>
+        <div id="tools" class="tools">
+          <button data-tool="wall" class="active">▣ 障碍</button><button data-tool="erase">◇ 橡皮擦</button
+          ><button data-tool="start">● 起点</button><button data-tool="end">● 终点</button
+          ><button data-tool="weight">▦ 地形</button>
+        </div>
+        <label
+          >地形成本<select id="weight">
+            <option>2</option>
+            <option>3</option>
+            <option>4</option>
+            <option>5</option>
+            <option>6</option>
+            <option>7</option>
+            <option>8</option>
+            <option>9</option>
+          </select></label
+        >
+        <div class="size">
+          <label>列数<input id="cols" type="number" min="5" max="80" value="30" /></label
+          ><label>行数<input id="rows" type="number" min="5" max="60" value="20" /></label>
+        </div>
+        <button id="resize">调整地图大小</button
+        ><label
+          >预设地图<select id="preset">
+            <option value="weighted">加权地形</option>
+            <option value="empty">空白地图</option>
+            <option value="maze">迷宫地图</option>
+            <option value="blocked">不可达地图</option>
+          </select></label
+        ><button id="loadPreset">加载预设</button
+        ><label class="check"><input id="reachable" type="checkbox" checked />随机地图保证可达</label>
+        <div class="buttons"><button id="random">随机生成</button><button id="clear">清空地图</button></div>
+      </aside>
+      <section class="workspace">
+        <div class="panel mapPanel">
+          <div class="mapHead">
+            <div>
+              <span class="eyebrow">INTERACTIVE MAP</span>
+              <h2>网格地图 <span id="dimensions"></span></h2>
+            </div>
+            <span id="status" role="status">准备就绪</span>
+          </div>
+          <div class="canvasWrap"><canvas id="map" aria-label="可编辑网格地图"></canvas></div>
+          <div class="legend">
+            <span><i class="start"></i>起点</span><span><i class="end"></i>终点</span
+            ><span><i class="wall"></i>障碍</span><span><i class="visited"></i>已访问</span
+            ><span><i class="path"></i>最终路径</span><span><i class="weight"></i>加权地形</span>
+          </div>
+          <div class="stats">
+            <div><small>路径步数</small><strong id="statSteps">—</strong></div>
+            <div><small>通行成本</small><strong id="statCost">—</strong></div>
+            <div><small>访问节点</small><strong id="statVisited">—</strong></div>
+            <div><small>计算耗时</small><strong id="statTime">—</strong></div>
+          </div>
+        </div>
+        <div class="panel compare">
+          <div class="sectionHead">
+            <div>
+              <span class="eyebrow">BENCHMARK</span>
+              <h2>算法效率对比</h2>
+            </div>
+            <button id="compare" class="primary">运行四算法对比</button>
+          </div>
+          <p>
+            BFS 优化步数；DFS 不保证最优；Dijkstra 和 A*
+            优化通行成本。耗时仅计算算法执行，不含动画；表现取决于地图。
+          </p>
+          <div class="tableWrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>算法</th>
+                  <th>结果</th>
+                  <th>步数</th>
+                  <th>成本</th>
+                  <th>访问数</th>
+                  <th>耗时</th>
+                  <th>访问量对比</th>
+                </tr>
+              </thead>
+              <tbody id="comparison"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+      <aside class="panel data">
+        <h2>地图数据</h2>
+        <p>先选工具，再点击或拖动网格。设置起终点后开始搜索。</p>
+        <div class="buttons">
+          <button id="exportMap">导出地图 JSON</button><button id="importMap">导入地图 JSON</button
+          ><input id="importFile" type="file" accept="application/json,.json" hidden /><button id="save">
+            保存到浏览器</button
+          ><button id="exportCompare">导出对比结果</button>
+        </div>
+        <p class="hint">地图保存在当前浏览器中；刷新页面会恢复上次保存的地图。</p>
+      </aside>
+    </main>
+    <script type="module" src="./app.mjs"></script>
+  </body>
+</html>
