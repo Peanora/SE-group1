@@ -187,6 +187,7 @@ test('auto-milestone detects large open-world projects and partitions explicit o
     repositoryProfile: { engine: 'unity', productKind: 'interactive_game' },
   });
   assert.equal(gtaPolicy.enabled, true);
+  assert.equal(gtaPolicy.deferIntermediateVerify, true);
   assert.equal(gtaPolicy.maxMilestones, 8);
   assert.equal(gtaPolicy.maxTasksTotal, 32);
   assert.equal(gtaPolicy.recommendedInputTokenBudget, null);
@@ -511,4 +512,56 @@ test('prepareArtAssetsWorktree passes newly provisioned worktreePath (not null) 
   const badgeBuf = await readFile(path.join(prep.worktree.worktreePath, 'public/assets/generated/badge.png'));
   assert.equal(matchesBinaryAssetMagic('badge.png', badgeBuf), true);
   assert.match(prep.assetPromptBlock, /badge\.png/u);
+});
+
+test('deferIntermediateVerify skips intermediate milestone tests and repairs earlier owners on final milestone failure', async t => {
+  const { runAutoMilestoneTeam } = await import('../lib/agentic/workflow/auto-milestone.mjs');
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'tf-defer-ms-'));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  const calls = [];
+  const allTasks = [
+    { id: 'TASK-001', milestone: 'M1', writePaths: ['Assets/Core.cs'] },
+    { id: 'TASK-002', milestone: 'M2', writePaths: ['Assets/Player.cs'] },
+    { id: 'TASK-003', milestone: 'M3', writePaths: ['Assets/FinalTests.cs'] },
+  ];
+  const state = { autoMilestone: { enabled: true, deferIntermediateVerify: true } };
+  const ctx = {
+    state,
+    run: {},
+    graph: { targetRepoPath: process.cwd() },
+    tracer: { log() {}, registerArtifact() {} },
+  };
+  const result = await runAutoMilestoneTeam({
+    ctx,
+    common: { requirements: 'Unity incremental polish' },
+    allTasks,
+    initialWorktree: { worktreePath: tmp },
+    runPass: async ({ milestone, tasks, skipFinalVerify, repairNote }) => {
+      calls.push({ milestone: milestone.id, taskIds: tasks.map(x => x.id), skipFinalVerify, isRepair: Boolean(repairNote) });
+      if (milestone.id === 'M3' && !repairNote) {
+        return {
+          ok: false,
+          headCommitSha: 'sha-m3-fail',
+          checkpoint: { commitSha: 'sha-m3-fail' },
+          testResult: { ok: false, stderr: 'Assets/Core.cs(12,4): error CS0103' },
+        };
+      }
+      return {
+        ok: true,
+        headCommitSha: `sha-${milestone.id}${repairNote ? '-fixed' : ''}`,
+        checkpoint: { commitSha: `sha-${milestone.id}${repairNote ? '-fixed' : ''}` },
+        testResult: skipFinalVerify ? { ok: true, skipped: true } : { ok: true },
+      };
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls, [
+    { milestone: 'M1', taskIds: ['TASK-001'], skipFinalVerify: true, isRepair: false },
+    { milestone: 'M2', taskIds: ['TASK-002'], skipFinalVerify: true, isRepair: false },
+    { milestone: 'M3', taskIds: ['TASK-003'], skipFinalVerify: false, isRepair: false },
+    { milestone: 'M3', taskIds: ['TASK-001'], skipFinalVerify: false, isRepair: true },
+  ]);
+  assert.equal(state.milestones[0].repositoryTestStatus, 'deferred');
+  assert.equal(state.milestones[1].repositoryTestStatus, 'deferred');
+  assert.equal(state.milestones[2].repositoryTestStatus, 'passed');
 });
