@@ -283,7 +283,7 @@ export async function runAntigravity({
   launch, cwd, env, model, reasoningEffort, prompt, signal, native = false, readOnly = false,
   resumeConversationId = null, readOnlyExternalDirs = [],
   timeoutMs = native
-    ? (readOnly ? 15 * 60 * 1000 : Math.max(15 * 60 * 1000, Math.min(45 * 60 * 1000, Number(process.env.TASKFLOW_NATIVE_CODER_TIMEOUT_MS) || 35 * 60 * 1000)))
+    ? (readOnly ? 15 * 60 * 1000 : Math.max(15 * 60 * 1000, Math.min(45 * 60 * 1000, Number(process.env.TASKFLOW_NATIVE_CODER_TIMEOUT_MS) || 30 * 60 * 1000)))
     : 10 * 60 * 1000,
   onChunk, onEvent, onUsage, run = runProcess,
 }) {

@@ -42,6 +42,17 @@ test('static-web runtime serves offline /vendor/three/ PBR modules & blocks trav
 
     const traversal = await runtime.request({ path: '/vendor/three/../../package.json' });
     assert.equal(traversal.status, 403);
+
+    const plainRes = await fetch(`${runtime.url}/`);
+    assert.equal(plainRes.status, 200);
+    assert.doesNotMatch(plainRes.headers.get('content-security-policy'), /img-src 'self' data: blob:/u);
+
+    const importMapHtml = '<!doctype html><script type="importmap">{"imports":{"three":"/vendor/three/build/three.module.js"}}</script><canvas></canvas>';
+    await writeFile(path.join(ws, 'public', 'three.html'), importMapHtml, 'utf8');
+    const threePage = await fetch(`${runtime.url}/three.html`);
+    assert.equal(threePage.status, 200);
+    assert.match(threePage.headers.get('content-security-policy'), /img-src 'self' data: blob:/u);
+    assert.match(threePage.headers.get('content-security-policy'), /script-src 'self' 'sha256-/u);
   } finally {
     await runtime?.stop().catch(() => {});
     await rm(ws, { recursive: true, force: true });
