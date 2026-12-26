@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -192,7 +192,7 @@ test('Browser extension MV3 validator accepts valid extension and rejects inline
 });
 
 test('HTTP API exposes /api/stacks, /api/runtime/environment, /api/runtime/setup, and project appProfile', async () => {
-  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'tf-multistack-api-'));
+  const dataDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'tf-multistack-api-')));
   const app = await startServer({
     port: 0,
     host: '127.0.0.1',
@@ -216,7 +216,7 @@ test('HTTP API exposes /api/stacks, /api/runtime/environment, /api/runtime/setup
     assert.equal(stacksRes.status, 200);
     const stacks = await stacksRes.json();
     assert.equal(stacks.archetypes.length, 9);
-    assert.equal(stacks.stacks.length, 19);
+    assert.equal(stacks.stacks.length, 20);
 
     const envRes = await fetch(`${app.url}/api/runtime/environment`);
     assert.equal(envRes.status, 200);

@@ -24,7 +24,7 @@ const trace = (actual, props = {}) => buildRtmMatrix({
 }).rows[0].sourceFiles;
 
 test('each fast stack plan declares a runtime-compatible entry and test in its own file policy', async () => {
-  const extensions = { python: /\.py$/, go: /\.go$/, javascript: /\.[cm]?js$/, typescript: /\.tsx?$/, java: /\.java$/ };
+  const extensions = { python: /\.py$/, go: /\.go$/, javascript: /\.[cm]?js$/, typescript: /\.tsx?$/, java: /\.java$/, gdscript: /\.gd$/ };
   const errors = [];
   for (const stack of STACK_CATALOG) {
     const profile = resolveProjectProfile({ stackId: stack.id, archetypeId: stack.archetypes[0] });
