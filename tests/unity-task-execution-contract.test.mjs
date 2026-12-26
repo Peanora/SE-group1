@@ -18,6 +18,23 @@ test('journey writer moves forward exclusively and existing paths stay untouched
   assert.throws(()=>validateTaskExecutionContracts({tasks:[{...tasks[0],verification:'Assets/Missing.cs'}]}),{code:'planning_contract_error'});
 });
 
+test('runtime verification artifacts in acceptance criteria do not require static git writePaths owners', () => {
+  const unityTasks = [{
+    id: 'TASK-008',
+    milestone: 'M1',
+    acceptance: [
+      '更新 visual-qa/runtime-proof.json 并无损保留 EXP-01..EXP-06',
+      '输出 runtime-proof.json 与 Build/windows-receipt.json 回执',
+    ],
+    writePaths: ['Assets/Tests/PlayMode/RuntimeProofTests.cs'],
+  }];
+  const result = validateTaskExecutionContracts({
+    tasks: unityTasks,
+    repositoryProfile: { engine: 'unity', techStack: 'Unity 6 URP' },
+  });
+  assert.equal(result.tasks.length, 1);
+});
+
 test('fast coverage ignores metadata and distinguishes numeric and behavioral intent',()=>{
   const display={category:'presentation',title:'HUD 显示移动按键控制交互',metadata:'权限'};
   assert.deepEqual(requiredCoverage(display,true),['positive']);
